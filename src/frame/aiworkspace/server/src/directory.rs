@@ -403,6 +403,9 @@ fn media_facts(v: &Value) -> Value {
             out.insert(key.into(), x.clone());
         }
     }
+    if let Some(ms) = v["duration_ms"].as_u64() {
+        out.insert("duration_ms".into(), json!(ms));
+    }
     Value::Object(out)
 }
 
@@ -607,6 +610,7 @@ pub async fn list(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsResult
         }
     }
     Ok(json!({ "ok": true, "entity_id": entity, "mount": view.mount, "members": members, "truncated": truncated,
+        "photo_comments": view.mount.is_none(),
                "places":context.places, "items":context.items, "raters": view.people.len(), "can": { "update": view.can_update, "append": view.can_append } }))
 }
 

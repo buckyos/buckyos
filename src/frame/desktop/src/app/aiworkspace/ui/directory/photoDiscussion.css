@@ -1,0 +1,31 @@
+.aiws-photo-discussion {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  container-type: inline-size;
+  color: var(--cp-text);
+}
+.aiws-photo-discussion-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 15px;
+  font-size: 14px;
+}
+.aiws-photo-discussion-head > svg { fill: #ffd775; color: #95702e }
+.aiws-photo-discussion-head > .aiws-participants { margin-inline-start: auto }
+.aiws-photo-discussion-head > span:not(.aiws-participants),
+.aiws-photo-discussion .aiws-thread-scroll > small { color: var(--cp-muted) }
+.aiws-photo-discussion .aiws-thread-scroll { padding: 4px 15px 12px }
+.aiws-photo-discussion .aiws-message { margin-top: 7px; gap: 2px }
+.aiws-photo-discussion .aiws-message:first-child { margin-top: 0 }
+.aiws-photo-discussion .aiws-message .aiws-note-face { width: 26px; height: 26px }
+.aiws-photo-discussion .aiws-message-bubble { font-size: 15px; max-width: calc(100% - 34px) }
+.aiws-photo-discussion .aiws-message[data-self=true] .aiws-message-bubble { margin-inline-end: 32px }
+.aiws-photo-discussion .aiws-message[data-self=false] .aiws-message-bubble { margin-inline-start: 32px }
+.aiws-photo-discussion .aiws-reply { margin: 6px 12px 10px }
+.aiws-root .aiws-photo-discussion .aiws-reply textarea { font-size: 16px }
+.aiws-root .aiws-photo-discussion .aiws-reply button[type=submit] { width: 40px; height: 40px }

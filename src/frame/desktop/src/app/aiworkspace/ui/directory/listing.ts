@@ -14,6 +14,7 @@ import type { DirectoryMember, PhotoRow, Rating } from './model'
 
 export interface DirectoryListing {
   entity_id: string
+  photo_comments?: boolean
   /** The folder a mounted directory is (`/home/<owner>/…`), or null. */
   mount: string | null
   members: Record<string, DirectoryMember>
@@ -38,12 +39,18 @@ export async function listDirectory(store: WorkspaceStore, entityId: string, opt
   const params = { workspace_id: store.session.workspaceId, ...options, ...(names ? { names } : {}) }
   const answer = await store.session.call<Result<Omit<DirectoryListing, 'members'> & { members: Record<string, Listed> }>>('dir.list', { ...params, entity_id: entityId })
   const listed = unwrap(answer)
-  const matches = options.filter ? new Set(unwrap(await store.session.call<Result<{items: { name:string }[]}>>('dir.query', { ...params, entity_ids: [entityId] })).items.map((x) => x.name)) : undefined
+  const query = options.filter ? unwrap(await store.session.call<Result<{items: { name:string }[]; truncated?: boolean}>>('dir.query', { ...params, entity_ids: [entityId] })) : null
+  const matches = query && new Set(query.items.map(x => x.name))
   const members: Record<string, DirectoryMember> = Object.create(null)
   for (const [name, member] of Object.entries(listed.members ?? {})) {
     members[name] = listed.mount && member.kind === 'file' ? { ...member, object_id: mountedId(entityId, name, member.etag) } : member
   }
-  return { matches, places: listed.places, items: listed.items, entity_id: entityId, mount: listed.mount ?? null, members, truncated: Boolean(listed.truncated), raters: listed.raters ?? 0, can: listed.can ?? { update: false, append: false } }
+  return {
+    matches: matches ?? undefined, places: listed.places, items: listed.items, entity_id: entityId, mount: listed.mount ?? null,
+    photo_comments: !listed.mount && listed.photo_comments === true, members,
+    truncated: Boolean(listed.truncated || (query?.truncated ?? (query?.items.length === 10000))),
+    raters: listed.raters ?? 0, can: listed.can ?? { update: false, append: false },
+  }
 }
 
 export function useDirectoryListing(store: WorkspaceStore, entityId: string, options: Record<string,Json>, invalidate: () => void) {
@@ -83,7 +90,7 @@ export function useDirectoryListing(store: WorkspaceStore, entityId: string, opt
           const matches = prev.matches && new Set(prev.matches)
           for (const name of names) { delete members[name]; matches?.delete(name) }
           for (const name of result.matches ?? []) matches?.add(name)
-          return { ...result, matches, members: { ...members, ...result.members } }
+          return { ...result, truncated: prev.truncated || result.truncated, matches, members: { ...members, ...result.members } }
         })
       } catch (e) {
         if (live && generation === snapshot) { full = false; setError(describeError(e)); if (!names) setData(null) }
@@ -115,12 +122,16 @@ export function useDirectoryListing(store: WorkspaceStore, entityId: string, opt
     const visible = () => { if (document.visibilityState === 'visible') { full = true; schedule() } }
     window.addEventListener('aiws-dir-rated',rated)
     document.addEventListener('visibilitychange',visible)
+    const reconnect = store.session.subscribeStatus(() => {
+      if (store.session.status().kind === 'live') { full = true; invalidate(); schedule() }
+    })
     const acl = store.session.subscribeAcl(() => { generation += 1; setData(null); full = true; schedule() })
     return () => {
       live = false
       window.clearTimeout(timer)
       off()
       acl()
+      reconnect()
       window.removeEventListener('aiws-dir-rated',rated)
       document.removeEventListener('visibilitychange',visible)
     }

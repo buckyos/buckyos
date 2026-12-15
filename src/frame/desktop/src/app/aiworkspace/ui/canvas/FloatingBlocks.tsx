@@ -281,6 +281,7 @@ export function FloatingBlocks(props: LayerProps) {
   useMobileBackHandler(f.fullscreen && f.device === 'phone' ? f.back : null)
   if (!f.roots.length) return null
   const selectedBox = selected && f.boxes.get(selected)
+  const fullDirectory = f.edges && f.roots.some(root => root.entity_id === f.fullscreen && root.view_type === 'directory')
   return <>
     <div className="aiws-floating-safe" aria-hidden="true" />
     {(['block','toolbar'] as const).map((role) => <div key={role} className="aiws-floating-layer" data-layer={role}>
@@ -288,6 +289,7 @@ export function FloatingBlocks(props: LayerProps) {
         if ((root.placement.viewport.role ?? 'block') !== role) return null
         const box = f.boxes.get(root.entity_id)
         if (f.fullscreen && root.placement.viewport.fill) {
+          if (!box && fullDirectory && root.view_type === 'directory') return null
           const active = f.boxes.get(f.fullscreen)
           return active && <Activity key={root.entity_id} mode={box ? 'visible' : 'hidden'}>
             <EditorToolbarContext.Provider value={null}>

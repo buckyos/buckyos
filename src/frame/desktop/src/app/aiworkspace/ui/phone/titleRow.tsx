@@ -10,6 +10,31 @@ import { useMobileBackHandler, useMobileHeader, useWindowMenu } from '../../../.
 import { useStore } from '../../state/hooks'
 import { MenuList, type MenuItem } from '../shell/popover'
 
+/** The keyboard can shrink or pan the visible part of the window without resizing the app. */
+export function usePhoneViewport(phone: boolean) {
+  const ref = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const viewport = window.visualViewport
+    const layer = ref.current
+    if (!phone || !viewport || !layer) return
+    const fit = () => {
+      const bounds = layer.getBoundingClientRect()
+      layer.style.setProperty('--aiws-view-top', `${Math.max(0, viewport.offsetTop - bounds.top)}px`)
+      layer.style.setProperty('--aiws-view-bottom', `${Math.max(0, bounds.bottom - viewport.offsetTop - viewport.height)}px`)
+    }
+    fit()
+    viewport.addEventListener('resize', fit)
+    viewport.addEventListener('scroll', fit)
+    return () => {
+      viewport.removeEventListener('resize', fit)
+      viewport.removeEventListener('scroll', fit)
+      layer.style.removeProperty('--aiws-view-top')
+      layer.style.removeProperty('--aiws-view-bottom')
+    }
+  }, [phone])
+  return ref
+}
+
 export interface PhoneRow {
   title: string
   subtitle?: string | null

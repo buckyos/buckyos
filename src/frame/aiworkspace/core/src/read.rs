@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub fn readable_entity(ctx: &dyn ReadCtx, access: &Access, id: &str) -> WsResult<EntityRow> {
     let not_found = || WsError::not_found(format!("entity {id} not found"));
     let e = ctx.entity(id)?.filter(|e| access.sees_scope(e)).ok_or_else(not_found)?;
-    if !access.can(ctx, id, Cap::Read)? {
+    if !access.can_read(ctx, &e)? {
         let parent_readable = match ctx.edge(id)? {
             Some(edge) => access.can(ctx, &edge.parent_id, Cap::Read)?,
             None => false,
@@ -151,6 +151,12 @@ pub fn read(ctx: &dyn ReadCtx, access: &Access, entity_id: &str, selector: Optio
 }
 
 pub fn annotation_target_readable(ctx: &dyn ReadCtx, access: &Access, payload: &JsonMap) -> WsResult<bool> {
+    if let Some(range) = anchor::photo_range(payload) {
+        if !payload.contains_key("target") { return Ok(false); }
+        return anchor::target_visible(ctx, payload.get("target"), &|target| {
+            Ok(anchor::photo_member(target, range).is_some() && access.can_read(ctx, target)?)
+        });
+    }
     anchor::target_visible(ctx, payload.get("target"), &|target| access.can_read(ctx, target))
 }
 
@@ -167,7 +173,8 @@ fn read_row(ctx: &dyn ReadCtx, access: &Access, mut e: EntityRow, selector: Opti
             }
         }
     }
-    let show_anchor = e.type_id == TYPE_ANNOTATION && annotation_target_readable(ctx, access, &e.payload)?;
+    let photo = e.type_id == TYPE_ANNOTATION && anchor::photo_range(&e.payload).is_some();
+    let show_anchor = photo || (e.type_id == TYPE_ANNOTATION && annotation_target_readable(ctx, access, &e.payload)?);
     if e.type_id == TYPE_ANNOTATION && !show_anchor {
         e.payload.remove("context");
     }
@@ -178,7 +185,8 @@ fn read_row(ctx: &dyn ReadCtx, access: &Access, mut e: EntityRow, selector: Opti
         "entity" => {
             let mut content = entity_content(ctx, access, &e)?;
             if show_anchor && e.degraded().is_none() {
-                content["anchor"] = anchor::resolve(ctx, &e.payload)?.to_json();
+                let resolved = if photo { anchor::photo_anchor(true) } else { anchor::resolve(ctx, &e.payload)? };
+                content["anchor"] = resolved.to_json();
             }
             // a table's base date as this reader has it (待办与日历 TODO R2): `{ date | null, tz?, name? }`
             if e.type_id == TYPE_TABLE && e.degraded().is_none() {
@@ -276,9 +284,10 @@ pub fn list_annotations(ctx: &dyn ReadCtx, access: &Access, targets: &[String], 
         ids.extend(ctx.children(parent)?.into_iter().map(|edge| edge.child_id));
     }
     let mut rows = Vec::new();
+    let mut photos = BTreeMap::new();
     for id in ids {
         if let Some(e) = ctx.entity(&id)? {
-            if e.type_id == TYPE_ANNOTATION && e.alive() && access.can_read(ctx, &e)? {
+            if e.type_id == TYPE_ANNOTATION && e.alive() && access.can_read_cached(ctx, &e, Some(&mut photos))? {
                 rows.push(e);
             }
         }
@@ -522,6 +531,7 @@ pub fn outline(ctx: &dyn ReadCtx, access: &Access) -> WsResult<Vec<Value>> {
         Leave(usize),
     }
     let mut out = Vec::new();
+    let mut photos = BTreeMap::new();
     let mut stack = vec![Step::Visit(ROOT_ID.to_string())];
     while let Some(step) = stack.pop() {
         let id = match step {
@@ -537,7 +547,7 @@ pub fn outline(ctx: &dyn ReadCtx, access: &Access) -> WsResult<Vec<Value>> {
         if !e.alive() || !access.sees_scope(&e) {
             continue;
         }
-        if access.can_read(ctx, &e)? {
+        if access.can_read_cached(ctx, &e, Some(&mut photos))? {
             let mut env = envelope(ctx, access, &e)?;
             outline_extras(&mut env, &e);
             out.push(env);

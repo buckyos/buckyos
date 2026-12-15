@@ -12,9 +12,25 @@ import type { Rect } from './render/camera'
 export type Root = EntityEnvelope & { placement: { viewport: ViewportPlacement } }
 type Save = (root: EntityEnvelope, viewport: ViewportPlacement | null) => void
 const obstacles = '.aiws-chrome-top [role=toolbar], .aiws-chrome-left > .aiws-panel, .aiws-status-row > *, .aiws-status-dock .aiws-alert, .aiws-app-mode-button, .aiws-chrome-top > .aiws-panel, .aiws-phone-title, .aiws-floating-restore, .aiws-note-start'
+const overlays = '.aiws-status-panel, .aiws-status-row, .aiws-status-dock, .aiws-quick-menu, .aiws-reading-nav, .aiws-context-zone > *'
+const measured = obstacles + ', ' + overlays
+
+function bottomLeftSpace(safe: Rect, height: number, blocked: Rect[]) {
+  const left = safe.x + 10, target = 44, gap = 8
+  let end = safe.y + safe.h - 12, width = safe.w - 20
+  for (const rect of blocked.toSorted((a, b) => b.y - a.y)) {
+    if (rect.y >= end + gap || rect.y + rect.h <= end - target - 4 || rect.x + rect.w <= left) continue
+    const available = rect.x - gap - left
+    if (available < 3 * target && rect.y - gap - target >= safe.y) {
+      end = rect.y - gap
+      width = safe.w - 20
+    } else width = Math.min(width, available)
+  }
+  return { left, bottom: height - end, width: Math.max(0, width) }
+}
 
 function useSafeArea(main: RefObject<HTMLDivElement | null>, enabled: boolean) {
-  const [area, setArea] = useState({ safe: { x: 0, y: 0, w: 0, h: 0 }, bars: [] as Rect[], insetTop: 0, width: 0, height: 0 })
+  const [area, setArea] = useState({ safe: { x: 0, y: 0, w: 0, h: 0 }, bars: [] as Rect[], covers: [] as Rect[], insetTop: 0, width: 0, height: 0 })
   useLayoutEffect(() => {
     const host = main.current
     const inset = host?.querySelector<HTMLElement>('.aiws-floating-safe')
@@ -26,21 +42,23 @@ function useSafeArea(main: RefObject<HTMLDivElement | null>, enabled: boolean) {
       const r = Math.min(pad.right, vv ? vv.offsetLeft + vv.width : pad.right)
       const b = Math.min(pad.bottom, vv ? vv.offsetTop + vv.height : pad.bottom)
       const safe = { x: l - box.left, y: t - box.top, w: Math.max(0, r - l), h: Math.max(0, b - t) }
-      const bars: Rect[] = []
-      for (const el of host.querySelectorAll<HTMLElement>(obstacles)) {
+      const bars: Rect[] = [], covers: Rect[] = []
+      for (const el of host.querySelectorAll<HTMLElement>(measured)) {
         const rect = el.getBoundingClientRect()
         const css = getComputedStyle(el)
-        if (!rect.width || !rect.height || css.visibility === 'hidden' || css.opacity === '0' || rect.bottom <= t || rect.top >= b || rect.left >= r || rect.right <= l) continue
-        bars.push({ x: rect.left - box.left, y: rect.top - box.top, w: rect.width, h: rect.height })
+        if (!rect.width || !rect.height || css.visibility === 'hidden' || rect.bottom <= t || rect.top >= b || rect.left >= r || rect.right <= l) continue
+        const bounds = { x: rect.left - box.left, y: rect.top - box.top, w: rect.width, h: rect.height }
+        if (css.opacity !== '0' && el.matches(obstacles)) bars.push(bounds)
+        else if (css.pointerEvents !== 'none') covers.push(bounds)
       }
       const insetTop = Math.max(0, pad.top - Math.max(box.top, vv?.offsetTop ?? 0))
-      const next = { safe, bars, insetTop, width: box.width, height: box.height }
+      const next = { safe, bars, covers, insetTop, width: box.width, height: box.height }
       setArea((last) => JSON.stringify(last) === JSON.stringify(next) ? last : next)
     }
     const size = new ResizeObserver(update)
     const watch = () => {
       size.disconnect()
-      for (const el of [host, inset, ...host.querySelectorAll(obstacles)]) size.observe(el)
+      for (const el of [host, inset, ...host.querySelectorAll(measured)]) size.observe(el)
       update()
     }
     const structure = new MutationObserver(watch)
@@ -81,7 +99,7 @@ export function useFloating(main: RefObject<HTMLDivElement | null>, surfaceId: s
   }) : [],
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the outline is mutable and publishes a revision
     [enabled, store, surfaceId, version, device])
-  const { safe, bars, insetTop, width, height } = useSafeArea(main, roots.length > 0)
+  const { safe, bars, covers, insetTop, width, height } = useSafeArea(main, roots.length > 0)
   const target = device === 'phone' && roots.find(r => r.entity_id === fullscreen)
   const matches = (value?: Target | Target[]) => !!target && (Array.isArray(value) ? value : [value]).some(ref => ref?.entity_id === fullscreen)
   const edges = matches(config.extend_to_edges)
@@ -110,8 +128,13 @@ export function useFloating(main: RefObject<HTMLDivElement | null>, surfaceId: s
         if (toolbar) toolbarBottom = Math.max(toolbarBottom, safe.y + safe.h - toolbar.y)
       }
     }
-    return { boxes, insets: { top, bottom, left, right, toolbarBottom } }
-  }, [roots, hidden, safe, bars, device, fullscreen, extendTop, extendBottom, insetTop, edges, width, height])
+    const blocked = [...bars, ...covers]
+    if (edges) for (const [id, rect] of boxes) if (id !== fullscreen) blocked.push(rect)
+    const bottomLeft = edges && box
+      ? bottomLeftSpace(safe, height, blocked)
+      : { left: 10, bottom: 14, width: box ? Math.max(0, box.w - 20) : 0 }
+    return { boxes, insets: { top, bottom, left, right, toolbarBottom, bottomLeft } }
+  }, [roots, hidden, safe, bars, covers, device, fullscreen, extendTop, extendBottom, insetTop, edges, width, height])
   const back = useCallback(() => exitFullscreen(store, surfaceId, fullscreen), [store, surfaceId, fullscreen])
   const supported = store.session.info().protocol_version === PROTOCOL_VERSION && store.core.protocol_version?.() === PROTOCOL_VERSION
   const editable = (e: EntityEnvelope) => canLayout && supported && e.capabilities.includes('structure') && !e.locked && e.struct_rev !== undefined

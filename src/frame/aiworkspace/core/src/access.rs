@@ -6,11 +6,11 @@
 //! record level grants.
 
 use crate::error::{WsError, WsResult};
-use crate::model::{EntityRow, JsonMap, ReadCtx, ROOT_ID, SCOPE_PRESENTER, TYPE_ANNOTATION, TYPE_CELL};
+use crate::model::{EntityRow, JsonMap, ReadCtx, ROOT_ID, SCOPE_PRESENTER, TYPE_ANNOTATION, TYPE_CELL, TYPE_DIR};
 use crate::types::annotation_author;
 use crate::value::{reference_entity_id, reference_is_local};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CapSet(pub u16);
@@ -427,7 +427,28 @@ impl Access {
     }
 
     pub fn can_read(&self, ctx: &dyn ReadCtx, e: &EntityRow) -> WsResult<bool> {
-        Ok(self.sees_scope(e) && self.caps_of(ctx, e)?.has(Cap::Read))
+        self.can_read_cached(ctx, e, None)
+    }
+
+    pub(crate) fn can_read_cached(&self, ctx: &dyn ReadCtx, e: &EntityRow, photos: Option<&mut BTreeMap<String, BTreeSet<String>>>) -> WsResult<bool> {
+        if !self.sees_scope(e) || !self.caps_of(ctx, e)?.has(Cap::Read) {
+            return Ok(false);
+        }
+        if e.type_id != TYPE_ANNOTATION { return Ok(true); }
+        let Some(range) = crate::anchor::photo_range(&e.payload) else { return Ok(true) };
+        let Some(photos) = photos else { return crate::read::annotation_target_readable(ctx, self, &e.payload) };
+        let Some(id) = e.payload.get("target").filter(|t| reference_is_local(t)).and_then(reference_entity_id) else { return Ok(false) };
+        let Some(object) = range["object_id"].as_str() else { return Ok(false) };
+        if !photos.contains_key(id) {
+            let mut visible = BTreeSet::new();
+            if let Some(dir) = ctx.entity(id)?.filter(|d| d.alive() && d.type_id == TYPE_DIR) {
+                if self.can_read(ctx, &dir)? {
+                    visible.extend(crate::anchor::photo_members(&dir).filter_map(|m| m["object_id"].as_str().map(str::to_owned)));
+                }
+            }
+            photos.insert(id.to_string(), visible);
+        }
+        Ok(photos[id].contains(object))
     }
 
     /// What the caller may do to `e`, as envelopes report it: the grants, and — with `comment` — what the

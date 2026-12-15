@@ -269,11 +269,16 @@ impl Workspace {
                 let source_id = child.map_or(id.as_str(), |(_, spec)| spec.from.as_str());
                 let Some(prototype) = creates.get(source_id) else { return Err(WsError::invalid_op(format!("missing target {source_id}"))) };
                 let parent = child.map_or_else(|| prototype["parent_id"].as_str().unwrap_or(""), |(id, _)| id.as_str());
+                let edge = ctx.edge(id)?;
                 if !matches!(row.type_id.as_str(), TYPE_CELL | TYPE_CONTAINER) || prototype["type_id"] != row.type_id
                     || prototype["payload"].get("kind") != row.payload.get("kind") || prototype["payload"].get("view") != row.payload.get("view")
-                    || prototype["payload"].get("source_ref") != row.payload.get("source_ref") || !ctx.edge(id)?.is_some_and(|e| e.parent_id == parent) {
+                    || prototype["payload"].get("source_ref") != row.payload.get("source_ref") || !edge.as_ref().is_some_and(|e| e.parent_id == parent) {
                     plan.warnings.push(format!("{id}: moved or modified"));
                     continue;
+                }
+                let defaults = rules.defaults.get(id);
+                if !plan.controls && defaults.is_some() && edge.and_then(|e| e.placement).as_ref() != prototype.get("placement").filter(|p| !p.is_null()) {
+                    plan.warnings.push(format!("{id}: custom placement retained"));
                 }
                 let mut payload = prototype["payload"].clone();
                 remap(&mut payload, &ids);
@@ -286,12 +291,15 @@ impl Workspace {
                         continue;
                     }
                     let missing = !old.contains_key(key);
+                    let default = defaults.is_some_and(|list| list.contains(key));
                     if key == "reading" && plan.controls && surface {
                         let updated = update_reading(&ctx, id, old.get(key), value.clone(), &mut plan.warnings)?;
                         config.insert(key.clone(), updated);
-                    } else if (missing && (surface || rules.defaults.get(id).is_some_and(|list| list.contains(key)))) ||
+                    } else if (missing && (surface || default)) ||
                         (plan.controls && rules.replace.get(id).is_some_and(|list| list.contains(key))) {
                         config.insert(key.clone(), value.clone());
+                    } else if default && old.get(key) != Some(value) {
+                        plan.warnings.push(format!("{id}.config.{key}: custom value retained"));
                     }
                 }
                 if plan.controls {

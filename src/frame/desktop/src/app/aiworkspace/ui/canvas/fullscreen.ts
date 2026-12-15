@@ -5,7 +5,7 @@ import { useOutlineVersion } from '../../state/hooks'
 import type { WorkspaceStore } from '../../state/store'
 import { useShell } from '../shell/shellContext'
 
-export const noFullscreenInsets = { top: 0, bottom: 0, left: 0, right: 0, toolbarBottom: 0 }
+export const noFullscreenInsets = { top: 0, bottom: 0, left: 0, right: 0, toolbarBottom: 0, bottomLeft: { left: 0, bottom: 0, width: 0 } }
 export const FullscreenInsets = createContext(noFullscreenInsets)
 
 interface Selection { id: string | null; previous: string | null }

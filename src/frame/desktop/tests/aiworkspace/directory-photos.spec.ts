@@ -216,3 +216,161 @@ test('V06 A fixed day with no map uses explicit visit links, never just the orde
   await expect(cards.locator('.aiws-dir-thumb')).toHaveCount(0)
   await expect(cards).toHaveCount(2)
 })
+
+test.describe('Native phone album', () => {
+  test.use({ isMobile: true, hasTouch: true, viewport: { width: 390, height: 844 } })
+
+  test('An empty album handles live date corrections without a base date and preserves extra manual picks', async ({ page, api }) => {
+    const ws = await api.freeCanvas(ALICE, 'Field trip')
+    const made = await api.rpc(ALICE, 'doc.commit', { workspace_id: ws.workspace_id, epoch: ws.epoch,
+      protocol_version: '1.3', idempotency_key: 'create', operations: [
+        { op: 'entity.create', entity_id: 'media', type_id: 'buckyos.dir', parent_id: 'free-content', order_key: 'a', payload: { members: {} } },
+        { op: 'entity.create', entity_id: 'album', type_id: 'buckyos.cell', parent_id: 'free', order_key: 'a',
+          placement: { x: 0, y: 0, w: 390, h: 600, viewport: { anchor: 'top-left', w: 390, h: 600, device: 'phone', fill: 'primary' } },
+          payload: { view: { type: 'directory' }, source_ref: { entity_id: 'media' },
+            config: { layout: 'photos', wall: true, mode: 'wall', mobile_album: {}, target: 3 } } },
+        { op: 'entity.set_props', entity_id: 'free', key: 'config', props: { extend_to_edges: { entity_id: 'album' } } },
+      ] })
+    expect(made.status, JSON.stringify(made)).toBe('accepted')
+    await openWorkspacePage(page, ALICE, ws.workspace_id, 'free')
+    const wall = page.getByTestId('aiws-wall')
+    const grid = page.getByTestId('aiws-album-grid')
+    const toggle = page.getByTestId('aiws-album-switch')
+    await expect(wall.getByTestId('aiws-directory-empty')).toBeVisible()
+    await expect(wall.locator('header')).toHaveCount(0)
+    await toggle.tap()
+    await expect(grid.getByTestId('aiws-directory-empty')).toBeVisible()
+    await expect(page.getByTestId('aiws-directory-device')).toBeVisible()
+    const ids = await Promise.all([0, 1, 2, 3, 4].map(async i =>
+      (await api.uploadAsset(ALICE, ws.workspace_id, Buffer.concat([PNG, Buffer.from([i])]))).object_id))
+    const picks = ids.slice(0, 4).map((object_id, i) => ({ object_id, group: '', manual: true, frame: 'dark', note: '记忆' + i }))
+    const added = await api.commit(ALICE, ws, [
+      ...ids.map((object_id, i) => ({ op: 'dir.set_member', entity_id: 'media', name: i + '.png', member: { kind: 'file', object_id }, expect: { rev: 0 } })),
+      { op: 'entity.set_props', entity_id: 'album', key: 'config', props: { picks } },
+    ])
+    expect(added.status, JSON.stringify(added)).toBe('accepted')
+    const titles = grid.locator('section h3')
+    await expect(titles).toHaveText([/没有日期.*5 张/])
+    for (const date of ['2027-01-11', '2027-01-10']) {
+      const { members } = await api.rpc(ALICE, 'dir.list', { workspace_id: ws.workspace_id, entity_id: 'media' })
+      const linked = await api.commit(ALICE, ws, [{ op: 'dir.link', entity_id: 'media', name: '0.png', expect: { rev: members['0.png'].rev }, link: { date } }])
+      expect(linked.status, JSON.stringify(linked)).toBe('accepted')
+      await expect(titles).toHaveText([new RegExp('^' + date + '.*1 张'), /没有日期.*4 张/])
+    }
+    const seq = await api.headSeq(ALICE, ws.workspace_id)
+    await toggle.tap()
+    await expect(wall.locator('.aiws-album-frame.is-dark')).toHaveText(picks.map(p => p.note))
+    await expect(wall.getByTestId('aiws-album-station')).toContainText('5 张')
+    await toggle.tap()
+    await expect(grid.getByTestId('aiws-directory-member')).toHaveCount(5)
+    expect(await api.headSeq(ALICE, ws.workspace_id)).toBe(seq)
+  })
+
+  test('Wall, filtered grid and the full screen viewer share photos, personal settings and object discussions', async ({ page, api }) => {
+    const ws = await api.freeCanvas(ALICE, '摄影课')
+    const ids = await Promise.all(['first', 'next', 'unknown', 'early'].map(async name =>
+      (await api.uploadAsset(ALICE, ws.workspace_id, Buffer.concat([PNG, Buffer.from(name)]))).object_id))
+    const config = { layout:'photos', accept:'media', mode:'wall', wall:true, mobile_album:{}, base_date:'2026-12-19', tz:'Asia/Tokyo',
+      place_fields:{title:'title',day:'day',order:'order'}, picks:[{object_id:ids[0], manual:true, group:'p1', note:'拾光', frame:'instant'}] }
+    const made = await api.rpc(ALICE, 'doc.commit', { workspace_id:ws.workspace_id,epoch:ws.epoch,protocol_version:'1.3',idempotency_key:'create',operations:[
+      { op:'entity.create', entity_id:'places', type_id:'buckyos.table-source', parent_id:'free-content', order_key:'a', name:'Places',
+        payload:{ title_field_id:'title',fields:[{field_id:'title',name:'Title',type:'text'},{field_id:'day',name:'Day',type:'number'},{field_id:'order',name:'Order',type:'text'}] } },
+      { op:'table.insert_records', source_id:'places', records:[
+        {record_id:'p2',values:{title:'岚山',day:1,order:'a'}},{record_id:'p1',values:{title:'岚山',day:0,order:'b'}},
+      ] },
+      { op:'entity.create',entity_id:'media',type_id:'buckyos.dir',parent_id:'free-content',order_key:'b',name:'Media',
+        payload:{members:Object.fromEntries(ids.map((object_id,i) => [i + '.png',{kind:'file',object_id}]))} },
+      { op:'entity.create',entity_id:'album',type_id:'buckyos.cell',parent_id:'free',order_key:'a',
+        placement:{x:0,y:0,w:600,h:500,viewport:{anchor:'top-left',w:320,h:560,device:'phone',fill:'primary'}},
+        payload:{view:{type:'directory'},source_ref:{entity_id:'media'},bindings:{places:{entity_id:'places'}},config} },
+      { op:'entity.set_props',entity_id:'free',key:'config',props:{extend_to_edges:{entity_id:'album'}} },
+    ] })
+    expect(made.status, JSON.stringify(made)).toBe('accepted')
+    const members = (await api.rpc(ALICE,'dir.list',{workspace_id:ws.workspace_id,entity_id:'media'})).members
+    const linked = await api.commit(ALICE, ws, [0,1,3].map(i => ({op:'dir.link',entity_id:'media',name:i+'.png',expect:{rev:members[i+'.png'].rev},
+      link:{date:i === 3 ? '2026-11-25' : '2026-12-19',place:{entity_id:'places',selector:{kind:'table_record',record_id:i===3?'p2':'p1'}}}})))
+    expect(linked.status, JSON.stringify(linked)).toBe('accepted')
+    await openWorkspacePage(page, ALICE, ws.workspace_id, 'free')
+    const seq = await api.headSeq(ALICE, ws.workspace_id)
+    const album = page.getByTestId('aiws-mobile-album')
+    const wall = album.getByTestId('aiws-wall')
+    const detail = page.getByTestId('aiws-album-detail')
+    const toggle = album.getByTestId('aiws-album-switch')
+    const drawer = page.getByTestId('mobile-header-list')
+    const thread = detail.getByTestId('aiws-album-comments')
+    const draft = thread.locator('textarea')
+    const viewer = page.getByTestId('aiws-directory-preview')
+    const grid = album.getByTestId('aiws-album-grid')
+    const capture = (name: string) => page.screenshot({path:'test-results/album-native/'+name+'.png',scale:'css'})
+    await expect(wall.locator('section h3')).toHaveText([/岚山.*2 张/,/岚山.*1 张/,/没有地点.*1 张/])
+    await expect(wall.getByRole('button',{name:'0.png'})).toContainText('拾光')
+    await expect(album.getByTestId('aiws-directory-device')).toHaveCount(0)
+    await expect(wall.locator('[data-thumb]').first()).toHaveAttribute('data-thumb','ready')
+    await capture('wall')
+    await drawer.tap()
+    await page.getByTestId('aiws-phone-tree-search').fill('岚山')
+    await page.getByTestId('aiws-phone-outline-group-p1').tap()
+    await wall.getByTestId('aiws-album-station').first().tap()
+    await expect(grid.getByTestId('aiws-directory-member')).toHaveCount(2)
+    await grid.getByRole('button',{name:'0.png'}).tap()
+    await draft.fill('只属于第一张')
+    await detail.getByTestId('aiws-album-favorite').tap()
+    await capture('discussion')
+    await detail.getByTestId('aiws-album-expand').tap()
+    await expect(viewer).toHaveAttribute('data-name','0.png')
+    await viewer.getByTestId('content-preview-next').click()
+    await expect(viewer).toHaveAttribute('data-name','1.png')
+    await viewer.getByTestId('content-preview-exit').click()
+    await expect(draft).toHaveValue('')
+    await detail.getByTestId('aiws-album-expand').tap()
+    await viewer.getByTestId('content-preview-prev').click()
+    await expect(viewer).toHaveAttribute('data-name','0.png')
+    await viewer.getByTestId('content-preview-exit').click()
+    await expect(draft).toHaveValue('只属于第一张')
+    expect(await api.headSeq(ALICE,ws.workspace_id)).toBe(seq)
+    await thread.getByTestId('aiws-annotation-save').tap()
+    await expect(thread.getByTestId('aiws-annotation')).toContainText('只属于第一张')
+    await detail.getByTestId('aiws-album-close').tap()
+    await toggle.tap()
+    await wall.getByRole('button',{name:'0.png'}).tap()
+    await expect(thread.getByTestId('aiws-annotation')).toContainText('只属于第一张')
+    await detail.getByTestId('aiws-album-close').tap()
+    await toggle.tap()
+    await expect(grid.locator('section h3')).toHaveText([/第 -24 天 · 2026-11-25.*1 张/,/第 0 天 · 2026-12-19.*2 张/,/没有日期.*1 张/])
+    await capture('all')
+    await drawer.tap()
+    await page.getByTestId('aiws-outline-group-place').tap()
+    await page.getByTestId('aiws-outline-filter-favorites').tap()
+    await expect(grid.getByTestId('aiws-directory-member')).toHaveCount(1)
+    await page.getByTestId('aiws-phone-outline-group-p1').tap()
+    await toggle.tap()
+    await expect(wall.locator('.aiws-album-frame')).toHaveCount(4)
+    await toggle.tap()
+    await expect(grid.getByTestId('aiws-directory-member')).toHaveCount(1)
+    await drawer.tap()
+    await page.getByTestId('aiws-outline-clear').tap()
+    await expect(grid.getByTestId('aiws-directory-member')).toHaveCount(4)
+    await page.getByTestId('aiws-phone-outline-group-p1').tap()
+    await grid.getByRole('button',{name:'0.png'}).tap()
+    await detail.getByTestId('aiws-album-actions').tap()
+    await detail.getByTestId('aiws-album-unpin').tap()
+    await expect(detail).toBeVisible()
+    await detail.getByTestId('aiws-album-actions').tap()
+    await detail.getByTestId('aiws-directory-star').nth(3).tap()
+    await expect(detail.getByTestId('aiws-directory-stars')).toHaveAttribute('data-mine','4')
+    await detail.getByTestId('aiws-directory-star').nth(3).tap()
+    await expect(detail.getByTestId('aiws-directory-stars')).toHaveAttribute('data-mine','')
+    await detail.getByTestId('aiws-directory-row-menu').tap()
+    await page.getByTestId('aiws-directory-photo-place').tap()
+    const form = page.getByTestId('aiws-photo-links')
+    await form.locator('select').first().selectOption('p2')
+    await form.locator('button.is-primary').tap()
+    await expect(grid.locator('[data-group=p2] [data-name="0.png"]')).toHaveCount(1)
+    await expect(thread.getByTestId('aiws-annotation')).toContainText('只属于第一张')
+    await detail.getByTestId('aiws-album-actions').tap()
+    await detail.getByTestId('aiws-album-pin').tap()
+    await detail.getByTestId('aiws-album-close').tap()
+    await toggle.tap()
+    await expect(wall.locator('[data-group=p2] button[data-manual=true]')).toHaveAccessibleName('0.png')
+  })
+})

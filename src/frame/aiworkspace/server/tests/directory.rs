@@ -217,6 +217,7 @@ fn a_mounted_directory_is_the_owners_folder() {
         // the folder's files are the directory's members; nobody is recorded for what came through Files
         let listed = ok_as(&srv, "tok-bob", "dir.list", json!({ "entity_id": "photos" })).await;
         assert_eq!(listed["mount"], "/home/alice/Trip", "{listed}");
+        assert_eq!(listed["photo_comments"], false);
         assert_eq!(listed["members"]["day1"]["kind"], "folder", "{listed}");
         let theirs = &listed["members"]["day1/from-files.jpg"];
         assert_eq!(theirs["kind"], "file");
@@ -300,6 +301,7 @@ fn photos_retry_links_and_query() {
         let retry = upload(&srv,"tok-bob","photos","a.jpg",b"abc",json!({"captured_at":"2026-12-24T23:30:00","camera":{"model":"X"}})).await;
         assert_eq!(retry["already"],"a.jpg");
         let d = ok_as(&srv,"tok-bob","dir.list",json!({"entity_id":"photos"})).await;
+        assert_eq!(d["photo_comments"], true);
         let m = &d["members"];
         assert_eq!(m.as_object().unwrap().len(),2);
         assert_eq!(m["a.jpg"]["timezone_inferred"],true);
@@ -307,14 +309,22 @@ fn photos_retry_links_and_query() {
         assert_ne!(commit_as(&srv,"tok-bob",link("a (2).jpg")).await["status"],"accepted");
         assert_eq!(commit_as(&srv,"tok-bob",link("a.jpg")).await["status"],"accepted");
         let one = ok_as(&srv,"tok-bob","dir.list",json!({"entity_id":"photos","names":["a.jpg"]})).await;
+        assert_eq!(one["photo_comments"], true);
         assert_eq!(one["members"].as_object().unwrap().len(),1);
         assert_eq!(one["members"]["a.jpg"]["captured_date"],"2026-12-25");
-        let c = upload(&srv, "tok-bob", "photos", "late.jpg", b"late", json!({"captured_at":"2026-12-25T00:10:00+09:00"})).await;
+        let c = upload(&srv, "tok-bob", "photos", "late.jpg", b"late", json!({"captured_at":"2026-12-25T00:10:00+09:00","duration_ms":12500})).await;
         let by_user = ok_as(&srv,"tok-bob","dir.query",json!({"entity_ids":["photos"],"group_by":"added_by","top_per_group":1,
             "sort":"captured_local","base_date":"2026-12-24","filter":{"op":"cmp","field_id":"added_by","operator":"eq","value":{"$viewer":true}}})).await;
         assert_eq!(by_user["items"].as_array().unwrap().len(), 1, "{by_user}");
         assert_eq!(by_user["items"][0]["object_id"], c["object_id"]);
         assert_eq!(by_user["items"][0]["day"], 1);
+        assert_eq!(by_user["items"][0]["duration_ms"], 12500);
+        assert_eq!(by_user["truncated"], false);
+        for (limit, truncated) in [(0, true), (2, true), (3, false)] {
+            let page = ok_as(&srv,"tok-bob","dir.query",json!({"entity_ids":["photos"],"limit":limit})).await;
+            assert_eq!(page["items"].as_array().unwrap().len(), limit);
+            assert_eq!(page["truncated"], truncated);
+        }
         assert_eq!(by_user["items"][0]["rating"]["avg"], Value::Null);
         let query = |threshold| json!({"entity_ids":["missing","photos"],"filter":{"op":"cmp","field_id":"rating.avg","operator":"gt","value":threshold},
             "sort":{"field_id":"rating.avg","desc":true},"group_by":"added_by","top_per_group":1});
@@ -331,5 +341,53 @@ fn photos_retry_links_and_query() {
         let q = ok_as(&srv,"tok-bob","dir.query",json!({"entity_ids":["private","photos"]})).await;
         assert_eq!(q["items"].as_array().unwrap().len(),3,"{q}");
         assert!(q["items"].as_array().unwrap().iter().all(|i| i["entity_id"] == "photos"));
+    })
+}
+
+#[test]
+fn photo_comments_follow_directory_members_and_both_grants() {
+    run_test(|| async move {
+        let mut srv = Srv::start_with(tempfile::tempdir().unwrap(), model(), tokens()).await;
+        trip(&mut srv, json!({})).await;
+        let shot = upload(&srv, "tok-alice", "photos", "view.jpg", b"Kyoto", json!({})).await;
+        let comment = |id: &str, object: &Value| json!([{
+            "op":"entity.create","entity_id":id,"type_id":"buckyos.annotation","parent_id":"data","order_key":"n",
+            "payload":{"kind":"note","body":"Arashiyama","target":{"entity_id":"photos"},"range":{"kind":"aiws/photo","object_id":object}}
+        }]);
+        let op = comment("first", &shot["object_id"]);
+        assert_ne!(commit_as(&srv, "tok-bob", op.clone()).await["status"], "accepted");
+        srv.rpc("acl.set", json!({"changes":[{"subject":"bob","resource":"data","allow":["comment"]}]})).await;
+        let created = commit_as(&srv, "tok-bob", op).await;
+        assert_eq!(created["status"], "accepted");
+        let edit = |rev: Value| json!([{"op":"entity.set_keys","entity_id":"first","keys":[{"key":"body","value":"retouched","expect":{"rev":rev}}]}]);
+        let info = ok_as(&srv, "tok-bob", "ws.get_info", json!({})).await;
+        let changes = json!({"epoch":info["epoch"],"after_seq":created["seq"].as_u64().unwrap() - 1});
+        assert!(ok_as(&srv, "tok-bob", "doc.get_changes", changes.clone()).await.to_string().contains("Arashiyama"));
+        let listed = json!({"target_ids":["photos"]});
+        let found = ok_as(&srv, "tok-bob", "doc.list_annotations", listed.clone()).await;
+        assert_eq!(found["annotations"].as_array().unwrap().len(), 1);
+        assert_eq!(found["annotations"][0]["content"]["anchor"]["range_status"], "exact");
+        assert_eq!(found["annotations"][0]["content"]["payload"]["range"]["object_id"], shot["object_id"]);
+        for resource in ["first", "photos"] {
+            srv.rpc("acl.set", json!({"changes":[{"subject":"bob","resource":resource,"deny":["read"]}]})).await;
+            assert_eq!(ok_as(&srv, "tok-bob", "doc.list_annotations", listed.clone()).await["annotations"], json!([]));
+            let hidden = srv.call_as("tok-bob", "doc.read", json!({"entity_id":"first"})).await;
+            assert!(!hidden.to_string().contains("Arashiyama"), "{hidden}");
+            assert!(!ok_as(&srv, "tok-bob", "doc.get_changes", changes.clone()).await.to_string().contains("Arashiyama"));
+            let conflict = commit_as(&srv, "tok-bob", edit(json!(0))).await;
+            assert!(!conflict.to_string().contains("Arashiyama"), "{conflict}");
+            assert_ne!(commit_as(&srv, "tok-bob", edit(created["seq"].clone())).await["status"], "accepted");
+            assert_eq!(srv.rpc("doc.read", json!({"entity_id":"first"})).await["content"]["payload"]["body"], "Arashiyama");
+            srv.rpc("acl.set", json!({"changes":[{"subject":"bob","resource":resource}]})).await;
+        }
+        assert_eq!(ok_as(&srv, "tok-bob", "doc.list_annotations", listed.clone()).await["annotations"], found["annotations"]);
+        let rev = srv.rpc("dir.list", json!({"entity_id":"photos"})).await["members"]["view.jpg"]["rev"].clone();
+        srv.commit(json!([{"op":"dir.remove_member","entity_id":"photos","name":"view.jpg","expect":{"rev":rev}}])).await;
+        let replacement = upload(&srv, "tok-alice", "photos", "view.jpg", b"Tokyo", json!({})).await;
+        assert_ne!(shot["object_id"], replacement["object_id"]);
+        assert_ne!(commit_as(&srv, "tok-bob", edit(created["seq"].clone())).await["status"], "accepted");
+        assert!(!ok_as(&srv, "tok-bob", "doc.get_changes", changes).await.to_string().contains("Arashiyama"));
+        assert_ne!(commit_as(&srv, "tok-bob", comment("missing", &shot["object_id"])).await["status"], "accepted");
+        assert_eq!(ok_as(&srv, "tok-bob", "doc.list_annotations", listed).await["annotations"], json!([]));
     })
 }

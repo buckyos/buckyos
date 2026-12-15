@@ -131,6 +131,15 @@ below.) Free
 notes have no `target`, and their `anchor` resolves at level `none`. On an anchored annotation, readers can see the
 annotation body. Its `context` (quote and label) and resolved `anchor` require read access to the target.
 
+Enable photo comments only when `dir.list` returns `photo_comments: true`. This indicates that the service
+validates native directory membership. Mounted folders return false and older services omit the flag.
+Photo comments also require read access to the media. Set `target` to the directory reference and
+`range` to `{"kind":"aiws/photo","object_id":"<file object id>"}`. The file must belong to the directory.
+The anchor follows that object across renames in the same directory. Readers see the comment only while they
+can read both entities and the directory still contains the object. A replacement with a different object ID
+has its own discussion. Use `comment` on the annotation's parent folder to post and `doc.list_annotations`
+with the directory in `target_ids` to read.
+
 A discussion uses a `kind: "note"` annotation. A `note` Cell shows it by `source_ref`. Several Cells can show the
 same discussion. A note anchored to a Cell appears on that Block, a note anchored to a table record follows the
 record, and one targeting a note is a reply. A resolution and every poll option can name a record by
@@ -478,7 +487,9 @@ over every Workspace but the copies shows and sessions run on. Standalone mode h
 
 **Discussion notices** come from human and Agent commits. A reply goes to the author of the note and the people
 who participated in that thread. A comment on a Block or record concerns its creator and earlier participants on
-that target. Free notes notify only the people named in the body. `@all` includes every Zone account that can read
+that target. Photo comments concern the uploader and earlier participants on the same object in that directory.
+When the uploader is unknown the directory creator is used. Free notes notify only the people named in the body.
+`@all` includes every Zone account that can read
 the discussion, its target and its canvas. The service skips the sender and silent votes. A new or changed
 resolution sends `aiws.comment.resolved` at level `timely` to participants, the note author and the accounts named
 in the body or resolution. Only the last resolution in the five-minute window is sent. Clearing it sends nothing.
@@ -2452,8 +2463,8 @@ browser-first execution and the three wish stages). The list is `server/src/meth
 | `asset.begin_upload` | experimental | `workspace_id`, `entity_id` (a `buckyos.dir`), `name` (the member, `a/b.jpg` in a folder), `size`, `object_id?`, `content?` (mix256), `replace?` (otherwise keep both names), `media_type?` (`audio/*` / `video/*` may be up to `max_media_bytes`) → `already` (member name for identical content) or `ticket`, `endpoint`, `mode` (`ndm`; `nfs` when the directory is mounted), `max_bytes`, `expires_at` (a day). Needs `append` or `update` on the directory; a name someone else added is replaced only with `update`. Upload through `endpoint`: `ndm` as WebSDK `ensureUploaded({ endpoint, sessionToken: null })` (tus per chunk, then finalize: one FileObject of chunks sent with this ticket; no dedupe lookup, no `auto_bind`), `nfs` as tus PATCHes to `<endpoint>/nfs` |
 | `asset.finish_upload` | experimental | `workspace_id`, `ticket`, `link?` → `name`, `object_id?`, `already?`. Adds the member, numbering a conflicting name and rechecking content on commit. Reopen an interrupted upload with `asset.begin_upload`. A new ticket can require resending unfinished chunks. For mounted files up to 32 MiB, pass `content` to compare the file service’s content IDs for matching sizes at both steps. |
 | `asset.rate` | experimental | `workspace_id`, `object_id` (an asset the caller reads) or `entity_id` + `name` (a file of a mounted directory), `value` (0–5, `null` takes it back) → `mine`. A signed-in person only; kept by nfs-server on the file's content, the caller its rater |
-| `dir.list` | experimental | `workspace_id`, `entity_id`, `names?`, `timezone?`, `places?`, `items?`, `footprints?`, `item_fields?`, `place_fields?`, `footprint_fields?`, `base_date?` → `members`, `can`, `raters`, `mount`, `truncated`. Files include `rev`, `added_by`, `added_at`, `camera`, `geo`, `captured_at`, `captured_local`, `timezone_inferred`, `captured_date`, `link`, `place`, `item` when available, and `rating {total,by,mine,count,avg}`. Send `after_rating` with `doc.wait_changes` for `rating_seq` and `dir.rated` events naming affected members. |
-| `dir.query` | experimental | `workspace_id`, `entity_ids`, `filter?` (table AST, `$viewer`, `$param`), `params?`, `sort?`, `group_by?`, `top_per_group?`, `limit?`, `places?`, `items?`, `footprints?`, `item_fields?`, `place_fields?`, `footprint_fields?`, `base_date?`, `timezone?` (IANA zone for local capture dates) → `items` from readable directories, each with `entity_id`, `name` and file details. Top per group counts distinct files. |
+| `dir.list` | experimental | `workspace_id`, `entity_id`, `names?`, `timezone?`, `places?`, `items?`, `footprints?`, `item_fields?`, `place_fields?`, `footprint_fields?`, `base_date?` → `members`, `can`, `raters`, `mount`, `truncated`, `photo_comments?`. Files include `rev`, `added_by`, `added_at`, `camera`, `geo`, `captured_at`, `captured_local`, `timezone_inferred`, `captured_date`, `duration_ms`, `link`, `place`, `item` when available, and `rating {total,by,mine,count,avg}`. Send `after_rating` with `doc.wait_changes` for `rating_seq` and `dir.rated` events naming affected members. |
+| `dir.query` | experimental | `workspace_id`, `entity_ids`, `filter?` (table AST, `$viewer`, `$param`), `params?`, `sort?`, `group_by?`, `top_per_group?`, `limit?`, `places?`, `items?`, `footprints?`, `item_fields?`, `place_fields?`, `footprint_fields?`, `base_date?`, `timezone?` (IANA zone for local capture dates) → `items` from readable directories, each with `entity_id`, `name` and file details. Top per group counts distinct files. `truncated` is true if a directory listing was incomplete or the results exceeded `limit` (default and maximum 10,000). Older hosts may omit it. |
 | `dir.mount_remove` | experimental | `workspace_id`, `entity_id` (mounted), `name`: deletes the file (a folder with files in it needs `update`) from the owner's Files; `update`, or `append` and the caller added it |
 | `dir.mount_move` | experimental | `workspace_id`, `entity_id` (mounted), `from`, `to`: renames or moves inside the folder, judged as removing `from`; who added it goes with it |
 | `dir.mount_mkdir` | experimental | `workspace_id`, `entity_id` (mounted), `name`: a folder in the mounted folder (`append` or `update`) |

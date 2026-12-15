@@ -366,8 +366,9 @@ pub async fn query(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsResul
             })
             .transpose()
     };
-    let top = bound("top_per_group")?.unwrap_or(10000);
+    let top = bound("top_per_group")?.unwrap_or(u64::MAX);
     let limit = bound("limit")?.unwrap_or(10000) as usize;
+    let mut truncated = false;
     let mut rows = Vec::new();
     let mut seen = HashSet::new();
     for id in ids {
@@ -380,6 +381,7 @@ pub async fn query(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsResul
             Err(e) if matches!(e.code, Code::NotFound | Code::PermissionDenied) => continue,
             other => other?,
         };
+        truncated |= listed["truncated"] == true;
         for (name, m) in listed["members"].as_object().into_iter().flatten() {
             if m["kind"] != "file" {
                 continue;
@@ -396,7 +398,7 @@ pub async fn query(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsResul
     rows.sort_by(|a, b| filter::compare_rows(&sorts, (&a.0, &a.1), (&b.0, &b.1)));
     let mut counts = HashMap::<String, u64>::new();
     let mut objects = HashSet::new();
-    let items: Vec<_> = rows
+    let mut items: Vec<_> = rows
         .into_iter()
         .filter_map(|(row, _, m)| {
             let key = group.and_then(|k| row.get(k)).unwrap_or(&Value::Null).to_string();
@@ -407,9 +409,11 @@ pub async fn query(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsResul
             *n += 1;
             (*n <= top).then_some(m)
         })
-        .take(limit)
+        .take(limit + 1)
         .collect();
-    Ok(json!({"ok":true,"items":items}))
+    truncated |= items.len() > limit;
+    items.truncate(limit);
+    Ok(json!({"ok":true,"items":items,"truncated":truncated}))
 }
 
 #[cfg(test)]

@@ -253,13 +253,20 @@ const toolbar = { zones: { quick: {
   ],
 } } };
 const modes = { planning: "planning", organizer: "prepare", "finish-trip": "finish", "prep-orders": "orders", coverage: "orders", "trip-bar": "bar" };
+const mobile_album = { hero: "hero", title_field: "title", end_field: "end_date" };
+export const photoDefaults = {
+  [PHOTOS]: { extend_to_edges: [ref("photos"), ref("all-photos")] },
+  photos: { mobile_album },
+  "all-photos": { mobile_album: { ...mobile_album, wall: ref("photos") } },
+};
 const migration = {
   cells: Object.fromEntries(Object.entries(modes).map(([key, mode]) => [key, mode === "bar" ? { trip_bar: true } : { trip_panel: mode }])),
   surfaces: PAGES.map(p => p.id),
   defaults: {
     "overview-table": ["stop_fields", "item_fields", "filter_presets"], "places-map": ["stop_fields", "item_fields", "phone_overview", "phone_presenter", "phone_prepare_walks"],
     "plan-1": ["stop_fields"], "itinerary-1": ["plan_fields"],
-    "prep-photos": ["item_fields"], photos: ["item_fields"], "all-photos": ["item_fields"],
+    "prep-photos": ["item_fields"], [PHOTOS]: ["extend_to_edges"],
+    photos: ["item_fields", "mobile_album"], "all-photos": ["item_fields", "mobile_album"],
   },
   replace: { [OVERVIEW]: ["params", "toolbar"], "places-map": ["day", "stop_fields", "item_fields"], "overview-table": ["stop_fields", "item_fields"] },
   copy_keys: { "overview-table": ["bindings", "on"] }, remove: ["trip", "trip_day"],
@@ -358,6 +365,7 @@ function operations(theme: Op, assets: Op[], overview: { layout: Op; blocks: Op[
       payload: { kind: "surface", layout: { mode: p.id === NOTES ? "flow" : "free" }, title: p.title, content_folder_id: content(p.id),
         config: { context_actions: actions, interactive: true,
           ...(p.id === NOTES ? { theme: { creators: true } } : {}),
+          ...(p.id === PHOTOS ? photoDefaults[PHOTOS] : {}),
           ...(p.id === OVERVIEW ? { params, toolbar, ...overview.layout } : {}) } } },
   ]);
   return [
@@ -431,10 +439,10 @@ function operations(theme: Op, assets: Op[], overview: { layout: Op; blocks: Op[
       config: { layout: "cards", card: { mode: "summary", title: "who", status: "kind", summary: "text" } },
     }),
     cell("photos", PHOTOS, "b", "photos-d", "精选照片", box(0, 0, 870, 620, "primary"), {
-      bindings: media, config: { ...album, wall: true, mode: "wall", wall_group: "place", wall_groups: { mexico: "day", kyoto: "place" }, target: 3, preset: "everyone",
+      bindings: media, config: { ...album, ...photoDefaults.photos, wall: true, mode: "wall", wall_group: "place", wall_groups: { mexico: "day", kyoto: "place" }, target: 3, preset: "everyone",
         presets: [{ id: "everyone", name: "Everyone" }, { id: "mine", name: "My uploads", filter: { op: "cmp", field_id: "added_by", operator: "eq", value: { $viewer: true } } }] },
     }, "directory"),
-    cell("all-photos", PHOTOS, "c", "photos-d", "全部照片和视频", box(0, 640, 870, 460), { bindings: media, config: album }, "directory"),
+    cell("all-photos", PHOTOS, "c", "photos-d", "全部照片和视频", box(0, 640, 870, 460), { bindings: media, config: { ...album, ...photoDefaults["all-photos"] } }, "directory"),
     cell("stamps", PHOTOS, "d", "stamps-d", "章库", box(890, 840, 500, 260), { config: { accept: "media", layout: "photos" } }, "directory"),
     ...["passport", "timeline"].map((style, i) => cell("footprints-" + style, PHOTOS, i ? "f" : "e", "footprints", i ? "时间线" : "旅行护照", box(890, i * 420, 500, 400), {
       bindings: { photos: ref("photos-d"), stamps: ref("stamps-d") }, config: { layout: "cards", item_style: "footprint." + style }, sorts: [{ field_id: "occurred_at", direction: "asc" }],

@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Re
 import { createPortal } from 'react-dom'
 import { ObjectImage } from '../../../../presentation/ObjectIcon'
 import { Check, ChevronRight, File as FileIcon, FileText, Film, Folder, FolderOpen, FolderSymlink, Image as ImageIcon, Music, Star, X, type LucideIcon } from 'lucide-react'
-import { ContentPreview } from '../../../../components/ContentPreview'
+import { ContentPreview, type ContentPreviewHandle } from '../../../../components/ContentPreview'
 import type { PreviewSessionContext } from '../../../../components/preview/types'
 import { useLoad, useOutlineVersion, useStore, useVersion } from '../../state/hooks'
 import { photoLabels } from './photos'
@@ -293,7 +293,7 @@ const KIND_ICON: Record<MediaKind, LucideIcon> = { image: ImageIcon, video: Film
 /** A row's picture: a still of a picture, a video or a PDF (a picture this browser cannot decode, a HEIC photo, too: the
  * still is the service's), else its kind's icon; `by` (who added it) in its corner. `reader`: how its files are read
  * (a mounted directory's are not Workspace assets). */
-export function Thumb({ kind, member, name, reader, by,display,avatar }: { display?: string; avatar?:string; kind: Entry['kind']; member?: FileMember; name: string; reader?: AssetReader; by?: string | null }) {
+export function Thumb({ kind, member, name, reader, by,display,avatar,stillOnly }: { stillOnly?: boolean; display?: string; avatar?:string; kind: Entry['kind']; member?: FileMember; name: string; reader?: AssetReader; by?: string | null }) {
   const store = useStore()
   const { t } = useAiwsText()
   const ref = useRef<HTMLSpanElement>(null)
@@ -315,7 +315,7 @@ export function Thumb({ kind, member, name, reader, by,display,avatar }: { displ
   const measured = useShownBox(ref)
   const facts = wanted && member ? { object_id: member.object_id, media_type: member.media_type, file_name: name, size: member.size } : null
   // a video's frame drawn here would read the whole file: without the Pipeline's, the icon stays
-  const still = useAssetStill(reader ?? sessionAssetReader(store.session), facts, name, seen ? measured : null, media === 'image' ? undefined : { allowOriginal: false })
+  const still = useAssetStill(reader ?? sessionAssetReader(store.session), facts, name, seen ? measured : null, media === 'image' && !stillOnly ? undefined : { allowOriginal: false, serviceFirst: stillOnly })
   const Icon = kind === 'file' ? (picture ? ImageIcon : KIND_ICON[media]) : kind === 'dir' ? FolderSymlink : Folder
   return (
     <span ref={ref} className={`aiws-dir-thumb is-${kind === 'file' ? (picture ? 'image' : media) : 'folder'}`} aria-hidden="true" data-thumb={wanted ? still.status : undefined} data-via={still.status === 'ready' ? still.via : undefined}>
@@ -328,7 +328,7 @@ export function Thumb({ kind, member, name, reader, by,display,avatar }: { displ
 // ---- uploads
 
 /** The uploads started from this editor: progress, cancel, and why one failed (a size limit says which). */
-export function UploadList({ rootId }: { rootId: string }) {
+export function UploadList({ rootId, locate }: { rootId: string; locate?: (job: UploadJob) => void }) {
   const { t } = useAiwsText()
   const store = useStore()
   const queue = uploadQueue(store)
@@ -359,6 +359,11 @@ export function UploadList({ rootId }: { rootId: string }) {
           <li key={job.id} className={`aiws-dir-upload is-${job.state}`} data-testid="aiws-directory-upload-job" data-name={job.name} data-state={job.state}>
             {job.preview && <img src={job.preview} alt=""/>}
             {(job.state === 'paused' || job.state === 'failed') && <button onClick={()=>queue.retry(job.id)}>{t(job.state === 'paused'?'aiworkspace.directory.photo.resume':'aiworkspace.common.retry')}</button>}
+            {job.state === 'done' && locate && <button type="button" data-testid="aiws-album-locate" onClick={event => {
+              const list = event.currentTarget.closest('details')
+              if (list) list.open = false
+              locate(job)
+            }}>{t('aiworkspace.directory.album.locate')}</button>}
             <span className="aiws-dir-upload-text">
               <span className="aiws-dir-upload-name">{job.name}</span>
               <span className={job.state === 'failed' ? 'aiws-dir-upload-error' : 'aiws-muted'} role={job.state === 'failed' ? 'alert' : undefined} data-testid="aiws-directory-upload-status">{status(job)}</span>
@@ -400,14 +405,25 @@ export function Stars({ rating, name, onRate, compact }: { rating: Rating; name:
 
 /** The preview of the files at a place: beside or under the list on a wide screen, the whole screen on a phone; previous
  * / next go through the same files. `start` is the file opened from the list; `onShown` follows the preview's own paging. */
-export function PreviewPane({ immersive, files, start, allowExport, reader, onRate, onShown, onClose,actions,error,raters,displayName }: { immersive:boolean; error:string|null; raters:number; displayName:(id?:string)=>string; actions:(file:PreviewFile)=>ReactNode; files: PreviewFile[]; start: string; allowExport: boolean; reader: AssetReader; onRate: ((key: string, value: number | null) => void) | null; onShown: (key: string) => void; onClose: () => void }) {
+export function PreviewPane({ album, immersive, files, start, allowExport, reader, onRate, onShown, onClose,actions,error,raters,displayName }: { album?:boolean; immersive:boolean; error:string|null; raters:number; displayName:(id?:string)=>string; actions:(file:PreviewFile)=>ReactNode; files: PreviewFile[]; start: string; allowExport: boolean; reader: AssetReader; onRate: ((key: string, value: number | null) => void) | null; onShown: (key: string) => void; onClose: () => void }) {
   const { t } = useAiwsText()
   const store = useStore()
   const phone = usePhone()
   const full = phone || immersive
   const [shown, setShown] = useState(start)
   const [info,setInfo] = useState(!phone)
-  const touch = useRef(0)
+  const touch = useRef<{x:number; y:number} | null>(null)
+  const viewer = useRef<ContentPreviewHandle>(null)
+  const host = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const el = host.current
+    if (!album || !el) return
+    const preventFling = (e: TouchEvent) => {
+      if (touch.current && e.cancelable) e.preventDefault()
+    }
+    el.addEventListener('touchmove', preventFling, { passive: false, capture: true })
+    return () => el.removeEventListener('touchmove', preventFling, true)
+  }, [album])
   const label = (k:string) => t(photoLabels[k])
   const startIndex = Math.max(0, files.findIndex((file) => file.key === start))
   // the list is fixed while this preview is open (its key remounts it): paging must not reset it
@@ -420,13 +436,35 @@ export function PreviewPane({ immersive, files, start, allowExport, reader, onRa
   const m = file.member
   const rating = m.rating
   const body = (
-    <div className={`aiws-dir-preview aiws-preview-host${full ? ' is-full' : ''}`} onTouchStart={(e) => {touch.current=e.touches[0].clientY}}
-      onTouchEnd={(e) => { if (touch.current-e.changedTouches[0].clientY>48) setInfo(true) }} data-testid="aiws-directory-preview" data-name={file.name} role={full ? 'dialog' : 'region'} aria-modal={full ? true : undefined}
+    <div ref={host} className={`aiws-dir-preview aiws-preview-host${full ? ' is-full' : ''}${album ? ' is-album' : ''}`} onTouchStartCapture={e => {
+        touch.current = e.touches.length === 1 ? { x:e.touches[0].clientX, y:e.touches[0].clientY } : null
+        if (album && e.target instanceof Element && (e.target.closest('button, [role=toolbar], [role=menu]')
+          || (e.target instanceof HTMLVideoElement && e.touches[0].clientY > e.target.getBoundingClientRect().bottom - 50))) touch.current = null
+      }}
+      onTouchCancelCapture={() => { touch.current = null }}
+      onTouchEndCapture={e => {
+        const start = touch.current
+        touch.current = null
+        if (!start || e.touches.length) return
+        const dx = e.changedTouches[0].clientX - start.x, dy = e.changedTouches[0].clientY - start.y
+        if (!album && dy < -48) setInfo(true)
+        if (!album) return
+        const picture = e.currentTarget.querySelector('.aiws-dir-preview-body img')
+        if (picture?.parentElement) {
+          const rect = picture.getBoundingClientRect()
+          if (rect.height > picture.parentElement.clientHeight + 2 || rect.width > picture.parentElement.clientWidth + 2) return
+        }
+        if (dy > 65 && dy > Math.abs(dx) * 1.5) onClose()
+        if (mediaKindOf(m.media_type, file.name) === 'video' && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+          if (dx < 0) viewer.current?.next()
+          else viewer.current?.previous()
+        }
+      }} data-testid="aiws-directory-preview" data-name={file.name} role={full ? 'dialog' : 'region'} aria-modal={full ? true : undefined}
       aria-label={t('aiworkspace.directory.previewOf', { name: file.name })} onPointerDown={full ? stop : undefined} onKeyDown={full ? stop : undefined}>
       {/* the preview's own bar names the file, pages and closes (its exit) */}
-      <ContentPreview source={session.items[session.currentIndex].source} session={session} uiMode="visible" allowExport={allowExport} prefetchAdjacent={false}
+      <ContentPreview ref={viewer} source={session.items[session.currentIndex].source} session={session} uiMode="visible" allowExport={allowExport} prefetchAdjacent={false}
         onItemChanged={(item) => { setShown(item.id); onShown(item.id) }} onRequestExit={onClose} className="aiws-dir-preview-body" />
-      <div className="aiws-photo-detail">
+      {album ? actions(file) : <div className="aiws-photo-detail">
         <div className="aiws-wall-tools"><button onClick={() => setInfo(!info)} aria-expanded={info}>ⓘ</button>{actions(file)}</div>
         {info && <div>{[m.added_by && displayName(m.added_by), m.captured_local ? label('captured')+' '+m.captured_local+(m.timezone_inferred?' ('+label('inferred')+')':'') : m.captured_date,
           m.place_title,m.geo && [m.geo.lat,m.geo.lon].join(', '),m.camera?.make,m.camera?.model,m.added_at && label('added')+' '+new Date(m.added_at).toLocaleString()].filter(Boolean).join(' · ')}</div>}
@@ -435,7 +473,7 @@ export function PreviewPane({ immersive, files, start, allowExport, reader, onRa
           {raters>1 && ' · '+t('aiworkspace.directory.rating.count',{count:rating.count ?? 0})}</>}
           {info && Object.entries(rating.by).map(([who,value]) => <span key={who}> · {displayName(who)} {value}</span>)}</div>}
         {error && <div role="alert" className="aiws-error">{error}</div>}
-      </div>
+      </div>}
     </div>
   )
   return full ? createPortal(body, portalRoot()) : body

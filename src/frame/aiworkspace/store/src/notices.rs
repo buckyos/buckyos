@@ -7,6 +7,7 @@
 use crate::docdb::{db_err, meta_get};
 use crate::workspace::{Caller, Workspace};
 use aiworkspace_core::access::Cap;
+use aiworkspace_core::anchor::{photo_member, photo_range};
 use aiworkspace_core::model::{EntityRow, ReadCtx, SCOPE_SHARED, TYPE_ANNOTATION};
 use aiworkspace_core::plan::surface_of;
 use aiworkspace_core::read::annotation_target_readable;
@@ -186,9 +187,10 @@ impl Workspace {
                 None => None,
                 Some(t) if t.type_id == TYPE_ANNOTATION => t.payload.get("author").and_then(Value::as_str).map(str::to_owned).or_else(|| t.created_by.clone()),
                 Some(t) => {
-                    let writer = match record_id {
-                        Some(r) => ctx.record(&t.entity_id, r)?.map(|r| self.writer_of(r.created_seq)).transpose()?.flatten(),
-                        None => None,
+                    let writer = match (record_id, photo_range(&e.payload)) {
+                        (Some(r), _) => ctx.record(&t.entity_id, r)?.map(|r| self.writer_of(r.created_seq)).transpose()?.flatten(),
+                        (_, Some(range)) => photo_member(t, range).and_then(aiworkspace_core::types::member_added_by).map(str::to_owned),
+                        _ => None,
                     };
                     writer.or_else(|| t.created_by.clone()).or(self.owner()?)
                 }
@@ -199,7 +201,7 @@ impl Workspace {
                 for edge in ctx.refs_to(&t.entity_id)?.into_iter().filter(|r| r.kind == "anchor") {
                     let Some(prior) = ctx.entity(&edge.src_entity_id)? else { continue };
                     if !prior.alive() || prior.scope != SCOPE_SHARED || prior.created_seq >= seq { continue; }
-                    if !resolved && prior.payload.get("target") != e.payload.get("target") { continue; }
+                    if !resolved && (prior.payload.get("target") != e.payload.get("target") || photo_range(&prior.payload) != photo_range(&e.payload)) { continue; }
                     if !prior.payload.get("body").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
                         && !(resolved && prior.payload.contains_key("vote")) { continue; }
                     if let Some(who) = self.writer_of(prior.created_seq)? { concerns.insert(who); }

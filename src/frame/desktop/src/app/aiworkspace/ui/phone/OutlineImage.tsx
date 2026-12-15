@@ -8,14 +8,16 @@ import { Thumb } from '../directory/parts'
 import { assetMediaType } from '../media/kinds'
 import { CardPicture } from '../table/CardContent'
 
-function MemberImage({ id, name }: { id: string; name: string }) {
+function MemberImage({ id, name, stillOnly }: { id: string; name: string; stillOnly: boolean }) {
   const store = useStore()
   const version = useVersion('e:' + id)
   const load = useCallback(() => store.readBatched<DirectoryContent>(id), [store, id])
   const { data, error } = useLoad(load, version)
   const file = !error && data?.entity_id === id && data.content.payload.members?.[name]
-  return file && file.kind === 'file' && assetMediaType(file.media_type, name).startsWith('image/')
-    ? <Thumb kind="file" name={name} member={file} /> : null
+  if (!file || file.kind !== 'file') return null
+  const mime = assetMediaType(file.media_type, name)
+  return mime.startsWith('image/') || stillOnly && mime.startsWith('video/')
+    ? <Thumb kind="file" name={name} member={file} stillOnly={stillOnly} /> : null
 }
 
 function FieldImage({ id, record, field }: { id: string; record: string; field: string }) {
@@ -56,12 +58,13 @@ function Backdrop({ seed }: { seed: string }) {
 }
 
 export function OutlineImage({ image }: { image: OutlineImageRef }) {
-  const id = useCanvasOutline()?.imageSource?.(image.binding)
+  const outline = useCanvasOutline()
+  const id = outline?.imageSource?.(image.binding)
   const source = useEntity(id ?? '')
   return <>
     <Backdrop seed={'member' in image ? image.member : image.record} />
     {readable(source) && ('member' in image
-      ? source.type_id === 'buckyos.dir' && <MemberImage id={source.entity_id} name={image.member} />
+      ? source.type_id === 'buckyos.dir' && <MemberImage id={source.entity_id} name={image.member} stillOnly={!!outline?.controls} />
       : source.type_id === 'buckyos.table-source' && <FieldImage id={source.entity_id} record={image.record} field={image.field} />)}
   </>
 }

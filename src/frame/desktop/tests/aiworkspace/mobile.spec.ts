@@ -633,6 +633,105 @@ test('phone object tree finds a distant child inside a folded group without chan
   expect(await api.headSeq(ALICE, ws.workspace_id)).toBe(seq)
 })
 
+test('phone album shares its drawer with canvas objects and releases its header and images on revocation', async ({ page, api }) => {
+  const ws = await api.freeCanvas(ALICE, '摄影课')
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABAAAAAJCAIAAAC0SDtlAAAAFElEQVR42mPQiDpBEmIY1TAoNAAAk1q5oVLxFXwAAAAASUVORK5CYII=', 'base64')
+  const photo = await api.uploadAsset(ALICE, ws.workspace_id, png)
+  const cell = (id: string, fill: string, config: object) => ({
+    op: 'entity.create', entity_id: id, type_id: 'buckyos.cell', parent_id: 'free', order_key: id,
+    placement: { x: 0, y: 0, w: 360, h: 600, viewport: { anchor: 'top-left', w: 360, h: 600, device: 'phone', fill } },
+    payload: { view: { type: 'directory' }, title: id, source_ref: { entity_id: 'media' }, config },
+  })
+  const operations = [
+    { op: 'entity.create', entity_id: 'media', type_id: 'buckyos.dir', parent_id: 'free-content', order_key: 'a',
+      name: 'Photos', payload: { members: { 'frame.png': { kind: 'file', object_id: photo.object_id } } } },
+    cell('album', 'primary', { layout: 'photos', accept: 'media', mode: 'wall', wall: true, mobile_album: {} }),
+    cell('plain', 'alternate', { layout: 'photos' }),
+    { op: 'entity.set_props', entity_id: 'free', key: 'config', props: { extend_to_edges: { entity_id: 'album' } } },
+  ]
+  const made = await api.rpc(ALICE, 'doc.commit', { workspace_id: ws.workspace_id, epoch: ws.epoch,
+    protocol_version: '1.3', idempotency_key: 'album', operations })
+  expect(made.status, JSON.stringify(made)).toBe('accepted')
+  const share = (rule: object) => api.rpc(ALICE, 'acl.set', { workspace_id: ws.workspace_id, changes: [{ subject: 'bob', ...rule }] })
+  await share({ resource: '/', allow: ['read'] })
+  await page.setViewportSize({ width: 320, height: 568 })
+  await openWorkspacePage(page, 'tok-bob', ws.workspace_id, 'free')
+  const seq = await api.headSeq(ALICE, ws.workspace_id)
+  const header = phoneRow(page)
+  const title = header.getByTestId('mobile-header-title')
+  const toggle = header.getByTestId('mobile-header-list')
+  const tree = page.getByTestId('aiws-phone-tree')
+  const album = page.getByTestId('aiws-mobile-album')
+  const pill = album.locator('.aiws-album-pill')
+  const group = tree.getByTestId('aiws-phone-outline-group-')
+  await expect(title).toHaveText('照片墙')
+  await expect(album).toHaveCount(1)
+  await toggle.tap()
+  await expect(tree).toHaveAccessibleName('地点大纲')
+  await expect(group).toHaveAttribute('aria-current', 'location')
+  await expect(group.locator('[data-thumb]')).toBeVisible()
+  await tree.getByRole('searchbox').fill('不存在')
+  await expect(tree.getByRole('status')).toBeVisible()
+  await expect(album.locator('[data-album-section]')).toHaveCount(1)
+  await tree.getByRole('searchbox').fill('没有地点')
+  await group.tap()
+  await expect(tree).toHaveCount(0)
+  const row = page.getByTestId('aiws-status-row')
+  await row.evaluate(el => { Object.assign(el.style, { width: '220px', pointerEvents: 'auto', opacity: '0' }) })
+  await expect.poll(async () => {
+    const rect = (await pill.boundingBox())!
+    return rect.y + rect.height <= (await row.boundingBox())!.y
+  }).toBe(true)
+  await pill.getByTestId('aiws-album-switch').tap()
+  await row.evaluate(el => el.removeAttribute('style'))
+  await expect(title).toHaveText('全部照片')
+  await expect(pill.getByTestId('aiws-directory-device')).toHaveCount(0)
+  await page.setViewportSize({ width: 844, height: 390 })
+  const insets = await page.addStyleTag({ content: `
+    .aiws-canvas-main { --aiws-inset-top: 83px; --aiws-inset-bottom: 21px; }
+    .aiws-canvas-main > .aiws-floating-safe { left: 44px; right: 44px; }
+  ` })
+  await expect.poll(async () => {
+    const rect = (await pill.boundingBox())!
+    return rect.x >= 44 && rect.y + rect.height <= 390 - 21
+  }).toBe(true)
+  await expect.poll(async () => (await album.locator('h3').boundingBox())!.y).toBeGreaterThanOrEqual(83)
+  const status = row.getByTestId('aiws-status')
+  await status.tap()
+  await expect(status).toHaveAttribute('aria-expanded', 'true')
+  await status.tap()
+  await insets.evaluate(el => el.parentNode?.removeChild(el))
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect.poll(async () => (await pill.boundingBox())!.x).toBeLessThan(44)
+  await toggle.tap()
+  await expect(tree).toHaveAccessibleName('照片大纲')
+  await expect(group).toContainText('没有日期')
+  await tree.getByTestId('aiws-outline-group-place').tap()
+  await expect(group).toContainText('没有地点')
+  await tree.getByTestId('aiws-outline-filter-mine').tap()
+  await expect(tree.getByRole('status')).toBeVisible()
+  await expect(album.getByTestId('aiws-directory-member')).toHaveCount(0)
+  await tree.getByTestId('aiws-outline-clear').tap()
+  await expect(tree.getByTestId('aiws-outline-group-place')).toHaveAttribute('aria-pressed', 'true')
+  await expect(album.getByTestId('aiws-directory-member')).toHaveCount(1)
+  await tree.getByTestId('aiws-phone-tree-objects').tap()
+  await tree.getByTestId('aiws-phone-object-plain').tap()
+  await expect(title).toHaveText('Free')
+  await expect(page.getByTestId('aiws-floating-plain').locator('.aiws-dir-head')).toBeVisible()
+  await expect(pill).toHaveCount(0)
+  await toggle.tap()
+  await tree.getByTestId('aiws-phone-object-album').tap()
+  await expect(title).toHaveText('全部照片')
+  await toggle.tap()
+  await expect(group.locator('[data-thumb]')).toBeVisible()
+  expect(await api.headSeq(ALICE, ws.workspace_id)).toBe(seq)
+  await share({ resource: 'media', deny: ['read'] })
+  await expect(album).toHaveCount(0)
+  await expect(group).toHaveCount(0)
+  await expect(title).toHaveText('Free')
+  await expect(tree).toHaveAccessibleName('对象树')
+})
+
 test('phone contents follows headings and jumps within a long text without opening the keyboard', async ({ page, api }) => {
   const ws = await api.freeCanvas(ALICE, '阅读画报')
   const paragraph = (block_id: string, text: string, level?: number) => ({

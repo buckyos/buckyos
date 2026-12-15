@@ -117,8 +117,8 @@ export const directoryDefinition: BlockDefinition = {
   catalog: { group: 'data', get description() { return aiwsT('aiworkspace.directory.blockDescription') }, needs: 'none' },
   configFields: [
     choice('layout',['list','grid','photos']),choice('sort',['name','captured','added','rating']),
-    { key:'desc',get label() { return photoText('desc') },kind:'boolean' },choice('group',['none','day','added_by']),
-    choice('size',['m','s','l']),choice('accept',['any','media']),jsonField('presets'),
+    { key:'desc',get label() { return photoText('desc') },kind:'boolean' },choice('group',['none','day','added_by','place']),
+    choice('size',['m','s','l']),choice('accept',['any','media']),jsonField('presets'),jsonField('mobile_album'),
     { key:'preset',get label() { return photoText('preset') },kind:'text' },
     { key:'wall',get label() { return photoText('wall') },kind:'boolean' },choice('mode',['all','wall']),
     ...['places','items'].map((key):ConfigField => ({ key, get label() { return photoText(key) },kind:'text',

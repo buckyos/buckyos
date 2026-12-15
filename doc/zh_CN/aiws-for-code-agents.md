@@ -124,6 +124,12 @@ buckyos aiws template migrate "$REF" --workspace "$WS" \
   --expect-digest "$DIGEST" --expect-epoch "$EPOCH" --expect-head-seq "$HEAD_SEQ"
 ```
 
+### 为已有行程启用手机相册
+
+Team Trip 0.1.24 需要配套的 Desktop 和 AIWS 服务。安装新版包不会改写已有行程。先导出备份，在独立副本上对 `ext.add_from_template` 设置 `migration: true` 和 `dry_run: true`。从 0.1.23 的默认布局升级时，预览应只给 `photos`、`all-photos` 补 `mobile_album`，给 `page-photos` 补 `extend_to_edges`。遇到已改源、移位或自定义配置，先核对警告并保留原有选择。
+
+对目标实例重新预览，用本次返回的 `digest`、`epoch`、`head_seq` 分别填写 `expect_digest`、`expect_epoch`、`expect_head_seq` 后应用。再次预览应无照片改动。核对目录 ID、媒体、关联、精选、成员和权限，打开照片墙和全部照片验证。仅升级 `journey` 控件定义不会补齐相册配置。
+
 ### 为已有 HTML 行程启用手机地图
 
 先导出备份并导入独立副本，使用支持地点图卡和筛选的 Desktop 和 0.1.23 模板包。已有 0.1.21 或 0.1.22 工作区只需升级原 `journey` 控件定义，保留原有布局和表数据。对 0.1.20 这样的 HTML 行程，在副本中预览并升级原 `journey` 控件定义。将 `WS` 指向副本，设置服务地址 `AIWS_ENDPOINT` 和已导出的用户令牌 `AIWS_TOKEN`。从仓库根目录运行预览。
@@ -133,7 +139,7 @@ cd src/tools/buckyos-agent/aiws-packages/team-trip
 deno run --allow-env=AIWS_TOKEN --allow-net upgrade.ts --endpoint "$AIWS_ENDPOINT" --workspace "$WS"
 ```
 
-核对 `update` 和 `placement`，确认后用同一命令追加 `--apply "$DIGEST"`，其中 `DIGEST` 取自本次预览的 `digest`。若副本有新提交或权限变化，需重新预览。脚本仅替换旧版默认工具栏位置，保留已有行程、自定义布局和阅读配置。原生表格行程仍保留旧绑定。
+核对 `update` 和 `placement`，确认后用同一命令追加 `--apply "$DIGEST"`，其中 `DIGEST` 取自本次预览的 `digest`。若副本有新提交或权限变化，需重新预览。脚本替换旧版默认工具栏位置，保留已有行程、自定义布局和阅读配置。0.1.24 的脚本也会检查手机相册默认配置，应用前一并核对。原生表格行程仍保留旧绑定。
 
 ### 转换 0.1.12 的旅行副本
 

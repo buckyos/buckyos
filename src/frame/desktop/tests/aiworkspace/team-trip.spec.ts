@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { renderPackage } from './print-package'
 import { devices, type Page } from '@playwright/test'
-import { test, expect, asUser, fitAll, mainMenu, openWorkspacePage, phoneRow, setCanvasMode, Api } from './fixtures'
+import { test, expect, asUser, fitAll, mainMenu, openPhoneMenu, openWorkspacePage, phoneRow, setCanvasMode, Api } from './fixtures'
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABAAAAAJCAIAAAC0SDtlAAAAFElEQVR42mPQiDpBEmIY1TAoNAAAk1q5oVLxFXwAAAAASUVORK5CYII=', 'base64')
 const alice = 'tok-alice', bob = 'tok-bob'
@@ -88,6 +88,8 @@ const pick = async (page: Page, id: string, phone = false) => {
 }
 const showBlock = async (page: Page, id: string) => {
   await phoneRow(page).getByTestId('mobile-header-list').tap()
+  const objects = page.getByTestId('aiws-phone-tree-objects')
+  if (await objects.isVisible()) await objects.tap()
   await page.getByTestId('aiws-phone-object-' + id).tap()
   await expect(page.getByTestId('aiws-floating-' + id)).toBeVisible()
 }
@@ -916,6 +918,9 @@ test('TR12 · clone and package round trip retain local references', async ({ ap
       bindings: { stops: { entity_id: 'plan', selector: { kind: 'table_query', tree: true, sorts: [{ field_id: 'date', direction: 'asc' }] } } },
     })
     expect((await read('photos')).bindings.items.entity_id).toBe('plan')
+    expect((await read('all-photos')).config.mobile_album.wall).toEqual({ entity_id: 'photos' })
+    expect((await read('page-photos')).config.extend_to_edges).toEqual([{ entity_id: 'photos' }, { entity_id: 'all-photos' }])
+    for (const id of ['prep-photos', 'stamps']) expect((await read(id)).config.mobile_album).toBeUndefined()
     expect((await read('plan')).base_date.ref.entity_id).toBe('trip')
     expect((await read('page-itinerary')).config.toolbar.zones.quick.items[0].target.entity_id).toBe('photos-d')
     expect((await api.table(alice, copy.workspace_id, { source_id: 'plan' })).rows).toHaveLength(10)
@@ -1429,11 +1434,20 @@ test.describe('V01–V04 mobile', () => {
       await pick(page, id, true)
       await expect(page.getByTestId('aiws-floating-' + first)).toBeVisible()
       await expect(page.locator('.aiws-reading-nav, [data-floating-id=trip-bar]')).toHaveCount(0)
+      if (id === 'page-photos') await expect(page.getByTestId('aiws-mobile-album')).toHaveAttribute('data-mode', 'wall')
       await showBlock(page, other)
       if (id === 'page-bookings') await showBlock(page, 'expenses-1')
       if (id === 'page-photos') {
+        await expect(page.getByTestId('aiws-mobile-album')).toHaveAttribute('data-mode', 'all')
+        await expect(page.getByTestId('aiws-directory-device')).toHaveCount(1)
+        await page.getByTestId('aiws-album-switch').tap()
+        await expect(page.getByTestId('aiws-mobile-album')).toHaveAttribute('data-mode', 'wall')
         await showBlock(page, 'footprints-passport')
         await expect(page.getByTestId('aiws-passport-empty')).toContainText('0')
+        await expect(page.getByTestId('aiws-mobile-album')).toHaveCount(0)
+        await showBlock(page, 'footprints-timeline')
+        await showBlock(page, 'stamps')
+        await expect(page.getByTestId('aiws-mobile-album')).toHaveCount(0)
       }
     }
     for (const id of ['page-tips', 'trip-day-5']) {
@@ -1567,6 +1581,201 @@ test('T02 · an existing trip previews artwork and keeps its custom reading layo
 })
 
 const photoTarget = (entity_id: string, record_id: string) => ({ entity_id, selector: { kind: 'table_record', record_id } })
+
+async function springAlbum(api: Api) {
+  const { workspace_id } = await api.rpc(alice, 'ext.create_from_template', {
+    pkg_id: 'team-trip.buckyos.bns.did', template_id: 'team-trip',
+    data: { destination: { name: '京都' }, members: [{ user_id: 'alice', name: '小满' }, { user_id: 'bob', name: '阿哲' }, { user_id: 'foot', name: 'Maya' }],
+      dates: { start_date: '2027-04-12', end_date: '2027-04-15' } },
+  })
+  const { epoch } = await api.rpc(alice, 'ws.get_info', { workspace_id })
+  const ws = { workspace_id, epoch }
+  const trip = [
+    ['清水寺', 0, [16, 4, 7, 6, 17, 5], [16, 7, 6]],
+    ['二年坂', 1, [18, 20, 19, 9, 21, 8], [8, 9, 20]],
+    ['祇园', 1, [1, 11, 10, 22], [11, 22, 10]],
+    ['鸭川', 1, [23, 3, 2], [23, 3, 2]],
+    ['岚山', 2, [24, 0, 12, 26, 13, 27, 25], [0, 12, 25]],
+    ['伏见稻荷大社', 3, [29, 28, 14], [14, 28, 29]],
+    ['奈良公园', 3, [15, 30, 31], [15, 31, 30]],
+  ] as const
+  const captions = ['开往春天', '窗外的小院', '灯亮了', '鸭川的夜', '清水舞台', '朱红色的门', '一枝樱花', '我们俩',
+    '夕阳下的八坂塔', '抹茶时间', '开饭啦', '祇园夜色', '竹林深处', '庭院里的春天', '千本鸟居', '小鹿，你好',
+    '春日限定', '许个愿', '咔嚓！', '团子', '两个人的散步', '橘猫午睡', '干杯！', '日落时分',
+    '樱花列车', '河上小船', '抬头一片绿', '抹茶一碗', '石狐狸', '朱红鸟居', '第一口仙贝', '樱花树下']
+  const samples = process.env.AIWS_E2E_ALBUM_SAMPLES
+  const files = trip.flatMap(([, day, ids], index) => ids.map((id, i) => ({
+    id, name: String(index) + i + (samples ? '.webp' : '.png'), date: '2027-04-' + (12 + day), place: 'p' + index,
+    token: [3, 7, 10, 15, 17, 21, 22, 27, 31].includes(id) ? alice : id % 2 ? bob : 'tok-foot',
+  })))
+  const object = new Map<number, string>()
+  const entity_id = 'photos-d'
+  for (const token of [alice, bob, 'tok-foot']) {
+    const uploads = files.filter(f => f.token === token)
+    for (const { id } of uploads) {
+      const bytes = samples ? readFileSync(samples + '/' + id + '.webp') : Buffer.concat([PNG, Buffer.from('spring-' + id)])
+      object.set(id, (await api.uploadAsset(token, workspace_id, bytes)).object_id)
+    }
+    const saved = await api.commit(token, ws, uploads.map(({ name, id }) => ({
+      op: 'dir.set_member', entity_id, name, member: { kind: 'file', object_id: object.get(id) }, expect: { rev: 0 },
+    })))
+    expect(saved.status, JSON.stringify(saved)).toBe('accepted')
+  }
+  const { members } = await api.rpc(alice, 'dir.list', { workspace_id, entity_id })
+  const picks = trip.flatMap(([, , , ids], index) => ids.map(id => ({ object_id: object.get(id), group: 'p' + index, manual: true, note: captions[id] })))
+  const linked = await api.commit(alice, ws, [
+    { op: 'table.insert_records', source_id: 'places', records: trip.map(([title, day], index) => ({
+      record_id: 'p' + index, values: { title, day: day + 1, order: String.fromCharCode(98 + index) },
+    })) },
+    { op: 'entity.set_props', entity_id: 'page-photos', key: 'config', props: { theme: { variant: 'kyoto' } } },
+    { op: 'entity.set_props', entity_id: 'photos', key: 'config', props: { picks } },
+    ...files.map(({ name, place, date }) => ({ op: 'dir.link', entity_id, name, expect: { rev: members[name].rev },
+      link: { place: photoTarget('places', place), date } })),
+  ])
+  expect(linked.status, JSON.stringify(linked)).toBe('accepted')
+  return workspace_id
+}
+
+test.describe('Phone album', () => {
+  test.use({ isMobile: true, hasTouch: true, userAgent: devices['iPhone 13'].userAgent, viewport: { width: 390, height: 844 } })
+  test('32 photos share one full-screen canvas, personal filters and stable place anchors', async ({ api, page, browserName }) => {
+    test.setTimeout(120_000)
+    const id = await springAlbum(api)
+    const head = await api.headSeq(alice, id)
+    await openWorkspacePage(page, alice, id, 'page-photos')
+    const album = page.getByTestId('aiws-mobile-album')
+    const wall = page.getByTestId('aiws-wall')
+    const grid = page.getByTestId('aiws-album-grid')
+    const groups = grid.locator('section[data-group]')
+    const cards = grid.getByTestId('aiws-directory-member')
+    const counts = () => groups.evaluateAll(sections => sections.map(s => s.querySelectorAll('[data-member]').length))
+    const capture = async (name: string) => {
+      await expect.poll(() => page.locator('.aiws-album .aiws-dir-thumb, .aiws-phone-tree .aiws-dir-thumb').evaluateAll(thumbs =>
+        thumbs.filter(el => {
+          const r = el.getBoundingClientRect()
+          return r.width > 0 && r.top < innerHeight && r.bottom > 0
+        }).every(el => !!el.querySelector('img')?.naturalWidth))).toBe(true)
+      await expect(page.getByTestId('aiws-status-row')).not.toContainText('待同步')
+      await picture(page, 'album-' + (browserName === 'chromium' ? '' : browserName + '-') + name)
+    }
+    const checkFrame = async (width: number, height: number) => {
+      await expect.poll(() => album.boundingBox()).toEqual({ x: 0, y: 0, width, height })
+      for (const button of await album.locator('.aiws-album-pill button').all()) {
+        await expect(button).toBeInViewport({ ratio: .99 })
+        await expect.poll(() => button.evaluate(el => {
+          const { x, y, width, height } = el.getBoundingClientRect()
+          return el.contains(document.elementFromPoint(x + width / 2, y + height / 2))
+        })).toBe(true)
+      }
+    }
+    await expect(album).toHaveAttribute('data-mode', 'wall')
+    await expect(wall.locator('header')).toContainText('京都')
+    await expect(wall.locator('header')).toContainText('2027-04-12')
+    await expect(wall.locator('button.aiws-album-frame')).toHaveCount(21)
+    await expect(wall.getByTestId('aiws-album-station')).toHaveCount(7)
+    await expect(wall.locator('button.aiws-album-frame').first().locator('img').first()).toBeVisible()
+    for (const [width, height] of [[320, 568], [844, 390], [390, 844]]) {
+      await page.setViewportSize({ width, height })
+      await checkFrame(width, height)
+      await expect(album.getByTestId('aiws-directory-device')).toHaveCount(0)
+      await capture('wall-' + width)
+      await page.getByTestId('aiws-album-switch').tap()
+      await expect(cards).toHaveCount(32)
+      await expect.poll(counts).toEqual([6, 13, 7, 6])
+      await expect(album.getByTestId('aiws-directory-device')).toHaveCount(1)
+      await checkFrame(width, height)
+      await expect(cards.first().locator('img').first()).toBeVisible()
+      await capture('all-' + width)
+      await page.getByTestId('aiws-album-switch').tap()
+    }
+    await openOutline(page)
+    await expect(outlineItem(page, 'group-p0')).toBeVisible()
+    await expect(outlineItem(page, 'group-p0').locator('img')).toBeVisible()
+    await capture('outline')
+    const jump = async () => {
+      await page.getByTestId('aiws-phone-tree-search').fill('岚山')
+      await expect(outlineItem(page, 'group-p0')).toHaveCount(0)
+      await outlineItem(page, 'group-p4').tap()
+    }
+    await jump()
+    const station = wall.locator('[data-group="p4"] h3')
+    await expect(station).toBeInViewport({ ratio: .99 })
+    const y = (await station.boundingBox())!.y
+    await station.getByTestId('aiws-album-station').tap()
+    await expect(cards).toHaveCount(7)
+    await cards.nth(1).tap()
+    await expect(page.getByTestId('aiws-album-detail')).toContainText('岚山')
+    await expect(page.locator('.aiws-album-print img')).toBeVisible()
+    await expect(page.getByTestId('aiws-annotation-save')).toBeVisible()
+    const draft = page.getByTestId('aiws-album-comments').locator('textarea')
+    await draft.fill('这张是从桥上拍的吗？')
+    await capture('discuss')
+    await page.getByTestId('aiws-album-expand').tap()
+    const preview = page.getByTestId('aiws-directory-preview')
+    await expect(preview.getByTestId('content-preview-image-stage').locator('img').first()).toBeVisible()
+    await capture('big')
+    const screen = browserName === 'chromium' ? await page.context().newCDPSession(page) : null
+    const swipe = async (x: number, dx: number, dy = 0) => {
+      if (!screen) return page.getByTestId('content-preview-' + (dy ? 'exit' : dx < 0 ? 'next' : 'prev')).tap()
+      for (let i = 0; i < 6; i++) {
+        await screen.send('Input.dispatchTouchEvent', { type: i === 0 ? 'touchStart' : 'touchMove',
+          touchPoints: [{ x: x + i * dx, y: 400 + i * dy }] })
+      }
+      await screen.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    }
+    const shown = async (index: number) => {
+      const image = preview.getByTestId('content-preview-image')
+      await expect(image).toHaveAttribute('alt', (await cards.nth(index).getAttribute('data-name'))!)
+      await expect.poll(() => image.evaluate(el => {
+        const r = el.getBoundingClientRect()
+        return r.left + r.width / 2
+      })).toBeCloseTo(195, 0)
+    }
+    await swipe(300, -45)
+    await shown(2)
+    await page.getByTestId('content-preview-exit').tap()
+    await expect(preview).toHaveCount(0)
+    await expect(draft).toHaveValue('')
+    await page.getByTestId('aiws-album-expand').tap()
+    await shown(2)
+    await swipe(90, 45)
+    await shown(1)
+    await swipe(190, 0, 30)
+    await expect(preview).toHaveCount(0)
+    await expect(draft).toHaveValue('这张是从桥上拍的吗？')
+    await screen?.detach()
+    await page.getByTestId('aiws-album-close').tap()
+    await page.getByTestId('aiws-album-switch').tap()
+    await expect.poll(async () => (await station.boundingBox())?.y).toBeCloseTo(y, 0)
+    await openPhoneMenu(page, ['aiws-menu-album-background', 'aiws-menu-album-linen'])
+    await expect(wall).toHaveClass(/is-linen/)
+    await openPhoneMenu(page, ['aiws-menu-album-banner'])
+    await expect(wall.locator('header')).toHaveCount(0)
+    await openOutline(page)
+    await expect(outlineItem(page, 'group-p4')).toHaveAttribute('aria-current', 'location')
+    await outlineItem(page, 'group-p0').tap()
+    await expect(wall.locator('[data-group="p0"] h3')).toBeInViewport({ ratio: .99 })
+    await openOutline(page)
+    await jump()
+    await expect.poll(async () => Math.abs((await station.boundingBox())!.y - y)).toBeLessThanOrEqual(1)
+    await capture('linen')
+    await page.getByTestId('aiws-album-switch').tap()
+    await expect(cards).toHaveCount(32)
+    await openOutline(page)
+    await page.getByTestId('aiws-outline-group-place').tap()
+    await expect.poll(counts).toEqual([6, 6, 4, 3, 7, 3, 3])
+    await page.getByTestId('aiws-outline-filter-mine').tap()
+    await expect.poll(counts).toEqual([2, 1, 2, 1, 1, 2])
+    await expect(cards).toHaveCount(9)
+    await capture('filters')
+    await page.getByTestId('aiws-outline-filter-favorites').tap()
+    await expect(cards).toHaveCount(0)
+    await page.getByTestId('aiws-outline-clear').tap()
+    await expect.poll(counts).toEqual([6, 6, 4, 3, 7, 3, 3])
+    await expect(cards).toHaveCount(32)
+    expect(await api.headSeq(alice, id)).toBe(head)
+  })
+})
 
 test('V09 · the wall groups readable photos by local day or place and leaves the passport empty', async ({ api, page }) => {
   const ws = await create(api)

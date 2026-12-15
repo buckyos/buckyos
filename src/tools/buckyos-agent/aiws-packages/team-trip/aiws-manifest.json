@@ -98,7 +98,7 @@
         }
       },
       "description": "Describe a destination, travel month, group and expense preferences. Let your Agent plan the shared itinerary and artwork, or start planning yourself.",
-      "digest": "sha256:538a2e8fdf3cff1d65208614f2beb7f168c2edb95baa34f8057b1ce63c4f31ce",
+      "digest": "sha256:9977b3d69b231ada10b56346fd251524ef8fff5f588bcc798bbe95929a4ffcc1",
       "id": "team-trip",
       "meta": {
         "migration": {
@@ -130,7 +130,8 @@
           },
           "defaults": {
             "all-photos": [
-              "item_fields"
+              "item_fields",
+              "mobile_album"
             ],
             "itinerary-1": [
               "plan_fields"
@@ -140,8 +141,12 @@
               "item_fields",
               "filter_presets"
             ],
+            "page-photos": [
+              "extend_to_edges"
+            ],
             "photos": [
-              "item_fields"
+              "item_fields",
+              "mobile_album"
             ],
             "places-map": [
               "stop_fields",

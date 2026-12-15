@@ -31,16 +31,16 @@ export type AssetStill =
  * rendition plays it: `useAssetInline`). `allowOriginal: false`: never read the original (a video's frame drawn by this
  * browser from the whole file, for a small picture of a row): where it would stand in, the still is an error.
  */
-export function useAssetStill(reader: AssetReader | null, asset: AssetFacts | null, name: string, box: ShownBox | null, options?: Pick<PreviewThumbnailRequest, 'allowOriginal'>): AssetStill & { retry: () => void } {
+export function useAssetStill(reader: AssetReader | null, asset: AssetFacts | null, name: string, box: ShownBox | null, options?: Pick<PreviewThumbnailRequest, 'allowOriginal'> & { serviceFirst?: boolean }): AssetStill & { retry: () => void } {
   const packaged = printAssetUrl(asset?.object_id)
   // a guest, a Limited account or an External DID has no content-store session of its own, and this browser cannot
   // decode every picture (HEIC): their stills are made by the file service through the Workspace (目录控件 TODO §3.3)
   const first = useStillsFirst(reader)
   const type = asset ? assetMediaType(asset.media_type, asset.file_name ?? name) : ''
   const undecodable = type.startsWith('image/') && mediaKindOf(type) === 'file'
-  const wantService = Boolean(reader?.still && asset && !packaged && (undecodable || first === true))
+  const wantService = Boolean(reader?.still && asset && !packaged && (undecodable || first === true || options?.serviceFirst))
   const service = useServiceStill(wantService ? reader : null, asset ? { objectId: asset.object_id } : null, box)
-  const viaService = wantService && service.status !== 'error'
+  const viaService = wantService && (service.status !== 'error' || options?.serviceFirst)
   const source = reader && asset && !packaged && !viaService && (first !== null || undecodable) ? assetSourceOf(reader, asset, name) : null
   const thumb = usePreviewThumbnail(box ? source : null, { ...(box ?? { width: 1, height: 1 }), ...options })
   if (packaged) return { status: 'ready', url: packaged, via: 'print', retry: thumb.retry }

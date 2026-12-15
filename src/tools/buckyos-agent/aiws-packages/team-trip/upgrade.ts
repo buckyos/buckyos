@@ -1,5 +1,5 @@
 import { isDeepStrictEqual as equal } from "node:util";
-import { phoneBar, phoneMap, setDefinition, upgradeDefinitions } from "./make.ts";
+import { phoneBar, phoneMap, photoDefaults, setDefinition, upgradeDefinitions } from "./make.ts";
 import { active, filter, stopFields as defaults } from "./src/overview.ts";
 import { stopFields, stopOrder, strings, textOf } from "../../../../frame/aiworkspace/controls/stops.ts";
 
@@ -203,12 +203,29 @@ export function phoneUpdates(table: Wire, page: Wire, map: Wire, bar: Wire) {
   return { definition, config, placement, map: { ...phoneMap, ...map.payload.config } };
 }
 
+export function phonePhotoUpdate(id: keyof typeof photoDefaults, parent: string | undefined, payload: Wire, warnings: string[]) {
+  const valid = id === "page-photos" ? parent === "surfaces" && payload.kind === "surface"
+    : parent === "page-photos" && payload.view?.type === "directory" && payload.source_ref?.entity_id === "photos-d";
+  if (!valid) {
+    warnings.push(`${id}: moved or modified`);
+    return;
+  }
+  const config = payload.config ?? {};
+  const defaults = photoDefaults[id];
+  for (const [key, value] of Object.entries(defaults)) {
+    if (Object.hasOwn(config, key) && !equal(config[key], value)) warnings.push(`${id}.config.${key}: custom value retained`);
+  }
+  return { ...defaults, ...config };
+}
+
 export async function upgrade(call: RPC, workspace_id: string, confirm?: string): Promise<Wire> {
   const rpc: RPC = (method, params) => call(method, { workspace_id, ...params });
   const { epoch, head_seq, acl_rev, from_template } = await rpc("ws.get_info");
   const stamp = { workspace_id, epoch, head_seq, acl_rev };
   if (from_template && from_template.template_id !== "team-trip") throw Error("Expected a Team trip instance.");
-  const ids = new Set<string>((await rpc("doc.outline")).entities.map((e: Wire) => e.entity_id));
+  const parents = new Map<string, string>((await rpc("doc.outline")).entities.map((e: Wire) => [e.entity_id, e.parent_id]));
+  const ids = new Set(parents.keys());
+  const warnings: string[] = [];
   const operations: Wire[] = [];
   const preconditions: Wire[] = [];
   async function entity(entity_id: string) {
@@ -223,7 +240,7 @@ export async function upgrade(call: RPC, workspace_id: string, confirm?: string)
     if (keys.length) operations.push({ op: "entity.set_keys", entity_id, keys });
   }
   async function submit(message: string, definition: string, preview: Wire) {
-    if (!operations.length) return { ...stamp, status: "already_converted", definition };
+    if (!operations.length) return { ...stamp, status: "already_converted", definition, warnings };
     const request = { protocol_version: "1.3", epoch, idempotency_key: "team-trip-upgrade-" + head_seq + "-" + acl_rev,
       message, operations, preconditions };
     const prepared = await rpc("doc.prepare", request);
@@ -233,19 +250,30 @@ export async function upgrade(call: RPC, workspace_id: string, confirm?: string)
     if (!digest || latest.epoch !== epoch || latest.head_seq !== head_seq || latest.acl_rev !== acl_rev ||
       confirm !== undefined && confirm !== digest) throw Error("Preview changed. Run again without --apply.");
     if (confirm === undefined) {
-      return { ...stamp, status: "preview", digest, definition, ...preview,
+      return { ...stamp, status: "preview", digest, definition, warnings, ...preview,
         update: operations.filter(o => o.op === "entity.set_keys").map(o => o.entity_id),
         fields: operations.filter(o => o.op === "table.add_field").map(o => o.source_id + "." + o.field.field_id) };
     }
     const result = await rpc("doc.commit", request);
     if (result.status !== "accepted") throw Error("Conversion refused " + JSON.stringify(result));
-    return { ...stamp, status: "accepted", commit_id: result.commit_id, head_seq: result.seq, definition };
+    return { ...stamp, status: "accepted", commit_id: result.commit_id, head_seq: result.seq, definition, warnings };
   }
   const plan = await read("plan");
   const added = [...newTables, ...newBlocks];
   if (plan.payload.tree?.order_field === "sort_key" && added.every(id => ids.has(id))) {
     const table = await read("overview-table");
-    if (table.payload.view?.type === "table") return { ...stamp, status: "already_converted" };
+    for (const id of Object.keys(photoDefaults) as (keyof typeof photoDefaults)[]) {
+      if (!ids.has(id)) {
+        warnings.push(`${id}: missing`);
+        continue;
+      }
+      const old = await read(id);
+      const config = phonePhotoUpdate(id, parents.get(id), old.payload, warnings);
+      if (config) patch(id, old, { config });
+    }
+    if (table.payload.view?.type === "table") {
+      return submit("Team trip · Enable the phone photo album", (await read("organizer")).payload.def_ref?.entity_id, { add: [] });
+    }
     const page = await read("page-itinerary");
     const map = await read("places-map");
     const bar = await entity("trip-bar");
@@ -254,7 +282,7 @@ export async function upgrade(call: RPC, workspace_id: string, confirm?: string)
     patch("places-map", map, { config: next.map });
     const place = !equal(next.placement, bar.placement);
     if (place) operations.push({ op: "tree.place", entity_id: "trip-bar", placement: next.placement, expect: { rev: bar.struct_rev } });
-    return submit("Team trip · Enable the phone map overview", next.definition, { add: [], placement: place ? { "trip-bar": next.placement } : {} });
+    return submit("Team trip · Enable the phone map overview and photo album", next.definition, { add: [], placement: place ? { "trip-bar": next.placement } : {} });
   }
   if (plan.payload.tree || added.some(id => ids.has(id)) ||
     ["parent", "sort_key", "group_ids"].some(id => plan.fields.some((f: Wire) => f.field_id === id))) {
@@ -337,6 +365,13 @@ export async function upgrade(call: RPC, workspace_id: string, confirm?: string)
     else if (!existing.includes(id)) continue;
     const old = id === "organizer" ? organizer : id === "overview-table" ? overview : await read(id);
     const target = create(from).payload;
+    if (Object.hasOwn(photoDefaults, id)) {
+      const config = phonePhotoUpdate(id as keyof typeof photoDefaults, parents.get(id), old.payload, warnings);
+      if (!config) continue;
+      if (id === "page-photos") target.config.extend_to_edges = config.extend_to_edges;
+      else target.config = { ...target.config, ...config };
+      if (target.bindings) target.bindings = { ...target.bindings, ...old.payload.bindings };
+    }
     if (from === "page-itinerary" && id !== from) delete target.config.params;
     if (target.def_ref && old.payload.def_ref?.entity_id !== definition) throw Error("Custom HTML definition on " + id);
     if (target.source_ref && target.source_ref.entity_id !== old.payload.source_ref?.entity_id) {

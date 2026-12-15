@@ -119,12 +119,13 @@ pub struct Child {
 /// The live children of `parent` the caller's scope sees (readable or not), in sibling order, with shadowing.
 pub fn visible_children(ctx: &dyn ReadCtx, access: &Access, parent: &str) -> WsResult<Vec<Child>> {
     let mut out: Vec<Child> = Vec::new();
+    let mut photos = std::collections::BTreeMap::new();
     for edge in ctx.children(parent)? {
         let Some(e) = ctx.entity(&edge.child_id)? else { continue };
         if !e.alive() || !access.sees_scope(&e) {
             continue;
         }
-        let readable = access.can_read(ctx, &e)?;
+        let readable = access.can_read_cached(ctx, &e, Some(&mut photos))?;
         out.push(Child { entity: e, readable, shadowed: false });
     }
     // the winner of each name: the best class, then the first in sibling order

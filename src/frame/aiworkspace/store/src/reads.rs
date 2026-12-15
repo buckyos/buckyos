@@ -405,7 +405,8 @@ impl Workspace {
         let object = aiworkspace_core::canonical::parse_strict(&self.objects.get_object(id)?)?;
         if object["ws_type"] == TYPE_ANNOTATION {
             let payload = object["content"].as_object().ok_or_else(|| WsError::invalid_schema("stored annotation content must be an object"))?;
-            if payload.contains_key("context") && !read::annotation_target_readable(ctx, access, payload)? {
+            if (payload.contains_key("context") || aiworkspace_core::anchor::photo_range(payload).is_some())
+                && !read::annotation_target_readable(ctx, access, payload)? {
                 return Err(WsError::denied("read capability required on the annotation target"));
             }
         }

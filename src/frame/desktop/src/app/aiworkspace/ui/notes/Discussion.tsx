@@ -24,7 +24,7 @@ function useSaveNote() {
   }
 }
 
-function Reply({ reply, poll, continued }: { reply: AnnotationMark; poll?: NotePoll; continued: boolean }) {
+export function Reply({ reply, poll, continued }: { reply: AnnotationMark; poll?: NotePoll; continued: boolean }) {
   const { t, list } = useAiwsText()
   const store = useStore()
   const save = useSaveNote()

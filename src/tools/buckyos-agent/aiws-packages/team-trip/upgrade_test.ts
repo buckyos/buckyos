@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { connect, mapRows, phoneUpdates, upgrade, upgradeFilter } from "./upgrade.ts";
-import { phoneBar, phoneMap } from "./make.ts";
+import { connect, mapRows, phonePhotoUpdate, phoneUpdates, upgrade, upgradeFilter } from "./upgrade.ts";
+import { phoneBar, phoneMap, photoDefaults, upgradeDefinitions } from "./make.ts";
 import { filter } from "./src/overview.ts";
 
 const row = (record_id: string, values: Record<string, unknown>) => ({ record_id, values, revs: {} });
@@ -68,6 +68,36 @@ Deno.test("0.1.20 Overview updates the stock phone viewport and leaves custom la
   assert.deepEqual(phoneUpdates(table, { payload: { config: update.config } }, { payload: { ...map.payload, config: update.map } },
     { ...bar, placement: update.placement }), update);
   assert.throws(() => phoneUpdates(table, page, { payload: { ...map.payload, bindings: {} } }, bar), /Custom Overview bindings/);
+});
+
+Deno.test("mobile album defaults are confined to the two phone entries and never replace a custom value", () => {
+  const creates = new Map(upgradeDefinitions().filter(op => op.op === "entity.create").map(op => [op.entity_id, op]));
+  const warnings: string[] = [];
+  for (const id of ["page-photos", "photos", "all-photos"] as const) {
+    const target = creates.get(id)!;
+    const parent = String(target.parent_id);
+    const original = target.payload as { config: Record<string, unknown> };
+    const key = Object.keys(photoDefaults[id])[0];
+    const config = { ...original.config, picks: [{ object_id: "original", manual: true, note: "记得", frame: "dark" }] };
+    const old = { ...original, config: { ...config } };
+    Reflect.deleteProperty(old.config, key);
+    const updated = phonePhotoUpdate(id, parent, old, warnings);
+    assert.deepEqual(updated, config);
+    assert.deepEqual(phonePhotoUpdate(id, parent, { ...old, config: updated }, warnings), config);
+    assert.equal(Object.hasOwn(old.config, key), false);
+    const custom = { ...old, config: { ...old.config, [key]: false } };
+    assert.deepEqual(phonePhotoUpdate(id, parent, custom, warnings), custom.config);
+    assert.equal(warnings.pop(), `${id}.config.${key}: custom value retained`);
+    assert.equal(phonePhotoUpdate(id, "another-page", original, warnings), undefined);
+    assert.equal(warnings.pop(), `${id}: moved or modified`);
+  }
+  assert.deepEqual(warnings, []);
+  const source = { view: { type: "directory" }, source_ref: { entity_id: "another-dir" } };
+  assert.equal(phonePhotoUpdate("photos", "page-photos", source, warnings), undefined);
+  assert.deepEqual(warnings, ["photos: moved or modified"]);
+  for (const id of ["prep-photos", "stamps"]) {
+    assert.equal(Object.hasOwn((creates.get(id)!.payload as { config: object }).config, "mobile_album"), false);
+  }
 });
 
 // Run only against start-backend.mjs with the preserved 0.1.12 package.

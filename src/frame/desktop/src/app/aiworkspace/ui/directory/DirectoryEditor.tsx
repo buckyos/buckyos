@@ -7,6 +7,8 @@
  * no hover, right click, keyboard or exact dragging is needed; on a desktop files can also be dropped in and rows
  * dragged onto a folder or a breadcrumb step. Writes go through ./ops (existing directory operations). */
 
+import { FullscreenInsets, noFullscreenInsets } from '../canvas/fullscreen'
+import { MobileAlbum } from './MobileAlbum'
 import { ThemeContext } from '../canvas/theme'
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { ArrowLeft, ChevronRight, Copy, Download, ExternalLink, Eye, FolderDown, FolderInput, FolderOpen, FolderPlus, FolderSync, Link2, Pin, ListChecks, MoreHorizontal, Pencil, Plus, Replace, Send, Trash2, Unlink, Upload, X } from 'lucide-react'
@@ -46,9 +48,9 @@ import { unwrap } from '../../api/client'
 import { usePresence, presenceName } from '../../state/presence'
 import { useCurrentUser } from '../../../../presentation/currentUser'
 import { Badge, PhotoLinks, Highlights } from './PhotoTools'
-import { photoLabels, album, fill, keep, groupOf, targetOf, summary, photoFilter, type PhotoFilters, type Photo, type PhotoConfig, type Picked, type Preset } from './photos'
+import { photoLabels, album, fill, groupOf, targetOf, summary, photoFilter, type PhotoFilters, type Photo, type PhotoConfig, type Picked, type Preset } from './photos'
 import type { PhotoLink, FileMember, Rating } from './model'
-import { changeWall } from './wall'
+import { changeWall, setOnWall, useAlbumWall } from './wall'
 import { placePhoto, transferPhoto } from './transfer'
 import './directory.css'
 
@@ -106,6 +108,10 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
   const label = (key: string) => t(photoLabels[key])
   const ui = useWorkspaceUi()
   const saved = (payload?.config ?? {}) as PhotoConfig
+  const insets = useContext(FullscreenInsets)
+  const mobile = phone && size === 'full' && insets !== noFullscreenInsets && !printing && !standalone && !crumbs.length && !!cellId &&
+    saved.layout === 'photos' && saved.fixed_day == null && !saved.curated && !!saved.mobile_album && typeof saved.mobile_album === 'object'
+  const albumWall = useAlbumWall(rootId, mobile ? cellId : undefined, saved)
   const variantName = useContext(ThemeContext).variant
   const grouping = !saved.curated && variantName && saved.wall_groups?.[variantName]
   const config = grouping === 'day' || grouping === 'place' ? { ...saved, wall_group: grouping } : saved
@@ -123,7 +129,7 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
   const view = settings.layout ?? 'list'
   const wallEnabled = !!config.wall && !crumbs.length
   const wall = wallEnabled && (printing || !!standalone || settings.mode === 'wall')
-  const media = config.accept === 'media'
+  const media = mobile || config.accept === 'media'
   const tables = Object.fromEntries(Object.entries(payload?.bindings ?? {}).filter(([k]) => ['places','items','footprints'].includes(k)).map(([k,v]) => [k,v.entity_id]))
   const paramId = paramExpression(config.fixed_day) ? config.fixed_day.$param : undefined
   const viewParams = useViewParams(paramId ? cellId : undefined)
@@ -140,7 +146,7 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
   const issue = viewParams.error || daily.error || (!viewParams.loading && invalidDay ? t('aiworkspace.map.invalidBindings') : null)
   const [filtering, setFiltering] = useState(false)
   const [filters, setFilters] = useState<PhotoFilters>({})
-  const filter = photoFilter(preset.filter, filters, day, tables.items ? daily.rows.map(row => row.record_id) : undefined)
+  const filter = mobile ? albumWall.config.wall_filter : photoFilter(preset.filter, filters, day, tables.items ? daily.rows.map(row => row.record_id) : undefined)
   const params = typeof day === 'number' ? { ...(config.params as Record<string, Json>), day } : config.params
   const base = useTableBase(config.tz || config.base_date ? tables.items : null).base
   const timezone = base?.tz ?? config.tz
@@ -167,26 +173,27 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
   },[listing,data,optimistic])
   const reloadListing = listed.reload
   const reader = mounted ? mountReader(store) : sessionAssetReader(store.session)
-  const entries = entriesAt(members, place.prefix, compare).filter((e) => e.kind !== 'file' || (!issue && !viewParams.loading && !daily.loading && (!filter || listing?.matches?.has(e.key))))
+  const entries: Entry[] = mobile ? Object.entries(members).flatMap(([key,member]): Photo[] => member.kind === 'file' ?
+    [{ id: 'm:' + key, key, name: key.split('/').at(-1)!, member, kind: 'file' }] : []) : entriesAt(members, place.prefix, compare).filter((e) => e.kind !== 'file' || (!issue && !viewParams.loading && !daily.loading && (!filter || listing?.matches?.has(e.key))))
   const photos = entries.filter((entry):entry is Photo => entry.kind === 'file')
   const byId = new Map(Object.values(members).flatMap((m) => m.kind === 'file' ? [[m.object_id,m] as const] : []))
   const storedPicks = (Array.isArray(config.picks) ? config.picks : []).filter((p) => typeof p?.object_id === 'string').map((p) => {
     const m = byId.get(p.object_id)
     return m?.kind === 'file' ? {...p,group:groupOf(m,config)} : p
   })
-  const recommend = wall && config.wall_groups && !config.curated && !config.wall_filter && !listing?.truncated
+  const recommend = !mobile && wall && config.wall_groups && !config.curated && !config.wall_filter && !listing?.truncated
   const picks = recommend ? fill(storedPicks, photos.filter(e => e.member.media === 'image' || e.member.media === 'video' || /^(image|video)\//.test(e.member.media_type ?? ''))
     .sort((a, b) => (b.member.rating?.total ?? 0) - (a.member.rating?.total ?? 0) || a.member.object_id.localeCompare(b.member.object_id))
-    .map(e => ({ object_id: e.member.object_id, group: groupOf(e.member, config) })), targetOf(config)) : storedPicks
+    .map(e => ({ object_id: e.member.object_id, group: groupOf(e.member, config) })), targetOf(config), config.wall_excluded) : storedPicks
   const chosen = new Map(picks.map((p) => [p.object_id,p]))
-  const groups = album(entries,settings,wall,listing?.places ?? [])
+  const groups = album(mobile ? [] : entries,settings,wall,listing?.places ?? [])
   const missingPicks = config.curated && listing && !listing.truncated ? picks.filter(p => !byId.has(p.object_id)) : []
   if (config.curated && wall) {
     const rank = (key: string) => picks.findIndex(p => p.group === key)
     groups.sort(([a],[b]) => (rank(a) < 0 ? Infinity : rank(a)) - (rank(b) < 0 ? Infinity : rank(b)))
   }
   const [previewGroup,setPreviewGroup] = useState<string|null>(null)
-  const files = wall ? picks.flatMap((p) => photos.filter((e) => e.member.object_id === p.object_id && groupOf(e.member,config) === previewGroup)) : groups.flatMap(([,items]) => items)
+  const files = mobile ? [] : wall ? picks.flatMap((p) => photos.filter((e) => e.member.object_id === p.object_id && groupOf(e.member,config) === previewGroup)) : groups.flatMap(([,items]) => items)
   const person = useCurrentUser()
   const presence = usePresence()
   const displayName = (id?:string) => {
@@ -197,7 +204,7 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
   }
   const titleFor = (key:string,first:Photo) => {
     if (config.titles?.[key]) return config.titles[key]
-    if (wall && config.wall_group !== 'day') return first.member.place_title ?? (key || label('other'))
+    if (wall ? config.wall_group !== 'day' : settings.group === 'place') return first.member.place_title ?? (key || t('aiworkspace.directory.album.noPlace'))
     if (!wall && settings.group === 'added_by') return displayName(key)
     return [first.member.day == null ? '' : t('aiworkspace.directory.photo.dayN',{n:first.member.day}),key || label('noDate')].filter(Boolean).join(' · ')
   }
@@ -272,12 +279,12 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
       const target = placeOf(rootId, found.crumbs)
       const key = found.name !== null && variant !== 'static' ? `${target.prefix}${found.name}` : null
       setPendingPreview(key)
-      setCrumbs(found.crumbs)
+      if (!mobile || !key || target.entityId !== rootId) setCrumbs(found.crumbs)
       // already there: the place does not change, the preview opens now
       if (key) { setPreview({ key, nonce: nextPreviewNonce() }); setShownKey(key) }
     })
     return () => { live = false }
-  }, [cellId, linkTick, rootId, store, variant])
+  }, [cellId, linkTick, rootId, store, variant, mobile])
 
   const run = async (action: () => Promise<unknown>) => {
     setError(null)
@@ -300,10 +307,8 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
     if (cellId && canCurate) await changeWall(store,cellId,fn)
   })
   const change = (patch:Partial<PhotoConfig>) => void updateWall((c) => ({...c,...patch}))
-  const pin = (e:Photo,patch?:Partial<Picked>) => void updateWall((c) => ({...c,picks:keep(c.picks ?? [],{
-    object_id:e.member.object_id, group:groupOf(e.member,config),manual:true,...patch
-  },targetOf(config))}))
-  const remove = (id:string) => void updateWall((c) => ({...c,picks:c.picks?.filter((p) => p.object_id !== id) ?? []}))
+  const pin = (e:Photo,patch?:Partial<Picked>) => void updateWall(c => setOnWall(c, e.member.object_id, groupOf(e.member,config), true, patch))
+  const remove = (id:string) => void updateWall(c => setOnWall(c, id, '', false))
   const autoFill = () => run(async () => {
     if (!cellId || !canCurate) return
     const conditions = [filter,config.wall_filter,{op:'cmp',field_id:'media',operator:'in',value:['image','video']}].filter(Boolean)
@@ -312,7 +317,7 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
       sort:{field_id:'rating.'+(config.wall_sort ?? 'total'),desc:true},
     }))
     const ranked = result.items.map((m) => ({object_id:mounted ? mountedId(rootId,m.name,m.etag) : m.object_id,group:groupOf(m,config)}))
-    await changeWall(store,cellId,(c) => ({...c,picks:fill((c.picks ?? []).map((p) => ({...p,group:chosen.get(p.object_id)?.group ?? p.group})),ranked,targetOf(config))}))
+    await changeWall(store,cellId,(c) => ({...c,picks:fill((c.picks ?? []).map((p) => ({...p,group:chosen.get(p.object_id)?.group ?? p.group})),ranked,targetOf(config),c.wall_excluded)}))
   })
 
   /** "Same name here": the user's choice for each, or null when they cancelled. */
@@ -402,7 +407,7 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
   const linkCell = cellId ?? store.outline.all().find((e) => e.type_id === 'buckyos.cell' && e.source_id === rootId && !e.deleted)?.entity_id
   const copyLink = (entry: Entry) => {
     if (!linkCell) { setDialog({ kind: 'linkless' }); return }
-    copyRecordLink(store, linkCell, pathOf(crumbs, entry.name), null, t('aiworkspace.directory.linkCopied'))
+    copyRecordLink(store, linkCell, mobile && entry.kind === 'file' ? entry.key : pathOf(crumbs, entry.name), null, t('aiworkspace.directory.linkCopied'))
   }
 
   const replaceFile = (entry: Entry) => {
@@ -416,8 +421,8 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
     // it waits for the directory: "add" needs to know whether this editor may write
     if (!intent || !cellId || variant !== 'edit' || !data) return
     consumeIntent(cellId, intent)
-    if (intent.value === 'add' && canWrite) setMenu({ kind: 'add', anchor: anchorOf(addButton.current) })
-  }, [intent, cellId, variant, canWrite, data])
+    if (intent.value === 'add' && canWrite && !mobile) setMenu({ kind: 'add', anchor: anchorOf(addButton.current) })
+  }, [intent, cellId, variant, canWrite, data, mobile])
 
   const toggle = (entry: Entry) => setSelected((previous) => {
     const next = new Set(previous)
@@ -454,7 +459,7 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
     ...(entry.kind === 'file' ? [{ id: 'preview', label: t('aiworkspace.directory.preview'), icon: Eye, testId: 'aiws-directory-action-preview', run: () => openPreview(entry.key) }]
       : [{ id: 'open', label: t('aiworkspace.directory.open'), icon: FolderOpen, testId: 'aiws-directory-action-open', run: () => enter(entry) }]),
     ...(entry.kind === 'file' && canWrite && own(entry) ? [
-      { id:'place',testId:'aiws-directory-photo-place',label:label('location'),icon:Pin,run:()=>setLinks({entries:[entry],time:false}) },
+      { id:'place',testId:'aiws-directory-photo-place',label:mobile ? t('aiworkspace.directory.album.adjust') : label('location'),icon:Pin,run:()=>setLinks({entries:[entry],time:false}) },
       { id:'time',testId:'aiws-directory-photo-time',label:label('time'),icon:Pencil,run:()=>setLinks({entries:[entry],time:true}) },
     ]:[]),
     ...(entry.kind === 'file' && !mounted && canExport ? [
@@ -647,6 +652,7 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
   else if (!data) body = <div className="aiws-muted aiws-dir-loading">{t('aiworkspace.directory.loading')}</div>
   else if (issue) body = <div className="aiws-error" role="alert">{issue}</div>
   else if (daily.loading || viewParams.loading || filter && !listing && !listed.error) body = <div role="status">{t('aiworkspace.blocks.loading')}</div>
+  else if (mobile) body = null
   else if (wall) body = <Highlights missing={missingPicks} config={{...config,picks}} groups={groups} reader={reader} raters={listing?.raters ?? 0}
     edit={canCurate} upload={uploadButtons} title={titleFor} change={change} pin={pin} remove={remove}
     onOpen={(photo) => { setPreviewGroup(groupOf(photo.member,config));openPreview(photo.key) }}
@@ -682,6 +688,15 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
     <LockScope entity={mayEdit ? current : undefined}>
       <section className={`aiws-directory aiws-dir is-${size} is-${variant}${dropping ? ' is-dropping' : ''}${phone ? ' is-phone' : ''}`} data-testid="aiws-directory" data-size={size} data-variant={variant}
         data-view={view} data-place={placeKey} aria-label={rootName} data-role={variant === 'edit' && size === 'embedded' ? 'editor' : undefined} onClickCapture={swallowGhostClick} onPointerDownCapture={() => { ghost.current = false }} {...fileDrop}>
+        {mobile ? <>
+          {body ?? (listing && current?.capabilities.includes('read') && !read.error ?
+            <MobileAlbum key={rootId + ':' + cellId} directory={rootId} cellId={cellId} config={saved} wall={albumWall} reader={reader}
+              photos={photos} listing={listing} displayName={displayName} canExport={canExport}
+              rate={rate} upload={canWrite ? pickFromDevice : null} more={(entry,anchor) => setMenu({kind:'row',entry,anchor})}
+              openKey={preview?.key} clearKey={() => setPreview(null)} covered={!!(menu || links || dialog || canvas)}
+              onError={setError} error={error} /> :
+            <div role="status" style={{paddingTop: insets.top}}>{listed.error ?? read.error ?? t('aiworkspace.directory.loading')}</div>)}
+        </> : <>
         {size === 'full' && (
           <div className="aiws-dir-topbar">
             {onClose && <button type="button" className="aiws-dir-icon" data-testid="aiws-directory-close" aria-label={t('aiworkspace.directory.back')} title={t('aiworkspace.directory.back')} onClick={onClose}><ArrowLeft size={20} aria-hidden="true" /></button>}
@@ -732,7 +747,7 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
           {controls(['list','grid','photos'],view,(layout)=>setView({layout:layout as Preset['layout']}))}
           {controls(['name','captured','added','rating'],settings.sort ?? (view==='photos'?'captured':'name'),(sort)=>setView({sort:sort as Preset['sort']}))}
           <label><input type="checkbox" checked={!!settings.desc} onChange={() => setView({desc:!settings.desc})}/>{label('desc')}</label>
-          {controls(['day','added_by','none'],settings.group ?? (view==='photos'?'day':'none'),(group)=>setView({group:group as Preset['group']}))}
+          {controls(['day','place','added_by','none'],settings.group ?? (view==='photos'?'day':'none'),(group)=>setView({group:group as Preset['group']}))}
           {controls(['s','m','l'],settings.size ?? 'm',(size)=>setView({size:size as Preset['size']}))}
         </div>}
         {listed.error && <div className="aiws-error">{listed.error}</div>}
@@ -795,6 +810,7 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
             {size !== 'embedded' && variant === 'edit' && phone && mayEdit && <button type="button" className="aiws-dir-add" data-testid="aiws-directory-foot-add" disabled={!canWrite} onClick={(event) => setMenu({ kind: 'add', anchor: anchorOf(event.currentTarget) })}><Plus size={18} aria-hidden="true" />{t('aiworkspace.directory.add')}</button>}
           </div>
         )}
+        </>}
         {links && <PhotoLinks {...links} all={photos.filter(own)} places={listing?.places ?? []} items={listing?.items ?? []} tables={tables} id={place.entityId} close={()=>setLinks(null)}/>}
         {canvas && <DirDialog label={label('canvas')} testId="aiws-photo-canvas" onClose={()=>setCanvas(null)} actions={null}>
           {store.outline.all().filter((e) => e.kind === 'surface' && !e.deleted && e.capabilities.includes('structure')).map((e) =>
@@ -809,7 +825,7 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
           event.target.value = ''
           if (photo) void addFiles([photo],true)
         }}/>}
-        {mayEdit && <input ref={localInput} type="file" multiple accept={media?'image/*,video/*':undefined} hidden data-testid="aiws-directory-local-input" onChange={(event) => {
+        {mayEdit && <input ref={localInput} type="file" multiple accept={media || mobile ? 'image/*,video/*':undefined} hidden data-testid="aiws-directory-local-input" onChange={(event) => {
           const chosen = [...(event.target.files ?? [])]
           event.target.value = ''
           if (chosen.length) void addFiles(chosen)
@@ -817,7 +833,7 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
 
         {menu?.kind === 'add' && <DirMenu anchor={menu.anchor} label={t('aiworkspace.directory.add.title')} items={addItems} onClose={() => setMenu(null)} testId="aiws-directory-add-menu" />}
         {menu?.kind === 'more' && <DirMenu anchor={menu.anchor} label={t('aiworkspace.directory.more')} items={moreItems} onClose={() => setMenu(null)} testId="aiws-directory-more-menu" />}
-        {menu?.kind === 'row' && <DirMenu anchor={menu.anchor} label={menu.entry.name} items={rowItems(menu.entry)} onClose={() => setMenu(null)} testId="aiws-directory-row-actions" />}
+        {menu?.kind === 'row' && <DirMenu anchor={menu.anchor} label={menu.entry.name} items={rowItems(menu.entry).filter(item => !mobile || !['select','preview','pin'].includes(item.id))} onClose={() => setMenu(null)} testId="aiws-directory-row-actions" />}
 
         {dialog?.kind === 'rename' && <NameDialog title={t('aiworkspace.directory.renameTitle', { name: dialog.entry.name })} initial={dialog.entry.name} confirm={t('aiworkspace.common.save')}
           check={(name) => nameError(members, place.prefix, name, dialog.entry.name)} onSubmit={async (name) => { if (mounted) { await renameMounted(store, place, dialog.entry, name, members); reloadListing() } else await renameEntry(store, place, dialog.entry, name) }} onClose={() => setDialog(null)} />}

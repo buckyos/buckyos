@@ -20,6 +20,7 @@ use base64::Engine;
 use serde_json::{json, Value};
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
+const PHOTO_RANGE: &str = "aiws/photo";
 pub const MAX_ANCHOR_BYTES: usize = 4096;
 pub const MAX_QUOTE_CHARS: usize = 2000;
 pub const MAX_QUOTE_SIDE_CHARS: usize = 64;
@@ -271,6 +272,31 @@ pub fn target_visible(ctx: &dyn ReadCtx, target: Option<&Value>, visible: &dyn F
     }
 }
 
+pub fn photo_range(payload: &JsonMap) -> Option<&Value> {
+    payload.get("range").filter(|r| kind_of(r) == PHOTO_RANGE)
+}
+
+pub(crate) fn photo_members(e: &EntityRow) -> impl Iterator<Item = &Value> {
+    e.payload.get("members").and_then(Value::as_object).into_iter().flatten()
+        .filter_map(|(_, m)| (m["kind"] == "file").then_some(m))
+}
+
+pub fn photo_member<'a>(e: &'a EntityRow, range: &Value) -> Option<&'a Value> {
+    if e.type_id != TYPE_DIR || !e.alive() { return None; }
+    let object = range["object_id"].as_str()?;
+    photo_members(e).find(|m| m["object_id"] == object)
+}
+
+pub(crate) fn photo_anchor(found: bool) -> Anchor {
+    Anchor {
+        state: if found { State::Resolved } else { State::Degraded },
+        level: if found { Level::Range } else { Level::Target },
+        range: Some(if found { RangeStatus::Exact } else { RangeStatus::Lost }),
+        position: None,
+        target_found: found,
+    }
+}
+
 /// Where the annotation in `payload` can be shown now.
 pub fn resolve(ctx: &dyn ReadCtx, payload: &JsonMap) -> WsResult<Anchor> {
     let mut a = Anchor { state: State::TargetDeleted, level: Level::None, range: None, position: None, target_found: false };
@@ -290,6 +316,9 @@ pub fn resolve(ctx: &dyn ReadCtx, payload: &JsonMap) -> WsResult<Anchor> {
         a.state = State::Unsupported;
         a.level = Level::Entity;
         return Ok(a);
+    }
+    if let Some(r) = photo_range(payload) {
+        return Ok(photo_anchor(photo_member(&e, r).is_some()));
     }
     let range = payload.get("range");
     let found = match adapter {
@@ -342,7 +371,12 @@ pub fn check(ctx: &dyn ReadCtx, payload: &mut JsonMap, strict: bool) -> WsResult
     }
     if let Some(r) = &range {
         let rk = r.get("kind").and_then(Value::as_str).ok_or_else(|| bad("range.kind required"))?;
-        if !is_app_kind(rk) {
+        if strict && rk == PHOTO_RANGE {
+            only(r, &["kind", "object_id"], "range")?;
+            if kind != "entity" || !e.as_ref().is_some_and(|e| e.type_id == TYPE_DIR) || !r["object_id"].as_str().is_some_and(crate::canonical::is_obj_id) {
+                return Err(bad("aiws/photo needs a directory target and a file object_id"));
+            }
+        } else if !is_app_kind(rk) {
             match adapter.filter(|a| a.range_kinds().contains(&rk)) {
                 Some(a) => a.check_range(&selector, r)?,
                 None if strict => return Err(bad(format!("range kind {rk} is not supported on this target"))),

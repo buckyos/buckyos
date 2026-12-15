@@ -12,6 +12,7 @@ import { describeError } from '../../api/session'
 import { useOutlineVersion, useReadOnlyReason, useStore } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { CANVAS_MODE_LABEL } from '../blocks/registry'
+import { useCanvasOutline } from '../canvas/canvasOutline'
 import { SURFACE_ICONS, SurfaceIcon } from '../canvas/icons'
 import { accepted, renameBase, renameSurface, setSurfaceBackground, setSurfaceIcon, surfaceWriteReason, useSurfaceConfig, type RenameBase } from '../canvas/surfaceManage'
 import { useActionContext } from '../framework/hooks'
@@ -103,14 +104,16 @@ export function PhoneTitle({ canvas, navigation }: { canvas: CanvasCommands | nu
   }, [panel])
   const surface = shell.activeSurface
   const workspace = store.session.info().title
+  const controls = useCanvasOutline()?.controls
   const editing = Boolean(surface) && mode === 'edit' && shell.topMode === 'canvas' && !history.busy
   const row = usePhoneRow({
-    title: surface ? entryLabel(surface) : workspace,
-    subtitle: surface ? workspace : null,
+    title: controls?.header?.title ?? (surface ? entryLabel(surface) : workspace),
+    subtitle: controls?.header?.subtitle ?? (surface ? workspace : null),
     titlePanel: { open: panel === 'surfaces', toggle: () => setPanel((current) => current === 'surfaces' ? null : 'surfaces') },
     list: navigation ? { open: panel === 'objects', toggle: () => setPanel((current) => current === 'objects' ? null : 'objects') } : null,
     back: panel ? close : null,
     menu: () => [
+      ...(controls?.menu ?? []),
       ...(editing && history.undo.length > 0 ? [{ id: 'undo', label: t('aiworkspace.shell.menu.undo'), run: () => { void store.undo.undo() } }] : []),
       ...(editing && history.redo.length > 0 ? [{ id: 'redo', label: t('aiworkspace.shell.menu.redo'), run: () => { void store.undo.redo() } }] : []),
       ...buildMenu(actions, { phone: true }),

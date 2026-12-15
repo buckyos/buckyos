@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
-import { CalendarClock, Check, ChevronDown, ChevronRight, Group, Heading1, Heading2, Heading3, Route, Search, Square, X } from 'lucide-react'
+import { ArrowLeft, CalendarClock, CalendarDays, Check, ChevronDown, ChevronRight, Group, Heading1, Heading2, Heading3, Heart, ListTree, MapPin, Route, Search, Square, UserRound, X } from 'lucide-react'
 import type { EntityEnvelope } from '../../api/types'
 import { useOutlineVersion, useStore } from '../../state/hooks'
 import type { OutlineModel } from '../../state/outline'
@@ -11,6 +11,7 @@ import type { Laid } from '../canvas/layout'
 import { controlRegistry } from '../controls/registry'
 import { usePickerList } from '../surfaces/usePickerList'
 import { OutlineImage } from './OutlineImage'
+import { usePhoneViewport } from './titleRow'
 
 export interface CanvasNavigation {
   main: RefObject<HTMLElement | null>
@@ -89,7 +90,11 @@ export function PhoneCanvasTree({ main, layout, hidden, floating, selected, loca
   const { t, num } = useAiwsText()
   const [query, setQuery] = useState('')
   const [folded, setFolded] = useState(new Set<string>())
-  const custom = useCanvasOutline()
+  const outline = useCanvasOutline()
+  const [objects, setObjects] = useState(false)
+  const custom = objects && outline?.controls ? null : outline
+  const controls = custom?.controls
+  const drawer = usePhoneViewport(!!controls?.search)
   const [choice, setChoice] = useState('')
   const tabs = custom?.tabs
   const tab = tabs?.find(item => item.id === choice) ?? tabs?.[0]
@@ -102,7 +107,7 @@ export function PhoneCanvasTree({ main, layout, hidden, floating, selected, loca
     if (tab) return tab.rows.map(node => ({
       key: node.id, id: node.id, label: node.title, icon: node.icon === 'calendar' ? CalendarClock : Route,
       type: node.title, depth: node.depth, target: undefined, heading: undefined,
-      search: '', path: '', branch: node.branch, node,
+      search: [node.title, node.subtitle, ...(node.lines ?? [])].join(' ').toLowerCase(), path: '', branch: node.branch, node,
     }))
     const all: Item[] = []
     if (layout) {
@@ -128,7 +133,7 @@ export function PhoneCanvasTree({ main, layout, hidden, floating, selected, loca
       return { key, id, label, icon, type, depth, target, search, heading, path, node: undefined, branch: all[index + 1]?.depth > depth }
     })
   }, [version, layout, hidden, page, floating, store, t, tab])
-  const term = custom ? '' : query.trim().toLowerCase()
+  const term = custom && !controls?.search ? '' : query.trim().toLowerCase()
   const filters = useMemo(() => {
     const saved = tab && custom?.selections.get(tab.id)
     return tab?.filters.map(({ options }, index) => options.find(option => option.id === saved?.[index])?.id ?? '') ?? []
@@ -145,7 +150,7 @@ export function PhoneCanvasTree({ main, layout, hidden, floating, selected, loca
   }, [items, folded, term, filters, filtered])
   const { listRef: scroller, virtualizer: list } = usePickerList(rows.length, i => {
     const node = rows[i].node
-    return node?.image || node?.lines ? 108 : custom ? 46 : 52
+    return controls ? 66 : node?.image || node?.lines ? 108 : custom ? 46 : 52
   })
   const [current, setCurrent] = useState<string>()
   const revealed = useRef<string | null | undefined>(undefined)
@@ -196,10 +201,15 @@ export function PhoneCanvasTree({ main, layout, hidden, floating, selected, loca
     if (custom) custom.activate(row.id)
     else locate(row.id, row.target)
   }
-  const title = custom?.title || t(layout ? 'aiworkspace.phone.objects' : 'aiworkspace.phone.contents')
-  const search = t('aiworkspace.phone.findBlock')
+  const treeTitle = t(layout || outline?.controls ? 'aiworkspace.phone.objects' : 'aiworkspace.phone.contents')
+  const title = custom?.title || treeTitle
+  const search = controls?.search || t('aiworkspace.phone.findBlock')
+  const change = (run: () => void) => { run(); list.scrollToOffset(0) }
+  const group = controls?.group
+  const clear = controls?.clear
   return (
-    <nav className="aiws-popover aiws-phone-tree" aria-label={title} data-testid="aiws-phone-tree" data-custom={!!custom || undefined}>
+    <nav ref={drawer} className="aiws-popover aiws-phone-tree" aria-label={title} data-testid="aiws-phone-tree"
+      data-custom={!!custom || undefined} data-controlled={!!controls || undefined}>
       <div className="aiws-phone-tree-head">
         {tabbed ? (
           <div className="aiws-phone-tree-tabs" role="tablist" aria-label={title}>
@@ -221,8 +231,40 @@ export function PhoneCanvasTree({ main, layout, hidden, floating, selected, loca
           </div>
         ) : <b>{title}</b>}
         {!custom && <span className="aiws-muted">{num(term ? rows.length : items.length)}</span>}
+        {outline?.controls && <button type="button" data-testid="aiws-phone-tree-objects"
+          aria-label={objects ? outline.title : treeTitle} title={objects ? outline.title : treeTitle}
+          onClick={() => { setObjects(!objects); setQuery(''); setFolded(new Set()); setChoice('') }}>
+          {objects ? <ArrowLeft size={20} /> : <ListTree size={20} />}
+        </button>}
         <button type="button" aria-label={t('aiworkspace.common.close')} onClick={onClose}><X size={20} /></button>
       </div>
+      {controls && (group || !!controls.filters?.length || controls.summary || clear) && <div className="aiws-outline-controls">
+        {group && <div className="aiws-outline-group" role="group" aria-label={t('aiworkspace.canvas.group')}>
+          {group.options.map(option => (
+            <button key={option.id} type="button" aria-pressed={group.value === option.id} data-testid={'aiws-outline-group-' + option.id}
+              onClick={() => { if (option.id !== group.value) change(() => group.change(option.id)) }}>
+              {option.icon === 'calendar' && <CalendarDays aria-hidden="true" size={16} />}
+              {option.icon === 'place' && <MapPin aria-hidden="true" size={16} />}
+              {option.title}
+            </button>
+          ))}
+        </div>}
+        {!!controls.filters?.length && <div className="aiws-outline-filters">
+          {controls.filters.map(filter => (
+            <button key={filter.id} type="button" aria-pressed={filter.active} data-testid={'aiws-outline-filter-' + filter.id}
+              onClick={() => change(filter.toggle)}>
+              {filter.icon === 'heart' && <Heart size={16} aria-hidden="true" />}
+              {filter.icon === 'user' && <UserRound size={16} aria-hidden="true" />}
+              {filter.title}
+            </button>
+          ))}
+        </div>}
+        {(controls.summary || clear) && <div className="aiws-outline-summary">
+          <span aria-live="polite">{controls.summary}</span>
+          {clear && <button type="button" data-testid="aiws-outline-clear"
+            onClick={() => change(clear.run)}>{clear.title}</button>}
+        </div>}
+      </div>}
       {tab && filters.length > 0 && <div className="aiws-phone-tree-filters">
         {tab.filters.map(({ title, options }, index) => index === 0 ? (
           <div className="aiws-phone-tree-chips" key={index} role="group" aria-label={title}>
@@ -242,11 +284,11 @@ export function PhoneCanvasTree({ main, layout, hidden, floating, selected, loca
           </label>
         ))}
       </div>}
-      {!custom && <label className="aiws-search">
+      {(!custom || controls?.search) && <label className="aiws-search">
         <Search size={17} aria-hidden="true" />
         <input type="search" enterKeyHint="search" aria-label={search} placeholder={search} value={query} data-testid="aiws-phone-tree-search"
           onChange={event => { setQuery(event.target.value); list.scrollToOffset(0) }}
-          onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing && term && rows.length) jump(rows[0]) }} />
+          onKeyDown={event => { if (event.key === 'Enter' && event.isTrusted && !event.nativeEvent.isComposing && term && rows.length && !rows[0].node?.disabled) jump(rows[0]) }} />
       </label>}
       <div className="aiws-phone-tree-list" ref={scroller} id={panelId} role={tabbed ? 'tabpanel' : undefined}
         aria-label={tabbed ? tab?.title || title : undefined}>
@@ -273,11 +315,16 @@ export function PhoneCanvasTree({ main, layout, hidden, floating, selected, loca
               <div key={row.key} className="aiws-phone-tree-row" data-depth={row.depth} data-current={active || undefined}
                 style={{ top: item.start, height: item.size, paddingInlineStart: term ? 0 : Math.min(row.depth, 6) * 14 }}>
                 <button type="button" data-testid={(node ? 'aiws-phone-outline-' : 'aiws-phone-object-') + row.key} aria-current={active ? 'location' : undefined}
-                  title={row.type} data-card={!!(node?.lines || node?.image) || undefined} data-photo={!!node?.image || undefined}
+                  title={row.type} data-card={!controls && !!(node?.lines || node?.image) || undefined} data-photo={!controls && !!node?.image || undefined}
                   data-strong={row.branch || !!row.heading || !!node && !row.depth || undefined} disabled={node?.disabled}
-                  aria-label={node?.image ? [node.title, node.subtitle, ...(node.lines ?? []), ...(node.marks ?? []).map(mark => mark.label)].filter(Boolean).join(' · ') : undefined}
+                  aria-label={node?.image && !controls ? [node.title, node.subtitle, ...(node.lines ?? []), ...(node.marks ?? []).map(mark => mark.label)].filter(Boolean).join(' · ') : undefined}
                   onClick={event => { if (!node || event.isTrusted) jump(row) }}>
-                  {node?.image ? <>
+                  {controls && node ? <>
+                    {node.image && <span className="aiws-phone-card-photo" aria-hidden="true"><OutlineImage image={node.image} /></span>}
+                    <span>{node.title}{node.subtitle && <small>{node.subtitle}</small>}</span>
+                    {node.badge && <small>{node.badge}</small>}
+                    {active ? <Check size={18} aria-hidden="true" /> : node.badge && <ChevronRight size={16} aria-hidden="true" />}
+                  </> : node?.image ? <>
                     <span className="aiws-phone-card-photo" aria-hidden="true"><OutlineImage image={node.image} /></span>
                     {!!node.marks?.length && <span className="aiws-phone-card-marks">
                       {node.marks.slice(0, 5).map((mark, index) => <b className="aiws-phone-card-mark" key={index}

@@ -309,6 +309,10 @@ async function openSession(number) {
 
 目录控件可用 `aiws.input("files").listing({places:"rooms",items:"sessions",item_fields:{place:"venue",title:"subject",date:"day",time:"starts",duration:"minutes",timezone:"zone"}})`。这里 `rooms` 和 `sessions` 是绑定名。调用 `dir.list` 或 `dir.query` 时使用实体 ID，可分别为自定义表传 `item_fields`、`place_fields`、`footprint_fields`。手工 `dir.link` 优先，多个候选冲突时不自动推断。
 
+原生 `directory` 控件在手机全屏时可启用相册。将 `config` 设为 `{"layout":"photos","accept":"media","wall":true,"mode":"wall","mobile_album":{}}`，在画布的 `config.extend_to_edges` 中引用该控件。另一个入口可用 `mobile_album.wall.entity_id` 指向主控件，共用精选和个人视图。桌面、打印、固定日及回忆页继续使用原有视图。
+
+视频有时长时返回 `duration_ms`。检查 `dir.query` 的 `truncated` 标记，截断时提示结果不完整。旧服务缺少该标记时，达到请求上限的结果可能不完整。只有 `dir.list` 返回 `photo_comments: true` 且评论父目录允许发言时，才为单张媒体创建注释。用目录引用作 `target`，用 `{"kind":"aiws/photo","object_id":"媒体对象 ID"}` 作 `range`。读取要求注释和目录同时可读，且该对象仍属于该目录。
+
 ### 资源
 
 图片、字体、数据文件写进 `assets`，放在同一目录。运行时用 `aiws.asset(name)` 取得一个 blob URL；`name` 必须在 `assets` 里。资源随源码快照和包走，不内联进定义。

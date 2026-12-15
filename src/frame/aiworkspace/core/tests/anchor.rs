@@ -367,3 +367,62 @@ fn poll_ballots_are_immutable_and_resolution_links_are_weak() {
     ws.ok(set("thread", "resolution", json!({"text":"updated","ref":record}), start));
     ws.fail(set("thread", "resolution", json!({"text":"conflict"}), start));
 }
+
+#[test]
+fn photo_ranges_follow_file_identity_and_require_both_reads() {
+    use aiworkspace_core::canonical::{chunk_id, file_object};
+
+    let mut ws = setup(json!([para("p1", "甲")]));
+    let file = |bytes: &[u8]| file_object(bytes.len() as u64, &chunk_id(bytes)).unwrap().0;
+    let (a, b) = (file(b"one"), file(b"two"));
+    for id in [&a, &b] {
+        ws.store.assets.insert(id.clone(), AssetInfo { object_id: id.clone(), media_type: "image/jpeg".into(), size: 3 });
+    }
+    let member = |object: &str| json!({"kind":"file","object_id":object});
+    let start = ws.ok(json!([
+        {"op":"entity.create","entity_id":"album","type_id":TYPE_DIR,"parent_id":DATA_ID,"order_key":"a","payload":{"members":{"a.jpg":member(&a)}}},
+        {"op":"entity.create","entity_id":"other","type_id":TYPE_DIR,"parent_id":DATA_ID,"order_key":"c","payload":{"members":{"a.jpg":member(&a)}}}
+    ]));
+    let comment = |target: &str, object: &str| note("n", json!({"target":{"entity_id":target},"range":{"kind":"aiws/photo","object_id":object}}));
+    for (target, object, expected) in [
+        ("album", b.as_str(), "REFERENCE_BROKEN"),
+        ("album", "", "INVALID_SCHEMA"),
+        ("notes", a.as_str(), "INVALID_SCHEMA"),
+    ] {
+        assert_eq!(code(&ws.fail(json!([comment(target, object)]))["errors"][0]), expected);
+    }
+    ws.ok(json!([comment("album", &a)]));
+    let owner = Access::full("alice");
+    let listed = |ws: &MemWorkspace, access: &Access, id: &str| read::list_annotations(&ws.store, access, &[id.into()], None).unwrap();
+    let hits = |ws: &MemWorkspace, access: &Access| aiworkspace_core::search::text_query(
+        &ws.store, access, &json!({"type":"annotation","text":"body of n"}), ws.head_seq, None, &|| false
+    ).unwrap()["hits"].as_array().unwrap().len();
+    assert_eq!(hits(&ws, &owner), 1);
+    assert!(listed(&ws, &owner, "other").is_empty());
+    assert_eq!(listed(&ws, &owner, "album")[0]["content"]["payload"]["range"]["object_id"], a);
+    assert_eq!(anchor(&ws, "n"), json!({"state":"resolved","level":"range","range_status":"exact"}));
+    let rule = |allow, deny| Applied { subject: "peer".into(), tier: Tier::Single, creator: false, allow, deny };
+    let read_cap = CapSet::of(Cap::Read);
+    for blocked in ["n", "album"] {
+        let peer = Access::from_layers("peer", true, [
+            (String::new(), vec![rule(read_cap, CapSet::NONE)]),
+            (blocked.into(), vec![rule(CapSet::NONE, read_cap)]),
+        ].into());
+        assert!(read::read(&ws.store, &peer, "n", Some(&json!({"kind":"doc_key","key":"body"}))).is_err());
+        assert!(listed(&ws, &peer, "album").is_empty());
+        assert_eq!(hits(&ws, &peer), 0);
+        assert!(read::list_annotations(&ws.store, &peer, &[], Some(DATA_ID)).unwrap().is_empty());
+        assert!(!read::outline(&ws.store, &peer).unwrap().iter().any(|e| e["entity_id"] == "n"));
+    }
+    let renamed = ws.ok(json!([
+        {"op":"dir.remove_member","entity_id":"album","name":"a.jpg","expect":{"rev":start}},
+        {"op":"dir.set_member","entity_id":"album","name":"b.jpg","member":member(&a),"expect":{"rev":0}}
+    ]));
+    assert_eq!(listed(&ws, &owner, "album").len(), 1);
+    let replaced = ws.ok(json!([{"op":"dir.set_member","entity_id":"album","name":"b.jpg","member":member(&b),"expect":{"rev":renamed}}]));
+    assert!(listed(&ws, &owner, "album").is_empty());
+    assert_eq!(hits(&ws, &owner), 0);
+    assert!(read::read(&ws.store, &owner, "n", None).is_err());
+    ws.undo(replaced).ok().expect("undo replacement");
+    assert_eq!(listed(&ws, &owner, "album")[0]["content"]["payload"]["body"], "body of n");
+}

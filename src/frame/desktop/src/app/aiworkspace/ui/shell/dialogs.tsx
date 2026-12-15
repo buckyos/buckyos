@@ -1,7 +1,7 @@
 /* Shell dialogs (UI improvement §6.2, §10, §11): New (a full page on phones), export, import,
  * keyboard help and the leave check. On the workspace list New offers workspaces and templates. */
 
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { X } from 'lucide-react'
 import { useMobileBackHandler, useMobileHeader } from '../../../../desktop/windows/MobileNavContext'
 import { unwrap, type AiwsClient } from '../../api/client'
@@ -16,35 +16,13 @@ import { createSurfaceOps, surfacesOf } from '../canvas/surfaceOps'
 import { allFolders, isCanvasFolder, SURFACES_ROOT } from '../surfaces/tree'
 import { useFilePicker } from './filePicker'
 import { useWorkspacePackageExport, type PackageMode } from '../home/exportPackage'
+import { usePhoneViewport } from '../phone/titleRow'
 import { useOverlayMounted } from './popover'
 import { categoryLabel } from '../extensions/packages'
 import { usePhone } from './shellContext'
 import { NewFromTemplate } from './NewFromTemplate'
 import { TemplateParams } from './sceneWizard'
 import { libraryKey, templateValues, type LibraryChoice } from './workspaceTemplates'
-
-/** The keyboard can shrink or pan the visible part of the window without resizing the app. */
-function usePhoneViewport(phone: boolean) {
-  const ref = useRef<HTMLDivElement>(null)
-  useLayoutEffect(() => {
-    const viewport = window.visualViewport
-    const layer = ref.current
-    if (!phone || !viewport || !layer) return
-    const fit = () => {
-      const bounds = layer.getBoundingClientRect()
-      layer.style.setProperty('--aiws-view-top', `${Math.max(0, viewport.offsetTop - bounds.top)}px`)
-      layer.style.setProperty('--aiws-view-bottom', `${Math.max(0, bounds.bottom - viewport.offsetTop - viewport.height)}px`)
-    }
-    fit()
-    viewport.addEventListener('resize', fit)
-    viewport.addEventListener('scroll', fit)
-    return () => {
-      viewport.removeEventListener('resize', fit)
-      viewport.removeEventListener('scroll', fit)
-    }
-  }, [phone])
-  return ref
-}
 
 export function Modal({ label, testId, onClose, children, className = '', modal = true }: { label: string; testId?: string; onClose: () => void; children: ReactNode; className?: string; modal?: boolean }) {
   useOverlayMounted(modal)

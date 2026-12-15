@@ -1,8 +1,23 @@
 import { createContext, useContext, useSyncExternalStore } from 'react'
 import type { Json } from '../../api/types'
 import { Emitter } from '../../state/emitter'
+import type { MenuItem } from '../shell/popover'
 
 export type OutlineImageRef = { binding: string, record: string, field: string } | { binding: string, member: string }
+
+export type OutlineControls = {
+  header?: { title: string; subtitle: string }
+  menu?: MenuItem[]
+  search?: string
+  group?: {
+    value: string
+    options: { id: string; title: string; icon?: 'calendar' | 'place' }[]
+    change(id: string): void
+  }
+  filters?: { id: string; title: string; icon?: 'heart' | 'user'; active: boolean; toggle(): void }[]
+  summary?: string
+  clear?: { title: string; run(): void }
+}
 
 type OutlineRow = {
   id: string
@@ -53,7 +68,7 @@ function parseFilters(filters: Json) {
   })
 }
 
-function parseOutline(spec: Json) {
+function parseOutline(spec: Json, controlled: boolean) {
   const ids = new Set<string>()
   const walk = (nodes: Json, depth = 0, rows: OutlineRow[] = []) => {
     if (!Array.isArray(nodes) || depth > 32) throw new Error('Invalid outline nodes')
@@ -84,7 +99,7 @@ function parseOutline(spec: Json) {
   }
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) throw new Error('Invalid outline')
   const title = typeof spec.title === 'string' ? spec.title : ''
-  const tabs = [{ id: '', title, empty: '', rows: walk(spec.nodes), filters: parseFilters(null) }]
+  const tabs = [{ id: '', title, empty: controlled && isLabel(spec.empty) ? spec.empty : '', rows: walk(spec.nodes), filters: parseFilters(null) }]
   if (Array.isArray(spec.tabs)) {
     for (const tab of spec.tabs) {
       if (!tab || typeof tab !== 'object' || Array.isArray(tab)) throw new Error('Invalid outline tab')
@@ -95,13 +110,14 @@ function parseOutline(spec: Json) {
       tabs.push({ id, title, empty: typeof empty === 'string' ? empty : '', rows: walk(nodes), filters: parseFilters(tab.filters) })
     }
   }
-  if (tabs.length === 1 && !tabs[0].rows.length) throw new Error('Empty outline')
+  if (!controlled && tabs.length === 1 && !tabs[0].rows.length) throw new Error('Empty outline')
   return { title, tabs }
 }
 
 type Registration = ReturnType<typeof parseOutline> & {
   activate(id: string): void
   imageSource?: (name: string) => string | undefined
+  controls?: OutlineControls
   selections: ReadonlyMap<string, string[]>
   filter(tab: string, values: string[]): void
 }
@@ -116,9 +132,10 @@ export class CanvasOutline {
   readonly subscribe = this.events.subscribe
   readonly snapshot = () => this.current
 
-  set(spec: Json, notify: (id: string) => void, imageSource?: Registration['imageSource']) {
+  set(spec: Json, notify: (id: string) => void, imageSource?: Registration['imageSource'], controls?: OutlineControls) {
     let entry: Registration = {
-      ...parseOutline(spec),
+      ...parseOutline(spec, !!controls),
+      controls,
       imageSource,
       activate: id => { if (this.current === entry) notify(id) },
       selections: this.selections,

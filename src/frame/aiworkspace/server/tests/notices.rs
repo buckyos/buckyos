@@ -249,6 +249,39 @@ async fn a_comment_on_a_record_concerns_who_wrote_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn photo_notices_only_concern_the_uploader_and_readers_of_that_object_thread() {
+    let env = Env::new();
+    let photo = |name: &str, author: &str| {
+        let file = env.state.with_ws(&env.ws, |ws| ws.stage_asset(&Caller::user(author), name.as_bytes())).unwrap();
+        let added = env.commit(author, json!([{"op":"dir.set_member","entity_id":"album","name":name,
+            "member":{"kind":"file","object_id":file["object_id"]},"expect":{"rev":0}}]));
+        (file["object_id"].clone(), added["seq"].clone())
+    };
+    let comment = |author: &str, id: &str, object: &Value| {
+        env.commit(author, json!([{"op":"entity.create","entity_id":id,"type_id":"buckyos.annotation","order_key":id,"parent_id":"data",
+            "payload":{"kind":"note","body":id,"target":on("album"),"range":{"kind":"aiws/photo","object_id":object}}}]));
+    };
+    env.commit("alice", json!([{"op":"entity.create","entity_id":"album","type_id":"buckyos.dir","order_key":"x","parent_id":"data","payload":{"members":{}}}]));
+    let (a, rev) = photo("a.jpg", "bob");
+    let (b, _) = photo("b.jpg", "alice");
+    env.after(0).await;
+    comment("carol", "first", &a);
+    assert_eq!(people(&env.after(MIN).await), ["bob"]);
+    comment("alice", "other", &b);
+    assert!(env.after(5 * MIN).await.is_empty());
+    comment("alice", "second", &a);
+    assert_eq!(people(&env.after(5 * MIN).await), ["bob", "carol"]);
+    comment("alice", "third", &a);
+    env.state.with_ws(&env.ws, |ws| ws.acl_set(&Caller::user("alice"), &json!([
+        {"subject":"bob","resource":"album","deny":["read"]}, {"subject":"carol","resource":"third","deny":["read"]}
+    ]))).unwrap();
+    assert!(env.after(5 * MIN).await.is_empty());
+    comment("alice", "last", &a);
+    env.commit("alice", json!([{"op":"dir.remove_member","entity_id":"album","name":"a.jpg","expect":{"rev":rev}}]));
+    assert!(env.after(5 * MIN).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn reminders_come_when_they_are_due() {
     let env = Env::new();
     assert!(env.after(0).await.is_empty());

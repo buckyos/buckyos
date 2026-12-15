@@ -325,7 +325,12 @@ impl<'a> Planner<'a> {
 
     /// The entity if it exists and is visible to the caller's scope.
     pub fn entity_opt(&self, id: &str) -> WsResult<Option<EntityRow>> {
-        Ok(self.ov.entity(id)?.filter(|e| self.access.sees_scope(e)))
+        let Some(e) = self.ov.entity(id)?.filter(|e| self.access.sees_scope(e)) else { return Ok(None) };
+        if !self.env.import && !self.env.internal && e.type_id == TYPE_ANNOTATION
+            && crate::anchor::photo_range(&e.payload).is_some() && !self.access.can_read(&self.ov, &e)? {
+            return Ok(None);
+        }
+        Ok(Some(e))
     }
 
     pub fn entity_alive(&self, id: &str) -> WsResult<EntityRow> {
@@ -474,9 +479,10 @@ impl<'a> Planner<'a> {
         }
         let mut s = crate::naming::siblings(&self.ov, parent)?;
         let mut readable = Vec::with_capacity(s.len());
+        let mut photos = BTreeMap::new();
         for sib in &s {
             readable.push(match self.ov.entity(&sib.entity_id)? {
-                Some(e) => self.access.can_read(&self.ov, &e)?,
+                Some(e) => self.access.can_read_cached(&self.ov, &e, Some(&mut photos))?,
                 None => true,
             });
         }

@@ -12,7 +12,7 @@ export interface Rating { count?: number; avg?: number | null; total: number; by
 /** `added_by`: who added it (the service records it); what the service tells of a file's content: where and when a
  * photo was taken, its rating. */
 export type FileMember = { kind: 'file'; object_id: string; media_type?: string; size?: number; added_by?: string; rating?: Rating; geo?: { lat: number; lon: number }; captured_at?: string
-  captured_local?: string; timezone_inferred?: boolean; added_at?: string; captured_date?: string; day?: number; camera?: { make?: string; model?: string }
+  duration_ms?: number; captured_local?: string; timezone_inferred?: boolean; added_at?: string; captured_date?: string; day?: number; camera?: { make?: string; model?: string }
   place?: string; place_title?: string; item?: string; link?: PhotoLink; rev?: number; media?: string }
 export type PhotoRef = { entity_id: string; selector: { kind: 'table_record'; record_id: string } }
 export type PhotoLink = { place?: PhotoRef; item?: PhotoRef; date?: string; shift_s?: number; geo?: {lat: number; lon: number} }
