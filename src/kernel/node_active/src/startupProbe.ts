@@ -2,7 +2,12 @@ import type { StartupCause } from "./startup";
 
 export const PROBE_TIMEOUT_MS = 8_000;
 const DIAGNOSE_TIMEOUT_MS = 5_000;
-const DOH_URLS = ["https://dns.google/resolve", "https://cloudflare-dns.com/dns-query"];
+const DOH_URLS = [
+  "https://dns.google/resolve",
+  "https://cloudflare-dns.com/dns-query",
+  // For networks that reach neither of the above, such as those in mainland China.
+  "https://dns.alidns.com/resolve",
+];
 
 async function fetchWithin(url: string, timeoutMs: number, init: RequestInit = {}): Promise<Response> {
   const abort = new AbortController();
