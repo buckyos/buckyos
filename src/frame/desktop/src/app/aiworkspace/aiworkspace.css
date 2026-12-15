@@ -174,7 +174,7 @@
 .aiws-entity-actions { border-top: 1px solid var(--cp-border); margin-top: 8px; padding-top: 6px; }
 
 /* flow page (流式页交互改进 §2): a document column; Blocks have no frame, their handles show in the left margin */
-.aiws-flow { position: relative; max-width: 880px; margin: 0 auto; padding: 8px 8px 0 32px; box-sizing: border-box; }
+.aiws-flow { --aiws-flow-width: 880px; position: relative; max-width: var(--aiws-flow-width); margin: 0 auto; padding: 8px 8px 0 32px; box-sizing: border-box; }
 .aiws-flow-host { scroll-padding-top: 80px; }
 .aiws-root .aiws-page-title { font-size: 28px; line-height: 1.25; font-weight: 600; margin: 12px 0 16px; padding: 2px 0; border-radius: 6px; overflow-wrap: anywhere; }
 .aiws-page-title.is-editable { cursor: text; }
@@ -405,24 +405,42 @@
 
 /* annotations in the content (design §3.7): highlight, block bar, cards next to the text */
 .aiws-anno-bar { display: flex; justify-content: flex-end; padding-bottom: 4px; }
-.aiws-richtext-body { display: flex; gap: 12px; align-items: flex-start; }
+.aiws-richtext-body { --anno-gap: 12px; display: flex; gap: var(--anno-gap); align-items: flex-start; }
 .aiws-richtext-body > .aiws-prose-host { flex: 1 1 auto; min-width: 0; }
-.aiws-richtext-body:has(> .aiws-anno-gutter.is-narrow) { flex-direction: column; align-items: stretch; }
+.aiws-richtext-body:has(> .aiws-anno-gutter.is-narrow) { position: relative; --anno-overhang: 0px; }
+.aiws-workspace[data-phone='true'] .aiws-flow .aiws-richtext-body:has(> .aiws-anno-gutter.is-narrow) { --anno-overhang: 5px; }
+.aiws-richtext-body:has(> .aiws-anno-gutter.is-narrow) :is(.aiws-anno-range, .aiws-anno-block)::before {
+  content: ''; float: right; width: calc(24px - var(--anno-overhang)); height: 1px; pointer-events: none;
+}
 .aiws-prose .aiws-anno-range { background: var(--aiws-mark-bg); border-bottom: 2px solid var(--aiws-mark-line); cursor: pointer; }
 .aiws-prose .aiws-anno-range.is-active { background: var(--aiws-mark-strong); }
 .aiws-prose .aiws-anno-block { box-shadow: inset 3px 0 0 var(--aiws-mark-line); padding-left: 8px; }
 .aiws-prose .aiws-anno-block.is-active { background: var(--aiws-mark-bg); }
-.aiws-anno-gutter { position: relative; flex: none; width: 240px; }
-.aiws-anno-gutter.is-narrow { width: auto; }
+.aiws-anno-gutter { --anno-width: 240px; position: relative; flex: none; width: var(--anno-width); }
+.aiws-flow-host:has(.aiws-anno-gutter:not(.is-narrow)) { container-type: inline-size; }
+.aiws-flow-host .aiws-flow .aiws-anno-gutter:not(.is-narrow) {
+  margin-right: clamp(0px - var(--anno-width) - var(--anno-gap), (var(--aiws-flow-width) - 100cqi) / 2, 0px);
+}
+.aiws-anno-gutter.is-narrow { position: absolute; top: 0; right: calc(-1 * var(--anno-overhang)); width: 22px; z-index: 2; pointer-events: none; }
 .aiws-root button.aiws-anno-card {
-  position: absolute; left: 0; right: 0; display: flex; flex-direction: column; gap: 2px; text-align: left;
+  position: absolute; left: 0; width: 100%; display: flex; flex-direction: column; align-items: stretch; gap: 2px; text-align: left;
   border: 1px solid color-mix(in srgb, var(--aiws-mark-line) 45%, transparent); border-radius: 8px; padding: 8px; color: var(--cp-text); background: var(--aiws-mark-bg); cursor: pointer;
 }
-.aiws-anno-gutter.is-narrow button.aiws-anno-card { position: static; width: 100%; margin-bottom: 6px; }
-.aiws-root button.aiws-anno-card.is-active { outline: 2px solid var(--aiws-mark-line); }
-.aiws-root button.aiws-anno-card[data-degraded='true'] { border-style: dashed; }
-.aiws-anno-card-body { white-space: pre-wrap; word-break: break-word; font-size: 13px; }
-.aiws-anno-card-meta { display: flex; flex-wrap: wrap; gap: 6px; font-size: 11px; color: var(--cp-muted); }
+.aiws-root .aiws-anno-gutter.is-narrow button.aiws-anno-card {
+  pointer-events: auto; justify-content: center; align-items: center; padding: 0; background: none; border: none;
+}
+.aiws-anno-gutter.is-narrow button.aiws-anno-card::before { content: ''; position: absolute; inset: -10px 0; }
+.aiws-anno-gutter.is-narrow .aiws-participants { position: relative; }
+.aiws-anno-gutter.is-narrow .aiws-note-face + .aiws-note-face { display: none; }
+.aiws-anno-gutter.is-narrow .aiws-message-count {
+  position: absolute; top: -4px; right: -2px; min-width: 12px; padding: 0 2px; border-radius: 7px;
+  background: var(--cp-surface-opaque); color: var(--cp-text); font-size: 10px; line-height: 12px; font-weight: 600; text-align: center;
+}
+.aiws-anno-gutter.is-narrow .aiws-anno-card:is(:hover, .is-active) .aiws-note-face,
+.aiws-anno-gutter:not(.is-narrow) button.aiws-anno-card.is-active { outline: 2px solid var(--aiws-mark-line); }
+.aiws-anno-gutter:not(.is-narrow) button.aiws-anno-card[data-degraded='true'] { border-style: dashed; }
+.aiws-anno-card-body { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+.aiws-anno-card-meta { font-size: 11px; color: var(--cp-muted); }
 
 /* side panels */
 .aiws-annotation { border: 1px solid color-mix(in srgb, var(--aiws-mark-line) 45%, transparent); border-radius: 8px; padding: 8px; margin-bottom: 8px; color: var(--cp-text); background: var(--aiws-mark-bg); }

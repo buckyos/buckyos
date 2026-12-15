@@ -149,8 +149,8 @@ export interface WorkspaceUi {
   /** Render an embedded Cell (rich text `object_embed`) read-only at `depth`. */
   renderCell: (cellId: string, depth: number) => ReactNode
   annotationFilter: string | null
-  discussion?: { record?: string; tool?: string }
-  showAnnotations: (targetId: string | null, record?: string, tool?: string) => void
+  discussion?: { record?: string; tool?: string; noteIds?: string[] }
+  showAnnotations: (target: string | string[] | null, record?: string, tool?: string) => void
 }
 
 export const WorkspaceUiContext = createContext<WorkspaceUi | null>(null)

@@ -652,9 +652,9 @@ function EditorSurface(props: RichTextEditorProps & { collab: RichTextCollab }) 
           <MarkdownSourceEditor key={collab.generation} view={built.view} codec={codec} editable={editable} startBlockId={source.blockId} onExit={leaveSource}
             requestExit={requestSourceExit} subscribeDoc={docEvents.subscribe} collab={collab} />
         )}
-        {!source.on && (
+        {!source.on && placements.length > 0 && (
           <AnnotationGutter container={built?.host ?? null} marks={annotations} placements={placements} active={activeAnnotation}
-            onActivate={(id) => props.onActivateAnnotation?.(id)} version={placements.length} />
+            onActivate={(id) => props.onActivateAnnotation?.(id)} />
         )}
       </div>
       {showBubble && overlay && createPortal(<FormatBubble view={built.view} items={tools} container={overlay} version={`${float.from}:${float.to}`} />, overlay)}

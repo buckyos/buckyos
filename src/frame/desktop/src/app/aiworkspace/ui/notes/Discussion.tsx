@@ -179,17 +179,18 @@ export function Discussion({ id, place }: { id: string; place?: PlaceNote }) {
   const ui = useWorkspaceUi()
   const store = useStore()
   const version = useVersion('any')
-  const record = ui.discussion?.record
+  const { record, noteIds } = ui.discussion ?? {}
   const [expanded, expand] = useState<string>()
-  const group = ui.byId.get(id)?.type_id !== 'buckyos.annotation'
+  const group = !!noteIds || ui.byId.get(id)?.type_id !== 'buckyos.annotation'
   const load = useCallback(async () => {
     if (group) return []
     const [parent, replies] = await Promise.all([getNotes(store, [id]), store.session.listAnnotations({ target_ids: [id] })])
     return [...parent, ...replies.map(markOf)]
   }, [store, group, id])
   const extra = useLoad(load, version)
-  const all = [...new Map([...(extra.data ?? []), ...ui.annotations].map((n) => [n.entityId, n])).values()]
-  const notes = group ? atTarget(all, id, record) : all.filter((n) => n.entityId === id)
+  const byId = new Map([...(extra.data ?? []), ...ui.annotations].map((n) => [n.entityId, n]))
+  const all = [...byId.values()]
+  const notes = group && !noteIds ? atTarget(all, id, record) : (noteIds ?? [id]).flatMap((key) => byId.get(key) ?? [])
   const current = notes.length === 1 ? notes[0] : notes.find((n) => n.entityId === expanded)
   const replies = current ? atTarget(all, current.entityId) : []
   const close = () => ui.showAnnotations(null)
@@ -215,7 +216,10 @@ export function Discussion({ id, place }: { id: string; place?: PlaceNote }) {
         {current && <Participants notes={[current, ...replies]} />}
         <button type="button" ref={closeButton} aria-label={t('aiworkspace.common.close')} title={t('aiworkspace.common.close')} data-testid="aiws-annotations-filter-clear" onClick={close}><X size={19} /></button>
       </header>
-      {notes.length > 1 && !current && <div className="aiws-thread-list">{notes.map((n) => <button type="button" key={n.entityId} onClick={() => expand(n.entityId)}>
+      {notes.length > 1 && !current && <div className="aiws-thread-list">{notes.map((n) => <button type="button" key={n.entityId} onClick={() => {
+        if (noteIds) ui.setActiveAnnotation(n.entityId)
+        expand(n.entityId)
+      }}>
         <Signature note={n} full /><span>{n.payload.body?.split('\n')[0] || t('aiworkspace.blocks.note.empty')}</span>
       </button>)}</div>}
       {current && <Thread key={current.entityId} note={current} replies={replies} place={place} />}

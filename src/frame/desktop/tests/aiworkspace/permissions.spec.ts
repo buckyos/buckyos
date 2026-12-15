@@ -118,7 +118,7 @@ test('a canvas shared by path: the friend holds nothing on the Workspace and sti
     ...['notes', 'diagram'].map((resource) => ({ subject: 'bob', resource, allow: ['read'] })),
   ] })
   expect((await api.rpc(BOB, 'ws.get_info', { workspace_id: ws.workspace_id })).capabilities).toEqual([])
-  const bodies = async () => ((await api.rpc(ALICE, 'doc.list_annotations', { workspace_id: ws.workspace_id, target_ids: ['notes', 'diagram'] })).annotations as { content: { payload: { body: string; range?: unknown } } }[])
+  const bodies = async () => ((await api.rpc(ALICE, 'doc.list_annotations', { workspace_id: ws.workspace_id, target_ids: ['cell-notes', 'notes', 'cell-diagram'] })).annotations as { content: { payload: { body: string; range?: unknown } } }[])
     .map((a) => a.content.payload)
 
   await openWorkspacePage(page, BOB, ws.workspace_id, 'surface-main')
@@ -143,8 +143,8 @@ test('a canvas shared by path: the friend holds nothing on the Workspace and sti
   await expect(page.getByTestId('aiws-annotation-draft-target')).toContainText('「文档格式」')
   await saveComment(page, 'bob 对一句的评论')
   await expect.poll(bodies).toEqual(expect.arrayContaining([
-    expect.objectContaining({ body: 'bob 对整段的评论' }),
-    expect.objectContaining({ body: 'bob 对一句的评论', range: expect.objectContaining({ kind: 'richtext_text' }) }),
+    expect.objectContaining({ body: 'bob 对整段的评论', target: { entity_id: 'cell-notes' } }),
+    expect.objectContaining({ body: 'bob 对一句的评论', target: expect.objectContaining({ entity_id: 'notes' }), range: expect.objectContaining({ kind: 'richtext_text' }) }),
   ]))
 
   // a phone: the picture Block's ⋯ has "comment" too
@@ -156,6 +156,9 @@ test('a canvas shared by path: the friend holds nothing on the Workspace and sti
   await expect(phone.getByTestId('aiws-workspace')).toHaveAttribute('data-phone', 'true')
   // the comments drawer bob left open covers the page
   await phone.getByTestId('aiws-side-close').tap()
+  await phone.getByTestId('aiws-cell-frame-cell-notes').getByTestId('aiws-anno-card').tap()
+  await expect(phone.getByTestId('aiws-discussion')).toContainText('bob 对一句的评论')
+  await phone.getByTestId('aiws-annotations-filter-clear').tap()
   // a picture's frame ends with the picture: its file facts wait for a hover a phone has not (no blank under it)
   const below = await phone.getByTestId('aiws-cell-frame-cell-diagram').evaluate((frame) => frame.querySelector('.aiws-cell-body')!.getBoundingClientRect().bottom - frame.querySelector('img')!.getBoundingClientRect().bottom)
   expect(below).toBeLessThan(2)

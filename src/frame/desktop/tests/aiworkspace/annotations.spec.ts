@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import { expect, expectAllCommitted, openWorkspace, test, type Api } from './fixtures'
+import { expect, expectAllCommitted, openWorkspace, openWorkspacePage, test, type Api } from './fixtures'
 
 /* Annotation anchors (design §3.7): select → annotate → shown next to the selection; the anchor
  * follows edits, is found again by its quote, and falls back by grade; an application's own range
@@ -55,6 +55,8 @@ test('a text range: shown next to the selection, follows edits, found again by i
   const highlight = prose.locator('.aiws-anno-range')
   await expect(highlight).toHaveText('文档格式')
   await expect(card).toBeVisible()
+  await expect(card.locator('.aiws-anno-card-body')).toHaveText('Alice:"术语要统一"')
+  await expect(card.locator('time:last-child')).toHaveText(/\d+:\d+/)
   const [mark, box] = [await highlight.boundingBox(), await card.boundingBox()]
   expect(Math.abs((mark?.y ?? 0) - (box?.y ?? 1000))).toBeLessThan(24)
   expect(box?.x ?? 0).toBeGreaterThan((mark?.x ?? 0) + (mark?.width ?? 0))
@@ -97,6 +99,79 @@ test('a text range: shown next to the selection, follows edits, found again by i
   await expect(item.getByTestId('aiws-anchor-state')).toHaveText('原位置已删除，显示在对象上')
   await expect(item).toContainText('文档格式')
   await expect(card.getByTestId('aiws-anno-card-hint')).toHaveText('原位置已不存在')
+})
+
+test('the author floats over the right edge of the first highlighted line without narrowing the text', async ({ browser, api }) => {
+  const ws = await api.sample(ALICE, `mobile anchor ${Date.now()}`)
+  const intro = await block(api, ws, 'n-intro')
+  const exact = '各组的实际开支已经汇总到表格中，请各位负责人在周五之前核对预算。'
+  const end = { block_id: 'n-intro' }
+  const anchor = {
+    target: { entity_id: 'notes', selector: { kind: 'richtext_block', ...end } },
+    range: { kind: 'richtext_text', start: end, end }, context: { quote: { exact } },
+  }
+  const made = await api.commit(ALICE, ws, [
+    { op: 'richtext.replace_block', entity_id: 'notes', block_id: 'n-intro', expect: { hash: intro.hash },
+      node: { type: 'paragraph', attrs: end, content: [{ type: 'text', text: '先读一段项目背景，看看最近几周的进展，再来核对一下具体的内容。' + exact }] } },
+    { op: 'entity.create', entity_id: 'comment', type_id: 'buckyos.annotation', parent_id: 'data', order_key: 'z',
+      payload: { kind: 'note', body: '请补充本周的数据', ...anchor } },
+  ])
+  expect(made.status, JSON.stringify(made)).toBe('accepted')
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+  await openWorkspacePage(page, ALICE, ws.workspace_id)
+  const frame = page.getByTestId('aiws-cell-frame-cell-notes')
+  const highlight = frame.locator('.aiws-anno-range')
+  const card = frame.getByTestId('aiws-anno-card')
+  const avatar = card.locator('.aiws-note-face')
+  await expect(avatar).toBeVisible()
+  await expect(card.locator('.aiws-anno-card-body')).toHaveCount(0)
+  const lines = await highlight.evaluate((el) => Array.from(el.getClientRects(), (r) => ({ center: r.top + r.height / 2, right: r.right })))
+  expect(lines.length).toBeGreaterThan(1)
+  const content = (await frame.getByTestId('aiws-richtext-notes').boundingBox())!
+  expect(content.width).toBeCloseTo((await frame.locator('.aiws-richtext-body').boundingBox())!.width, 0)
+  const face = (await avatar.boundingBox())!
+  expect(face.x).toBeLessThan(content.x + content.width)
+  expect(face.x + face.width).toBeGreaterThanOrEqual(content.x + content.width)
+  expect(face.x + face.width).toBeLessThanOrEqual(390)
+  expect(Math.abs(face.y + face.height / 2 - lines[0].center)).toBeLessThan(3)
+  expect(face.x).toBeGreaterThanOrEqual(lines[0].right)
+  await avatar.tap()
+  await expect(page.getByTestId('aiws-discussion')).toContainText('请补充本周的数据')
+  await page.getByTestId('aiws-annotations-filter-clear').tap()
+  await expect(highlight).toHaveClass(/is-active/)
+  await page.setViewportSize({ width: 844, height: 390 })
+  await expect(avatar).toBeVisible()
+  await page.setViewportSize({ width: 1600, height: 900 })
+  await page.reload()
+  await expect(card.locator('.aiws-anno-card-body')).toHaveText('Alice:"请补充本周的数据"')
+  await expect(card.locator('time:last-child')).toHaveText(/\d+:\d+/)
+  const column = (await frame.boundingBox())!
+  expect((await card.boundingBox())!.x).toBeGreaterThanOrEqual(column.x + column.width)
+  await page.setViewportSize({ width: 580, height: 820 })
+  await expect(avatar).toBeVisible()
+
+  await api.rpc(ALICE, 'acl.set', { workspace_id: ws.workspace_id, changes: [{ subject: 'bob', allow: ['read', 'comment'] }] })
+  const peer = await api.commit('tok-bob', ws, [
+    { op: 'entity.create', entity_id: 'second', type_id: 'buckyos.annotation', parent_id: 'data', order_key: 'zz',
+      payload: { kind: 'note', body: '周三核对', ...anchor } },
+  ])
+  expect(peer.status, JSON.stringify(peer)).toBe('accepted')
+  await expect(card.locator('.aiws-participants')).toHaveAttribute('data-count', '2')
+  await expect(card).toHaveCount(1)
+  await expect(card.locator('.aiws-message-count')).toHaveText('2')
+  const group = (await card.boundingBox())!
+  expect(group.width).toBeLessThanOrEqual(24)
+  expect(await highlight.evaluate((el, box) => Array.from(el.getClientRects()).some((r) =>
+    Math.abs(r.top + r.height / 2 - box.y - box.height / 2) < 3 && r.right <= box.x), group)).toBe(true)
+  await card.tap()
+  await page.getByTestId('aiws-discussion').getByText('周三核对').tap()
+  await expect(page.locator('.aiws-thread-origin')).toContainText('周三核对')
+  await page.getByTestId('aiws-annotations-filter-clear').tap()
+  await page.setViewportSize({ width: 1200, height: 820 })
+  await expect(card.locator('time')).toHaveCount(2)
+  const first = (await card.first().boundingBox())!
+  expect((await card.last().boundingBox())!.y).toBeGreaterThan(first.y + first.height)
+  await page.close()
 })
 
 test('an application range kind: captured and located by the application, kept verbatim by the backend', async ({ page, api }) => {

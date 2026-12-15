@@ -2,17 +2,15 @@ import { useCallback, useContext, useState, type ReactNode } from 'react'
 import { navigateHere } from '@controls/navigation'
 import { placeItem, PLACE_SCHEMA_ID } from '@controls/map'
 import type { NoteRef, QueryRow } from '../../api/types'
-import { isGuestPrincipal } from '../../api/transport'
-import { guestLabel } from '../../state/guest'
 import { useLoad, useStore, useVersion, useWorkspaceUi, type AnnotationMark } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { hueStyle } from '../framework/faces'
-import { FaceImage, usePeople, type People } from '../people'
+import { FaceImage, usePeople } from '../people'
 import { useRecordTitle } from '../table/recordRefs'
 import { requestRecordFocus } from '../controls/data/focus'
 import { ShellContext } from '../shell/shellContext'
 import { Paper } from './Looks'
-import { atTarget, recordTarget, tally, who } from './model'
+import { atTarget, authorName, recordTarget, tally, who } from './model'
 
 export function Stamp({ at }: { at?: number | null }) {
   const { t, date, time, dateTime } = useAiwsText()
@@ -22,11 +20,6 @@ export function Stamp({ at }: { at?: number | null }) {
   const today = day === now.toDateString()
   now.setDate(now.getDate() - 1)
   return <time title={dateTime(at)}>{today ? time(at) : day === now.toDateString() ? t('aiworkspace.blocks.note.yesterday') : date(at)}</time>
-}
-
-function authorName(people: People, note: AnnotationMark) {
-  const id = who(note)
-  return people.nameOf(id, note.payload.author_name?.trim() || (isGuestPrincipal(id) ? guestLabel(id) : undefined))
 }
 
 export function Participants({ notes, count }: { notes: AnnotationMark[]; count?: number }) {

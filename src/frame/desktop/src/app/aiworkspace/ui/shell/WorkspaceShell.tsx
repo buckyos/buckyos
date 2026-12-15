@@ -192,7 +192,7 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspace, offline, iden
   const [draft, setDraft] = useState<CapturedAnchor | null>(null)
   const [activeAnnotation, setActiveAnnotation] = useState<string | null>(target?.annotation ?? null)
   const [annotationFilter, setAnnotationFilter] = useState<string | null>(target?.annotation ?? null)
-  const [discussion, setDiscussion] = useState<{ record?: string; tool?: string }>({})
+  const [discussion, setDiscussion] = useState<WorkspaceUi['discussion']>({})
   const [opened, setOpened] = useState(target)
   if (target !== opened) {
     setOpened(target)
@@ -357,10 +357,10 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspace, offline, iden
     setDraft(anchor)
     if (store.userState.get('mode') !== 'sources') store.userState.set('ui:side', 'annotations')
   }, [store])
-  const showAnnotations = useCallback((targetId: string | null, record?: string, tool?: string) => {
+  const showAnnotations = useCallback<WorkspaceUi['showAnnotations']>((target, record, tool) => {
     setDraft(null)
-    setDiscussion({ record, tool })
-    setAnnotationFilter(targetId)
+    setDiscussion({ record, tool, noteIds: Array.isArray(target) ? target : undefined })
+    setAnnotationFilter(Array.isArray(target) ? target[0] ?? null : target)
   }, [])
   useEffect(() => {
     if (!loaded || !target?.annotation) return

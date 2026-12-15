@@ -1,13 +1,21 @@
 import { randomId } from '../../api/ids'
+import { isGuestPrincipal } from '../../api/transport'
 import type { AnnotationRead, NotePoll, NoteRef, Operation } from '../../api/types'
+import { guestLabel } from '../../state/guest'
 import type { AnnotationMark } from '../../state/hooks'
 import type { WorkspaceStore } from '../../state/store'
+import type { People } from '../people'
 
 export function markOf(read: AnnotationRead): AnnotationMark {
   return { entityId: read.entity_id, envelope: read, payload: read.content.payload, anchor: read.content.anchor }
 }
 
 export const who = (a: AnnotationMark) => a.payload.author ?? a.envelope.created_by ?? ''
+export function authorName(people: People, note: AnnotationMark) {
+  const id = who(note)
+  return people.nameOf(id, note.payload.author_name?.trim() || (isGuestPrincipal(id) ? guestLabel(id) : undefined))
+}
+
 export const when = (a: AnnotationMark) => a.envelope.created_seq ?? a.envelope.life_rev
 export function atTarget(all: AnnotationMark[], id: string, record?: string) {
   return all.filter(({ payload: p }) => p.kind === 'note' && p.target?.entity_id === id &&
