@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { connect, mapRows, upgrade, upgradeFilter } from "./upgrade.ts";
+import { connect, mapRows, phoneUpdates, upgrade, upgradeFilter } from "./upgrade.ts";
+import { phoneBar, phoneMap } from "./make.ts";
 import { filter } from "./src/overview.ts";
 
 const row = (record_id: string, values: Record<string, unknown>) => ({ record_id, values, revs: {} });
@@ -41,6 +42,32 @@ Deno.test("custom clauses survive switching to route presets", () => {
   const legacy = { op: "cmp", field_id: "route", operator: "eq", value: { $param: "route" } };
   const old = { op: "and", args: [{ op: "and", args: [legacy, custom] }] };
   assert.deepEqual(upgradeFilter(old), { op: "and", args: [...filter.args, custom] });
+});
+
+Deno.test("0.1.20 Overview updates the stock phone viewport and leaves custom layouts and filters in place", () => {
+  const source = { entity_id: "plan" }, def_ref = { entity_id: "html" };
+  const table = { payload: { source_ref: source, view: { type: "html" }, config: { mode: "plan" }, def_ref } };
+  const map = { payload: { kind: "map", config: { list: { entity_id: "overview-table" }, colors: { D1: "#fedcba" } },
+    bindings: { stops: { ...source, selector: { kind: "table_query" } } } } };
+  const selection = { source, label: "Link" };
+  const page = { payload: { config: { reading: { title: "Owner" }, toolbar: { zones: { quick: { selection } } } } } };
+  const target = { entity_id: "places-map" };
+  const phone = { anchor: "bottom-left", dx: 8, dy: 8, w: 210, h: 52 };
+  const bar = { placement: { viewport: { w: 825, h: 68, phone } }, content: { payload: {
+    config: { mode: "bar", map: target }, def_ref, bindings: { stops: source },
+  } } };
+  const update = phoneUpdates(table, page, map, bar);
+  assert.deepEqual(update.map, { ...phoneMap, ...map.payload.config });
+  assert.deepEqual(update.config.toolbar.zones.quick.selection, { ...selection, map: target });
+  assert.deepEqual(update.config.extend_to_edges, target);
+  assert.deepEqual(update.config.reading, page.payload.config.reading);
+  assert.deepEqual(update.placement.viewport, { w: 825, h: 68, phone: phoneBar });
+  assert.equal(bar.placement.viewport.phone.w, 210);
+  phone.dx = 37;
+  assert.deepEqual(phoneUpdates(table, page, map, bar).placement, bar.placement);
+  assert.deepEqual(phoneUpdates(table, { payload: { config: update.config } }, { payload: { ...map.payload, config: update.map } },
+    { ...bar, placement: update.placement }), update);
+  assert.throws(() => phoneUpdates(table, page, { payload: { ...map.payload, bindings: {} } }, bar), /Custom Overview bindings/);
 });
 
 // Run only against start-backend.mjs with the preserved 0.1.12 package.

@@ -1116,6 +1116,18 @@ and service-side checks still apply. Request mutations, navigation and host prom
 
 - `aiws.params.get()` reads the exposed parameters of the containing Surface. `set(patch)` and `reset(keys?)`
   change the caller's choices. `watch(cb)` signals a change, then call `get()` again. See “Surface parameters”.
+- On a phone, an interactive trusted HTML instance can register the canvas drawer using
+  `await aiws.outline.set({title,nodes}, id => select(id))`. Each node needs a unique stable string `id` and a
+  `title`. Optional members are `subtitle`, `color` (`#RRGGBB`), `badge` (short string), `icon` (`route` or `calendar`),
+  `selected` and `children`. An arrow folds the branch. Tapping the row closes the drawer and invokes the callback
+  without navigating away. Call `set` again to replace the tree and callback, or `await aiws.outline.clear()` to
+  restore the native drawer. `aiws.outline(target?,depth?)` keeps its read behavior. Check `aiws.outline?.set`
+  before hiding controls on older hosts.
+- A map with `config.phone_overview: true` can name that instance in `config.phone_presenter: {entity_id}`.
+  Its `aiws.mapPresentation?.(mapId, state, onAction)` supplies `colors` by day key, `records` for quick actions,
+  optional `focus: {record,number}`, `travel`, `current` record ID and `currentLabel`, `setLabel`, `clearLabel`.
+  Omit labels for unavailable actions. A tap calls `onAction(recordId, "set" | "clear")`. Pass null for the state
+  to clear it. Both registrations are local to this instance and canvas and end on unload or loss of access.
 - `aiws.input(name).records()` preserves record IDs, revisions and values by field ID and follows the bound selector.
   `aiws.input("files").listing({places:"rooms", items:"sessions", item_fields, timezone})` resolves the table
   binding names for a directory listing. `aiws.context.surface_id`, `create`, `manage` and
@@ -1132,7 +1144,8 @@ and service-side checks still apply. Request mutations, navigation and host prom
   `table.set_values`, `table.insert_records` and `table.delete_records` on bound tables. SQL, outline
   browsing, asset uploads and snapshots are unavailable in the action frame.
   `toolbar.zones.quick.items` can offer `form`, `upload`, `note` and `footprint` with declared targets.
-  `aiws.expand(height)` requests temporary height, `aiws.confirm(text)` asks the viewer, `aiws.copy(text,true)`
+  `aiws.expand(height, width?)` requests temporary height and optional toolbar width within the safe area. Height 0 restores the original layout.
+  `aiws.confirm(text)` asks the viewer, `aiws.copy(text,true)`
   copies text and opens the Agent panel where available, and `aiws.chooseCover()` opens the manager's cover dialog.
 - `aiws.page({seed,title,layout,config?,blocks}, open=true)` creates and optionally opens a Surface from the
   imported definition. Use a stable seed of 1–56 lowercase ASCII letters, digits, underscores or hyphens starting with a

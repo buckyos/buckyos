@@ -117,5 +117,6 @@
 .aiws-floating-layer[data-layer=toolbar] .aiws-floating-frame:has(.aiws-html-active[data-expanded]),
 .aiws-floating-layer[data-layer=toolbar] .aiws-floating-content:has(.aiws-html-active[data-expanded]) { overflow: visible; z-index: 1; }
 .aiws-floating-layer[data-layer=toolbar] .aiws-html-active[data-expanded] { flex: none; max-height: var(--aiws-expand-limit); }
+.aiws-floating-layer[data-layer=toolbar] [data-anchor$=right] .aiws-html-active[data-wide] { align-self: flex-end; }
 .aiws-floating-layer[data-layer=toolbar] [data-anchor^=bottom] .aiws-block-body:has(> .aiws-html-active[data-expanded]) { justify-content: flex-end; }
 .aiws-context-action { height: 54px; width: 100%; min-width: 130px; }

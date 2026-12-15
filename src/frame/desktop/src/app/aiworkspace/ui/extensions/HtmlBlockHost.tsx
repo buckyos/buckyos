@@ -27,6 +27,7 @@ import { raiseEvent } from './events'
 import { useShell } from '../shell/shellContext'
 import { canChatWithAgent } from '../jarvis/open'
 import { readable, ReadingContext } from '../canvas/reading'
+import { CanvasOutlineContext } from '../canvas/canvasOutline'
 import { FullscreenInsets, useFullscreen } from '../canvas/fullscreen'
 import { onRecordFocus } from '../controls/data/focus'
 import { HtmlRuntime } from './htmlRuntime'
@@ -172,7 +173,9 @@ function HtmlActive(context: RenderContext & { live?: boolean; action?: Json }) 
   const reading = useContext(ReadingContext)
   const fullscreen = useFullscreen(useStore(), context.cell.parent_id ?? '')
   const insets = useContext(FullscreenInsets)
-  const [height, expand] = useState(0)
+  const canvas = useContext(CanvasOutlineContext)
+  const [height, setHeight] = useState(0)
+  const [width, setWidth] = useState<number>()
   const bindingKey = JSON.stringify([context.payload.source_ref, context.payload.bindings, context.payload.on, context.action, context.payload.config, context.cell.capabilities])
   const store = useStore()
   const { t } = useAiwsText()
@@ -195,7 +198,7 @@ function HtmlActive(context: RenderContext & { live?: boolean; action?: Json }) 
   const htmlKey = html ? JSON.stringify(html) : ''
   const isolated = html?.api_version === 8
   useEffect(() => {
-    if (isolated) return store.session.subscribeAcl(() => { showPanel(undefined); setAttempt(n => n + 1) })
+    if (isolated) return store.session.subscribeAcl(() => { runtimeRef.current?.dispose(); showPanel(undefined); setAttempt(n => n + 1) })
   }, [store, isolated])
   const cellId = context.cell.entity_id
   const mode = context.mode
@@ -210,8 +213,8 @@ function HtmlActive(context: RenderContext & { live?: boolean; action?: Json }) 
     if (!cell) return
     // `emit` of this runtime only: a rebuild remounts with the new `html`, the old runtime's late events are dropped
     const onEmit = (name: string, params: Record<string, Json>) => (runtime.alive ? raiseEvent({ store, instanceId: cellId, event: name, params, mode, interactive, openEntity, phone, reading, alive: () => runtime.alive }) : Promise.resolve({ handled: false, event_id: null }))
-    const runtime: HtmlRuntime = new HtmlRuntime(src, makeBridge(store, { cell, payload: context.payload, keyRevs: context.keyRevs, source: context.source, mode, interactive, onEmit, openEntity, expand, openNote: ui?.showAnnotations,
-      showPanel, alive: () => runtime.alive,
+    const runtime: HtmlRuntime = new HtmlRuntime(src, makeBridge(store, { cell, payload: context.payload, keyRevs: context.keyRevs, source: context.source, mode, interactive, onEmit, openEntity, expand: (h, w) => { setHeight(h); setWidth(w) }, openNote: ui?.showAnnotations,
+      showPanel, alive: () => runtime.alive, canvas: context.live && source?.trusted ? canvas : null,
       pickPhotos: () => new Promise<File[]>(resolve => {
         const input = picker.current
         if (!input || input.disabled) throw new Error(t('aiworkspace.table.readOnly.noAppend'))
@@ -239,10 +242,10 @@ function HtmlActive(context: RenderContext & { live?: boolean; action?: Json }) 
         offRecord = onRecordFocus(cellId, focus => { void runtime.request('record', { ...focus }).catch(() => undefined) })
       }
       offForward = onForwardedAction(cellId, (id) => { void runtime.request(`action:${id}`, null).catch((error: unknown) => store.notify('error', error instanceof Error ? error.message : String(error))) })
-    }).catch((error: unknown) => { if (!cancelled) setFailure(error instanceof Error ? error.message : String(error)) })
+    }).catch((error: unknown) => { if (!cancelled && runtime.alive) setFailure(error instanceof Error ? error.message : String(error)) })
     return () => { cancelled = true; offClock(); offForward(); offRecord(); runtime.dispose(); showPanel(undefined); if (runtimeRef.current === runtime) runtimeRef.current = null }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [store, htmlKey, cellId, mode, interactive, attempt, phone, reading, bindingKey, fullscreen])
+  }, [store, htmlKey, cellId, mode, interactive, attempt, phone, reading, bindingKey, fullscreen, canvas])
   useEffect(() => { runtimeRef.current?.pushInsets(insets) }, [insets])
   // the instance's properties as they change reach the running extension (H1)
   const configKey = JSON.stringify(context.payload.config ?? {})
@@ -259,8 +262,8 @@ function HtmlActive(context: RenderContext & { live?: boolean; action?: Json }) 
     )
   }
   return (
-    <div className="aiws-html-active" data-api={html.api_version} data-expanded={height > 0 || undefined}
-      style={height ? { height: Math.min(height, window.innerHeight * .8) } : undefined} data-testid={`aiws-html-active-${context.cell.entity_id}`}>
+    <div className="aiws-html-active" data-api={html.api_version} data-expanded={height > 0 || undefined} data-wide={height && width || undefined}
+      style={height ? { height: Math.min(height, window.innerHeight * .8), width: width && `min(${width}px, var(--aiws-expand-width, 100%))` } : undefined} data-testid={`aiws-html-active-${context.cell.entity_id}`}>
       <div ref={hostRef} className="aiws-html-host" />
       {isolated && !context.action && readable(photos) && <input ref={picker} hidden type="file" multiple accept="image/*,video/*" disabled={!upload.editable} data-testid="aiws-html-photos" />}
       {panel?.kind === 'visit' && context.payload.bindings?.footprints && <Visits key={panel.item ?? 'mine'} source={panel.source} item={panel.item}

@@ -103,7 +103,11 @@ D0 是 `trip` 表中 `summary` 行的出发日，D1 是次日。日期未定也�
 
 新建旅行的 Overview 由 [PlanController](../../src/tools/buckyos-agent/aiws-packages/team-trip/src/PlanController.js) 按日期和树序展示行程。`overview-table` 是 HTML 实例，`source_ref` 和 `bindings.stops` 都指向 `plan`。修改行程时读写这张表，保留记录 ID 和父子关系。筹备页的 `plan-1` 仍是编辑用的表格块。处理旧工作区时先读实例的 `view.type`，旧版 `overview-table` 可能仍为表格。
 
-手机默认全屏显示行程，点顶部行程标题选天。左下角的头像组可打开同行者和筛选面板，旁边的地图和路线图标用于切换视图。桌面并排显示两者。地图与行程通过 `aiws.params` 共用个人筛选，可按同一条 Plan 记录相互定位。点画布标题可切换到预订或已建的 Day 页。Day 页按固定日序展示，不受 Overview 筛选影响。
+手机默认全屏显示行程列表，点左下角图标切换地图和列表。点头像组可看同行者和调整筛选。桌面并排显示地图和列表。手机左上角大纲可选全程、某天或未安排，展开一天后点地点可定位到该次到访。旧宿主可在头像组的筛选面板中选日期。地图、列表和快捷操作共用个人范围，切回全程保留成员、组、路线和标签。
+
+手机地图按完整行程给到访编号，颜色表示日期，虚线表示已规划的步行路线。点地点查看详情。只有在路上且当前活动明确时，地图才淡化已完成的路段。本人设置优先，其次为所属组，再次为全团。清除个人设置后重新计算，多个所属组指向不同活动时不推断进度。浏览、切换范围和打卡均不会推进行程。
+
+点画布标题可切换到预订或已建的 Day 页。Day 页按固定日序展示，不受 Overview 筛选影响。
 
 `template create` 新建工作区，`ext.upgrade` 升级已有定义，二者都不会转换 0.1.8、0.1.9 里的富文本占位。旧旅行迁移时保留已有的 `config.reading`，建议先在副本上核对阅读排版、导航和数据。由管理员在目标工作区预览当前模板声明的转换并核对 `changes`、`warnings`。确认后使用同一份预览的三个版本值，发生冲突时重新预览。
 
@@ -113,6 +117,17 @@ buckyos aiws template migrate "$REF" --workspace "$WS"
 buckyos aiws template migrate "$REF" --workspace "$WS" \
   --expect-digest "$DIGEST" --expect-epoch "$EPOCH" --expect-head-seq "$HEAD_SEQ"
 ```
+
+### 为已有 HTML 行程启用手机地图
+
+先导出备份并导入独立副本，使用支持手机大纲的 Desktop 和 0.1.21 模板包。对 0.1.20 这样的 HTML 行程，在副本中预览并升级原 `journey` 控件定义。将 `WS` 指向副本，设置服务地址 `AIWS_ENDPOINT` 和已导出的用户令牌 `AIWS_TOKEN`。从仓库根目录运行预览。
+
+```bash
+cd src/tools/buckyos-agent/aiws-packages/team-trip
+deno run --allow-env=AIWS_TOKEN --allow-net upgrade.ts --endpoint "$AIWS_ENDPOINT" --workspace "$WS"
+```
+
+核对 `update` 和 `placement`，确认后用同一命令追加 `--apply "$DIGEST"`，其中 `DIGEST` 取自本次预览的 `digest`。若副本有新提交或权限变化，需重新预览。脚本仅替换旧版默认工具栏位置，保留已有行程、自定义布局和阅读配置。原生表格行程仍保留旧绑定。
 
 ### 转换 0.1.12 的旅行副本
 

@@ -1,7 +1,7 @@
 import { useCallback, useSyncExternalStore } from 'react'
 import { boundIds, relativeDayNumber } from 'buckyos'
 import { stopOrder, type StopFields } from '@controls/stops'
-import type { CellPayload, EntityEnvelope, KeyedContent, TableBase } from '../../../api/types'
+import type { CellPayload, EntityEnvelope, Json, KeyedContent, TableBase } from '../../../api/types'
 import { aiwsT } from '../../../i18n'
 import { Emitter } from '../../../state/emitter'
 import { useLoad, useStore, useVersion } from '../../../state/hooks'
@@ -9,15 +9,62 @@ import type { WorkspaceStore } from '../../../state/store'
 import { usePresetFilter } from './presets'
 import { paramExpression, readParams, surfaceOf, useSurfaceParams } from './params'
 
-type Choice = { record: string; source: string; from: 'map' | 'table' | 'extension'; params: string }
-const sessions = new WeakMap<WorkspaceStore, { events: Emitter; bySurface: Map<string, Choice> }>()
+type Choice = { record: string; source: string; from: 'map' | 'table' | 'extension'; params: string; focus?: MapPresentation['focus'] }
+interface MapPresentation {
+  current?: string
+  travel: boolean
+  colors: Record<string, string>
+  currentLabel?: string
+  setLabel?: string
+  clearLabel?: string
+  focus?: { record: string; number: number }
+  records?: string[]
+  onAction: (record: string, action: 'set' | 'clear') => void
+}
+const sessions = new WeakMap<WorkspaceStore, { events: Emitter; bySurface: Map<string, Choice>; maps: Map<string, MapPresentation> }>()
 function session(store: WorkspaceStore) {
   let state = sessions.get(store)
   if (!state) {
-    state = { events: new Emitter(), bySurface: new Map() }
+    state = { events: new Emitter(), bySurface: new Map(), maps: new Map() }
     sessions.set(store, state)
   }
   return state
+}
+
+export function canPresentMap(store: WorkspaceStore, cellId: string, id: string) {
+  const map = store.outline.get(id)
+  const presenter = map?.config?.phone_presenter as { entity_id?: string } | undefined
+  return map?.kind === 'map' && map.config?.phone_overview === true && presenter?.entity_id === cellId
+}
+
+export function presentMap(store: WorkspaceStore, id: string, state: Json, notify: MapPresentation['onAction']) {
+  if (!state || typeof state !== 'object' || Array.isArray(state)) throw new Error(aiwsT('aiworkspace.map.invalidBindings'))
+  const { maps, events } = session(store)
+  const label = (v: Json) => typeof v === 'string' && v.trim() ? v : undefined
+  const focus = state.focus
+  const entry: MapPresentation = {
+    current: label(state.current), travel: state.travel === true,
+    colors: Object.fromEntries(Object.entries(state.colors ?? {}).filter((pair): pair is [string, string] => typeof pair[1] === 'string' && /^#[0-9a-f]{6}$/i.test(pair[1]))),
+    currentLabel: label(state.currentLabel), setLabel: label(state.setLabel), clearLabel: label(state.clearLabel),
+    records: Array.isArray(state.records) && state.records.every(r => typeof r === 'string') ? state.records : undefined,
+    focus: focus && typeof focus === 'object' && !Array.isArray(focus) && typeof focus.record === 'string' && typeof focus.number === 'number'
+      ? { record: focus.record, number: focus.number } : undefined,
+    onAction(record, action) {
+      if (maps.get(id) === entry && (action === 'set' ? entry.setLabel : entry.clearLabel)) notify(record, action)
+    },
+  }
+  maps.set(id, entry)
+  events.emit()
+  return () => {
+    if (maps.get(id) !== entry) return
+    maps.delete(id)
+    events.emit()
+  }
+}
+
+export function useMapPresentation(id?: string) {
+  const state = session(useStore())
+  return useSyncExternalStore(state.events.subscribe, () => id ? state.maps.get(id) : undefined)
 }
 
 function focus(store: WorkspaceStore, surfaceId: string, choice: Choice) {
@@ -31,14 +78,15 @@ export function selectedStop(store: WorkspaceStore, surfaceId: string, source?: 
   return !source || item?.source === source ? item?.record : undefined
 }
 
-export async function locateRecord(store: WorkspaceStore, surfaceId: string, sourceId: string, recordId: string) {
+export async function locateRecord(store: WorkspaceStore, surfaceId: string, sourceId: string, recordId: string, target: string) {
   const [surface, source, params] = await Promise.all([
     store.session.read<KeyedContent<{ kind?: string }>>(surfaceId),
     store.session.read(sourceId, { kind: 'table_record', record_id: recordId }),
     readParams(store, surfaceId),
   ])
   if (surface.content.payload.kind !== 'surface' || source.type_id !== 'buckyos.table-source') throw new Error(aiwsT('aiworkspace.map.invalidBindings'))
-  focus(store, surfaceId, { record: recordId, source: sourceId, from: 'extension', params: JSON.stringify(params.values) })
+  const visit = session(store).maps.get(target)?.focus
+  focus(store, surfaceId, { record: recordId, source: sourceId, from: 'extension', focus: visit?.record === recordId ? visit : undefined, params: JSON.stringify(params.values) })
 }
 
 export function chronological(fields: StopFields, base?: TableBase | null) {

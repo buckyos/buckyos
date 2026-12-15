@@ -196,7 +196,7 @@ async function runHandlers(args: RaiseArgs, entityId: string, payload: InstanceP
           if (dest.source_id !== b.entity_id && !inputs.includes(b.entity_id)) throw denied()
           const rows = await typedWriter(store, dest, bindings).allRows(b)
           if (!rows.some(r => r.record_id === h.record)) throw denied()
-          if (h.reveal) await locateRecord(store, surface, b.entity_id, h.record)
+          if (h.reveal) await locateRecord(store, surface, b.entity_id, h.record, id)
           if (!h.reveal || (dest.view_type === 'html' && dest.source_id === b.entity_id)) requestRecordFocus(id, h.record)
         }
         if (h.params) await extensionParams(store, id, 'set', h.params)

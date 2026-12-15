@@ -151,7 +151,7 @@ aiws.ready()                                                       // 告诉宿�
 | 5 | `aiws.on('bind')`、`aiws.on('init_control')`：放置控件时由脚本决定绑定 |
 | 6 | `aiws.query(sql, params)`：对工作区的表做一次 SQL 查询 |
 | 7 | `aiws.mediaUrl` 和 `input(name).bytes` 可以要缩略图或内嵌用的派生版本，而不是原始文件 |
-| 8 | `aiws.params`、`input(name).records(options?)` / `listing(options)` / `sibling` / `thumbnail`、`groups`、`openPermissions`、`openNote`、`on("record")`、`openVisit`、`addPhotos`、`previewFiles`、上下文动作、`page` / `openPage`、`expand`、`confirm`、`copy` 和 `chooseCover` |
+| 8 | `aiws.params`、`input(name).records(options?)` / `listing(options)` / `sibling` / `thumbnail`、`groups`、`openPermissions`、`openNote`、`on("record")`、`openVisit`、`addPhotos`、`previewFiles`、上下文动作、`page` / `openPage`、`expand`、`confirm`、`copy` 和 `chooseCover`，手机可选的 `outline.set` / `outline.clear` 和 `mapPresentation` |
 
 宿主比定义旧时（定义的 `host_api` 高于宿主支持的版本），控件显示为静态快照并提示“需要宿主 API n”，不会报错。使用可选成员时先判断它是否存在，例如 `typeof aiws.asset === 'function'`。
 
@@ -195,6 +195,24 @@ render()
 
 参数声明的字符串 `all_value` 表示跳过条件，`empty_value` 让等值条件匹配空字段。`and` 或 `or` 条件组可写 `when:{"$param":"team"}`，参数未设或取全部时跳过整组。若 `venue` 引用会场表，条件 `{"op":"cmp","field_id":"venue","operator":"in","value":{"$param":"tag","lookup_tokens":"labels"}}` 在可读会场的 `labels` 列中精确匹配标签。权限始终按实际查看者计算。声明失效或类型错误时先修正声明。
 
+### 自定义手机画布大纲
+
+`aiws.outline(target?, depth?)` 仍可读取工作区目录。受信的 API 8 控件在手机画布上交互运行时，可用 `aiws.outline.set({title, nodes}, onActivate)` 接管左上角的目录。先探测成员是否存在，较早的宿主和桌面仍需保留控件自己的筛选入口。上例的 `render()` 取得最新的 `values` 后，可以加入以下代码。
+
+```js
+if (aiws.outline?.set) {
+  await aiws.outline.set({
+    title: "场次",
+    nodes: [1, 2].map(n => ({
+      id: String(n), title: "第 " + n + " 场", selected: values.session === n
+    }))
+  }, id => aiws.params.set({ session: Number(id) }))
+  picker.hidden = true
+}
+```
+
+每个节点有全树唯一且稳定的字符串 `id` 和非空 `title`，可带 `subtitle`、`color`（`#RRGGBB`）、`badge`（数字或短日期字符串）、`icon`（`route` 或 `calendar`）、`selected` 和 `children`。点箭头只展开或折叠。点行关闭抽屉，回调收到节点 ID，宿主保留当前全屏目标。用同一方法更新树和回调。调用 `await aiws.outline.clear()`、卸载当前实例、撤去读取权限或切换画布后还原默认目录。大纲只存在于当前窗口，不写入工作区。
+
 ### 联动 HTML 行程和地图
 
 Team Trip 的 [PlanController](../../src/tools/buckyos-agent/aiws-packages/team-trip/src/PlanController.js) 把 `overview-table` 的 `source_ref` 和 `bindings.stops` 都指向 `plan`。HTML 通过 `aiws.input("stops").records({dateField:"date"})` 取得树序记录，按个人参数筛选。地图的 `bindings.stops` 直接查询同一张表。下面的例子仅保留地图联动所需的配置。
@@ -218,6 +236,12 @@ Team Trip 的 [PlanController](../../src/tools/buckyos-agent/aiws-packages/team-
 地图的 `config.list` 指向同一画布中以该表为来源的 HTML 实例。地图将列表的 `config.filter_presets` 与 `selector.filter` 取交集，并复用列表的照片和足迹绑定。列表脚本需自行应用相同条件，跳过仅作上下文的祖先行。完整示例见 [overview.ts](../../src/tools/buckyos-agent/aiws-packages/team-trip/src/overview.ts)。使用 `table_view` 时，地图仍跟随 `cell_id` 指定的表格块。
 
 点地图中某次到访，或通过 `open` 将记录定位到 HTML 实例时，宿主发送 `record` 事件。请在 `aiws.ready()` 前注册 `aiws.on("record", ({record, occurrence, nonce}) => reveal(record))`。`record` 是记录 ID，`occurrence` 是重复事件的原始开始时间或 `null`，`nonce` 是本次请求的序号。数据尚未到达时先记住 ID，渲染后再展开父项并滚动到目标。
+
+手机全屏地图可设置 `config.phone_overview: true` 和 `config.phone_presenter: {"entity_id":"trip-bar"}`，指定同一画布上可提供展示状态的 HTML 实例。该实例可在检测到 `aiws.mapPresentation` 时调用 `await aiws.mapPresentation(mapId, state, onAction)`。每次更新传入完整的 `state`，传 `null` 可清除。地图和大纲的注册分别随实例失效。
+
+- `state.colors` 把日键映射到 `#RRGGBB`。有相对日序时使用 `D0`、`D1` 等，否则沿用日期。未安排使用 `none`。
+- `records` 是当前范围可见的记录 ID 数组，供快捷操作筛选。`focus: {record, number}` 让地图区分同一记录的多个端点，`number` 是全程序号。
+- `travel: true` 且可定位 `current` 指定的记录时，地图显示当前站和进度。`currentLabel`、`setLabel` 和 `clearLabel` 分别提供标记和操作文字。仅在本人可操作时传对应按钮文字。点按钮触发 `onAction(recordId, "set" | "clear")`，由模板核对权限并提交。
 
 在普通 HTML 实例的运行态，可使用下面的接口。绑定应指向本工作区内可读的完整实体。打开面板、预览和上传需要用户操作。
 
@@ -258,7 +282,7 @@ async function openSession(number) {
 
 `aiws.context.principal` 是登录主体，`aiws.context.did` 可能为空。`await aiws.groups()` 返回当前调用者可见的组和 `complete`。每组带 `group_id`、`title`、本人是否属于该组的 `member` 和可读的 `members`。名单为 `null` 时保留未知状态。通过 `aiws.openPermissions()` 打开设置。使用 `aiws.watch("$notes", refresh)` 监听便签变化，重新检查读权限后再显示摘要。点开原讨论用 `aiws.openNote(entityId)`。
 
-普通控件可用 `aiws.expand(height)` 临时展开，`aiws.copy(text, true)` 把内容复制到剪贴板并在可用时打开 Agent 面板，用户核对后再发送。`aiws.context.manage` 为真时可用 `aiws.chooseCover()` 打开封面选择框。`aiws.bindings[name].capabilities` 可用来决定显示哪些按钮，最终权限以执行时服务端检查为准。
+普通控件可用 `aiws.expand(height, width?)` 临时展开。悬浮工具栏的可选宽度以锚点所在侧为准，受安全区限制。传入高度 0 即恢复原尺寸。`aiws.copy(text, true)` 把内容复制到剪贴板并在可用时打开 Agent 面板，用户核对后再发送。`aiws.context.manage` 为真时可用 `aiws.chooseCover()` 打开封面选择框。`aiws.bindings[name].capabilities` 可用来决定显示哪些按钮，最终权限以执行时服务端检查为准。
 
 目录控件可用 `aiws.input("files").listing({places:"rooms",items:"sessions",item_fields:{place:"venue",title:"subject",date:"day",time:"starts",duration:"minutes",timezone:"zone"}})`。这里 `rooms` 和 `sessions` 是绑定名。调用 `dir.list` 或 `dir.query` 时使用实体 ID，可分别为自定义表传 `item_fields`、`place_fields`、`footprint_fields`。手工 `dir.link` 优先，多个候选冲突时不自动推断。
 
@@ -690,12 +714,11 @@ buckyos aiws place calendar --workspace "$WS" --surface "$CANVAS" --bind "events
 ]
 ```
 
-Surface 的 `config` 可单独或同时启用以下两项。每项仅在指定的 Block 在手机上全屏显示时生效。
+Surface 的 `config` 可为下列各项指定单个引用或引用数组。每项仅在目标 Block 在手机上全屏显示时生效。
 
-- `"extend_to_top":{"entity_id":"overview-table"}` 让 HTML Block 的背景铺到悬浮标题栏后方。顶部有其他工具栏需要避让时，保留原有间距。宿主在 iframe 内实时更新 CSS 变量 `--aiws-inset-top`，表示顶部被遮挡的高度。用 `var(--aiws-inset-top, 0px)` 给文字、按钮和弹窗留出空间。
+- `"extend_to_top":{"entity_id":"overview-table"}` 让 HTML Block 或原生地图的背景铺到悬浮标题栏后方。顶部有其他工具栏需要避让时，保留原有间距。宿主在 iframe 内实时更新 CSS 变量 `--aiws-inset-top`，表示顶部被遮挡的高度。用 `var(--aiws-inset-top, 0px)` 给文字、按钮和弹窗留出空间。
 - `"extend_to_bottom":{"entity_id":"overview-table"}` 把 Block 的下沿延伸到安全区域底部。HTML Block 可用 `--aiws-inset-bottom` 读取额外延伸的高度，用 `--aiws-bottom-toolbar-inset` 读取从底边到下方悬浮工具栏上沿的距离。后者随工具栏移动而更新，不计单独的快捷按钮。手机行程列表延伸到底边，从状态栏机器人按钮的中线开始渐隐。避让空间放在可滚动内容的末尾，让最后一项能滚到快捷按钮上方。旧宿主上请用 `var(--aiws-bottom-toolbar-inset, 0px)` 提供回退值。
-
-新建的 Team Trip 在行程（`primary`）上同时启用这两项。切到地图（`alternate`）时仍为标题栏和工具栏留出空间。更新模板不会改写已有画布。
+- `"extend_to_edges":{"entity_id":"places-map"}` 让目标铺到画布四边。Team Trip 的行程列表（`primary`）启用顶部和底部延伸，切到地图（`alternate`）后底图延伸到四边，标记和详情仍避开标题栏和悬浮按钮。
 
 自由画布保留外层 x、y、w、h 和原有 rotation。偏移从角向内量，单位为 CSS px。可选角色 `toolbar` 将控件放在普通浮动块上方。取消时使用 `placeViewport(entity, null)`。跨画布移动使用含完整 placement 的已读实体。修订冲突时让作者重新确认，避免覆盖远端改动。
 
@@ -789,6 +812,7 @@ Surface 的 `config` 可单独或同时启用以下两项。每项仅在指定�
 - `src/frame/aiworkspace/server/tests/ext.rs`：构建示例控件的测试
 - `src/frame/aiworkspace/examples/registration/` 提供活动报名、场次联动和建页示例
 - `src/frame/aiworkspace/store/src/template/migration.rs` 负责旧工作区匹配、预览和提交
+- `src/frame/desktop/src/app/aiworkspace/ui/canvas/canvasOutline.ts` 管理手机大纲，`ui/phone/PhoneCanvasTree.tsx` 负责展示，`ui/controls/schedule/state.ts` 管理地图展示状态，`ui/canvas/useFloating.ts` 处理全屏延伸
 - `src/frame/desktop/src/app/aiworkspace/ui/extensions/pages.ts` 和 `ContextAction.tsx` 负责从工作区定义建页及显示上下文动作
 - `src/tools/buckyos-agent/aiws-packages/team-trip/make.ts` 演示如何构建、绑定和导出整套控件与模板，包内 `src/creation.ts` 提供向导注解和初始配置
 - `src/frame/aiworkspace/store/src/template.rs` 在创建工作区时应用模板的 `meta.setup` 规则

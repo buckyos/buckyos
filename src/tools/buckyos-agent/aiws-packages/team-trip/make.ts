@@ -7,6 +7,7 @@
 //
 //   deno run -A make.ts [--bin <aiworkspace>]    the binary: --bin, $AIWS_BIN, else src/target/debug/aiworkspace
 //
+import { mapVisits } from "../../../../frame/aiworkspace/controls/map.ts";
 import { fileURLToPath } from "node:url";
 import { active, byDate, params, filter, mapConfig, tableConfig, stopFields, planQuery } from "./src/overview.ts";
 import { tripArt } from "./art.ts";
@@ -243,7 +244,7 @@ const actions = {
     { instance: ref("organizer"), source: ref("plan"), title: "设为当前活动" }],
 };
 const toolbar = { zones: { quick: {
-  selection: { source: ref("plan"), title: "title", field: "date", param: "day", all: "all", empty: "none", label: "关联行程（可选）",
+  selection: { source: ref("plan"), map: ref("places-map"), title: "title", field: "date", param: "day", all: "all", empty: "none", label: "关联行程（可选）",
     place: ref("places"), place_field: "place", kind: "kind", segment_kind: "transport", origin: "origin", destination: "destination", stamp: "default_stamp", place_title: "title", mirror: { prefix: "trip-day-", strip: "D", after: "plan" } },
   items: [
     { action: "upload", title: "上传照片或视频", target: ref("photos-d") },
@@ -256,7 +257,7 @@ const migration = {
   cells: Object.fromEntries(Object.entries(modes).map(([key, mode]) => [key, mode === "bar" ? { trip_bar: true } : { trip_panel: mode }])),
   surfaces: PAGES.map(p => p.id),
   defaults: {
-    "overview-table": ["stop_fields", "item_fields", "filter_presets"], "places-map": ["stop_fields", "item_fields"],
+    "overview-table": ["stop_fields", "item_fields", "filter_presets"], "places-map": ["stop_fields", "item_fields", "phone_overview", "phone_presenter", "phone_prepare_walks"],
     "plan-1": ["stop_fields"], "itinerary-1": ["plan_fields"],
     "prep-photos": ["item_fields"], photos: ["item_fields"], "all-photos": ["item_fields"],
   },
@@ -319,15 +320,18 @@ const activityBindings = { footprints: ref("footprints"), photos: ref("photos-d"
 const media = { footprints: ref("footprints"), items: ref("plan"), places: ref("places") };
 const album = { item_fields, layout: "photos", accept: "media", group: "day", sort: "captured", tz: TZ,
   base_date: { ...ref("trip"), record_id: "summary", field_id: "start_date" } };
+export const phoneMap = { phone_overview: true, phone_presenter: ref("trip-bar"), phone_prepare_walks: "准备步行路径" };
+export const phoneBar = { anchor: "bottom-left", dx: 10, dy: 4, w: 132, h: 44 };
+
 function itinerary() {
-  return { layout: { extend_to_top: ref("overview-table"), extend_to_bottom: ref("overview-table") }, blocks: [
+  return { layout: { extend_to_top: ref("overview-table"), extend_to_bottom: ref("overview-table"), extend_to_edges: ref("places-map") }, blocks: [
     cell("overview-table", OVERVIEW, "c", "plan", "行程", box(842, 0, 482, 650, "primary"), {
       def_ref: ref(definition), bindings, on,
       config: { mode: "plan", ...tableConfig, item_fields: { ...visit_fields, mine: true } },
     }, "html"),
     control("places-map", OVERVIEW, "b", "map", "行程地图", box(0, 0, 828, 650), {
       places: [ref("places")], stops: planQuery, palette: ref("trip_routes"), choices: ref("choices"), footprints: ref("footprints"),
-    }, { ...mapConfig, item_fields, list: ref("overview-table") }),
+    }, { ...mapConfig, item_fields, list: ref("overview-table"), ...phoneMap }),
   ] };
 }
 
@@ -417,7 +421,7 @@ function operations(theme: Op, assets: Op[], overview: { layout: Op; blocks: Op[
     cell("prep-photos", PREP, "n", "photos-d", "共享素材", box(1640, 1480, 380, 300), { config: album, bindings: media }, "directory"),
     ...overview.blocks,
     ...panel("trip-bar", OVERVIEW, "a", "行程查看条", { viewport: { anchor: "top-left", w: 750, h: 68, role: "toolbar",
-      phone: { anchor: "bottom-left", dx: 8, dy: 8, w: 210, h: 52 } } }),
+      phone: phoneBar } }),
     ...panel("coverage", ORDERS, "a", "预订核对", box(0, 0, 510, 760)),
     cell("bookings-1", ORDERS, "b", "bookings", "订单 · Bookings", box(530, 0, 850, 370, "primary")),
     cell("coverage-1", ORDERS, "c", "booking-links", "行程与订单", box(530, 390, 850, 370)),
@@ -469,7 +473,7 @@ async function exportTemplate(base: string, nfs: string) {
     "view.html": '<main id="app"></main>',
     "style.css": ["panel.css", "bar.css", "plan.css", "plan-route.css"].map(src).join("\n"),
     "behavior.js": [src("labels.js"), src("planning.js"), src("bookings.js"), src("pages.js"), src("organize.js"), src("panel.js"),
-      src("landscapes.js"), src("icons.js"), src("plan-model.js"), src("plan-route.js"), src("PlanController.js"),
+      src("landscapes.js"), src("icons.js"), mapVisits.toString(), src("plan-model.js"), src("plan-route.js"), src("PlanController.js"),
       'if (cfg.mode === "plan" && !context.action) PlanController(); else if (aiws.context.config.mode === "bar" && !aiws.context.action) { (function(openDay){', src("bar.js"),
       '})(openDay); } else { mount(); }'].join("\n"),
   };
@@ -545,15 +549,16 @@ function port() {
 }
 
 async function waitFor(url: string, bin: string) {
+  let cause: unknown;
   for (let i = 0; i < 300; i++) {
     try {
       const response = await fetch(url);
       await response.body?.cancel();
       if (response.ok || response.status === 404) return;
-    } catch {}
+    } catch (error) { cause = error; }
     await new Promise((r) => setTimeout(r, 100));
   }
-  throw new Error(`${bin} did not start`);
+  throw new Error(`${bin} did not start`, { cause });
 }
 
 async function main() {
@@ -631,7 +636,9 @@ async function main() {
     console.log(JSON.stringify({ version: app.version, template: { id: item.id, digest: item.digest } }));
   } finally {
     for (const server of servers.reverse()) {
-      try { server.kill("SIGKILL"); } catch {}
+      try { server.kill("SIGKILL"); } catch (error) {
+        if (!(error instanceof Deno.errors.BadResource)) console.warn(error);
+      }
       await server.status;
     }
     await Deno.remove(tmp, { recursive: true }).catch(() => undefined);

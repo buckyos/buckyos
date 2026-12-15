@@ -1,7 +1,5 @@
-// Convert the *data* in a 0.1.12 instance. Installing a package and upgrading its
-// HTML definition are separate actions. All document changes share one Commit.
 import { isDeepStrictEqual as equal } from "node:util";
-import { setDefinition, upgradeDefinitions } from "./make.ts";
+import { phoneBar, phoneMap, setDefinition, upgradeDefinitions } from "./make.ts";
 import { active, filter, stopFields as defaults } from "./src/overview.ts";
 import { stopFields, stopOrder, strings, textOf } from "../../../../frame/aiworkspace/controls/stops.ts";
 
@@ -184,6 +182,27 @@ const existing = ["organizer", "trip-bar", "finish-trip", "prep-orders", "covera
   "plan-1", "itinerary-1", "page-itinerary", "page-prep", "page-bookings", "page-tips", "page-photos",
   "prep-photos", "photos", "all-photos"];
 
+export function phoneUpdates(table: Wire, page: Wire, map: Wire, bar: Wire) {
+  const definition = bar.content.payload.def_ref?.entity_id;
+  const stops = map.payload.bindings?.stops;
+  const list = table.payload;
+  if (list.view?.type !== "html" || list.config?.mode !== "plan" || list.source_ref?.entity_id !== "plan" ||
+    !definition || list.def_ref?.entity_id !== definition || bar.content.payload.config?.mode !== "bar" ||
+    bar.content.payload.config.map?.entity_id !== "places-map" || bar.content.payload.bindings?.stops?.entity_id !== "plan" ||
+    map.payload.kind !== "map" || map.payload.config?.list?.entity_id !== "overview-table" ||
+    stops?.entity_id !== "plan" || stops.selector?.kind !== "table_query") {
+    throw Error("Custom Overview bindings. Inspect this copy before conversion.");
+  }
+  const target = { entity_id: "places-map" };
+  const config = { extend_to_edges: target, ...structuredClone(page.payload.config) };
+  const selection = config.toolbar?.zones?.quick?.selection;
+  if (selection?.source?.entity_id === "plan" && !selection.map) selection.map = target;
+  const placement = structuredClone(bar.placement);
+  const original = { anchor: "bottom-left", dx: 8, dy: 8, w: 210, h: 52 };
+  if (equal(placement?.viewport?.phone, original)) placement.viewport.phone = phoneBar;
+  return { definition, config, placement, map: { ...phoneMap, ...map.payload.config } };
+}
+
 export async function upgrade(call: RPC, workspace_id: string, confirm?: string): Promise<Wire> {
   const rpc: RPC = (method, params) => call(method, { workspace_id, ...params });
   const { epoch, head_seq, acl_rev, from_template } = await rpc("ws.get_info");
@@ -192,20 +211,50 @@ export async function upgrade(call: RPC, workspace_id: string, confirm?: string)
   const ids = new Set<string>((await rpc("doc.outline")).entities.map((e: Wire) => e.entity_id));
   const operations: Wire[] = [];
   const preconditions: Wire[] = [];
-  async function read(entity_id: string) {
-    const { content_rev, content } = await rpc("doc.read", { entity_id });
-    preconditions.push({ target: { entity_id }, expect: { rev: content_rev } });
-    return content;
+  async function entity(entity_id: string) {
+    const result = await rpc("doc.read", { entity_id });
+    preconditions.push({ target: { entity_id }, expect: { rev: result.content_rev } });
+    return result;
   }
+  const read = async (id: string) => (await entity(id)).content;
   function patch(entity_id: string, old: Wire, update: Wire) {
     const keys = Object.entries(update).filter(([k, v]) => !equal(old.payload[k], v))
       .map(([key, value]) => ({ key, value, expect: { rev: old.key_revs[key] ?? 0 } }));
     if (keys.length) operations.push({ op: "entity.set_keys", entity_id, keys });
   }
+  async function submit(message: string, definition: string, preview: Wire) {
+    if (!operations.length) return { ...stamp, status: "already_converted", definition };
+    const request = { protocol_version: "1.3", epoch, idempotency_key: "team-trip-upgrade-" + head_seq + "-" + acl_rev,
+      message, operations, preconditions };
+    const prepared = await rpc("doc.prepare", request);
+    if (prepared.status !== "ok") throw Error("Conversion refused " + JSON.stringify(prepared));
+    const digest = prepared.request_digest;
+    const latest = await rpc("ws.get_info");
+    if (!digest || latest.epoch !== epoch || latest.head_seq !== head_seq || latest.acl_rev !== acl_rev ||
+      confirm !== undefined && confirm !== digest) throw Error("Preview changed. Run again without --apply.");
+    if (confirm === undefined) {
+      return { ...stamp, status: "preview", digest, definition, ...preview,
+        update: operations.filter(o => o.op === "entity.set_keys").map(o => o.entity_id),
+        fields: operations.filter(o => o.op === "table.add_field").map(o => o.source_id + "." + o.field.field_id) };
+    }
+    const result = await rpc("doc.commit", request);
+    if (result.status !== "accepted") throw Error("Conversion refused " + JSON.stringify(result));
+    return { ...stamp, status: "accepted", commit_id: result.commit_id, head_seq: result.seq, definition };
+  }
   const plan = await read("plan");
   const added = [...newTables, ...newBlocks];
   if (plan.payload.tree?.order_field === "sort_key" && added.every(id => ids.has(id))) {
-    return { ...stamp, status: "already_converted" };
+    const table = await read("overview-table");
+    if (table.payload.view?.type === "table") return { ...stamp, status: "already_converted" };
+    const page = await read("page-itinerary");
+    const map = await read("places-map");
+    const bar = await entity("trip-bar");
+    const next = phoneUpdates(table, page, map, bar);
+    patch("page-itinerary", page, { config: next.config });
+    patch("places-map", map, { config: next.map });
+    const place = !equal(next.placement, bar.placement);
+    if (place) operations.push({ op: "tree.place", entity_id: "trip-bar", placement: next.placement, expect: { rev: bar.struct_rev } });
+    return submit("Team trip · Enable the phone map overview", next.definition, { add: [], placement: place ? { "trip-bar": next.placement } : {} });
   }
   if (plan.payload.tree || added.some(id => ids.has(id)) ||
     ["parent", "sort_key", "group_ids"].some(id => plan.fields.some((f: Wire) => f.field_id === id))) {
@@ -300,23 +349,9 @@ export async function upgrade(call: RPC, workspace_id: string, confirm?: string)
     patch(id, old, blockUpdates(id, old.payload, target));
   }
 
-  const request = { protocol_version: "1.3", epoch, idempotency_key: "team-trip-upgrade-" + head_seq + "-" + acl_rev,
-    message: "Team trip 0.1.12 · Convert activities and saved routes", operations, preconditions };
-  const prepared = await rpc("doc.prepare", request);
-  if (prepared.status !== "ok") throw Error("Conversion refused " + JSON.stringify(prepared));
-  const digest = prepared.request_digest;
-  const latest = await rpc("ws.get_info");
-  if (!digest || latest.epoch !== epoch || latest.head_seq !== head_seq || latest.acl_rev !== acl_rev ||
-    confirm !== undefined && confirm !== digest) throw Error("Preview changed. Run again without --apply.");
-  if (confirm === undefined) {
-    return { ...stamp, status: "preview", digest, definition, add: added,
-      update: operations.filter(o => o.op === "entity.set_keys").map(o => o.entity_id),
-      fields: operations.filter(o => o.op === "table.add_field").map(o => o.source_id + "." + o.field.field_id),
-      items: mapped.items, routes: mapped.routes, check_shared: mapped.shared };
-  }
-  const result = await rpc("doc.commit", request);
-  if (result.status !== "accepted") throw Error("Conversion refused " + JSON.stringify(result));
-  return { ...stamp, status: "accepted", commit_id: result.commit_id, head_seq: result.seq, definition };
+  return submit("Team trip 0.1.12 · Convert activities and saved routes", definition, {
+    add: added, items: mapped.items, routes: mapped.routes, check_shared: mapped.shared,
+  });
 }
 
 const usage = "AIWS_TOKEN=… deno run --allow-env=AIWS_TOKEN --allow-net upgrade.ts --endpoint <https://host/kapi/aiworkspace> --workspace <id> [--apply <preview digest>]";

@@ -21,6 +21,8 @@ import { openJarvis } from '../jarvis/open'
 import { listDirectory } from '../directory/listing'
 import { instantiatePage } from './pages'
 import { readable } from '../canvas/reading'
+import type { CanvasOutline } from '../canvas/canvasOutline'
+import { canPresentMap, presentMap } from '../controls/schedule/state'
 import { extensionParams, watchParams, readOverrides, surfaceOf } from '../controls/schedule/params'
 import { numericPlacement } from '../canvas/layout'
 import { unwrap } from '../../api/client'
@@ -44,12 +46,13 @@ export type HtmlPanel =
   | { kind: 'preview'; dir: string; files: PreviewFile[]; start: string }
 
 export interface BridgeTarget {
+  canvas?: CanvasOutline | null
   showPanel?: (panel: HtmlPanel) => void
   pickPhotos?: () => Promise<File[]>
   alive?: () => boolean
   openNote?: (id: string) => void
   openEntity?: (id: string) => void
-  expand?: (height: number) => void
+  expand?: (height: number, width?: number) => void
   cell: EntityEnvelope
   payload: CellPayload
   keyRevs: Record<string, number>
@@ -416,7 +419,18 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
     }
     return submit(operations, label)
   }
+  const { canvas } = target
   return {
+    present: canvas && interactive && !action ? (mapId, spec, activate) => {
+      const cellId = target.cell.entity_id
+      const local = (id: string) => available(id) && surfaceOf(store, id) === canvas.surfaceId
+      const valid = () => local(cellId) && available(canvas.surfaceId) && (!mapId || local(mapId) && canPresentMap(store, cellId, mapId))
+      if (!valid()) return limit()
+      const notify: typeof activate = (id, method) => { if (valid()) activate(id, method) }
+      const remove = mapId ? presentMap(store, mapId, spec, notify) : canvas.set(spec, notify)
+      const unwatch = store.outline.subscribe(() => { if (!valid()) remove() })
+      return () => { unwatch(); remove() }
+    } : undefined,
     expand: target.expand,
     params: (action, arg) => {
       if (action !== 'get' && !interactive) throw new Error('Inactive control')

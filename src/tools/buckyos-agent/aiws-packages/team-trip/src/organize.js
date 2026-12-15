@@ -14,6 +14,11 @@ function picker(label, options, value, id) {
   node.value = value
   return node
 }
+function setCurrent(existing, scope_type, scope_id, title, item) {
+  const values = { title, scope_type, scope_id, item }
+  const op = existing ? change('current', existing, values) : insert('current', keyFor('current', scope_type, scope_id), values)
+  return commit(tr('设为当前活动', 'Set current activity'), [op])
+}
 function currentActions(id, container = app, reload = refresh) {
   const stop = data('stops').find(r => r.record_id === id)
   if (!stop) return
@@ -28,9 +33,7 @@ function currentActions(id, container = app, reload = refresh) {
     const [scope_type, scope_id, label] = scopes[+choose.value]
     const existing = data('current').find(r => r.values.scope_type === scope_type && r.values.scope_id === scope_id)
     const set = async item => {
-      const values = { title: label, scope_type, scope_id, item }
-      const op = existing ? change('current', existing, values) : insert('current', keyFor('current', scope_type, scope_id), values)
-      await commit(title, [op])
+      await setCurrent(existing, scope_type, scope_id, label, item)
       await reload()
     }
     const linked = localId(existing?.values.item, 'stops')

@@ -24,14 +24,19 @@ body.journey-bar {
 .journey-bar .phone .bar { gap: 4px; padding: 4px; }
 .journey-bar .phone .bar button { flex: none; padding: 0 7px; min-width: 44px; max-width: 68px; height: 44px; font-weight: 600; }
 .journey-bar .bar button small { display: block; overflow: hidden; text-overflow: ellipsis; font-size: 11px; }
-.journey-bar .phone:not(.reading) .bar { justify-content: flex-start; gap: 2px; }
+.journey-bar .phone:not(.reading) .bar {
+  align-self: flex-start; justify-content: center; width: min(132px, 100%); gap: 0; padding: 0;
+  border-radius: 24px; background: var(--paper); box-shadow: inset 0 0 0 1px var(--line);
+}
 .journey-bar .phone .bar :is(.travellers,.mode) {
   border: 0; background: transparent; color: var(--accent); padding: 0; max-width: none;
 }
 .journey-bar .phone .bar .mode { display: grid; place-items: center; width: 44px; }
 .journey-bar .phone .bar .mode svg { width: 26px; height: 26px; filter: drop-shadow(0 0 2px #fff); }
 .journey-bar .phone .bar .mode svg[fill="currentColor"] { width: 32px; height: 32px; stroke-width: 1.5; filter: drop-shadow(0 1px 1px #143d3633); }
-.journey-bar .phone .bar .travellers { position: relative; padding: 0 4px; }
+.journey-bar .phone .bar .travellers { position: relative; flex: 1; padding: 0 4px; }
+.journey-bar .phone .bar .mode { margin-right: 2px; }
+.journey-bar .phone:not(.reading) .bar .mode svg { filter: none; }
 .journey-bar .phone .bar .travellers.filtered::after {
   content: ''; position: absolute; top: 5px; right: 1px; width: 8px; height: 8px; border-radius: 50%;
   background: #e45119; box-shadow: 0 0 0 2px var(--paper);
@@ -39,23 +44,9 @@ body.journey-bar {
 .journey-bar .phone .bar .travellers .member-face { width: 28px; height: 28px; font-size: 13px; }
 .journey-bar .phone .bar .travellers .member-face + .member-face { margin-left: -10px; }
 @media (max-width: 190px) {
-  .journey-bar .phone .bar .travellers .member-face { width: 24px; height: 24px; font-size: 12px; }
+  .journey-bar .phone .bar .travellers .member-face { width: 26px; height: 26px; font-size: 12px; flex: none; }
+  .journey-bar .phone .bar .travellers .member-face + .member-face { margin-left: -9px; }
 }
-.journey-bar .dates {
-  display: flex; flex: 1; min-width: 0; position: relative; overflow-x: auto; scroll-snap-type: x mandatory;
-  overscroll-behavior-x: contain; touch-action: pan-x; scrollbar-width: none; font-variant-numeric: tabular-nums;
-  background: var(--paper); border-radius: 9px;
-}
-.journey-bar .phone .dates button {
-  flex: 1 0 var(--day-width); max-width: 96px; display: grid; align-content: center; gap: 4px; padding: 0 3px; scroll-snap-align: start;
-  background: transparent; border-color: transparent; font-size: 12px; --day: #1b9d8a;
-}
-.journey-bar .dates button:nth-child(5n + 2) { --day: #ef9954; }
-.journey-bar .dates button:nth-child(5n + 3) { --day: #5487df; }
-.journey-bar .dates button:nth-child(5n + 4) { --day: #e47586; }
-.journey-bar .dates button:nth-child(5n + 5) { --day: #9b7bd8; }
-.journey-bar .dates button::before { content: ''; height: 5px; background: var(--day); border-radius: 3px; }
-.journey-bar .phone .dates button[aria-pressed=true] { background: var(--accent); color: white; font-weight: 700; }
 .journey-bar section { display: grid; grid-auto-rows: max-content; gap: 8px; padding: 10px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .journey-bar header, .journey-bar label { display: flex; align-items: center; justify-content: space-between; }
 .journey-bar section button { white-space: normal; overflow-wrap: anywhere; text-align: start; }
@@ -65,11 +56,13 @@ body.journey-bar {
 .journey-bar .choices button { flex: auto; text-align: center; }
 .journey-bar label select { flex: 0 0 66%; }
 @media (prefers-color-scheme: dark) {
-  body.journey-bar { color-scheme: dark; color: #e3f0ee; --paper: #192522; --line: #465954; --accent: #057467; --tint: #2b5149; }
+  body.journey-bar { color-scheme: dark; color: #e3f0ee; --paper: #192522; --line: #465954; --accent: #7fdaca; --tint: #2b5149; }
 }
 .journey-bar .notice { display: flex; align-items: center; gap: 3px; padding: 0 6px 4px; flex: none; }
 .journey-bar .notice button:first-child { flex: 1; text-align: start; background: var(--tint); font-weight: 600; }
-.journey-bar .phone .notice { padding: 4px 4px 0; }
+.journey-bar .phone .notice { padding: 4px 0; }
+.journey-bar .phone:not(.reading) .notice { flex-wrap: wrap; }
+.journey-bar .phone:not(.reading) .notice button:first-child { flex-basis: 100%; }
 .journey-bar .route-editor { display: grid; grid-template-columns: 1fr; padding: 4px; border: 1px solid var(--line); }
 .journey-bar .route-editor label { display: grid; grid-template-columns: minmax(76px, 1fr) 2fr; }
 .journey-bar .route-editor input { color: inherit; background: var(--paper); border: 1px solid var(--line); padding: 6px; min-width: 0; }
@@ -79,5 +72,11 @@ body.journey-bar {
 .journey-bar .travellers .member-face + .member-face { margin-left: -7px; }
 .journey-bar .phone section { padding: 7px; }
 .journey-bar .phone label { font-size: 12px; }
+@media (max-width: 190px) {
+  .journey-bar .phone:not(.reading) label { display: grid; gap: 2px; }
+}
+.journey-bar .phone:not(.reading) section { gap: 6px; }
+.journey-bar .phone:not(.reading) section button { padding-inline: 5px; }
+.journey-bar .phone:not(.reading) header { flex-wrap: wrap; }
 .journey-bar .phone label select { flex-basis: 58%; }
 .journey-bar .phone .notice button { padding: 4px; font-size: 12px; }

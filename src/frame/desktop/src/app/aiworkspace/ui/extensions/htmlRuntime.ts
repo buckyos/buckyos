@@ -52,11 +52,12 @@ const CALL_TIMEOUT_MS = 20_000
 
 /** What the host does for the extension; every method runs with the host's checks. */
 export interface HostBridge {
+  present?: (mapId: string | null, spec: Json, activate: (id: string, action?: 'set' | 'clear') => void) => () => void
   params?: (action: 'get' | 'set' | 'reset', arg: Json) => Promise<Json>
   watchParams?: (notify: () => void) => () => void
   page?: (spec: Json, open: boolean) => Promise<Json>
   command?: (name: string, value: Json) => Promise<Json>
-  expand?: (height: number) => void
+  expand?: (height: number, width?: number) => void
   context: () => Json
   read: (entityId: string, selector?: Json) => Promise<Json>
   query: (params: Json) => Promise<Json>
@@ -87,11 +88,11 @@ export interface HtmlSource { html: string; css?: string; js?: string; api_versi
 type Pending = { resolve: (value: Json) => void; reject: (error: Error) => void; timer: number }
 
 /** The script that becomes `window.aiws` inside the iframe. Kept in a string so a definition ships as data. */
-function bootstrap(nonce: string, locale: string, version: number): string {
+function bootstrap(nonce: string, locale: string, version: number, canPresent: boolean): string {
   return `
 (function(){
   var seq = 0, waiting = {}, handlers = {}, watchers = {}, currentBatch = null, assets = {}, configWatchers = [], clockOffset = ${JSON.stringify(0)};
-  var nonce = ${JSON.stringify(nonce)};
+  var nonce = ${JSON.stringify(nonce)}, presentations = {};
   var noHandler = ${JSON.stringify(aiwsT('aiworkspace.extension.noHandler'))};
   function send(type, payload, id){ parent.postMessage({ aiws: nonce, type: type, id: id, payload: payload }, '*'); }
   function call(type, payload){
@@ -104,6 +105,11 @@ function bootstrap(nonce: string, locale: string, version: number): string {
     var m = event.data; if (!m || m.aiws !== nonce) return;
     if (m.type === 'result') { var w = waiting[m.id]; if (!w) return; delete waiting[m.id]; if (m.error) w.reject(new Error(m.error)); else w.resolve(m.payload); return; }
     if (m.type === 'event') { var list = watchers[m.payload && m.payload.name] || []; list.forEach(function(cb){ try { cb(m.payload); } catch (e) { setTimeout(function(){ throw e; }, 0); } }); return; }
+    if (m.type === 'activate') {
+      var item = presentations[m.payload.kind];
+      if (item && item.token === m.payload.token && item.cb) item.cb.apply(null, m.payload.args);
+      return;
+    }
     if (m.type === 'config') { context.config = m.payload || {}; configWatchers.forEach(function(cb){ try { cb(context.config); } catch (e) { setTimeout(function(){ throw e; }, 0); } }); return; }
     if (m.type === 'clock') { clockOffset = Number(m.payload && m.payload.offset) || 0; return; }
     if (m.type === 'insets') {
@@ -152,7 +158,7 @@ function bootstrap(nonce: string, locale: string, version: number): string {
     },
     page: function(spec, open){ return call('page', { spec: spec, open: open !== false }); },
     openPage: function(seed){ return call('page', { spec: String(seed), open: true }); },
-    expand: function(height){ return call('expand', { height: height }); },
+    expand: function(height, width){ return call('expand', { height: height, width: width }); },
     confirm: function(text){ return call('command', { name: 'confirm', value: String(text) }); },
     copy: function(text, agent){ return call('command', { name: 'copy', value: { text: String(text), agent: !!agent } }); },
     chooseCover: function(){ return call('command', { name: 'cover' }); },` : ''}
@@ -215,6 +221,16 @@ function bootstrap(nonce: string, locale: string, version: number): string {
       });
     }
   };
+  ${version >= 8 && canPresent ? `
+  function present(kind, mapId, spec, cb) {
+    var token = ++seq;
+    return call('present', { kind, mapId, spec, token }).then(function(){
+      presentations[kind] = spec === null ? null : { token, cb };
+    });
+  }
+  window.aiws.outline.set = function(spec, cb){ return present('outline', null, spec, cb); };
+  window.aiws.outline.clear = function(){ return present('outline', null, null); };
+  window.aiws.mapPresentation = function(id, state, cb){ return present('map', id, state, cb); };` : ''}
   ${version >= 8 ? `['pointerdown','keydown'].forEach(function(name){ window.addEventListener(name, function(e){ if(e.isTrusted) send('gesture', null); }, true); });` : ''}
   window.addEventListener('pagehide', function(){ Object.keys(assets).forEach(function(k){ assets[k].then(function(u){ URL.revokeObjectURL(u); }, function(){}); }); });
   window.addEventListener('error', function(event){ send('crash', { message: String(event.message || 'error') }); });
@@ -236,6 +252,7 @@ export class HtmlRuntime {
   private readonly bridge: HostBridge
   private readonly source: HtmlSource
   private readonly listener = (event: MessageEvent) => this.onMessage(event)
+  private readonly presentations = new Map<string, () => void>()
   private readonly unwatch: (() => void)[] = []
   private readonly version: number
   /** A pointer or key gesture happened inside the mounted Block: until then `emit` is refused (§6.7). */
@@ -257,7 +274,7 @@ export class HtmlRuntime {
   private document(): string {
     const locale = currentAiwsLocale().replace(/[^\w-]/g, '')
     const context = JSON.stringify(this.bridge.context()).replace(/<\//g, '<\\/')
-    const boot = bootstrap(this.nonce, locale, this.version).replace(JSON.stringify('__CONTEXT__'), () => context)
+    const boot = bootstrap(this.nonce, locale, this.version, !!this.bridge.present).replace(JSON.stringify('__CONTEXT__'), () => context)
     const css = this.source.css ? `<style>${this.source.css}</style>` : ''
     const js = this.source.js ? `<script>${this.source.js.replace(/<\/script/gi, '<\\/script')}</script>` : ''
     const policy = this.version >= 8 ? `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src blob:; base-uri 'none'; form-action 'none'">` : ''
@@ -377,7 +394,7 @@ export class HtmlRuntime {
       case 'notify':
         this.bridge.notify(String((message.payload as { text?: string } | undefined)?.text ?? ''))
         return
-      case 'params': case 'page': case 'expand': case 'command': case 'read': case 'query': case 'submit': case 'upload': case 'snapshot': case 'input': case 'outline': case 'write': case 'batch': case 'watch': case 'asset': case 'emit': case 'userState': case 'mediaUrl': {
+      case 'present': case 'params': case 'page': case 'expand': case 'command': case 'read': case 'query': case 'submit': case 'upload': case 'snapshot': case 'input': case 'outline': case 'write': case 'batch': case 'watch': case 'asset': case 'emit': case 'userState': case 'mediaUrl': {
         const id = message.id ?? 0
         void this.handle(message.type, message.payload ?? null).then(
           (value) => this.post('result', id, value),
@@ -392,13 +409,32 @@ export class HtmlRuntime {
   private async handle(type: string, payload: Json): Promise<Json> {
     const p = (payload ?? {}) as Record<string, Json>
     const need = <T>(f: T | undefined): T => { if (!f) throw new Error(aiwsT('aiworkspace.extension.notProvided', { type })); return f }
-    const v8 = ['params', 'page', 'expand', 'command'].includes(type) || (type === 'input' && ['records', 'listing', 'groups', 'sibling', 'thumbnail'].includes(String(p.what)))
+    const v8 = ['present', 'params', 'page', 'expand', 'command'].includes(type) || (type === 'input' && ['records', 'listing', 'groups', 'sibling', 'thumbnail'].includes(String(p.what)))
     if (v8 && this.version < 8) throw new Error(aiwsT('aiworkspace.extension.unknownCall', { type }))
     if (this.version >= 8 && ['submit', 'write', 'command', 'page', 'snapshot', 'upload'].includes(type) &&
       (!this.gestured || !(this.bridge.context() as { interactive?: boolean } | null)?.interactive)) {
       throw new Error(aiwsT('aiworkspace.extension.emitBeforeGesture', { name: type }))
     }
     switch (type) {
+      case 'present': {
+        const { kind, mapId, spec, token } = p
+        if ((kind !== 'map' && kind !== 'outline') || (kind === 'map' ? typeof mapId !== 'string' || !mapId : mapId !== null)
+          || typeof token !== 'number' || (spec !== null && (typeof spec !== 'object' || Array.isArray(spec)))) {
+          throw new Error('Invalid presentation')
+        }
+        const previous = this.presentations.get(kind)
+        if (spec === null) this.presentations.delete(kind)
+        else {
+          const off = need(this.bridge.present)(mapId as string | null, spec, (id, action) => {
+            if (this.disposed || this.presentations.get(kind) !== off) return
+            if (navigator.userActivation?.isActive) this.gestured = true
+            this.post('activate', null, { kind, token, args: action ? [id, action] : [id] })
+          })
+          this.presentations.set(kind, off)
+        }
+        previous?.()
+        return null
+      }
       case 'params':
         if (p.action !== 'get' && p.action !== 'set' && p.action !== 'reset') throw new Error('Invalid parameter operation')
         return need(this.bridge.params)(p.action, p.arg ?? null)
@@ -409,7 +445,10 @@ export class HtmlRuntime {
         }
         return need(this.bridge.command)(String(p.name), p.value ?? null)
       case 'expand':
-        if (typeof p.height === 'number' && Number.isFinite(p.height)) this.bridge.expand?.(Math.max(0, Math.min(1200, p.height)))
+        if (typeof p.height === 'number' && Number.isFinite(p.height)) {
+          const width = typeof p.width === 'number' && Number.isFinite(p.width) && p.width > 0 ? Math.min(1200, p.width) : undefined
+          this.bridge.expand?.(Math.max(0, Math.min(1200, p.height)), width)
+        }
         return null
       case 'read': return this.bridge.read(String(p.entity_id ?? ''), p.selector ?? undefined)
       case 'query': return this.bridge.query(payload)
@@ -461,6 +500,8 @@ export class HtmlRuntime {
     if (this.disposed) return
     this.disposed = true
     window.removeEventListener('message', this.listener)
+    for (const off of this.presentations.values()) off()
+    this.presentations.clear()
     for (const off of this.unwatch.splice(0)) off()
     this.rejectWaiting(new Error(aiwsT('aiworkspace.extension.unloaded')))
     this.frame?.remove()

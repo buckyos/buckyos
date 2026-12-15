@@ -91,13 +91,13 @@ export function useWalkingRoutes(visible: MapRoute[], enabled: boolean, editor?:
     }
   }, [canSave, routes])
 
-  const prepare = () => {
+  const prepareOne = (target?: string) => {
     if (!configured || !editor) return
     for (const request of requests.flat()) {
       if (!request || request.url.length >= 8000) continue
       const { route, stops, url } = request
       const { input } = route
-      if (!input || active.current.has(input)) continue
+      if (!input || (target && target !== input) || active.current.has(input)) continue
       setResults(previous => new Map(previous).set(input, 'pending'))
       const live = () => active.current.get(input) === off
       const off = subscribe(url, stops, async walk => {
@@ -128,5 +128,5 @@ export function useWalkingRoutes(visible: MapRoute[], enabled: boolean, editor?:
   const retry = () => setResults((previous) => new Map([...previous].filter(([, value]) => value !== 'failed')))
   const usesPublicRouting = endpoint === publicFoot && routes.some(route => route.segments.some(s => s.mode === 'walking' && segmentPoints(s).length))
   const hasRequests = canSave && requests.some(parts => parts.some(request => request?.route.input && request.url.length < 8000))
-  return { planned, retry, prepare: hasRequests ? prepare : undefined, usesPublicRouting }
+  return { planned, retry, prepare: hasRequests ? () => prepareOne() : undefined, prepareOne: hasRequests ? prepareOne : undefined, usesPublicRouting }
 }

@@ -150,6 +150,7 @@ export function visibleTiles(cam: Camera, size: Size): TileSpot[] {
 
 export interface PlaceItem {
   id: string
+  visit?: MapVisit & { current: boolean; color: string }
   title: string
   address: string | null
   lat: number | null
@@ -236,9 +237,9 @@ export function unreferencedPlaces<P extends { key: string }>(places: readonly P
 
 export function projectStops<P extends PlaceItem & { sourceId: string; key: string }, R extends StopRow>(
   places: readonly P[], rows: readonly R[], groups: readonly StopRow[], source: string, choices: string, fields: StopFields,
-  day: (s: string) => number | null, date: (s: string) => string | null,
+  day: (s: string) => number | null, date: (s: string) => string | null, overview?: MapOverview,
 ) {
-  if (fields.view_order) return projectViewStops(places, rows, groups, source, choices, fields, day, date)
+  if (fields.view_order) return projectViewStops(places, rows, groups, source, choices, fields, day, date, overview)
   const byKey = new Map(places.map(p => [p.key, p]))
   const confirmed = new Set(selectedStops(rows, groups, source, choices, fields.choice, fields.selected))
   const pins = new Map<string, P>()
@@ -287,6 +288,11 @@ export function projectStops<P extends PlaceItem & { sourceId: string; key: stri
 import type { NavStop, TravelMode } from './navigation.ts'
 export * from './navigation.ts'
 export const TRAVEL_MODES: readonly TravelMode[] = ['driving', 'walking', 'bicycling', 'transit']
+export const MAP_PHONE_PROPERTIES = {
+  phone_overview: { type: 'boolean', default: false, title: 'Full-screen visit overview on phones' },
+  phone_presenter: { type: 'object', properties: { entity_id: { type: 'string' } }, required: ['entity_id'], title: 'HTML control supplying visit progress and day colours' },
+  phone_prepare_walks: { type: 'string', minLength: 1, title: 'Action label for requesting a walking path from visit details' },
+}
 
 const recordId = { type: 'string', minLength: 1, title: 'Unique record id in the bound place tables' }
 const recordRef = { type: 'object', required: ['entity_id', 'record_id'], properties: { entity_id: { type: 'string' }, record_id: { type: 'string' } } }
@@ -340,7 +346,8 @@ export interface RouteSegment {
   path: LatLon[]
   walk?: WalkState
 }
-export interface MapRoute {
+interface Arrival { color?: string; completed?: boolean; arrival?: number }
+export interface MapRoute extends Arrival {
   record?: string
   input?: string
   asset?: string
@@ -358,11 +365,97 @@ const validMode = (v: unknown): v is TravelMode => TRAVEL_MODES.includes(v as Tr
 const validPoint = (v: unknown): v is LatLon & { title?: unknown } => object(v) && coord(v.lat, 90) !== null && coord(v.lon, 180) !== null
 const positive = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0
 
-export interface SequenceArrow { group: string; start: LatLon; end: LatLon }
+export interface SequenceArrow extends Arrival { group: string; start: LatLon; end: LatLon }
+
+export interface MapOverview {
+  day?: string
+  current?: string
+  travel?: boolean
+  colors?: Record<string, string>
+}
+
+export interface MapVisit {
+  number: number
+  record: string
+  records: string[]
+  source: string
+  place: string
+  day: string
+}
+
+export function mapVisits(rows: readonly StopRow[], fields: StopFields, key: (when: string) => string) {
+  const visits: MapVisit[] = []
+  const numbers = new Map<string, number[]>()
+  const links: { from: MapVisit; to: MapVisit; record?: string }[] = []
+  const ref = (value: unknown) => {
+    const r = value as { entity_id?: string; selector?: { kind?: string; record_id?: string } } | undefined
+    if (r?.entity_id && r.selector?.kind === 'table_record' && r.selector.record_id) {
+      return { source: r.entity_id, place: r.selector.record_id }
+    }
+  }
+  const scopeOf = (values: StopRow['values']) => {
+    const audience = values[fields.audience]
+    if (!fields.audience || (fields.all_value && audience === fields.all_value)) return null
+    const ids = [fields.group_ids, fields.members].flatMap(field => {
+      const v = values[field]
+      return (Array.isArray(v) ? v : [v]).filter(Boolean).map(id => field + '/' + id)
+    })
+    return !audience && !ids.length ? null : ids
+  }
+  const adjacent = (a: string, b: string) => {
+    if (a === b) return true
+    if (a.startsWith('D') && b.startsWith('D')) return Number(b.slice(1)) === Number(a.slice(1)) + 1
+    if (!/^\d{4}-\d\d-\d\d$/.test(a) || !/^\d{4}-\d\d-\d\d$/.test(b)) return false
+    return Date.parse(b) - Date.parse(a) === 86400000
+  }
+  let previous: { end: MapVisit; segment: boolean; scope: string[] | null } | undefined
+  for (const { record_id: record, values, tree } of rows) {
+    if (tree?.context || numbers.has(record)) continue
+    const day = key(String(values[fields.date] ?? ''))
+    const segment = !!fields.segment_kind && values[fields.kind] === fields.segment_kind
+    const first = values[fields.origin] ?? (segment ? undefined : values[fields.place])
+    const origin = ref(first)
+    const destination = ref(values[fields.destination] ?? (segment ? undefined : first))
+    const scope = scopeOf(values)
+    const prior = previous?.scope
+    const connected = previous && adjacent(previous.end.day, day) && prior?.length !== 0 && scope?.length !== 0 &&
+      (!scope || !prior || scope.some(id => prior.includes(id))) ? previous.end : undefined
+    const add = (at: { source: string; place: string }) => {
+      const visit = { ...at, day, number: visits.length + 1, record, records: [record] }
+      visits.push(visit)
+      return visit
+    }
+    let start: MapVisit | undefined
+    if (origin) {
+      if (connected && (segment || previous?.segment) && connected.source === origin.source && connected.place === origin.place) {
+        start = connected
+        start.records.push(record)
+        if (!segment) {
+          start.record = record
+          start.day = day
+        }
+      } else {
+        start = add(origin)
+        if (connected && day !== 'none') links.push({ from: connected, to: start })
+      }
+    }
+    let end = start
+    if (!destination) end = undefined
+    else if (segment || destination.source !== start?.source || destination.place !== start?.place) {
+      end = add(destination)
+      if (start && (segment || day !== 'none')) links.push({ from: start, to: end, record: segment ? record : undefined })
+    }
+    const stops = start ? [start.number] : []
+    if (end && end !== start) stops.push(end.number)
+    numbers.set(record, stops)
+    previous = end ? { end, segment, scope } : undefined
+  }
+  return { visits, numbers, links }
+}
 
 function projectViewStops<P extends PlaceItem & { sourceId: string; key: string }, R extends StopRow>(
   places: readonly P[], rows: readonly R[], groups: readonly StopRow[], source: string, choices: string, fields: StopFields,
-  day: (s: string) => number | null, date: (s: string) => string | null,
+  day: (s: string) => number | null, date: (s: string) => string | null, overview?: MapOverview,
 ) {
   const byKey = new Map(places.map(p => [p.key, p]))
   const pins = new Map<string, P>()
@@ -374,6 +467,60 @@ function projectViewStops<P extends PlaceItem & { sourceId: string; key: string 
   const explicit = new Set<string>()
   const segments: MapRoute[] = []
   const arrows: SequenceArrow[] = []
+  if (overview) {
+    const ordered = [...confirmed]
+    const rowsById = new Map(ordered.map(row => [row.record_id, row]))
+    const keyOf = (when: string) => {
+      if (!when || when === 'none') return 'none'
+      const n = day(when)
+      return n == null ? when : 'D' + n
+    }
+    const filter = overview.day && overview.day !== 'all' ? keyOf(overview.day) : null
+    const sequence = mapVisits(ordered, fields, keyOf)
+    const active = overview.travel && overview.current ? rowsById.get(overview.current) : undefined
+    const current = active && stopEndpoints(active, fields).start ? sequence.numbers.get(active.record_id)?.[0] : undefined
+    const progress = current && sequence.visits[current - 1].day !== 'none' ? current : 0
+    const points = new Map<number, P>()
+    for (const visit of sequence.visits) {
+      if (filter && visit.day !== filter) continue
+      const place = byKey.get(visit.source + '/' + visit.place)
+      if (!place) continue
+      const when = textOf(rowsById.get(visit.record)!.values[fields.date])
+      const info = { day: day(when), date: date(when) }
+      const key = dayKey(info)
+      const group = byDay.get(key) ?? { ...info, key, places: [], route: '', navigation: [] }
+      const color = overview.colors?.[visit.day]
+      const endpoint = sequence.numbers.get(visit.record)!.indexOf(visit.number)
+      const pin = { ...place, ...info, key: place.key + '/' + visit.record + '/' + endpoint,
+        visit: { ...visit, color: color && /^#[0-9a-f]{6}$/i.test(color) ? color : '#6b7280', current: current === visit.number } }
+      points.set(visit.number, pin)
+      pins.set(pin.key, pin)
+      visits.set(pin.key, visit.records.map(id => rowsById.get(id)!))
+      for (const id of visit.records) if (!targets.has(id)) targets.set(id, pin)
+      group.places.push(pin)
+      group.navigation.push(pin)
+      byDay.set(key, group)
+    }
+    for (const row of confirmed) {
+      if (filter && keyOf(textOf(row.values[fields.date])) !== filter) confirmed.delete(row)
+      else if (!targets.has(row.record_id)) missing.push(row)
+    }
+    for (const { from, to, record } of sequence.links) {
+      const a = points.get(from.number), b = points.get(to.number)
+      if (!a || !b || !located(a) || !located(b)) continue
+      const start = exitPoint(a)
+      if (!start || !located(start)) continue
+      const group = dayKey(b)
+      const style = { arrival: to.number, color: b.visit!.color, completed: to.number <= progress }
+      if (record) {
+        const route = routeOfStop(rowsById.get(record)!, fields, start, b, group, segments.length)
+        segments.push({ ...route, ...style })
+      } else if (start.lat !== b.lat || start.lon !== b.lon) {
+        arrows.push({ group, start, end: b, ...style })
+      }
+    }
+    return { places: [...pins.values()], visits, confirmed, targets, missing, routes: [...byDay.values()], segments, arrows }
+  }
   let previous: { key: string; row: R; end: P | null } | undefined
   for (const row of confirmed) {
     const when = textOf(row.values[fields.date])
@@ -662,6 +809,14 @@ defaults to that entrance. Ordinary visits start at the origin or place entrance
 or same place exit. Segments start at the origin exit and finish at the destination entrance. Each needs both
 references. On days without segments, dotted arrows only indicate sequence. Configure \`audience\`, \`all_value\`,
 \`group_ids\` and \`members\` to break that sequence across parallel groups. Set \`order_label\` for a custom legend.
+
+For an ordered view with a linked list, \`config.phone_overview: true\` enables a full-screen phone map.
+Each visit has its own number in the filtered sequence across all days. An explicit segment shares its endpoints
+with adjacent visits. Other adjacent visits on the same or consecutive days have schematic arcs, except across
+gaps or parallel groups. A day selection retains the original numbers and only shows links within the day.
+Set \`config.phone_presenter\` to the reference of an HTML control on this canvas supplying day colours and progress.
+Tapping a pin opens visit details without changing progress. Set \`config.phone_prepare_walks\` to label
+the action for requesting an unprepared walking path from these details.
 
 Map \`path\` to a JSON waypoint array and \`walk\` to a JSON result column. Map \`walk_asset\` to an object reference
 targeting buckyos.asset-ref for geometry over 16 KiB. Set \`prepare_walks\` to a button label on an editing map.

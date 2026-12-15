@@ -1,7 +1,7 @@
 import { assert, assertEquals } from './test_assert.ts'
 import { stopFields } from './stops.ts'
 import {
-  dayGroups, mapDayFilter, projectStops, placeSticker, unreferencedPlaces, fitCamera, fromWorld, GOOGLE_MAPS, isTileTemplate, navigateHere, navigationLegs, OSM_TILE_URL, panCamera, placeItem, pointAt, screenPoint,
+  dayGroups, mapDayFilter, mapVisits, projectStops, placeSticker, unreferencedPlaces, fitCamera, fromWorld, GOOGLE_MAPS, isTileTemplate, navigateHere, navigationLegs, OSM_TILE_URL, panCamera, placeItem, pointAt, screenPoint,
   mapRoutes, matchesStops, routeArc, routeGeometry, segmentPoints, stopText, tileTemplate, tileUrl, toWorld, visibleTiles, walkingResponse, walkingTotal, withDayWalks, zoomCamera, type NavStop,
 } from './map.ts'
 
@@ -251,4 +251,124 @@ Deno.test('map: walking from exits to entrances preserves only matching walks an
   const full = { file, walk: { input: b.walk.input, metres: 121, seconds: 100 } }
   assertEquals(project(.012, a, full).segments[1].asset, 'asset')
   assertEquals(project(.013, a, full).segments[1].asset, undefined)
+})
+
+const fields = stopFields({
+  view_order: true, date: 'when', place: 'at', origin: 'from', destination: 'to', kind: 'type', segment_kind: 'journey',
+  method: 'mode', path: 'via', walk: 'walk', walk_asset: 'asset', exit_lat: 'exit', exit_lon: 'east',
+  audience: 'scope', all_value: 'all', members: 'members', group_ids: 'groups', choice: 'option', selected: 'pick',
+})
+const placeRef = (record_id: string, entity_id = 'venues') => ({ entity_id, selector: { kind: 'table_record', record_id } })
+const stop = (record_id: string, when: string, place?: string, values = {}) => ({
+  record_id, values: { when, scope: 'all', at: place && placeRef(place), ...values },
+})
+const venues = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'unknown'].map((id, i) => ({
+  ...placeItem(id, { lat: id === 'unknown' ? null : i, lon: i, ...(id === 'c' ? { exit: 2.1, east: 2 } : {}) }, fields),
+  sourceId: 'venues', key: 'venues/' + id,
+}))
+const palette = { D0: '#149d89', D1: '#eb8a39', D2: '#4f80dc' }
+const dates = ['2026-12-19', '2026-12-20', '2026-12-21']
+const dayNumber = (when: string) => /^D\d+$/.test(when) ? Number(when.slice(1)) : dates.includes(when) ? dates.indexOf(when) : null
+const overview = (rows: ReturnType<typeof stop>[], current = '', day = 'all', travel = true) =>
+  projectStops(venues, rows, [{ record_id: 'choice', values: { pick: placeRef('two', 'agenda') } }], 'agenda', 'options', fields,
+    dayNumber, when => dates[dayNumber(when) ?? -1] ?? null, { current, travel, day, colors: palette })
+
+Deno.test('map overview: seven visits keep their day colours, numbers, arrival progress and routed walk at every range', () => {
+  const via = [{ lat: 2.2, lon: 2.3 }]
+  const leg = { type: 'journey', from: placeRef('c'), to: placeRef('d'), mode: 'walking', via }
+  const sample = (value = {}) => [
+    stop('one', 'D0', 'a'), stop('two', dates[0], 'b'), stop('three', dates[1], 'c'),
+    stop('walk', 'D1', undefined, { ...leg, ...value }), stop('four', 'D1', 'd'),
+    stop('five', 'D2', 'e'), stop('six', 'D2', 'f'), stop('seven', 'D2', 'g'),
+  ]
+  const pending = overview(sample()).segments[0]
+  assertEquals(routeGeometry(pending.segments[0]), [])
+  const walk = { input: pending.input, metres: 800, seconds: 620, points: [{ lat: 2.1, lon: 2 }, ...via, { lat: 3, lon: 3 }] }
+  const rows = sample({ walk })
+  const all = overview(rows, 'two')
+  assertEquals(all.places.map(p => p.id), ['a', 'b', 'c', 'd', 'e', 'f', 'g'])
+  assertEquals(all.places.map(p => p.visit?.record), ['one', 'two', 'three', 'four', 'five', 'six', 'seven'])
+  assertEquals(all.places.filter(p => p.visit?.current).map(p => p.visit?.number), [2])
+  assertEquals(all.arrows.map(a => [a.arrival, a.color]), [
+    [2, palette.D0], [3, palette.D1], [5, palette.D2], [6, palette.D2], [7, palette.D2],
+  ])
+  const done = (view: typeof all) => [...view.arrows, ...view.segments].filter(a => a.completed).map(a => a.arrival).sort()
+  assertEquals(done(all), [2])
+  assertEquals(done(overview(rows, 'five')), [2, 3, 4, 5])
+  assertEquals(done(overview(rows, 'walk')), [2, 3])
+  assertEquals(done(overview(rows, 'five', 'all', false)), [])
+  assertEquals(done(overview(rows, 'invalid')), [])
+  const second = overview(rows, 'five', dates[1])
+  assertEquals(second.places.map(p => [p.visit?.number, p.visit?.color, p.visit?.current]), [[3, palette.D1, false], [4, palette.D1, false]])
+  assertEquals(second.arrows, [])
+  assertEquals(done(second), [4])
+  assertEquals(second.segments.map(r => [r.arrival, r.color, r.mode]), [[4, palette.D1, 'walking']])
+  assertEquals(routeGeometry(second.segments[0].segments[0]), walk.points)
+  assertEquals(overview(rows, 'five', 'D1').places, second.places)
+  assertEquals(overview(rows, 'five', 'D7').places, [])
+  const asset = { entity_id: 'foot' }
+  const stale = overview(sample({ walk, asset, via: [{ lat: 2.20001, lon: 2.3 }] })).segments[0]
+  assertEquals([routeGeometry(stale.segments[0]), stale.asset], [[], undefined])
+})
+
+Deno.test('map overview: repeated visits, selected alternatives, shared transfer endpoints and foreign-day routes', () => {
+  const rows = [
+    { ...stop('parent', 'D0', 'f'), tree: { context: true } },
+    stop('one', 'D0', 'a'), stop('one', 'D0', 'a'),
+    stop('other', 'D0', 'f', { option: placeRef('choice', 'options') }),
+    stop('two', 'D0', 'b', { option: placeRef('choice', 'options') }),
+    stop('to-hub', 'D0', undefined, { type: 'journey', mode: 'flight', from: placeRef('b'), to: placeRef('c') }),
+    stop('home', 'D1', undefined, { type: 'journey', mode: 'transit', from: placeRef('c'), to: placeRef('a') }),
+    stop('again', 'D1', 'a'), stop('after', 'D1', 'd'),
+  ]
+  const all = overview(rows, 'home')
+  assertEquals(all.places.map(p => [p.id, p.visit?.number]), [['a', 1], ['b', 2], ['c', 3], ['a', 4], ['d', 5]])
+  assertEquals(all.targets.get('again')?.visit?.number, 4)
+  assert(all.targets.get('again')?.key !== all.targets.get('one')?.key)
+  assertEquals(all.targets.get('home')?.visit?.current, true)
+  assertEquals(all.arrows.map(a => [a.arrival, a.completed]), [[2, true], [5, false]])
+  assertEquals(all.segments.map(r => [r.arrival, r.method, r.color, r.completed]), [[3, 'flight', palette.D0, true], [4, 'transit', palette.D1, false]])
+  assertEquals(overview(rows, '', 'D1').segments, [])
+  const inline = Function('return ' + mapVisits.toString())() as typeof mapVisits
+  const sequence = inline([...all.confirmed], fields, when => when)
+  assertEquals(sequence.numbers.get('to-hub'), [2, 3])
+  assertEquals(sequence.numbers.get('home'), [3, 4])
+  assertEquals(sequence.visits.map(v => v.record), all.places.map(p => p.visit?.record))
+})
+
+Deno.test('map overview: parallel groups, unknown scope, gaps, absent references and unlocated stops break the route', () => {
+  const branch = (id: string, group: string) => stop(id, 'D0', id, { scope: 'group', groups: [group] })
+  const rows = [
+    branch('a', 'east'), branch('b', 'west'), branch('c', 'west'), stop('no-place', 'D0'), stop('d', 'D0', 'd'),
+    stop('no-coordinates', 'D0', 'unknown'), stop('e', 'D0', 'e'), stop('unsure', 'D0', 'f', { scope: 'pending' }),
+    stop('g', 'D0', 'g'), stop('after-gap', 'D2', 'a'), stop('later', '', 'b'), stop('last', '', 'c'),
+  ]
+  const all = overview(rows, 'later')
+  assertEquals(all.arrows.map(a => [a.start.lat, a.start.lon, a.end.lat, a.completed]), [[1, 1, 2, false]])
+  assertEquals(all.missing.map(r => r.record_id), ['no-place'])
+  assertEquals(overview(rows, '', 'none').places.map(p => p.visit?.number), [10, 11])
+})
+
+Deno.test('map overview: filtering either branch keeps a single shared dinner without joining parallel outings', () => {
+  const group = (id: string, branch: string) => stop(id, 'D5', id, { scope: 'group', groups: [branch] })
+  const rows = [group('a', 'west'), group('b', 'east'), group('c', 'west'), group('d', 'west'), stop('dinner', 'D5', 'e')]
+  const links = (selection: typeof rows) => overview(selection, '', 'D5').arrows.map(a => [a.start.lat, a.end.lat])
+  assertEquals(links(rows), [[2.1, 3], [3, 4]])
+  assertEquals(links([rows[1], rows[4]]), [[1, 4]])
+  assertEquals(links([rows[0], ...rows.slice(2)]), [[0, 2], [2.1, 3], [3, 4]])
+  assertEquals(overview(rows, '', 'D7').places, [])
+})
+
+Deno.test('map overview: undated transfers share stops, incomplete legs cannot advance the current visit', () => {
+  const rows = [stop('a', '', 'a'), stop('leg', '', undefined, { type: 'journey', from: placeRef('a'), to: placeRef('b') }),
+    stop('b', '', 'b'), stop('c', '', 'c')]
+  const unscheduled = overview(rows, '', 'none')
+  assertEquals(unscheduled.places.map(p => p.visit?.record), ['a', 'b', 'c'])
+  assertEquals(unscheduled.segments.map(r => r.arrival), [2])
+  assertEquals(unscheduled.arrows, [])
+  const partial = overview([stop('first', 'D0', 'a'), stop('next', 'D0', 'b'),
+    stop('incomplete', 'D0', undefined, { type: 'journey', to: placeRef('c') }), stop('third', 'D0', 'c')], 'incomplete')
+  assertEquals(partial.arrows.map(a => [a.arrival, a.completed]), [[2, false]])
+  assertEquals(partial.segments, [])
+  assert(!partial.places.some(p => p.visit?.current))
 })

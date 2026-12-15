@@ -14,6 +14,7 @@ import { createPortal } from 'react-dom'
 import { FloatingBlocks, ViewportFields } from './FloatingBlocks'
 import { useFloating } from './useFloating'
 import { exitFullscreen } from './fullscreen'
+import { CanvasOutline, CanvasOutlineContext } from './canvasOutline'
 import { onInsertDefinition } from '../extensions/extEvents'
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { looksLikeDrawio } from '@drawio/file'
@@ -226,6 +227,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   useSyncExternalStore(desktopTransfers.subscribe, desktopTransfers.getVersion)
   const cutRecord = desktopTransfers.cutOf(AIWS_APP, windowId)
   const surfaceId = surface.entity_id
+  const [canvasOutline] = useState(() => new CanvasOutline(surfaceId))
   const policy = modePolicy(mode)
   const [selection, setSelectionState] = useState<Set<string>>(new Set())
   const [editing, setEditingState] = useState<string | null>(null)
@@ -2087,12 +2089,13 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
 
   const placingTitle = placing?.entry.title ?? ''
   return (
+    <CanvasOutlineContext.Provider value={shell.phone ? canvasOutline : null}>
     <BudgetContext.Provider value={budget}>
     <ThemeContext.Provider value={theme}>
     <RunModeContext.Provider value={runContext}>
       <div className="aiws-canvas-view" data-testid="aiws-canvas-view" data-mode={mode} inert={!!ui.annotationFilter}>
         <div className="aiws-canvas-body" ref={hostRef} data-testid="aiws-canvas-body">
-          <div ref={mainRef} style={themeStyle} data-themed={!!Object.keys(themeStyle).length || undefined} data-fullscreen={floating.fullscreen || undefined} data-reading={reading || undefined} className={`aiws-canvas-main${shell.prefs.grid ? '' : ' no-grid'}${showObjectToolbar && !collapsed ? ' has-left-tools' : ''}`}
+          <div ref={mainRef} style={themeStyle} data-themed={!!Object.keys(themeStyle).length || undefined} data-fullscreen={floating.fullscreen || undefined} data-edge-to-edge={floating.edges || undefined} data-reading={reading || undefined} className={`aiws-canvas-main${shell.prefs.grid ? '' : ' no-grid'}${showObjectToolbar && !collapsed ? ' has-left-tools' : ''}`}
             // a drop takes what a paste takes, at the drop point (剪贴板规范 §4): dragover looks at the types only; a drop an
             // inner target claimed (a text editor, a directory editor) is not taken again
             onDragOver={(event) => {
@@ -2268,6 +2271,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     </RunModeContext.Provider>
     </ThemeContext.Provider>
     </BudgetContext.Provider>
+    </CanvasOutlineContext.Provider>
   )
 }
 

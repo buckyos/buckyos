@@ -6,8 +6,9 @@
  * `tree.clone`), packed by the service, and a selection defined as a control. The home folder is the standalone
  * nfs-server's `home` export (the Desktop reaches it through `/nfs/v1`, as through a Zone gateway). */
 
+import { devices } from '@playwright/test'
 import { NfspClient } from 'buckyos/nfsp'
-import { expect, fitAll, mainMenu, openCanvas, openSide, openWorkspacePage, test } from './fixtures'
+import { expect, fitAll, mainMenu, openCanvas, openSide, openWorkspacePage, phoneRow, test } from './fixtures'
 
 const ALICE = 'tok-alice'
 /** alice's command line, a Zone administrator: installs a .pikg directly (XW6) */
@@ -319,6 +320,103 @@ test('aiws.asset: an HTML control takes a file of its assets as a blob URL (hell
     try { await (window as unknown as { aiws: { asset: (n: string) => Promise<string> } }).aiws.asset('behavior.js'); return 'served' } catch (e) { return String(e) }
   })
   expect(refused).toContain('behavior.js')
+})
+
+test('an interactive phone outline updates, folds and clears on its own canvas', async ({ browser, api }) => {
+  const ws = await api.freeCanvas(ALICE, 'Outline')
+  const built = await api.build(ALICE, ws.workspace_id, {
+    'component.json': {
+      manifest_version: 7, ident: { author_did: 'did:bns:alice', name: 'outline-e2e' }, kind: 'html', host_api: 8,
+      title: 'Outline', allow_no_source: true, default_size: { w: 360, h: 640 }, entry: { html: 'view.html', js: 'behavior.js' },
+    },
+    'view.html': '<output></output>',
+    'behavior.js': `
+      const output = document.querySelector('output')
+      const render = selected => aiws.outline.set({ title: '章节', nodes: [
+        { id: 'book', title: '正文', selected: selected === 'book', children: [
+          { id: 'chapter', title: '景物', badge: '2', subtitle: '一页', color: '#123456', selected: selected === 'chapter' }
+        ] },
+        { id: 'reset', title: '重置' }
+      ] }, id => {
+        output.textContent = id
+        return id === 'reset' ? aiws.outline.clear() : render(id)
+      })
+      aiws.outline('surfaces').then(items => render('book').then(() => {
+        output.textContent = items.length
+        aiws.ready()
+      }))
+    `,
+  })
+  const result = await api.rpc(ALICE, 'doc.commit', {
+    workspace_id: ws.workspace_id, epoch: ws.epoch, protocol_version: '1.3', idempotency_key: 'outline', operations: [
+      { op: 'entity.create', entity_id: 'other-content', type_id: 'buckyos.container', parent_id: 'canvas-content', order_key: 'b', payload: { kind: 'folder', system: 'surface_content', surface_id: 'other', title: 'Other' } },
+      { op: 'entity.create', entity_id: 'other', type_id: 'buckyos.container', parent_id: 'surfaces', order_key: 'b', payload: { kind: 'surface', layout: { mode: 'free' }, title: 'Other', content_folder_id: 'other-content' } },
+      { op: 'entity.create', entity_id: 'book', type_id: 'buckyos.cell', parent_id: 'free', order_key: 'a',
+        payload: { view: { type: 'html' }, def_ref: { entity_id: built.def_entity_id } },
+        placement: { x: 0, y: 0, w: 360, h: 640, viewport: { anchor: 'top-left', device: 'phone', w: 360, h: 640, fill: 'primary' } } },
+      { op: 'entity.set_keys', entity_id: 'free', keys: [{ key: 'config', value: { interactive: true }, expect: { rev: 0 } }] },
+    ],
+  })
+  expect(result.status, JSON.stringify(result)).toBe('accepted')
+  const share = (rule: J) => api.rpc(ALICE, 'acl.set', { workspace_id: ws.workspace_id, changes: [{ subject: 'bob', ...rule }] })
+  await share({ resource: '/', allow: ['read'] })
+  const page = await browser.newPage(devices['Pixel 7'])
+  try {
+    await openWorkspacePage(page, BOB, ws.workspace_id, 'free')
+    const seq = await api.headSeq(ALICE, ws.workspace_id)
+    const output = page.frameLocator('.aiws-html-frame').locator('output')
+    const toggle = phoneRow(page).getByTestId('mobile-header-list')
+    const tree = page.getByTestId('aiws-phone-tree')
+    const chapter = tree.getByTestId('aiws-phone-outline-chapter')
+    await expect(output).toHaveText('2')
+    const refused = await output.evaluate(async () => {
+      const { outline } = (window as unknown as { aiws: { outline: { set: (options: object) => Promise<void> } } }).aiws
+      const node = { id: 'duplicate', title: 'duplicate' }
+      return outline.set({ nodes: [node, node] }).then(() => false, () => true)
+    })
+    expect(refused).toBe(true)
+    await toggle.tap()
+    await expect(tree).toHaveAccessibleName('章节')
+    await expect(tree.getByTestId('aiws-phone-outline-book')).toHaveAttribute('aria-current', 'location')
+    await expect(chapter).toContainText('景物一页')
+    await expect(chapter.locator('b')).toHaveCSS('background-color', 'rgb(18, 52, 86)')
+    await tree.getByRole('button', { name: '折叠“正文”' }).tap()
+    await expect(chapter).toHaveCount(0)
+    await expect(output).toHaveText('2')
+    await tree.getByRole('button', { name: '展开“正文”' }).tap()
+    await chapter.tap()
+    await expect(tree).toHaveCount(0)
+    await expect(output).toHaveText('chapter')
+    await expect(page.locator('.aiws-canvas-main')).toHaveAttribute('data-fullscreen', 'book')
+    await toggle.tap()
+    await expect(chapter).toHaveAttribute('aria-current', 'location')
+    await tree.getByTestId('aiws-phone-outline-reset').tap()
+    await expect(output).toHaveText('reset')
+    await toggle.tap()
+    await expect(tree.getByTestId('aiws-phone-object-book')).toBeVisible()
+    await toggle.tap()
+    const switchTo = async (id: string) => {
+      await phoneRow(page).getByTestId('mobile-header-title-button').tap()
+      await page.getByTestId('aiws-surface-item-' + id).getByRole('menuitem').tap()
+    }
+    await switchTo('other')
+    await switchTo('free')
+    await expect(output).toHaveText('2')
+    await switchTo('other')
+    await toggle.tap()
+    await expect(tree.getByRole('searchbox')).toBeVisible()
+    await expect(chapter).toHaveCount(0)
+    await toggle.tap()
+    await switchTo('free')
+    await expect(output).toHaveText('2')
+    await toggle.tap()
+    await expect(chapter).toBeVisible()
+    expect(await api.headSeq(ALICE, ws.workspace_id)).toBe(seq)
+    await share({ resource: 'book', deny: ['read'] })
+    await expect(output).toHaveCount(0)
+    await expect(chapter).toHaveCount(0)
+    await expect(tree.getByRole('searchbox')).toBeVisible()
+  } finally { await page.close() }
 })
 
 // ---- events, run mode, parent, upgrades, templates (notepads/done/aiworkspace-extension-p2p3-todo.md M2–M5)

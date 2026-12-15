@@ -1,4 +1,4 @@
-function planRoute(rows, { open, groups, places, base, zone, people, visited, toggle, members, detail, icon }) {
+function planRoute(rows, { open, groups, places, base, zone, people, visited, toggle, members, detail, icon, visits, colors }) {
   const part = (tag, cls, ...content) => {
     const node = document.createElement(tag)
     node.className = cls
@@ -157,12 +157,19 @@ function planRoute(rows, { open, groups, places, base, zone, people, visited, to
       button.onclick = () => toggle(id)
       const chevron = icon(expanded ? 'ChevronUp' : 'ChevronDown')
       const copy = span('copy')
+      const markers = (visits?.get(id) || []).map(visit => {
+        const badge = span('visit-number', String(visit.number))
+        badge.style.background = colors[visit.day]
+        return badge
+      })
       const count = children.filter(c => c.row.values.kind !== 'transport').length
       if (travel) {
         if (moves[type]) button.setAttribute('aria-label', join(v.title, duration(v.duration_min)))
-        copy.append(transport(v, type, expanded, chevron, clock.arrival))
+        const service = transport(v, type, expanded, chevron, clock.arrival)
+        service.firstElementChild.prepend(...markers)
+        copy.append(service)
       } else {
-        const first = span('first-line', part('strong', '', v.title))
+        const first = span('first-line', ...markers, part('strong', '', v.title))
         if (current && !depth) first.append(span('now', tr('当前', 'Now')))
         if (kinds[type] && !depth) first.append(span('kind', kinds[type]))
         if (v.needs_booking) first.append(span('tag', tr('需预订', 'Book ahead')))

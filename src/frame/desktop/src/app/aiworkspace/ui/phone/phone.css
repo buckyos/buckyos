@@ -143,3 +143,16 @@
 }
 @keyframes aiws-phone-tree-in { from { transform: translateX(-100%); } }
 @keyframes aiws-phone-picker-in { from { transform: translateY(-4px); opacity: 0; } }
+
+.aiws-phone-tree[data-custom] .aiws-phone-tree-head { padding-block: 4px; }
+.aiws-phone-tree[data-custom] .aiws-phone-tree-head b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aiws-phone-tree[data-custom] .aiws-phone-tree-row { font-size: 14px; }
+.aiws-phone-tree[data-custom] .aiws-phone-tree-row:not([data-depth="0"]) { font-size: 13px; }
+.aiws-phone-tree[data-custom] .aiws-phone-tree-row button > span { flex: 1; }
+.aiws-phone-tree[data-custom] .aiws-phone-tree-row button > small { max-width: 47%; font-size: 12px; font-variant-numeric: tabular-nums; }
+.aiws-phone-badge {
+  flex: none; display: grid; place-items: center; width: 40px; font-size: 13px; line-height: 19px; border-top: 4px solid;
+  border-radius: 2px; font-variant-numeric: tabular-nums;
+}
+.aiws-phone-badge[data-number] { background: var(--cp-accent); border: 0; width: auto; padding-inline: 4px; min-width: 24px; height: 24px; font-size: 12px; border-radius: 13px; color: white; }
+.aiws-phone-badge:empty { border: 0; border-radius: 50%; width: 10px; height: 10px; }

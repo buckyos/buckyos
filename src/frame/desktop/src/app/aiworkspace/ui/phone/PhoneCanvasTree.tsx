@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
-import { ChevronDown, ChevronRight, Group, Heading1, Heading2, Heading3, Search, Square, X } from 'lucide-react'
+import { CalendarClock, Check, ChevronDown, ChevronRight, Group, Heading1, Heading2, Heading3, Route, Search, Square, X } from 'lucide-react'
 import type { EntityEnvelope } from '../../api/types'
 import { useOutlineVersion, useStore } from '../../state/hooks'
 import type { OutlineModel } from '../../state/outline'
 import { useAiwsText } from '../../useAiwsText'
 import { blockRegistry } from '../blocks/registry'
+import { useCanvasOutline } from '../canvas/canvasOutline'
 import { ENTRY_ICONS } from '../canvas/catalog'
 import type { Laid } from '../canvas/layout'
 import { controlRegistry } from '../controls/registry'
@@ -87,9 +88,15 @@ export function PhoneCanvasTree({ main, layout, hidden, floating, selected, loca
   const { t, num } = useAiwsText()
   const [query, setQuery] = useState('')
   const [folded, setFolded] = useState(new Set<string>())
-  const page = usePageItems(main, !layout, version)
+  const custom = useCanvasOutline()
+  const page = usePageItems(main, !layout && !custom, version)
   const items = useMemo(() => {
     void version
+    if (custom) return custom.rows.map(node => ({
+      key: node.id, id: node.id, label: node.title, icon: node.icon === 'calendar' ? CalendarClock : Route,
+      type: node.title, depth: node.depth, target: undefined, heading: undefined,
+      search: '', path: '', branch: node.branch, node,
+    }))
     const all: Item[] = []
     if (layout) {
       for (const { entity, depth, backing, band } of layout.values()) {
@@ -111,10 +118,10 @@ export function PhoneCanvasTree({ main, layout, hidden, floating, selected, loca
       trail.length = depth
       const path = trail.join(' / ')
       trail.push(label)
-      return { key, id, label, icon, type, depth, target, search, heading, path, branch: all[index + 1]?.depth > depth }
+      return { key, id, label, icon, type, depth, target, search, heading, path, node: undefined, branch: all[index + 1]?.depth > depth }
     })
-  }, [version, layout, hidden, page, floating, store, t])
-  const term = query.trim().toLowerCase()
+  }, [version, layout, hidden, page, floating, store, t, custom])
+  const term = custom ? '' : query.trim().toLowerCase()
   const rows = useMemo(() => {
     if (term) return items.filter(item => item.search.includes(term))
     let hideBelow = Infinity
@@ -124,15 +131,15 @@ export function PhoneCanvasTree({ main, layout, hidden, floating, selected, loca
       return true
     })
   }, [items, folded, term])
-  const { listRef: scroller, virtualizer: list } = usePickerList(rows.length, () => 52)
+  const { listRef: scroller, virtualizer: list } = usePickerList(rows.length, () => custom ? 46 : 52)
   const [current, setCurrent] = useState<string>()
-  const revealed = useRef(false)
+  const revealed = useRef<boolean | undefined>(undefined)
   useEffect(() => {
-    if (revealed.current || !rows.length || term) return
+    if (revealed.current === !!custom || !rows.length || term) return
     const frame = requestAnimationFrame(() => {
-      revealed.current = true
-      let index = rows.findIndex(row => selected.has(row.id))
-      if (!layout && page.length) {
+      revealed.current = !!custom
+      let index = rows.findIndex(row => row.node ? row.node.selected : selected.has(row.id))
+      if (!custom && !layout && page.length) {
         const host = page[0].target?.closest<HTMLElement>('.aiws-reading, .aiws-flow-host')
         if (!host) return
         const top = host.getBoundingClientRect().top + parseFloat(getComputedStyle(host).scrollPaddingTop) + 2
@@ -145,7 +152,7 @@ export function PhoneCanvasTree({ main, layout, hidden, floating, selected, loca
       }
     })
     return () => cancelAnimationFrame(frame)
-  }, [rows, layout, page, selected, term, list])
+  }, [rows, layout, page, selected, term, list, custom])
   const toggle = (key: string) => {
     const next = new Set(folded)
     if (next.has(key)) next.delete(key)
@@ -154,37 +161,44 @@ export function PhoneCanvasTree({ main, layout, hidden, floating, selected, loca
   }
   const jump = (row: typeof rows[number]) => {
     onClose()
-    locate(row.id, row.target)
+    if (custom) custom.activate(row.id)
+    else locate(row.id, row.target)
   }
-  const title = t(layout ? 'aiworkspace.phone.objects' : 'aiworkspace.phone.contents')
+  const title = custom?.title || t(layout ? 'aiworkspace.phone.objects' : 'aiworkspace.phone.contents')
   const search = t('aiworkspace.phone.findBlock')
   return (
-    <nav className="aiws-popover aiws-phone-tree" aria-label={title} data-testid="aiws-phone-tree">
+    <nav className="aiws-popover aiws-phone-tree" aria-label={title} data-testid="aiws-phone-tree" data-custom={!!custom || undefined}>
       <div className="aiws-phone-tree-head">
-        <b>{title}</b><span className="aiws-muted">{num(term ? rows.length : items.length)}</span>
+        <b>{title}</b>{!custom && <span className="aiws-muted">{num(term ? rows.length : items.length)}</span>}
         <button type="button" aria-label={t('aiworkspace.common.close')} onClick={onClose}><X size={20} /></button>
       </div>
-      <label className="aiws-search">
+      {!custom && <label className="aiws-search">
         <Search size={17} aria-hidden="true" />
         <input type="search" enterKeyHint="search" aria-label={search} placeholder={search} value={query} data-testid="aiws-phone-tree-search"
           onChange={event => { setQuery(event.target.value); list.scrollToOffset(0) }}
           onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing && term && rows.length) jump(rows[0]) }} />
-      </label>
+      </label>}
       <div className="aiws-phone-tree-list" ref={scroller}>
         {!rows.length && <div className="aiws-muted" role="status">{t(term ? 'aiworkspace.datamode.noMatch' : 'aiworkspace.canvas.flow.empty')}</div>}
         <div style={{ height: list.getTotalSize(), position: 'relative' }}>
           {list.getVirtualItems().map(item => {
             const row = rows[item.index]
             const Icon = row.icon
-            const active = layout ? selected.has(row.id) : current === row.key
+            const node = row.node
+            const numbered = /^\d+$/.test(node?.badge ?? '')
+            const active = node ? node.selected : layout ? selected.has(row.id) : current === row.key
             const closed = folded.has(row.key)
             return (
               <div key={row.key} className="aiws-phone-tree-row" data-depth={row.depth} data-current={active || undefined}
                 style={{ top: item.start, height: item.size, paddingInlineStart: term ? 0 : Math.min(row.depth, 6) * 14 }}>
-                <button type="button" data-testid={'aiws-phone-object-' + row.key} aria-current={active ? 'location' : undefined}
-                  title={row.type} data-strong={row.branch || !!row.heading || undefined} onClick={() => jump(row)}>
-                  <Icon size={17} aria-hidden="true" />
+                <button type="button" data-testid={(node ? 'aiws-phone-outline-' : 'aiws-phone-object-') + row.key} aria-current={active ? 'location' : undefined}
+                  title={row.type} data-strong={row.branch || !!row.heading || !!node && !row.depth || undefined} onClick={event => { if (!node || event.isTrusted) jump(row) }}>
+                  {(!node || node.icon) && <Icon size={17} aria-hidden="true" />}
+                  {node && (node.badge || node.color) && <b className="aiws-phone-badge" data-number={numbered || undefined}
+                    style={numbered || !node.badge ? { backgroundColor: node.color } : { borderColor: node.color }}>{node.badge}</b>}
                   <span>{row.label}{term && row.path && <small aria-hidden="true">{row.path}</small>}</span>
+                  {node?.subtitle && <small>{node.subtitle}</small>}
+                  {node && active && <Check size={18} aria-hidden="true" />}
                 </button>
                 {row.branch && !term &&
                   <button type="button" aria-expanded={!closed} aria-label={t(closed ? 'aiworkspace.surfaces.expand' : 'aiworkspace.surfaces.collapse', { name: row.label })}

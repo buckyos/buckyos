@@ -8,7 +8,8 @@ import { BedDouble, Camera, ShoppingBag, TramFront, Utensils, Crosshair, Externa
 import type { DayGroup, PlaceItem } from '@controls/map'
 import { tagsOf } from '@controls/stops'
 import { formPlan, resolveForm } from '@controls/tabledefs'
-import { useCallback } from 'react'
+import { useCallback, type ReactNode } from 'react'
+import type { visitLayout } from './visitLayout'
 import type { FieldDef, Json, QueryRow, TableSourceContent } from '../../../api/types'
 import { useLoad, useStore, useVersion } from '../../../state/hooks'
 import { useAiwsText } from '../../../useAiwsText'
@@ -38,9 +39,42 @@ export function optionLabel(fields: readonly FieldDef[] | undefined, fieldId: st
   return fields?.find((f) => f.field_id === fieldId)?.options?.find((o) => o.option_id === value)?.label ?? value
 }
 
-export function PlaceDetail({ place, color, number, fields, dateFmt, tagsField, canWrite, noWrite, navigateUrl, onEdit, onLocate, onDelete, onCopyLink, onAnnotate }: {
+const placeIcon = (category: string | null) => ({ food: Utensils, transport: TramFront, sight: Camera, lodging: BedDouble, shop: ShoppingBag } as Record<string, typeof MapPin>)[category ?? ''] ?? MapPin
+
+export function VisitPins({ pins, selected, current, containerId, onOpen }: {
+  pins: ReturnType<typeof visitLayout>['pins']; selected: string | null; current: string; containerId: string; onOpen: (p: Place, el: HTMLElement) => void
+}) {
+  const { t } = useAiwsText()
+  const seen = new Set<string>()
+  return pins.map(({ place, x, y, label, extra }) => {
+    const visit = place.visit!
+    const Icon = placeIcon(place.category)
+    const id = place.sourceId + '/' + place.id
+    const key = seen.has(id) ? place.key : id
+    seen.add(id)
+    return <div key={place.key} role="button" tabIndex={0} aria-label={[visit.number, placeTitle(t, place), visit.current && current].filter(Boolean).join(' · ')}
+      data-proj={containerId + '~pin~' + key} data-item={place.key} data-node="pin" data-place={place.id} data-number={visit.number} data-visit={visit.record}
+      data-current={visit.current || undefined} className={'aiws-map-visit' + (selected === place.key ? ' is-selected' : '')}
+      style={{ left: x, top: y, color: visit.color }}
+      onClick={e => { if (!e.detail) onOpen(place, e.currentTarget) }}
+      onKeyDown={e => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); onOpen(place, e.currentTarget) }
+      }}>
+      <span className="aiws-map-visit-number" data-proj={containerId + '~num~' + key} data-item={place.key} data-node="num"
+        style={{ background: visit.color }}>{visit.number}</span>
+      {extra > 0 && <small>+{extra}</small>}
+      {label && <span className="aiws-map-visit-label" style={{ left: label.x - x + 22, top: label.y - y + 22, width: label.w }}>
+        {visit.current ? <b style={{ background: visit.color }}>{current}</b> : <Icon size={13} aria-hidden="true" />}
+        {label.w > 42 && <span>{place.title}</span>}
+      </span>}
+    </div>
+  })
+}
+
+export function PlaceDetail({ place, color, number, fields, dateFmt, tagsField, canWrite, noWrite, navigateUrl, onEdit, onLocate, onDelete, onCopyLink, onAnnotate, children }: {
   place: Place; color: string; number: string; fields: readonly FieldDef[] | undefined; dateFmt: Intl.DateTimeFormat
   tagsField: string
+  children?: ReactNode
   canWrite: boolean; noWrite: string; navigateUrl: string | null
   onEdit: () => void; onLocate: () => void; onDelete: () => void; onCopyLink: () => void; onAnnotate: (() => void) | null
 }) {
@@ -53,41 +87,49 @@ export function PlaceDetail({ place, color, number, fields, dateFmt, tagsField, 
   const planned = place.day !== null || place.date !== null
   const when = [place.day !== null ? t('aiworkspace.map.day', { n: place.day }) : null, place.date ? dateFmt.format(new Date(`${place.date}T00:00:00Z`)) : null].filter(Boolean).join(' · ')
   const disabled = canWrite ? undefined : noWrite
+  const navigation = navigateUrl && (
+    <a className="aiws-map-go" href={navigateUrl} target="_blank" rel="noopener" data-testid="aiws-map-navigate-here"><Navigation size={15} aria-hidden="true" />{t('aiworkspace.map.navigateHere')}</a>
+  )
+  const more = <>
+    {(labels.length > 0 || (planned && !place.visit)) && (
+      <div className="aiws-map-detail-meta">
+        {labels.map(({ id, category, option }) => {
+          const Icon = placeIcon(id)
+          return <span key={String(category) + id} className="aiws-pill" data-tone="0" data-color={option?.color} style={optionPillStyle(option)}>
+            {option?.icon ? <StatusIcon size={13} scope={statusScope(id, option, undefined, images)} /> : category ? <Icon size={13} aria-hidden="true" /> : '#'}
+            {option?.label || id}
+          </span>
+        })}
+        {planned && !place.visit && <span data-testid="aiws-map-detail-when">{when}</span>}
+      </div>
+    )}
+    {place.address && <div className="aiws-map-detail-row"><MapPin size={14} aria-hidden="true" /><span>{place.address}</span></div>}
+    {place.lat !== null && place.lon !== null && (
+      <div className="aiws-map-detail-row" title={t('aiworkspace.map.coordinates')}><Crosshair size={14} aria-hidden="true" /><span className="aiws-muted">{place.lat.toFixed(5)}, {place.lon.toFixed(5)}</span></div>
+    )}
+    {place.note && <div className="aiws-map-detail-note">{place.note}</div>}
+    {place.url && <div className="aiws-map-detail-row"><ExternalLink size={14} aria-hidden="true" /><a className="aiws-link" href={place.url} target="_blank" rel="noopener noreferrer">{t('aiworkspace.map.openLink')}</a></div>}
+    {!place.visit && navigation}
+    <div className="aiws-map-actions">
+      <button type="button" disabled={!canWrite} title={disabled} data-testid="aiws-map-detail-edit" onClick={onEdit}><Pencil size={14} aria-hidden="true" /> {t('aiworkspace.map.edit')}</button>
+      <button type="button" disabled={!canWrite} title={disabled} data-testid="aiws-map-detail-locate" onClick={onLocate}><Crosshair size={14} aria-hidden="true" /> {t('aiworkspace.map.setLocation')}</button>
+      <button type="button" className="aiws-dc-iconbtn" aria-label={t('aiworkspace.datactl.copyLink')} title={t('aiworkspace.datactl.copyLink')} data-testid="aiws-map-detail-link" onClick={onCopyLink}><Link2 size={15} aria-hidden="true" /></button>
+      {onAnnotate && <button type="button" className="aiws-dc-iconbtn" aria-label={t('aiworkspace.datactl.annotate')} title={t('aiworkspace.datactl.annotate')} onClick={onAnnotate}><MessageSquarePlus size={15} aria-hidden="true" /></button>}
+      <button type="button" className="aiws-danger-link" disabled={!canWrite} title={disabled} data-testid="aiws-map-detail-delete" onClick={onDelete}><Trash2 size={14} aria-hidden="true" /> {t('aiworkspace.common.delete')}</button>
+    </div>
+    <RecordNotes table={place.sourceId} record={place.id} />
+  </>
   return (
-    <div className="aiws-map-detail" data-testid="aiws-map-detail" data-record-id={place.id}>
+    <div className={place.visit ? "aiws-map-detail is-visit" : "aiws-map-detail"} data-testid="aiws-map-detail" data-record-id={place.id}>
       <div className="aiws-map-detail-title">
         <span className="aiws-map-num" style={{ background: color }}>{number || <MapPin size={12} aria-hidden="true" />}</span>
         <span>{placeTitle(t, place)}</span>
       </div>
-      {(labels.length > 0 || planned) && (
-        <div className="aiws-map-detail-meta">
-          {labels.map(({ id, category, option }) => {
-            const Icon = ({ food: Utensils, transport: TramFront, sight: Camera, lodging: BedDouble, shop: ShoppingBag } as Record<string, typeof MapPin>)[id] ?? MapPin
-            return <span key={String(category) + id} className="aiws-pill" data-tone="0" data-color={option?.color} style={optionPillStyle(option)}>
-              {option?.icon ? <StatusIcon size={13} scope={statusScope(id, option, undefined, images)} /> : category ? <Icon size={13} aria-hidden="true" /> : '#'}
-              {option?.label || id}
-            </span>
-          })}
-          {planned && <span data-testid="aiws-map-detail-when">{when}</span>}
-        </div>
-      )}
-      {place.address && <div className="aiws-map-detail-row"><MapPin size={14} aria-hidden="true" /><span>{place.address}</span></div>}
-      {place.lat !== null && place.lon !== null && (
-        <div className="aiws-map-detail-row" title={t('aiworkspace.map.coordinates')}><Crosshair size={14} aria-hidden="true" /><span className="aiws-muted">{place.lat.toFixed(5)}, {place.lon.toFixed(5)}</span></div>
-      )}
-      {place.note && <div className="aiws-map-detail-note">{place.note}</div>}
-      {place.url && <div className="aiws-map-detail-row"><ExternalLink size={14} aria-hidden="true" /><a className="aiws-link" href={place.url} target="_blank" rel="noopener noreferrer">{t('aiworkspace.map.openLink')}</a></div>}
-      {navigateUrl && (
-        <a className="aiws-map-go" href={navigateUrl} target="_blank" rel="noopener" data-testid="aiws-map-navigate-here"><Navigation size={15} aria-hidden="true" />{t('aiworkspace.map.navigateHere')}</a>
-      )}
-      <div className="aiws-map-actions">
-        <button type="button" disabled={!canWrite} title={disabled} data-testid="aiws-map-detail-edit" onClick={onEdit}><Pencil size={14} aria-hidden="true" /> {t('aiworkspace.map.edit')}</button>
-        <button type="button" disabled={!canWrite} title={disabled} data-testid="aiws-map-detail-locate" onClick={onLocate}><Crosshair size={14} aria-hidden="true" /> {t('aiworkspace.map.setLocation')}</button>
-        <button type="button" className="aiws-dc-iconbtn" aria-label={t('aiworkspace.datactl.copyLink')} title={t('aiworkspace.datactl.copyLink')} data-testid="aiws-map-detail-link" onClick={onCopyLink}><Link2 size={15} aria-hidden="true" /></button>
-        {onAnnotate && <button type="button" className="aiws-dc-iconbtn" aria-label={t('aiworkspace.datactl.annotate')} title={t('aiworkspace.datactl.annotate')} onClick={onAnnotate}><MessageSquarePlus size={15} aria-hidden="true" /></button>}
-        <button type="button" className="aiws-danger-link" disabled={!canWrite} title={disabled} data-testid="aiws-map-detail-delete" onClick={onDelete}><Trash2 size={14} aria-hidden="true" /> {t('aiworkspace.common.delete')}</button>
-      </div>
-      <RecordNotes table={place.sourceId} record={place.id} />
+      {place.visit ? <>
+        {children}
+        {navigation}
+        <details className="aiws-map-more"><summary>{t('aiworkspace.map.detail')}</summary>{more}</details>
+      </> : more}
     </div>
   )
 }

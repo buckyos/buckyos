@@ -8,12 +8,12 @@
 
 import { CALENDAR_CONTROL, AGENDA_TEMPLATE, BAR_TEMPLATE, BLOCK_TEMPLATE, CARD_TEMPLATE, FOLD_SVG, LIST_TEMPLATE, STATUS_ICON_SVG, TODO_CONTROL, TODO_ITEM_SCOPE } from './schedule.ts'
 import { ITEM_FIELDS_SCHEMA, MAP_STOP_FIELDS_SCHEMA, STOP_FIELDS_SCHEMA } from './stops.ts'
-import { MAP_CONTROL, MAP_ROUTES_SCHEMA, OSM_ATTRIBUTION, OSM_TILE_URL, PIN_TEMPLATE, PLACE_CATEGORIES, PLACE_SCHEMA_ID, TRAVEL_MODES } from './map.ts'
+import { MAP_CONTROL, MAP_PHONE_PROPERTIES, MAP_ROUTES_SCHEMA, OSM_ATTRIBUTION, OSM_TILE_URL, PIN_TEMPLATE, PLACE_CATEGORIES, PLACE_SCHEMA_ID, TRAVEL_MODES } from './map.ts'
 import { PARAMS_CONTROL } from './params.ts'
 
 /** Raised when a contract changes in a way a reader must know (a template's roles, a gesture's write, a property, what a
  * binding name means). */
-export const CONTRACT_VERSION = { todo: 2, calendar: 4, map: 6, params: 1 }
+export const CONTRACT_VERSION = { todo: 2, calendar: 4, map: 7, params: 1 }
 const AUTHOR = 'did:bns:buckyos'
 
 export function todoContract(): Record<string, unknown> {
@@ -180,6 +180,7 @@ export function mapContract(): Record<string, unknown> {
         show_unreferenced: { type: 'boolean', default: false, title: 'Include places with no visits on the unfiltered map' },
         lines: { type: 'boolean', default: true, title: 'Show route lines' },
         routes: MAP_ROUTES_SCHEMA,
+        ...MAP_PHONE_PROPERTIES,
         list: { type: 'object', properties: { entity_id: { type: 'string' } }, required: ['entity_id'] },
         stop_fields: MAP_STOP_FIELDS_SCHEMA, item_fields: ITEM_FIELDS_SCHEMA,
         travel_mode: { enum: [...TRAVEL_MODES], title: 'Travel mode of navigation links (absent: the maps app chooses)' },

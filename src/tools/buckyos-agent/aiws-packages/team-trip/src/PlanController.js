@@ -6,8 +6,6 @@ function PlanController() {
   scroll.className = 'itinerary'
   const dialog = el('dialog')
   app.append(header, scroll, dialog)
-  const stamp = new Intl.DateTimeFormat(aiws.locale, { month: 'numeric', day: 'numeric', timeZone: 'UTC' })
-  const weekday = new Intl.DateTimeFormat(aiws.locale, { weekday: 'short', timeZone: 'UTC' })
   const observer = new ResizeObserver(entries => {
     for (const { target } of entries) if (target.isConnected) drawPlanTracks(target)
   })
@@ -40,28 +38,11 @@ function PlanController() {
   }
   dialog.onclose = () => header.querySelector('button')?.setAttribute('aria-expanded', 'false')
 
-  function dayInfo(key) {
-    const { days, byDay, summary } = model
-    const items = byDay.get(key) || []
-    const date = days.date(days.number(key)) || (/^\d{4}-\d\d-\d\d$/.test(key) && Number.isFinite(Date.parse(key)) && new Date(key))
-    const label = key === 'all' ? allTitle() : key === 'none' ? tr('未安排', 'Unscheduled') : key
-    const highlight = items.find(({ values: v }) => ['visit', 'meeting'].includes(v.kind)) || items[0]
-    const flight = items.find(r => r.values.kind === 'transport' && /^(flight|air|plane|飞机|航班)$/i.test(r.values.method))
-    const arrival = model.places.get(localId(flight?.values.destination, 'places'))?.title
-    const theme = flight ? 'air' :
-      new Set(items.flatMap(r => strings(r.values.group_ids))).size > 1 ? 'night' :
-      items.some(r => r.values.kind === 'meal' || r.values.place_category === 'shop') ? 'town' : 'sun'
-    const title = key === 'all' ? model.route?.title || allTitle() : key === 'none' ? label :
-      arrival ? tr('飞往', 'Flight to ') + arrival.replace(/\s[A-Z]{3}$/, '') :
-      theme === 'night' ? tr('分组出游', 'Group outings') : highlight?.values.title || tr('当天没有安排', 'No activities')
-    const when = date ? stamp.format(date) + ' ' + weekday.format(date) : label
-    return { when, title, theme, caption: [date && key.startsWith('D') ? key : '', summary.destination].filter(Boolean).join(' · ') }
-  }
   function chooseDay() {
     const list = el('div')
     list.className = 'day-list'
     for (const key of ['all', ...model.days.keys, 'none']) {
-      const { when, title, theme } = dayInfo(key)
+      const { when, title, theme } = planDayInfo(model, key)
       const b = button('', async () => {
         dialog.close()
         await aiws.params.set({ day: key })
@@ -77,7 +58,7 @@ function PlanController() {
     list.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest' })
   }
   function banner() {
-    const { when, title, caption, theme } = dayInfo(model.day)
+    const { when, title, caption, theme } = planDayInfo(model, model.day)
     header.className = theme
     const scene = el('div')
     scene.className = 'scene'
@@ -207,7 +188,7 @@ function PlanController() {
     banner()
     const content = document.createDocumentFragment()
     for (const [day, items] of model.sections) {
-      const { when, theme } = dayInfo(day)
+      const { when, theme } = planDayInfo(model, day)
       if (model.day === 'all') {
         const date = el('h3', when + (model.days.number(day) != null && when !== day ? ' · ' + day : ''))
         date.className = theme
@@ -234,7 +215,9 @@ function PlanController() {
     params = next
     model.day = days.key(params.day || 'all')
     model.route = routes.find(r => r.record_id === params.route)?.values
-    const visible = planSelection(rows, params, routes, groups, fields, locations, roster, days)
+    const { visible, visits, colors } = planProjection(rows, params, routes, groups, fields, locations, roster, days)
+    model.visits = context.phone && !context.reading ? Map.groupBy(visits, visit => visit.record) : undefined
+    model.colors = colors
     model.visible = new Map(visible.map(r => [r.record_id, r]))
     model.sections = Map.groupBy(visible, r => days.key(r.values.date))
     const key = JSON.stringify(params)

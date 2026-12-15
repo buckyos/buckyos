@@ -247,12 +247,12 @@ test('UI-M02 touch gestures on the phone canvas: pan and glide, pinch, double ta
   // a tap selects the Block under the finger (its context window shows, UI 框架 PRD §6.4); a tap on a blank spot clears it
   await page.waitForTimeout(400)
   const center = { x: fitted.x + fitted.width / 2, y: fitted.y + fitted.height / 2 }
-  await fingers.tap(center)
+  const scroller = page.getByTestId('aiws-canvas-block-blk-sales').locator('.aiws-table-scroll')
+  await fingers.tap({ x: center.x, y: (fitted.y + (await scroller.boundingBox())!.y) / 2 })
   await expect(page.getByTestId('aiws-selection-blk-sales')).toBeVisible()
   await expect(page.getByTestId('aiws-ctxwin')).toBeVisible()
   await expect(page.getByTestId('aiws-near-toolbar')).toHaveCount(0)
   // the selected table scrolls under one finger; the camera stays
-  const scroller = page.getByTestId('aiws-canvas-block-blk-sales').locator('.aiws-table-scroll')
   expect(await scroller.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true)
   const reference = { x: 490, y: 400 }
   const before = (await camera(page)).toScreen(reference)

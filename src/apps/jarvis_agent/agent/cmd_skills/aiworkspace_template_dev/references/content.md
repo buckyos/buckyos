@@ -205,12 +205,13 @@ For an existing Block read its full placement and struct_rev. Use the SDK's `pla
 
 Use `device:"phone"` or `device:"desktop"` inside viewport to keep the original location on other devices. A toolbar can override any of anchor, dx, dy, w and h in `phone`. For a full-screen body, set `fill:"primary"` on one Block and `fill:"alternate"` on others. Use the default block role. For example, Team Trip shows the itinerary and map side by side on desktop. On phones, use `"viewport":{"anchor":"top-left","w":720,"h":480,"device":"phone","fill":"primary"}` on the itinerary and `"fill":"alternate"` on the map.
 
-Set either or both of these Surface options to `{"entity_id":"overview-table"}`. Each applies only while the named Block fills the phone screen.
+Each Surface option accepts a reference such as `{"entity_id":"overview-table"}` or an array of references. It applies only while a named Block fills the phone screen.
 
-- `config.extend_to_top` lets an HTML Block draw behind the title bar when no other toolbar needs space at the top. Inside the iframe, use `var(--aiws-inset-top, 0px)` to keep text, buttons and dialogs below the title bar. The host updates the inset as the layout changes.
+- `config.extend_to_top` lets an HTML Block or native map draw behind the title bar when no other toolbar needs space at the top. Inside the iframe, use `var(--aiws-inset-top, 0px)` to keep text, buttons and dialogs below the title bar. The host updates the inset as the layout changes.
 - `config.extend_to_bottom` extends the Block to the safe area's bottom edge. For HTML Blocks, the host updates `--aiws-inset-bottom` with the added height. Use `var(--aiws-bottom-toolbar-inset, 0px)` to align a fade with the top edge of a bottom-anchored toolbar. This distance excludes standalone shortcuts. Keep enough padding at the end of the list to scroll the final item above all floating controls.
+- `config.extend_to_edges` fills all four edges. The map uses the unobstructed area to fit points and position labels and details.
 
-New Team Trip workspaces use both options for the itinerary. The map keeps its usual margins. Template updates leave existing canvases unchanged.
+Team Trip uses the top and bottom options for the itinerary and `extend_to_edges: {"entity_id":"places-map"}` for the alternate view. A floating toolbar may request a temporary height and width with `aiws.expand(height, width)`. Collapse it with `aiws.expand(0)` to release space for touch gestures.
 
 #### Create an empty footprint table
 Create the referenced tables first. In team-trip use `buckyos.footprint@1` with the definitions returned by `footprintFields("en", {place:"places", item:"plan"})`. Keep `added_by` as a submitter with `once: false`. Use absolute occurrence times. Only the person's own session may submit `table.put_footprint` with the complete object and an expected version. Never synthesize visits from a schedule or a companion list. Use `src/tools/buckyos-agent/aiws-packages/team-trip/make.ts` as the working example.

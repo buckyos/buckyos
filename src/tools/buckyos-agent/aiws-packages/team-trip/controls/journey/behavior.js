@@ -464,6 +464,11 @@ function picker(label, options, value, id) {
   node.value = value
   return node
 }
+function setCurrent(existing, scope_type, scope_id, title, item) {
+  const values = { title, scope_type, scope_id, item }
+  const op = existing ? change('current', existing, values) : insert('current', keyFor('current', scope_type, scope_id), values)
+  return commit(tr('设为当前活动', 'Set current activity'), [op])
+}
 function currentActions(id, container = app, reload = refresh) {
   const stop = data('stops').find(r => r.record_id === id)
   if (!stop) return
@@ -478,9 +483,7 @@ function currentActions(id, container = app, reload = refresh) {
     const [scope_type, scope_id, label] = scopes[+choose.value]
     const existing = data('current').find(r => r.values.scope_type === scope_type && r.values.scope_id === scope_id)
     const set = async item => {
-      const values = { title: label, scope_type, scope_id, item }
-      const op = existing ? change('current', existing, values) : insert('current', keyFor('current', scope_type, scope_id), values)
-      await commit(title, [op])
+      await setCurrent(existing, scope_type, scope_id, label, item)
       await reload()
     }
     const linked = localId(existing?.values.item, 'stops')
@@ -1158,6 +1161,107 @@ function planIcon(name) {
   return svg
 }
 
+function mapVisits(rows, fields, key) {
+  const visits = [];
+  const numbers = new Map();
+  const links = [];
+  const ref = (value)=>{
+    const r = value;
+    if (r?.entity_id && r.selector?.kind === 'table_record' && r.selector.record_id) {
+      return {
+        source: r.entity_id,
+        place: r.selector.record_id
+      };
+    }
+  };
+  const scopeOf = (values)=>{
+    const audience = values[fields.audience];
+    if (!fields.audience || fields.all_value && audience === fields.all_value) return null;
+    const ids = [
+      fields.group_ids,
+      fields.members
+    ].flatMap((field)=>{
+      const v = values[field];
+      return (Array.isArray(v) ? v : [
+        v
+      ]).filter(Boolean).map((id)=>field + '/' + id);
+    });
+    return !audience && !ids.length ? null : ids;
+  };
+  const adjacent = (a, b)=>{
+    if (a === b) return true;
+    if (a.startsWith('D') && b.startsWith('D')) return Number(b.slice(1)) === Number(a.slice(1)) + 1;
+    if (!/^\d{4}-\d\d-\d\d$/.test(a) || !/^\d{4}-\d\d-\d\d$/.test(b)) return false;
+    return Date.parse(b) - Date.parse(a) === 86400000;
+  };
+  let previous;
+  for (const { record_id: record, values, tree } of rows){
+    if (tree?.context || numbers.has(record)) continue;
+    const day = key(String(values[fields.date] ?? ''));
+    const segment = !!fields.segment_kind && values[fields.kind] === fields.segment_kind;
+    const first = values[fields.origin] ?? (segment ? undefined : values[fields.place]);
+    const origin = ref(first);
+    const destination = ref(values[fields.destination] ?? (segment ? undefined : first));
+    const scope = scopeOf(values);
+    const prior = previous?.scope;
+    const connected = previous && adjacent(previous.end.day, day) && prior?.length !== 0 && scope?.length !== 0 && (!scope || !prior || scope.some((id)=>prior.includes(id))) ? previous.end : undefined;
+    const add = (at)=>{
+      const visit = {
+        ...at,
+        day,
+        number: visits.length + 1,
+        record,
+        records: [
+          record
+        ]
+      };
+      visits.push(visit);
+      return visit;
+    };
+    let start;
+    if (origin) {
+      if (connected && (segment || previous?.segment) && connected.source === origin.source && connected.place === origin.place) {
+        start = connected;
+        start.records.push(record);
+        if (!segment) {
+          start.record = record;
+          start.day = day;
+        }
+      } else {
+        start = add(origin);
+        if (connected && day !== 'none') links.push({
+          from: connected,
+          to: start
+        });
+      }
+    }
+    let end = start;
+    if (!destination) end = undefined;
+    else if (segment || destination.source !== start?.source || destination.place !== start?.place) {
+      end = add(destination);
+      if (start && (segment || day !== 'none')) links.push({
+        from: start,
+        to: end,
+        record: segment ? record : undefined
+      });
+    }
+    const stops = start ? [
+      start.number
+    ] : [];
+    if (end && end !== start) stops.push(end.number);
+    numbers.set(record, stops);
+    previous = end ? {
+      end,
+      segment,
+      scope
+    } : undefined;
+  }
+  return {
+    visits,
+    numbers,
+    links
+  };
+}
 function planDays(rows, summary, baseDate, selection) {
   const ms = 86400000
   const base = Date.parse((baseDate || summary.start_date || '') + 'T00:00:00Z')
@@ -1196,6 +1300,40 @@ function planSelection(rows, params, routes, groups, fields, places, roster, day
     (!q.legacy_route || v.route === q.legacy_route) &&
     (!q.group || v.audience === 'all' || v.audience === 'members' && v.group_ids?.includes(q.group)) &&
     (!q.member || matchMember(v, q.member, groups, aliases))))
+}
+
+const planStamp = new Intl.DateTimeFormat(aiws.locale, { month: 'numeric', day: 'numeric', timeZone: 'UTC' })
+const planWeekday = new Intl.DateTimeFormat(aiws.locale, { weekday: 'short', timeZone: 'UTC' })
+function planDayInfo(model, key) {
+  const { days, byDay, summary } = model
+  const items = byDay.get(key) || []
+  const date = days.date(days.number(key)) || (/^\d{4}-\d\d-\d\d$/.test(key) && Number.isFinite(Date.parse(key)) && new Date(key))
+  const label = key === 'all' ? allTitle() : key === 'none' ? tr('未安排', 'Unscheduled') : key
+  const highlight = items.find(({ values: v }) => ['visit', 'meeting'].includes(v.kind)) || items[0]
+  const flight = items.find(r => r.values.kind === 'transport' && /^(flight|air|plane|飞机|航班)$/i.test(r.values.method))
+  const arrival = model.places.get(localId(flight?.values.destination, 'places'))?.title
+  const theme = flight ? 'air' :
+    new Set(items.flatMap(r => strings(r.values.group_ids))).size > 1 ? 'night' :
+    items.some(r => r.values.kind === 'meal' || r.values.place_category === 'shop') ? 'town' : 'sun'
+  const title = key === 'all' ? model.route?.title || allTitle() : key === 'none' ? label :
+    arrival ? tr('飞往', 'Flight to ') + arrival.replace(/\s[A-Z]{3}$/, '') :
+    theme === 'night' ? tr('分组出游', 'Group outings') : highlight?.values.title || tr('当天没有安排', 'No activities')
+  const when = date ? planStamp.format(date) + ' ' + planWeekday.format(date) : label
+  return { when, badge: date ? planStamp.format(date) : label, title, theme, caption: [date && key.startsWith('D') ? key : '', summary.destination].filter(Boolean).join(' · ') }
+}
+
+function planProjection(rows, params, routes, groups, fields, locations, roster, days) {
+  const all = planSelection(rows, { ...params, day: 'all' }, routes, groups, fields, locations, roster, days)
+  const day = days.key(params.day || 'all')
+  const visible = day === 'all' ? all : all.filter(row => days.key(row.values.date) === day)
+  const { visits, numbers } = mapVisits(all, cfg.stop_fields, days.key)
+  const palette = ['#149d89', '#eb8a39', '#4f80dc', '#bc5682', '#8758cb', '#2680a0', '#ab7824']
+  const colors = { none: '#697783' }
+  for (const key of days.keys) {
+    const n = days.number(key) ?? Math.floor(Date.parse(key) / 86400000)
+    colors[key] = palette[(n % palette.length + palette.length) % palette.length]
+  }
+  return { all, visible, visits, numbers, colors }
 }
 
 function planMembers(roster, pointers, groups, rows) {
@@ -1250,7 +1388,7 @@ function memberList(parent, members, go) {
   }
 }
 
-function planRoute(rows, { open, groups, places, base, zone, people, visited, toggle, members, detail, icon }) {
+function planRoute(rows, { open, groups, places, base, zone, people, visited, toggle, members, detail, icon, visits, colors }) {
   const part = (tag, cls, ...content) => {
     const node = document.createElement(tag)
     node.className = cls
@@ -1409,12 +1547,19 @@ function planRoute(rows, { open, groups, places, base, zone, people, visited, to
       button.onclick = () => toggle(id)
       const chevron = icon(expanded ? 'ChevronUp' : 'ChevronDown')
       const copy = span('copy')
+      const markers = (visits?.get(id) || []).map(visit => {
+        const badge = span('visit-number', String(visit.number))
+        badge.style.background = colors[visit.day]
+        return badge
+      })
       const count = children.filter(c => c.row.values.kind !== 'transport').length
       if (travel) {
         if (moves[type]) button.setAttribute('aria-label', join(v.title, duration(v.duration_min)))
-        copy.append(transport(v, type, expanded, chevron, clock.arrival))
+        const service = transport(v, type, expanded, chevron, clock.arrival)
+        service.firstElementChild.prepend(...markers)
+        copy.append(service)
       } else {
-        const first = span('first-line', part('strong', '', v.title))
+        const first = span('first-line', ...markers, part('strong', '', v.title))
         if (current && !depth) first.append(span('now', tr('当前', 'Now')))
         if (kinds[type] && !depth) first.append(span('kind', kinds[type]))
         if (v.needs_booking) first.append(span('tag', tr('需预订', 'Book ahead')))
@@ -1518,8 +1663,6 @@ function PlanController() {
   scroll.className = 'itinerary'
   const dialog = el('dialog')
   app.append(header, scroll, dialog)
-  const stamp = new Intl.DateTimeFormat(aiws.locale, { month: 'numeric', day: 'numeric', timeZone: 'UTC' })
-  const weekday = new Intl.DateTimeFormat(aiws.locale, { weekday: 'short', timeZone: 'UTC' })
   const observer = new ResizeObserver(entries => {
     for (const { target } of entries) if (target.isConnected) drawPlanTracks(target)
   })
@@ -1552,28 +1695,11 @@ function PlanController() {
   }
   dialog.onclose = () => header.querySelector('button')?.setAttribute('aria-expanded', 'false')
 
-  function dayInfo(key) {
-    const { days, byDay, summary } = model
-    const items = byDay.get(key) || []
-    const date = days.date(days.number(key)) || (/^\d{4}-\d\d-\d\d$/.test(key) && Number.isFinite(Date.parse(key)) && new Date(key))
-    const label = key === 'all' ? allTitle() : key === 'none' ? tr('未安排', 'Unscheduled') : key
-    const highlight = items.find(({ values: v }) => ['visit', 'meeting'].includes(v.kind)) || items[0]
-    const flight = items.find(r => r.values.kind === 'transport' && /^(flight|air|plane|飞机|航班)$/i.test(r.values.method))
-    const arrival = model.places.get(localId(flight?.values.destination, 'places'))?.title
-    const theme = flight ? 'air' :
-      new Set(items.flatMap(r => strings(r.values.group_ids))).size > 1 ? 'night' :
-      items.some(r => r.values.kind === 'meal' || r.values.place_category === 'shop') ? 'town' : 'sun'
-    const title = key === 'all' ? model.route?.title || allTitle() : key === 'none' ? label :
-      arrival ? tr('飞往', 'Flight to ') + arrival.replace(/\s[A-Z]{3}$/, '') :
-      theme === 'night' ? tr('分组出游', 'Group outings') : highlight?.values.title || tr('当天没有安排', 'No activities')
-    const when = date ? stamp.format(date) + ' ' + weekday.format(date) : label
-    return { when, title, theme, caption: [date && key.startsWith('D') ? key : '', summary.destination].filter(Boolean).join(' · ') }
-  }
   function chooseDay() {
     const list = el('div')
     list.className = 'day-list'
     for (const key of ['all', ...model.days.keys, 'none']) {
-      const { when, title, theme } = dayInfo(key)
+      const { when, title, theme } = planDayInfo(model, key)
       const b = button('', async () => {
         dialog.close()
         await aiws.params.set({ day: key })
@@ -1589,7 +1715,7 @@ function PlanController() {
     list.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest' })
   }
   function banner() {
-    const { when, title, caption, theme } = dayInfo(model.day)
+    const { when, title, caption, theme } = planDayInfo(model, model.day)
     header.className = theme
     const scene = el('div')
     scene.className = 'scene'
@@ -1719,7 +1845,7 @@ function PlanController() {
     banner()
     const content = document.createDocumentFragment()
     for (const [day, items] of model.sections) {
-      const { when, theme } = dayInfo(day)
+      const { when, theme } = planDayInfo(model, day)
       if (model.day === 'all') {
         const date = el('h3', when + (model.days.number(day) != null && when !== day ? ' · ' + day : ''))
         date.className = theme
@@ -1746,7 +1872,9 @@ function PlanController() {
     params = next
     model.day = days.key(params.day || 'all')
     model.route = routes.find(r => r.record_id === params.route)?.values
-    const visible = planSelection(rows, params, routes, groups, fields, locations, roster, days)
+    const { visible, visits, colors } = planProjection(rows, params, routes, groups, fields, locations, roster, days)
+    model.visits = context.phone && !context.reading ? Map.groupBy(visits, visit => visit.record) : undefined
+    model.colors = colors
     model.visible = new Map(visible.map(r => [r.record_id, r]))
     model.sections = Map.groupBy(visible, r => days.key(r.values.date))
     const key = JSON.stringify(params)
@@ -1876,6 +2004,11 @@ if (cfg.mode === "plan" && !context.action) PlanController(); else if (aiws.cont
     return el
   }
   function failure(err) {
+    if (outline) {
+      aiws.outline.clear().catch(error)
+      aiws.mapPresentation?.(cfg.map.entity_id, null).catch(error)
+      publishMap = null
+    }
     const el = node('div', err?.message || String(err))
     el.setAttribute('role', 'alert')
     el.append(button(text('重试', 'Retry'), 'retry', reload))
@@ -1899,7 +2032,8 @@ if (cfg.mode === "plan" && !context.action) PlanController(); else if (aiws.cont
   }
   const toMap = fullscreen === aiws.context.config.table?.entity_id
   const compact = phone && !reading
-  let data, params, panel = ''
+  let data, params, panel = '', publishMap
+  let outline = compact && !!aiws.outline?.set
   let generation = 0, paramRev = 0, noticeIndex = 0, paused = false
   async function reload() {
     const current = ++generation
@@ -1954,14 +2088,85 @@ if (cfg.mode === "plan" && !context.action) PlanController(); else if (aiws.cont
     if (!controls) return
     const body = app.querySelector('section')
     const height = controls.offsetHeight + (app.querySelector('.notice')?.offsetHeight || 0)
-    aiws.expand(reading || body || data?.notices.length ? height + Math.min(480, body?.scrollHeight || 0) : 0)
-    const strip = app.querySelector('.dates')
-    if (!strip) return
-    const count = Math.max(1, Math.floor(strip.clientWidth / 46))
-    const width = strip.clientWidth / count
-    strip.style.setProperty('--day-width', width + 'px')
-    const active = strip.querySelector('[aria-pressed=true]')
-    if (active) strip.scrollLeft = active.offsetLeft - Math.floor(count / 2) * width
+    const expanded = reading || body || app.querySelector('.notice')
+    aiws.expand(expanded ? height + Math.min(480, body?.scrollHeight || 0) : 0, compact && body ? 242 : undefined)
+  }
+  function present(days, day, rows) {
+    const { places, routes, roster, currentRows, summary } = data
+    const { visits, numbers, all, visible, colors } = planProjection(rows, params, routes, team.groups, planFields, places, roster, days)
+    const records = new Map(all.map(r => [r.record_id, r]))
+    const model = { days, summary, byDay: Map.groupBy(rows, r => days.key(r.values.date)), places: new Map(places.map(r => [r.record_id, r.values])) }
+    const pointers = scopedCurrent(currentRows, team.groups, context.did)
+    const ids = new Set(pointers.map(p => ref(p.values.item, 'stops')))
+    const current = ids.size === 1 ? [...ids][0] : undefined
+    const travel = summary.status === 'travel'
+    const values = records.get(current)?.values
+    const position = travel && (values?.kind !== 'transport' || ref(values.origin, 'places')) && numbers.get(current)?.[0]
+    const currentLabel = text('当前', 'Now')
+    const mine = currentRows.find(r => r.values.scope_type === 'member' && r.values.scope_id === context.did)
+    const writable = context.did && can('current')
+    const active = data
+    const selection = params
+    const targets = new Map()
+    const children = new Map()
+    const add = (key, item, target) => {
+      if (!children.has(key)) children.set(key, [])
+      children.get(key).push(item)
+      targets.set(item.id, target)
+    }
+    for (const visit of visits) {
+      const { record, number, place, day } = visit
+      const v = records.get(record).values
+      const title = model.places.get(place)?.title || v.title || v.location_text || place
+      const when = v.time || (zh ? period[v.period] : v.period)
+      const id = 'visit-' + record + '-' + (numbers.get(record)[0] === number ? 'start' : 'end')
+      add(day, { id, title, badge: String(number), color: colors[day],
+        subtitle: [when, position === number && currentLabel].filter(Boolean).join(' · ') }, visit)
+    }
+    const unscheduledRows = all.filter(row => !row.values.date)
+    for (const { record_id, values } of unscheduledRows) {
+      if (!numbers.get(record_id)?.length) add('none', { id: 'row-' + record_id, title: values.title || unscheduled },
+        { day: 'none', record: record_id })
+    }
+    const nodes = [
+      { id: 'all', title: text('全程', 'Whole trip'), icon: 'route', selected: day === 'all',
+        subtitle: text(days.keys.length + ' 天 · ' + visits.length + ' 个地点', days.keys.length + ' days · ' + visits.length + ' stops') },
+      ...days.keys.map(key => {
+        const { title, badge } = planDayInfo(model, key)
+        return { id: key, title, badge, color: colors[key], selected: day === key, children: children.get(key) }
+      }),
+      { id: 'none', title: unscheduled, icon: 'calendar', subtitle: String(unscheduledRows.length), selected: day === 'none', children: children.get('none') },
+    ]
+    const publish = focus => aiws.mapPresentation?.(cfg.map.entity_id, {
+      current, travel, colors, currentLabel, focus, records: visible.map(r => r.record_id),
+      setLabel: writable ? text('设为我的当前活动', 'Set as my current activity') : undefined,
+      clearLabel: writable && mine?.values.item ? text('清除', 'Clear') : undefined,
+    }, async (record, action) => {
+      if (data !== active || params !== selection || !writable || !records.has(record)) return
+      try {
+        await setCurrent(mine, 'member', context.did, context.did, action === 'set' ? localRef('stops', record) : null)
+        await reload()
+      } catch (e) { error(e) }
+    })
+    publishMap = publish
+    publish()?.catch(() => { if (publishMap === publish) publishMap = null })
+    aiws.outline.set({ title: text('行程大纲', 'Itinerary'), nodes }, async id => {
+      if (data !== active || params !== selection) return
+      const target = targets.get(id)
+      try {
+        if (!target) return await select(id)
+        if (day !== 'all' && day !== target.day) await select(target.day)
+        if (target.number) {
+          await publishMap?.({ record: target.record, number: target.number })
+        }
+        await aiws.emit(target.number ? 'map' : 'table', { record: target.record })
+      } catch (e) { error(e) }
+    }).catch(() => {
+      if (data !== active || params !== selection) return
+      outline = false
+      aiws.outline.clear().catch(error)
+      render()
+    })
   }
   function render(keepScroll = true) {
     if (!data || !params) return
@@ -1980,7 +2185,12 @@ if (cfg.mode === "plan" && !context.action) PlanController(); else if (aiws.cont
     const nowButton = button(text('当前行程', 'Now'), 'now', () => toggle('now'), panel === 'now')
     const dayLabel = text('显示日期', 'Day')
     const travellers = text('同行者的当前活动', 'Travellers’ activities')
-    const { members } = planMembers(roster, currentRows, team.groups, chosenRows(rows, groups))
+    const chosen = chosenRows(rows, groups)
+    if (outline && data.presented !== params) {
+      data.presented = params
+      present(days, day, chosen)
+    }
+    const { members } = planMembers(roster, currentRows, team.groups, chosen)
     const people = button('', 'members', () => toggle('members'), panel === 'members')
     people.className = 'travellers'
     if (members.length) people.append(...members.slice(0, 4).map(memberFace))
@@ -1994,21 +2204,7 @@ if (cfg.mode === "plan" && !context.action) PlanController(); else if (aiws.cont
       mode.append(planIcon(toMap ? 'MapFilled' : 'Route'))
       controls.append(people, mode)
     }
-    if (phone && !toMap) {
-      const strip = node('div', '', 'dates')
-      strip.className = 'dates'
-      strip.setAttribute('role', 'group')
-      strip.setAttribute('aria-label', dayLabel)
-      dates.forEach(([value, title]) => {
-        const d = date(number(value))
-        const short = d ? (d.getUTCMonth() + 1) + '/' + d.getUTCDate() : value
-        const b = button(short, 'day-' + value, () => select(value), day === value)
-        b.title = title
-        b.setAttribute('aria-label', title)
-        strip.append(b)
-      })
-      controls.append(strip)
-    } else if (!phone) {
+    if (!phone) {
       controls.append(dropdown('day', dayLabel, [ranges[0], ...dates, ranges[1]], day, select), nowButton, people)
     }
     const state = states().find(([key]) => key === summary.status)?.[1] || states()[0][1]
@@ -2047,12 +2243,7 @@ if (cfg.mode === "plan" && !context.action) PlanController(); else if (aiws.cont
       body.append(head)
     }
     if (panel === 'filters') {
-      if (phone) {
-        const range = node('div')
-        range.className = 'choices'
-        for (const [value, title] of ranges) range.append(button(title, 'day-' + value, () => select(value), day === value))
-        body.append(range)
-      }
+      if (phone && !outline) body.append(dropdown('day', dayLabel, [ranges[0], ...dates, ranges[1]], day, select))
       if (phone) body.append(node('span', state, 'status'))
       if (invalid) body.append(node('b', text('路线条件不可用，请重新选择或在筹备中修复。', 'Unavailable filters. Choose another route or edit it in Prepare.')))
       else if (route?.values.description) body.append(node('small', route.values.description))
@@ -2082,7 +2273,8 @@ if (cfg.mode === "plan" && !context.action) PlanController(); else if (aiws.cont
         editRoute(body, null, filter, async id => { await aiws.params.reset(); await update({ route: id }, true) })
         resize()
       }))
-      body.append(button(text('清除筛选', 'Clear filters'), 'clear', () => update(null, true)))
+      body.append(button(text('清除筛选', 'Clear filters'), 'clear', () => update(outline
+        ? Object.fromEntries(filters.map(([id]) => [id, ''])) : null, true)))
       if (phone) body.append(nowButton)
       if (phone && reading) body.append(people)
     }
@@ -2137,7 +2329,7 @@ if (cfg.mode === "plan" && !context.action) PlanController(); else if (aiws.cont
     app.className = (reading ? 'reading' : '') + (phone ? ' phone' : '')
     const scroll = keepScroll && app.querySelector('section')?.scrollTop
     app.replaceChildren(controls, ...(panel ? [body] : []))
-    if (notices.length) {
+    if (notices.length && (!compact || toMap || panel)) {
       const banner = node('div', '', 'notices')
       banner.className = 'notice'
       const item = notices[noticeIndex % notices.length]
@@ -2152,7 +2344,7 @@ if (cfg.mode === "plan" && !context.action) PlanController(); else if (aiws.cont
   }
   setInterval(() => { if (panel === 'now' && !document.hidden) render() }, 60000)
   setInterval(() => {
-    if (!panel && !paused && data?.notices.length > 1 && !document.hidden) { noticeIndex++; render() }
+    if ((!compact || toMap) && !panel && !paused && data?.notices.length > 1 && !document.hidden) { noticeIndex++; render() }
   }, 6000)
   aiws.params.watch(refresh)
   for (const name of ['stops', 'trip', 'places', 'choices', 'routes', 'current', 'notices', 'roster', '$notes']) aiws.watch(name, reload)

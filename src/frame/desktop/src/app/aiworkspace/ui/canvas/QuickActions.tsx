@@ -1,5 +1,6 @@
 import { useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
+import { boundIds } from 'buckyos'
 import { Plus, X } from 'lucide-react'
 import type { Json } from '../../api/types'
 import { QuickForm, type FormItem } from './QuickForm'
@@ -7,7 +8,7 @@ import { recordAt, stopEndpoints, stopFields } from '@controls/stops'
 import { useReadOnlyReason, useStore, useWorkspaceUi } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { useRecords } from '../controls/data/records'
-import { selectedStop } from '../controls/schedule/state'
+import { selectedStop, useMapPresentation } from '../controls/schedule/state'
 import type { PhotoRef } from '../directory/model'
 import { uploadQueue } from '../directory/uploads'
 import { recordTarget, type StartNote } from '../notes/model'
@@ -16,7 +17,7 @@ import { FootprintPanel } from '../table/FootprintPanel'
 import './quick.css'
 
 type Ref = { entity_id: string }
-export type SelectionSpec = { source: Ref; title: string; field: string; param: string; value?: string; all?: string; empty?: string;
+export type SelectionSpec = { source: Ref; map?: Ref; title: string; field: string; param: string; value?: string; all?: string; empty?: string;
   kind?: string; segment_kind?: string; origin?: string; destination?: string; stamp?: string; label?: string; place?: Ref; place_field: string; place_title: string; mirror?: { prefix: string; strip: string; after: string } }
 export type QuickItem = FormItem | { action: 'note' | 'upload' | 'footprint'; target?: Ref; title?: string; args?: StartNote; bindings?: Record<string, Ref> }
 
@@ -41,7 +42,11 @@ export function QuickActions({ selection, surfaceId, items, params, onNote, canN
   const { snapshot: records } = useRecords(menu || foot ? selection?.source?.entity_id : undefined)
   const { snapshot: places } = useRecords(menu || foot ? selection?.place?.entity_id : undefined)
   const { snapshot: visits } = useRecords(foot ? footprint?.target?.entity_id : undefined)
-  const options = selection ? records.rows.filter(row => value === selection.all || value == null ||
+  const mapId = phone && selection?.map?.entity_id
+  const map = mapId && ui.byId.get(mapId)
+  const scope = useMapPresentation(map && map.parent_id === surfaceId && boundIds(map.bindings?.stops)[0] === selection?.source.entity_id ? map.entity_id : undefined)
+  const indexed = scope?.records && new Map(records.rows.map(r => [r.record_id, r]))
+  const options = indexed && scope?.records ? scope.records.flatMap(id => indexed.get(id) ?? []) : selection ? records.rows.filter(row => value === selection.all || value == null ||
     (value === selection.empty ? !row.values[selection.field] : row.values[selection.field] === value)) : []
   const selected = options.find(r => r.record_id === record)
   const group = selection && selected?.values[selection.field]

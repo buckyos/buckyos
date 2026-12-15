@@ -1,5 +1,5 @@
 import { devices, type Page } from '@playwright/test'
-import { expect, openWorkspacePage, test, type Api } from './fixtures'
+import { expect, openWorkspacePage, phoneRow, test, type Api } from './fixtures'
 
 const alice = 'tok-alice'
 const bar = (page: Page) => page.getByTestId('aiws-block-trip-bar').frameLocator('iframe.aiws-html-frame')
@@ -142,7 +142,7 @@ test('member, route and exact place tags narrow both the itinerary and map witho
 test.describe('phone toolbar', () => {
   test.use({ isMobile: true, hasTouch: true, userAgent: devices['Pixel 7'].userAgent, viewport: { width: 320, height: 700 } })
 
-  test('relative days scroll independently, with all, unscheduled and personal filters in the panel', async ({ api, page }) => {
+  test('the outline selects relative days independently of map gestures and personal filters', async ({ api, page }) => {
     const trip = await create(api, false)
     const place = (id: string) => ({ entity_id: 'places', version: { mode: 'live_head' }, selector: { kind: 'table_record', record_id: id } })
     await trip.insert([
@@ -158,57 +158,61 @@ test.describe('phone toolbar', () => {
     const button = (id: string) => control(page, id)
     await expect(itinerary(page)).toContainText('花园散步')
     await button('switch').tap()
-    const strip = button('dates')
-    const map = page.getByTestId('aiws-map-places-map')
-    await expect(button('day-D0')).toHaveText('D0')
-    await expect(button('day-D8')).toHaveText('D8')
-    await expect(button('now')).toHaveCount(0)
+    const range = async (key: string, previous: string) => {
+      await phoneRow(page).getByTestId('mobile-header-list').click()
+      await expect(page.getByTestId('aiws-phone-outline-' + previous)).toHaveAttribute('aria-current', 'location')
+      await page.getByTestId('aiws-phone-outline-' + key).tap()
+      await expect(page.getByTestId('aiws-phone-tree')).toHaveCount(0)
+    }
+    const filters = async () => {
+      await button('members').tap()
+      await button('filters').tap()
+      await expect(button('day-none')).toHaveCount(0)
+      await expect(button('day-all')).toHaveCount(0)
+    }
+    await expect(button('dates')).toHaveCount(0)
     await expect(pin(page, 'garden')).toBeVisible()
     await expect(pin(page, 'museum')).toBeVisible()
+    const map = page.getByTestId('aiws-map-places-map')
     const center = await map.getAttribute('data-center')
-    const box = (await strip.boundingBox())!
+    const box = (await button('bar').boundingBox())!
     const cdp = await page.context().newCDPSession(page)
     for (let i = 0; i <= 8; i++) {
       await cdp.send('Input.dispatchTouchEvent', { type: i ? 'touchMove' : 'touchStart',
-        touchPoints: [{ x: box.x + box.width * (0.9 - i / 10), y: box.y + box.height / 2 }] })
+        touchPoints: [{ x: box.x + box.width + 15, y: box.y + box.height / 2 - i * 12 }] })
     }
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
     await cdp.detach()
-    await expect.poll(() => strip.evaluate(el => el.scrollLeft)).toBeGreaterThan(0)
-    await expect(map).toHaveAttribute('data-center', center!)
-    await button('day-D8').tap()
-    await expect(button('day-D8')).toHaveAttribute('aria-pressed', 'true')
-    await expect(button('day-D8')).toBeInViewport({ ratio: 0.98 })
+    await expect(map).not.toHaveAttribute('data-center', center!)
+    await range('D8', 'all')
     await expect(pin(page, 'garden')).toHaveCount(0)
     await expect(pin(page, 'museum')).toBeVisible()
-    await button('filters').tap()
-    const panel = button('panel-filters')
-    await expect(panel).toBeInViewport()
-    expect((await panel.boundingBox())!.y).toBeLessThan((await strip.boundingBox())!.y)
-    await button('day-all').tap()
+    await range('all', 'D8')
     await expect(pin(page, 'garden')).toBeVisible()
-    await button('filters').tap()
+    await filters()
+    await expect(button('panel-filters')).toBeInViewport()
     await button('member').selectOption('bob')
     await button('route').selectOption('north')
     await button('tag').selectOption('花')
     await button('close').tap()
-    await expect(button('filters')).toHaveAttribute('aria-pressed', 'true')
-    await expect(button('filters')).toHaveAttribute('title', /bob.*北.*花/)
+    await expect(button('members')).toHaveAttribute('title', /bob.*北.*花/)
+    await range('D0', 'all')
+    await range('all', 'D0')
+    await expect(button('members')).toHaveAttribute('title', /bob.*北.*花/)
     await expect(pin(page, 'museum')).toHaveCount(0)
     await button('switch').tap()
     const table = itinerary(page)
     await expect(table).toContainText('花园散步')
     await expect(table).not.toContainText('展览')
-    await button('filters').tap()
+    await filters()
     await button('clear').tap()
     await expect(table).toContainText('展览')
     await page.setViewportSize({ width: 844, height: 390 })
-    await button('filters').tap()
-    await button('day-none').tap()
+    await range('none', 'all')
     await expect(table).toContainText('待定午餐')
     await expect(table).not.toContainText('展览')
-    await expect(button('filters')).toContainText('未安排')
-    await button('filters').tap()
+    await expect(button('members')).toHaveAttribute('title', /未安排/)
+    await filters()
     await button('now').tap()
     await expect(button('panel-now')).toContainText('出发日未定')
     await button('close').tap()
@@ -249,6 +253,7 @@ test.describe('PlanController', () => {
     await controller(page).getByTestId('trip-day-D0').tap()
     await expect(picker).toContainText('D0')
     await expect(picker).toContainText('飞往墨西哥城')
+    await expect(itinerary(page).locator('.visit-number')).toHaveText(['1', '2', '3', '4'])
     await expect(itinerary(page).locator('.ticket')).toContainText('13:45')
     await expect(itinerary(page).locator('.change')).toContainText('10 分钟')
     await heading(page, 'b').tap()

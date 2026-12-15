@@ -98,7 +98,7 @@
 .plan-route :is(.topline, .path, .flight, .flight-meta, .change, .all-stops > div) { display: flex; align-items: center; }
 .plan-route .topline { gap: 6px; }
 .plan-route .topline b { font-size: 15px; font-weight: 700; }
-.plan-route .topline span { margin-left: auto; font-size: 12px; color: #5a7068; text-align: right; }
+.plan-route .topline span:not(.visit-number) { margin-left: auto; font-size: 12px; color: #5a7068; text-align: right; }
 .plan-route .topline svg { width: 16px; height: 16px; }
 .plan-route .ticket { border-radius: 12px; padding: 11px 12px 9px; background: #eaf3f6; border: 1px solid #c3dce3; color: #163e54; }
 .plan-route .ticket b { font-size: 14px; color: #1b5686; }
@@ -145,4 +145,9 @@
   .plan-route .first-line { font-size: 17px; }
   .plan-route :is(.length, .secondary) { font-size: 14px; }
   .plan-route .child .first-line { font-size: 15px; }
+}
+
+.plan-route .visit-number {
+  display: inline-grid; place-items: center; height: 20px; min-width: 20px; padding: 0 4px;
+  color: white; font-size: 12px; font-weight: 700; border-radius: 12px;
 }

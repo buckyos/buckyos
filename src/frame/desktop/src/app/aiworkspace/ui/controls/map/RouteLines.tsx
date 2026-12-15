@@ -1,8 +1,9 @@
 import type { ReactElement } from 'react'
-import { ChevronRight, Footprints } from 'lucide-react'
+import { Bike, Bus, Car, ChevronRight, Footprints, Plane, Ship, TrainFront, TramFront } from 'lucide-react'
 import { located, routeArc, routeGeometry, screenPoint, type Camera, type DayGroup, type LatLon, type MapRoute, type Point, type SequenceArrow, type Size, type TravelMode, type Walk } from '@controls/map'
 import { useAiwsText } from '../../../useAiwsText'
 import { walkingText } from './walkingText'
+import { arrowPosition, type visitLayout } from './visitLayout'
 
 function walkLabel(points: Point[], size: Size, pins: Point[], labels: Point[]) {
   const lengths = points.map((p, i) => i ? Math.hypot(p.x - points[i - 1].x, p.y - points[i - 1].y) : 0)
@@ -28,29 +29,22 @@ function walkLabel(points: Point[], size: Size, pins: Point[], labels: Point[]) 
   return null
 }
 
-function arrowPosition(points: Point[], arc: boolean) {
-  const lengths = points.slice(1).map((b, i) => Math.hypot(b.x - points[i].x, b.y - points[i].y))
-  let remaining = lengths.reduce((a, b) => a + b, 0) / 2
-  if (remaining < 3) return
-  for (const [i, length] of lengths.entries()) {
-    if (remaining > length || !length) { remaining -= length; continue }
-    const a = points[i], b = points[i + 1], t = remaining / length
-    const dx = b.x - a.x, dy = b.y - a.y
-    const bend = arc ? 2 * t * (1 - t) * Math.min(0.3, 64 / length) : 0
-    return { left: a.x + dx * t + dy * bend, top: a.y + dy * t - dx * bend, transform: 'translate(-50%, -50%) rotate(' + Math.atan2(dy, dx) + 'rad)' }
-  }
-}
+type Layout = ReturnType<typeof visitLayout>
+const methods = new Map(Object.entries({
+  bicycling: Bike, driving: Car, transit: Bus, walking: Footprints, train: TrainFront, rail: TrainFront, metro: TramFront, subway: TramFront,
+  flight: Plane, plane: Plane, air: Plane, bus: Bus, taxi: Car, ferry: Ship, ship: Ship,
+}))
 
-export function RouteLines({ containerId, cam, size, groups, routes, colors, mode, pins, sequence, onSelect }: {
-  containerId: string; cam: Camera; size: Size; groups: DayGroup[]; routes: MapRoute[]; colors: Map<string, string>; mode?: TravelMode; pins: LatLon[]; sequence?: SequenceArrow[]; onSelect?: (record: string) => void
+export function RouteLines({ containerId, cam, size, groups, routes, colors, mode, pins, sequence, onSelect, overview }: {
+  containerId: string; cam: Camera; size: Size; groups: DayGroup[]; routes: MapRoute[]; colors: Map<string, string>; mode?: TravelMode; pins: LatLon[]; sequence?: SequenceArrow[]; onSelect?: (record: string) => void; overview?: Layout
 }) {
   const text = useAiwsText()
   const project = (p: LatLon) => screenPoint(cam, size, p.lat, p.lon)
-  const lines: { key: string; group: string; points: LatLon[]; mode?: TravelMode; walk?: Walk; record?: string; title?: string; hint?: boolean }[] = []
+  const lines: { key: string; group: string; points: LatLon[]; mode?: TravelMode; method?: string; walk?: Walk; record?: string; title?: string; hint?: boolean; color?: string; completed?: boolean; arrival?: number }[] = []
   const arrows: ReactElement[] = []
   const transfers: ReactElement[] = []
-  sequence?.forEach(({ group, start, end }, i) => {
-    lines.push({ key: 'sequence:' + i, group, points: [start, end], hint: true })
+  sequence?.forEach(({ group, start, end, color, completed, arrival }, i) => {
+    lines.push({ key: 'sequence:' + i, group, points: [start, end], hint: true, color, completed, arrival })
   })
   const transferPoints: Point[] = []
   const planned = new Set(routes.map((r) => r.group))
@@ -63,7 +57,7 @@ export function RouteLines({ containerId, cam, size, groups, routes, colors, mod
     r.segments.forEach((segment, i) => {
       const points = routeGeometry(segment)
       const key = `route:${r.index}:${i}`
-      if (points.length) lines.push({ key, group: r.group, points, mode: segment.mode, record: r.record, title: segment.line, walk: typeof segment.walk === 'object' ? segment.walk : undefined })
+      if (points.length) lines.push({ key, group: r.group, points, mode: segment.mode, method: r.method, record: r.record, title: segment.line, color: r.color, completed: r.completed, arrival: r.arrival, walk: typeof segment.walk === 'object' ? segment.walk : undefined })
       if (i < r.segments.length - 1 && segment.to?.lat != null && segment.to.lon != null) {
         const at = project({ lat: segment.to.lat, lon: segment.to.lon })
         transferPoints.push(at)
@@ -77,30 +71,40 @@ export function RouteLines({ containerId, cam, size, groups, routes, colors, mod
   const labels: (Point & { key: string; value: string; color?: string })[] = []
   const shapes = lines.map((line) => {
     const points = line.points.map(project)
-    if (line.walk) {
+    if (line.walk && !overview) {
       const at = walkLabel(points, size, markers, labels)
       if (at) labels.push({ ...at, key: line.key, value: walkingText(text, line.walk), color: colors.get(line.group) })
     }
     const walk = line.mode === 'walking'
-    const arc = (line.mode || line.record) && !walk
+    const arc = (overview || line.mode || line.record) && !walk
+    const color = line.color ?? colors.get(line.group)
+    const opacity = overview ? line.completed ? 0.23 : 1 : undefined
     if (line.record || line.hint) {
-      const at = arrowPosition(points, !!arc)
-      const style = { ...at, color: colors.get(line.group) }
-      const icon = <ChevronRight size={18} strokeWidth={3} aria-hidden="true" />
+      const at = overview && line.arrival ? overview.positions.get(line.arrival) : arrowPosition(points, !!arc)
+      const style = { ...at, color, opacity }
+      const icon = overview
+        ? <svg viewBox="0 0 18 18" width={18} height={18} aria-hidden="true"><polygon points="3,3 17,9 3,15 6,9" fill="currentColor" stroke="white" strokeWidth={2} strokeLinejoin="round" paintOrder="stroke fill" /></svg>
+        : <ChevronRight size={18} strokeWidth={3} aria-hidden="true" />
       if (at && at.left >= 0 && at.left <= size.w && at.top >= 0 && at.top <= size.h) {
         const record = line.record
+        const Icon = methods.get(line.mode || line.method?.toLowerCase() || '')
+        const point = overview && Icon && arrowPosition(points, !!arc, overview, { x: at.left, y: at.top })
+        if (point && Icon) {
+          arrows.push(<span key={line.key + '-mode'} className="aiws-map-vehicle" aria-hidden="true"
+            style={{ left: point.left, top: point.top, color, opacity }}><Icon size={14} /></span>)
+        }
         arrows.push(record && onSelect ?
-          <button type="button" key={line.key} className="aiws-map-arrow" style={style}
+          <button type="button" key={line.key} className="aiws-map-arrow" data-arrival={line.arrival} style={style}
             aria-label={line.title || text.t('aiworkspace.map.showRoute')} data-testid={'aiws-map-arrow-' + record} onClick={() => onSelect(record)}>{icon}</button> :
-          <span key={line.key} aria-hidden="true" className="aiws-map-arrow" style={style}>{icon}</span>)
+          <span key={line.key} aria-hidden="true" className="aiws-map-arrow" data-arrival={line.arrival} style={style}>{icon}</span>)
       }
     }
     const shape = arc ? <path d={points.slice(1).map((p, i) => routeArc(points[i], p)).join(' ')} />
       : <polyline points={points.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ')} />
     return (
-      <g key={line.key} data-route={line.key} data-mode={line.mode} strokeDasharray={line.hint ? '2 7' : walk ? '6 8' : undefined}>
+      <g key={line.key} data-route={line.key} data-mode={line.mode} data-arrival={line.arrival} opacity={opacity} strokeDasharray={line.hint && !overview ? '2 7' : walk ? '6 8' : undefined}>
         <g stroke="white" strokeWidth={walk ? 7 : 6} opacity={0.85}>{shape}</g>
-        <g stroke={colors.get(line.group)} strokeWidth={walk ? 4 : 3} opacity={arc ? 0.76 : 1}>{shape}</g>
+        <g stroke={color} strokeWidth={walk ? 4 : 3} opacity={arc && !overview ? 0.76 : 1}>{shape}</g>
       </g>
     )
   })
