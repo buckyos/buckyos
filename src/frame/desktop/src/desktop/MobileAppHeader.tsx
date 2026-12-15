@@ -11,7 +11,7 @@
 
 import { Divider, Menu, MenuItem } from '@mui/material'
 import clsx from 'clsx'
-import { Check, ChevronDown, ChevronLeft, ChevronRight, Ellipsis, Globe, Lock, Minus, PanelLeft, Search, X } from 'lucide-react'
+import { Check, ChevronDown, ChevronLeft, ChevronRight, CircleMinus, Ellipsis, Globe, Lock, PanelLeft, Search, X } from 'lucide-react'
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { HeaderAction, HeaderEvent, HeaderSecondRow } from 'buckyos/app-frame'
 import { useI18n } from '../i18n/provider'
@@ -500,7 +500,7 @@ export function MobileAppHeader({
                   ) : null}
                   {minimize && onMinimize ? (
                     <CapsuleButton label={t('common.minimize')} onClick={onMinimize} wide={capsuleCount > 1} testId="mobile-header-minimize">
-                      <Minus size={20} />
+                      <CircleMinus size={18} />
                     </CapsuleButton>
                   ) : null}
                 </HeaderCapsule>
