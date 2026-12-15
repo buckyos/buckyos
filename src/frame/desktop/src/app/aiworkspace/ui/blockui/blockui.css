@@ -34,10 +34,11 @@
 .aiws-props-raw { margin: 0; font-size: 11px; max-height: 160px; overflow: auto; }
 .aiws-props-panel .aiws-details, .aiws-props-panel .aiws-inline-form { font-size: 13px; }
 .aiws-props-panel.is-sheet {
-  position: fixed; left: 0; right: 0; bottom: 0; top: auto; width: auto; max-height: 70vh; border-radius: 14px 14px 0 0; z-index: 70;
-  padding-bottom: env(safe-area-inset-bottom);
+  position: fixed; left: 0; right: 0; bottom: 0; top: auto; width: auto; border-radius: 14px 14px 0 0; z-index: 70;
+  max-height: min(70dvh, calc(100% - var(--aiws-inset-top)));
+  padding: 0 env(safe-area-inset-right) var(--aiws-inset-bottom) env(safe-area-inset-left);
 }
-.aiws-props-panel.is-sheet.is-full { top: env(safe-area-inset-top); max-height: none; }
+.aiws-props-panel.is-sheet.is-full { top: var(--aiws-inset-top); max-height: none; }
 
 /* ---- context menu */
 .aiws-context-menu { position: absolute; z-index: 45; }

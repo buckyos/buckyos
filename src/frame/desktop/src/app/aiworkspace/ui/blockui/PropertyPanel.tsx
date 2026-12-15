@@ -10,7 +10,7 @@
  * phone it is a sheet from the bottom. */
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
-import { ChevronDown, ChevronRight, ChevronsUp, FileText, Pin, PinOff, SlidersHorizontal, X } from 'lucide-react'
+import { ChevronDown, ChevronRight, ChevronsDown, ChevronsUp, FileText, Pin, PinOff, SlidersHorizontal, X } from 'lucide-react'
 import { num } from '@controls/placement'
 import { describeError } from '../../api/session'
 import type { EntityEnvelope, Json, KeyedContent, Operation, StoredPlacement } from '../../api/types'
@@ -179,7 +179,9 @@ export function PropertyPanel(props: PropertyPanelProps) {
       <div className={`aiws-props-head${pinned && !phone ? ' is-draggable' : ''}`} data-testid="aiws-props-head" onPointerDown={startDrag}>
         <Icon size={16} aria-hidden="true" />
         <div className="aiws-props-heading"><b>{t('aiworkspace.canvas.inspector.title')}</b><span className="aiws-muted">{name ? `${typeTitle} · ${name}` : typeTitle}</span></div>
-        {phone && <button type="button" className="aiws-tool aiws-tool-small" aria-label={t('aiworkspace.blockui.fullHeight')} title={t('aiworkspace.blockui.fullHeight')} aria-pressed={full} onClick={() => setFull(!full)}><ChevronsUp size={16} /></button>}
+        {phone && <button type="button" className="aiws-tool aiws-tool-small" aria-label={t('aiworkspace.blockui.fullHeight')} title={t('aiworkspace.blockui.fullHeight')} aria-pressed={full} onClick={() => setFull(!full)}>
+          {full ? <ChevronsDown size={16} /> : <ChevronsUp size={16} />}
+        </button>}
         {!phone && (
           <button type="button" className="aiws-tool aiws-tool-small" aria-pressed={pinned} aria-label={t(pinned ? 'aiworkspace.blockui.unpin' : 'aiworkspace.blockui.pin')} title={t(pinned ? 'aiworkspace.blockui.unpin' : 'aiworkspace.blockui.pin')}
             data-testid="aiws-props-pin" onClick={() => props.onPin(!pinned)}>{pinned ? <PinOff size={16} /> : <Pin size={16} />}</button>
