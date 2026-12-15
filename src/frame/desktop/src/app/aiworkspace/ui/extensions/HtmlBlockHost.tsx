@@ -27,7 +27,7 @@ import { raiseEvent } from './events'
 import { useShell } from '../shell/shellContext'
 import { canChatWithAgent } from '../jarvis/open'
 import { readable, ReadingContext } from '../canvas/reading'
-import { useFullscreen } from '../canvas/fullscreen'
+import { FullscreenInsets, useFullscreen } from '../canvas/fullscreen'
 import { onRecordFocus } from '../controls/data/focus'
 import { HtmlRuntime } from './htmlRuntime'
 import { onForwardedAction } from './actions'
@@ -171,6 +171,7 @@ function HtmlActive(context: RenderContext & { live?: boolean; action?: Json }) 
   const ui = useContext(WorkspaceUiContext)
   const reading = useContext(ReadingContext)
   const fullscreen = useFullscreen(useStore(), context.cell.parent_id ?? '')
+  const insets = useContext(FullscreenInsets)
   const [height, expand] = useState(0)
   const bindingKey = JSON.stringify([context.payload.source_ref, context.payload.bindings, context.payload.on, context.action, context.payload.config, context.cell.capabilities])
   const store = useStore()
@@ -231,7 +232,7 @@ function HtmlActive(context: RenderContext & { live?: boolean; action?: Json }) 
     // declared actions forwarded to the running HTML (H2): the request `action:<id>`
     let offForward: () => void = () => undefined
     let offRecord: () => void = () => undefined
-    runtime.mount(host).then(() => {
+    runtime.mount(host, insets).then(() => {
       if (cancelled) return
       runtime.pushClock(clock.now() - Date.now())
       if (isolated && !context.action && context.source?.type_id === 'buckyos.table-source') {
@@ -242,6 +243,7 @@ function HtmlActive(context: RenderContext & { live?: boolean; action?: Json }) 
     return () => { cancelled = true; offClock(); offForward(); offRecord(); runtime.dispose(); showPanel(undefined); if (runtimeRef.current === runtime) runtimeRef.current = null }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [store, htmlKey, cellId, mode, interactive, attempt, phone, reading, bindingKey, fullscreen])
+  useEffect(() => { runtimeRef.current?.pushInsets(insets) }, [insets])
   // the instance's properties as they change reach the running extension (H1)
   const configKey = JSON.stringify(context.payload.config ?? {})
   useEffect(() => { runtimeRef.current?.pushConfig(JSON.parse(configKey) as Json) }, [configKey])

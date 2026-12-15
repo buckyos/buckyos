@@ -40,16 +40,34 @@ body.journey-bar {
 .journey-bar .bar, .journey-bar .choices { display: flex; align-items: center; gap: 6px; }
 .journey-bar .bar { flex: none; justify-content: center; padding: 8px; }
 .journey-bar .phone { font-size: 13px; }
-.journey-bar .phone:not(.reading) { flex-direction: column-reverse; }
+.journey-bar .phone:not(.reading) {
+  flex-direction: column-reverse; background: transparent; box-shadow: none; border-radius: 0;
+}
+.journey-bar .phone:not(.reading) section { background: var(--paper); border-radius: 14px; }
 .journey-bar .phone .bar { gap: 4px; padding: 4px; }
 .journey-bar .phone .bar button { flex: none; padding: 0 7px; min-width: 44px; max-width: 68px; height: 44px; font-weight: 600; }
 .journey-bar .bar button small { display: block; overflow: hidden; text-overflow: ellipsis; font-size: 11px; }
-.journey-bar .phone .bar .mode { color: white; background: var(--accent); border-color: transparent; }
-.journey-bar .phone .bar .restore { min-width: 32px; padding: 0; font-size: 20px; margin-left: -4px; border-radius: 0 9px 9px 0; background: var(--tint); border-color: transparent; }
-.journey-bar .bar button:has(+ .restore) { border-radius: 9px 0 0 9px; }
+.journey-bar .phone:not(.reading) .bar { justify-content: flex-start; gap: 2px; }
+.journey-bar .phone .bar :is(.travellers,.mode) {
+  border: 0; background: transparent; color: var(--accent); padding: 0; max-width: none;
+}
+.journey-bar .phone .bar .mode { display: grid; place-items: center; width: 44px; }
+.journey-bar .phone .bar .mode svg { width: 26px; height: 26px; filter: drop-shadow(0 0 2px #fff); }
+.journey-bar .phone .bar .mode svg[fill="currentColor"] { width: 32px; height: 32px; stroke-width: 1.5; filter: drop-shadow(0 1px 1px #143d3633); }
+.journey-bar .phone .bar .travellers { position: relative; padding: 0 4px; }
+.journey-bar .phone .bar .travellers.filtered::after {
+  content: ''; position: absolute; top: 5px; right: 1px; width: 8px; height: 8px; border-radius: 50%;
+  background: #e45119; box-shadow: 0 0 0 2px var(--paper);
+}
+.journey-bar .phone .bar .travellers .member-face { width: 28px; height: 28px; font-size: 13px; }
+.journey-bar .phone .bar .travellers .member-face + .member-face { margin-left: -10px; }
+@media (max-width: 190px) {
+  .journey-bar .phone .bar .travellers .member-face { width: 24px; height: 24px; font-size: 12px; }
+}
 .journey-bar .dates {
   display: flex; flex: 1; min-width: 0; position: relative; overflow-x: auto; scroll-snap-type: x mandatory;
   overscroll-behavior-x: contain; touch-action: pan-x; scrollbar-width: none; font-variant-numeric: tabular-nums;
+  background: var(--paper); border-radius: 9px;
 }
 .journey-bar .phone .dates button {
   flex: 1 0 var(--day-width); max-width: 96px; display: grid; align-content: center; gap: 4px; padding: 0 3px; scroll-snap-align: start;
@@ -79,15 +97,8 @@ body.journey-bar {
 .journey-bar .route-editor label { display: grid; grid-template-columns: minmax(76px, 1fr) 2fr; }
 .journey-bar .route-editor input { color: inherit; background: var(--paper); border: 1px solid var(--line); padding: 6px; min-width: 0; }
 .journey-bar .bar > span { flex: none; }
-.journey-bar .bar .mode { display: grid; place-content: center; justify-items: center; gap: 1px; font-size: 12px; }
 .journey-bar .travellers { display: flex; align-items: center; justify-content: center; }
 .journey-bar .bar .travellers { padding: 0 10px; min-width: 40px; }
-.journey-bar .phone.itinerary-mode .bar { justify-content: space-between; gap: 2px; }
-.journey-bar .phone.itinerary-mode .bar .travellers { flex: 1; border: 0; padding: 0 4px; }
-.journey-bar .phone .bar .restore { min-width: 24px; max-width: 24px; }
-.journey-bar .phone .bar .mode { min-width: 42px; padding: 0 5px; }
-.journey-bar .phone .bar button:not(.restore,.mode,.travellers) { max-width: 62px; }
-.journey-bar .phone .bar .travellers .member-face { width: 21px; height: 21px; font-size: 11px; }
 .journey-bar .travellers .member-face + .member-face { margin-left: -7px; }
 .journey-bar .phone section { padding: 7px; }
 .journey-bar .phone label { font-size: 12px; }
@@ -96,6 +107,9 @@ body.journey-bar {
 
 body.plan-controller {
   --ink: #143d36; --paper: #fffdf6; --dim: #50695f; --rule: #e4e6dc; --accent: #087965;
+  --top: var(--aiws-inset-top, 0px);
+  --scene-height: clamp(72px, 21vw, 100px);
+  --banner-height: max(var(--scene-height), calc(var(--top) + clamp(66px, 18vw, 80px)));
   margin: 0; background: var(--paper); color: var(--ink); font: 14px/1.4 "Helvetica Neue", Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
   -webkit-font-smoothing: antialiased;
 }
@@ -114,12 +128,12 @@ body.plan-controller {
 .plan-controller .night { --accent: #854095; --land: #211e39; --sky: #42315e; }
 .plan-controller header {
   position: relative; isolation: isolate; overflow: hidden; flex: none; background: var(--sky);
-  height: clamp(72px, 21vw, 100px); border-bottom: 4px solid var(--land);
+  height: var(--banner-height); padding-top: var(--top); border-bottom: 4px solid var(--land);
 }
 .plan-controller header.night { color: #fff5df; --accent: #ffe5ad; }
-.plan-controller .scene { position: absolute; right: 0; bottom: -1px; width: min(85%, 475px); height: 100%; pointer-events: none; z-index: -1; }
-.plan-controller .scene svg { display: block; width: 100%; height: 100%; }
-.plan-controller header button { margin-left: 5%; max-width: 55%; height: 100%; user-select: none; }
+.plan-controller .scene { position: absolute; right: 0; bottom: -1px; width: min(85%, 475px); height: calc(var(--scene-height) - 4px); pointer-events: none; z-index: -1; }
+.plan-controller .scene svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.plan-controller header button { margin-left: 5%; max-width: 55%; height: 100%; padding-bottom: min(6px, var(--top)); user-select: none; }
 .plan-controller header :is(b, small) { display: flex; align-items: center; gap: 5px; line-height: 1.28; white-space: nowrap; }
 .plan-controller header span { overflow: hidden; text-overflow: ellipsis; }
 .plan-controller header small { font-size: 12px; }
@@ -130,7 +144,12 @@ body.plan-controller {
 .plan-controller header [aria-expanded=true] svg { transform: rotate(180deg); }
 .plan-controller .itinerary {
   flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-width: thin;
-  padding-bottom: 116px; scroll-padding: 5px 0 116px; overflow-anchor: none;
+  /* Let content scroll to the edge. Only the end of the list needs clearance. */
+  --inset: var(--aiws-inset-bottom, 0px);
+  --tail: max(116px, var(--inset) + 16px);
+  padding-bottom: var(--tail); scroll-padding: 5px 0 var(--tail); overflow-anchor: none;
+  /* The phone status button is 36px high and sits 8px above the safe edge. */
+  mask-image: linear-gradient(to top, transparent, black min(26px, var(--inset)));
 }
 .plan-controller h3 { color: var(--accent); padding: 13px 18px 8px; margin: 0; font-size: 14px; border-bottom: 1px solid var(--rule); }
 .plan-controller .empty { padding: 12vh 1em; display: grid; color: var(--dim); justify-items: center; gap: 14px; }
@@ -153,11 +172,11 @@ body.plan-controller {
 .plan-controller .recent button:not(:first-child) { background: #ecebdd; font-size: 11px; overflow-wrap: anywhere; border-radius: 9px; aspect-ratio: 1; overflow: hidden; }
 .plan-controller .recent img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .plan-controller dialog {
-  color: var(--ink); background: var(--paper); border: none; width: min(430px, 94%); max-height: 78vh;
+  color: var(--ink); background: var(--paper); border: none; width: min(430px, 94%); top: var(--top); max-height: calc((100dvh - var(--top)) * .78);
   border-radius: 18px; padding: 0; box-shadow: 0 12px 40px #122e2838; overscroll-behavior: contain;
 }
 .plan-controller dialog::backdrop { background: #132b252f; }
-.plan-controller dialog.picker { margin: 0 auto; top: clamp(72px, 21vw, 100px); max-height: calc(100vh - clamp(72px, 21vw, 100px) - 76px); }
+.plan-controller dialog.picker { margin: 0 auto; top: var(--banner-height); max-height: calc(100dvh - var(--banner-height) - 76px); }
 .plan-controller dialog > div:first-child { display: flex; background: var(--paper); position: sticky; top: 0; z-index: 1; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--rule); padding: 8px 14px; font-size: 16px; overflow-wrap: anywhere; }
 .plan-controller dialog > div:first-child button { flex: none; border-radius: 50%; display: grid; place-items: center; width: 34px; height: 34px; background: #f4f3e9; }
 .plan-controller dialog > div:last-child { padding: 7px; }
@@ -173,10 +192,11 @@ body.plan-controller {
 :is(.plan-controller,.journey-bar) .member-stop { display: flex; align-items: center; gap: 8px; padding: 8px; width: 100%; min-height: 50px; font-size: 13px; overflow-wrap: anywhere; }
 :is(.plan-controller,.journey-bar) .member-stop span:not(.member-face) { flex: 1; color: var(--dim); }
 @media (max-height: 430px) {
-  .plan-controller header { height: 58px; }
+  body.plan-controller { --scene-height: 58px; --banner-height: calc(var(--top) + 58px); }
+  .plan-controller header button { padding-bottom: 0; }
   .plan-controller .scene { width: 265px; }
   .plan-controller header b { font-size: 18px; }
-  .plan-controller dialog.picker { top: 58px; max-height: calc(100vh - 116px); }
+  .plan-controller dialog.picker { max-height: calc(100dvh - var(--banner-height) - 58px); }
 }
 
 .plan-route {

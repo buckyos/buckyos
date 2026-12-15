@@ -442,6 +442,52 @@ test('presentation editor and show skip the floating subtree even inside the fir
 })
 
 
+test('a phone HTML block can draw behind both bars and receive inset changes without restarting', async ({ browser, api }) => {
+  const ws = await api.freeCanvas(user, 'Fullscreen HTML')
+  const def = await api.build(user, ws.workspace_id, {
+    'component.json': { manifest_version: 7, ident: { author_did: 'did:bns:alice', name: 'banner' }, kind: 'html', host_api: 8,
+      title: 'Banner', allow_no_source: true, default_size: { w: 390, h: 640 }, entry: { html: 'view.html', js: 'behavior.js' } },
+    'view.html': '<input style="margin-top:var(--aiws-inset-top, 0px);margin-bottom:var(--aiws-inset-bottom, 0px)">',
+    'behavior.js': 'aiws.ready()',
+  })
+  await commit(api, ws, [
+    { op: 'entity.create', entity_id: 'banner', type_id: 'buckyos.cell', parent_id: 'free', order_key: 'a',
+      payload: { view: { type: 'html' }, def_ref: { entity_id: def.def_entity_id } },
+      placement: { x: 0, y: 0, w: 390, h: 640, viewport: { anchor: 'top-left', device: 'phone', w: 390, h: 640, fill: 'primary' } } },
+    { op: 'entity.set_keys', entity_id: 'free', keys: [{ key: 'config', value: { interactive: true }, expect: { rev: 0 } }] },
+  ])
+  const phone = await browser.newPage({ ...devices['Pixel 7'], viewport: { width: 390, height: 844 } })
+  try {
+    await openWorkspacePage(phone, user, ws.workspace_id, 'free')
+    const block = phone.getByTestId('aiws-floating-banner')
+    const input = block.frameLocator('iframe').locator('input')
+    const row = (await phoneRow(phone).boundingBox())!
+    await expect(block).toHaveCSS('top', row.height + 'px')
+    await expect(input).toHaveCSS('margin-top', '0px')
+    await expect(input).toHaveCSS('margin-bottom', '0px')
+    const initial = (await block.boundingBox())!
+    await input.fill('Museum')
+    await commit(api, ws, [{ op: 'entity.set_props', entity_id: 'free', key: 'config', props: {
+      extend_to_top: { entity_id: 'banner' }, extend_to_bottom: { entity_id: 'banner' },
+    } }])
+    await expect(block).toHaveCSS('top', '0px')
+    await expect(input).toHaveCSS('margin-top', row.height + 'px')
+    const extended = (await block.boundingBox())!
+    const bottom = extended.y + extended.height - initial.y - initial.height
+    expect(bottom).toBeGreaterThan(0)
+    await expect(input).toHaveCSS('margin-bottom', bottom + 'px')
+    for (const inset of ['114px', '0px']) {
+      await phone.getByTestId('aiws-tab').evaluate((el, value) => el.style.setProperty('--buckyos-inset-top', value), inset)
+      await expect(input).toHaveCSS('margin-top', inset)
+      await expect(block).toHaveCSS('top', '0px')
+      await expect(input).toHaveValue('Museum')
+    }
+    await commit(api, ws, [{ op: 'entity.set_props', entity_id: 'free', key: 'config', props: { extend_to_bottom: null } }])
+    await expect(input).toHaveCSS('margin-bottom', '0px')
+    await expect(input).toHaveValue('Museum')
+  } finally { await phone.close() }
+})
+
 test('M01–M03 phone primary, alternate, record detail, rotate and return without a placement write', async ({ page, browser, api }) => {
   const ws = await sample(api, 'flow')
   await commit(api, ws, [{ op: 'entity.set_keys', entity_id: 'page', keys: [{ key: 'config', value: { interactive: true }, expect: { rev: 0 } }] }])

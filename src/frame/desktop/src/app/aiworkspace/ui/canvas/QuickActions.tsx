@@ -1,5 +1,6 @@
 import { useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
+import { Plus, X } from 'lucide-react'
 import type { Json } from '../../api/types'
 import { QuickForm, type FormItem } from './QuickForm'
 import { recordAt, stopEndpoints, stopFields } from '@controls/stops'
@@ -77,8 +78,10 @@ export function QuickActions({ selection, surfaceId, items, params, onNote, canN
   const active = form && enabled.find(({ item }) => form.key === JSON.stringify(item))?.item
   const photoRef = (entity_id: string, record_id: string): PhotoRef => ({ entity_id, selector: { kind: 'table_record', record_id } })
   return <>
-    <button type="button" className="aiws-note-start" data-testid="aiws-quick" aria-label={enabled.map(({ item }) => label(item)).join(' / ')} aria-expanded={menu}
-      onClick={() => { choose(selectedStop(store, surfaceId, selection?.source?.entity_id) ?? ''); setMenu(!menu) }}>{menu ? '×' : '+'}</button>
+    <button type="button" className="aiws-note-start is-primary" data-testid="aiws-quick" aria-label={enabled.map(({ item }) => label(item)).join(' / ')} aria-expanded={menu}
+      onClick={() => { choose(selectedStop(store, surfaceId, selection?.source?.entity_id) ?? ''); setMenu(!menu) }}>
+      {menu ? <X size={24} aria-hidden="true" /> : <Plus size={24} aria-hidden="true" />}
+    </button>
     {menu && <div className="aiws-quick-menu" onPointerDown={e => e.stopPropagation()}>
       {selection && <select value={selected?.record_id ?? ''} data-testid="aiws-quick-record" onChange={e => choose(e.target.value)}>
         <option value="">{selection.label || '—'}</option>

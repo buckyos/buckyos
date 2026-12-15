@@ -20,7 +20,7 @@ import { looksLikeDrawio } from '@drawio/file'
 import { svgShapeFromDocument } from '@drawio/svg'
 import { isControlKind, isDataControl } from '@controls/contract'
 import { ALL_AUTO, fixed, viewportAllowed, floatingOn } from '@controls/placement'
-import { Expand, Group, Link2, Lock, LockOpen, MessageSquarePlus, Shield, SlidersHorizontal, Sparkles, Square, Ungroup } from 'lucide-react'
+import { Expand, Group, Link2, Lock, LockOpen, MessageSquarePlus, Plus, Shield, SlidersHorizontal, Sparkles, Square, Ungroup } from 'lucide-react'
 import type { ZoneContent } from 'buckyos/content'
 import { CONTENT_REFS_FORMAT, mayCarryContentRefs, TRANSFER_HANDLE_FORMAT, transferTypes, type TransferReader, type TransferRepresentations } from 'buckyos/transfer'
 import { afterShortcut, copyWithCommand, desktopTransfers, isEditableTarget, offerWindowSelection, readClipboardCommand, readTransferEvent, registerWindowTransferTarget, sameClipboard, withTransferHandle, writeTransferEvent, type TransferDelivery, type TransferDeliveryResult, type TransferOffer, type TransferOfferItem, type TransferPoint, type TransferProbe, type TransferProbeAnswer, type ShortcutTurn } from '../../../../transfer'
@@ -293,8 +293,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   const isFree = surface.layout?.mode === 'free'
   const mainRef = useRef<HTMLDivElement>(null)
   const canLayout = policy.layout && surface.capabilities.includes('structure') && !readOnlyNow
-  const extend = surfaceLook.config.extend_to_bottom as { entity_id?: string } | undefined
-  const floating = useFloating(mainRef, surfaceId, available && !reading && shell.topMode === 'canvas', canLayout && !surface.locked, extend?.entity_id)
+  const floating = useFloating(mainRef, surfaceId, available && !reading && shell.topMode === 'canvas', canLayout && !surface.locked, surfaceLook.config)
   const isFloating = (e: EntityEnvelope | null | undefined) => floatingOn(e?.placement?.viewport, floating.device, !!floating.fullscreen)
   const { laid, index, shapeBook } = useSurfaceLayout(surfaceId, floating.device, !!floating.fullscreen)
   // Blocks of time-limited slots this viewer's time is up for (G19): hidden on their screen only
@@ -2152,8 +2151,8 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
             {quick?.items?.some(item => item.action !== 'note' || item.target) && quick?.items && quick.relation !== 'hide' && policy.annotate ?
               <QuickActions key={surfaceId} selection={quick.selection} surfaceId={surfaceId} canNote={!noteReason && canComment}
                 params={pageParams.loading || pageParams.error ? undefined : pageParams.values} items={quick.items} onNote={start => openDraft({ start })}/> :
-              quickNote && quick?.relation !== 'hide' && !noteReason && canComment && <button type="button" className="aiws-note-start" data-testid="aiws-start-note" title={t('aiworkspace.blocks.note.start')} aria-label={t('aiworkspace.blocks.note.start')}
-              onClick={() => openDraft({ start: quickNote.args ?? {} })}>+</button>}
+              quickNote && quick?.relation !== 'hide' && !noteReason && canComment && <button type="button" className="aiws-note-start is-primary" data-testid="aiws-start-note" title={t('aiworkspace.blocks.note.start')} aria-label={t('aiworkspace.blocks.note.start')}
+              onClick={() => openDraft({ start: quickNote.args ?? {} })}><Plus size={24} aria-hidden="true" /></button>}
             <div className="aiws-near-host" ref={setNearHost} />
             {mode === 'presentation_edit' && (isFree
               ? <PathEditor surface={surface} camera={camera} laid={laid} />

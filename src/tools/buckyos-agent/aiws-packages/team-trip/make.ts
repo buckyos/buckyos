@@ -320,7 +320,7 @@ const media = { footprints: ref("footprints"), items: ref("plan"), places: ref("
 const album = { item_fields, layout: "photos", accept: "media", group: "day", sort: "captured", tz: TZ,
   base_date: { ...ref("trip"), record_id: "summary", field_id: "start_date" } };
 function itinerary() {
-  return { layout: { extend_to_bottom: ref("overview-table") }, blocks: [
+  return { layout: { extend_to_top: ref("overview-table"), extend_to_bottom: ref("overview-table") }, blocks: [
     cell("overview-table", OVERVIEW, "c", "plan", "行程", box(842, 0, 482, 650, "primary"), {
       def_ref: ref(definition), bindings, on,
       config: { mode: "plan", ...tableConfig, item_fields: { ...visit_fields, mine: true } },

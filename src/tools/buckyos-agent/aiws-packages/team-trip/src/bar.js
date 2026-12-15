@@ -88,6 +88,7 @@
     return elem
   }
   const toMap = fullscreen === aiws.context.config.table?.entity_id
+  const compact = phone && !reading
   let data, params, panel = ''
   let generation = 0, paramRev = 0, noticeIndex = 0, paused = false
   async function reload() {
@@ -172,12 +173,18 @@
     const { members } = planMembers(roster, currentRows, team.groups, chosenRows(rows, groups))
     const people = button('', 'members', () => toggle('members'), panel === 'members')
     people.className = 'travellers'
-    people.setAttribute('aria-label', travellers)
-    people.title = travellers
     if (members.length) people.append(...members.slice(0, 4).map(memberFace))
     else people.append(planIcon('Users'))
-    if (phone && toMap) controls.append(people)
-    else if (phone) {
+    if (compact) {
+      people.setAttribute('aria-expanded', String(panel === 'members'))
+      const mode = button('', 'switch', () => aiws.emit(toMap ? 'map' : 'table', {}))
+      mode.className = 'mode'
+      mode.title = toMap ? text('地图', 'Map') : text('行程路线', 'Itinerary')
+      mode.setAttribute('aria-label', mode.title)
+      mode.append(planIcon(toMap ? 'MapFilled' : 'Route'))
+      controls.append(people, mode)
+    }
+    if (phone && !toMap) {
       const strip = node('div', '', 'dates')
       strip.className = 'dates'
       strip.setAttribute('role', 'group')
@@ -191,7 +198,7 @@
         strip.append(b)
       })
       controls.append(strip)
-    } else {
+    } else if (!phone) {
       controls.append(dropdown('day', dayLabel, [ranges[0], ...dates, ranges[1]], day, select), nowButton, people)
     }
     const state = states().find(([key]) => key === summary.status)?.[1] || states()[0][1]
@@ -216,22 +223,12 @@
     filter.title = [filterLabel, ...active].join(' · ')
     filter.setAttribute('aria-expanded', String(panel === 'filters'))
     if (phone && active.length) filter.append(node('small', active.join(' · ')))
-    controls.append(filter)
+    people.title = compact ? [travellers, filter.title].join(' · ') : travellers
+    people.setAttribute('aria-label', people.title)
+    if (compact) people.classList.toggle('filtered', !!active.length)
+    else controls.append(filter)
     const allGroups = text('全部分组', 'All groups')
     const setGroup = group => update({ group }, true)
-    if (phone && params.group && panel !== 'filters') {
-      const restore = button('×', 'group-all', () => setGroup(''))
-      restore.title = allGroups
-      restore.setAttribute('aria-label', allGroups)
-      restore.className = 'restore'
-      controls.append(restore)
-    }
-    if (phone && !reading) {
-      const mode = button(toMap ? text('地图', 'Map') : text('行程', 'Plan'), 'switch', () => aiws.emit(toMap ? 'map' : 'table', {}))
-      mode.className = 'mode'
-      mode.prepend(planIcon(toMap ? 'Map' : 'List'))
-      controls.append(mode)
-    }
     const body = node('section', '', 'panel-' + panel)
     if (panel) {
       const head = node('header')
@@ -276,8 +273,10 @@
         resize()
       }))
       body.append(button(text('清除筛选', 'Clear filters'), 'clear', () => update(null, true)))
-      if (phone) body.append(nowButton, ...(toMap ? [] : [people]))
+      if (phone) body.append(nowButton)
+      if (phone && reading) body.append(people)
     }
+    if (compact && panel === 'members') body.append(filter)
     if (panel === 'members') memberList(body, members, async row => {
       await update({ day: days.key(row.values.date), member: '', group: '', route: '', tag: '', kind: '', activity: '' }, true)
       await aiws.emit('table', { record: row.record_id })
@@ -325,7 +324,7 @@
       if (phone) body.append(open)
       else controls.append(open)
     }
-    app.className = (reading ? 'reading' : '') + (phone ? ' phone' : '') + (toMap ? ' itinerary-mode' : '')
+    app.className = (reading ? 'reading' : '') + (phone ? ' phone' : '')
     const scroll = keepScroll && app.querySelector('section')?.scrollTop
     app.replaceChildren(controls, ...(panel ? [body] : []))
     if (notices.length) {

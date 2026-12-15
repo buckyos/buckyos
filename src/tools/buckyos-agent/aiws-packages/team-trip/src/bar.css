@@ -17,16 +17,34 @@ body.journey-bar {
 .journey-bar .bar, .journey-bar .choices { display: flex; align-items: center; gap: 6px; }
 .journey-bar .bar { flex: none; justify-content: center; padding: 8px; }
 .journey-bar .phone { font-size: 13px; }
-.journey-bar .phone:not(.reading) { flex-direction: column-reverse; }
+.journey-bar .phone:not(.reading) {
+  flex-direction: column-reverse; background: transparent; box-shadow: none; border-radius: 0;
+}
+.journey-bar .phone:not(.reading) section { background: var(--paper); border-radius: 14px; }
 .journey-bar .phone .bar { gap: 4px; padding: 4px; }
 .journey-bar .phone .bar button { flex: none; padding: 0 7px; min-width: 44px; max-width: 68px; height: 44px; font-weight: 600; }
 .journey-bar .bar button small { display: block; overflow: hidden; text-overflow: ellipsis; font-size: 11px; }
-.journey-bar .phone .bar .mode { color: white; background: var(--accent); border-color: transparent; }
-.journey-bar .phone .bar .restore { min-width: 32px; padding: 0; font-size: 20px; margin-left: -4px; border-radius: 0 9px 9px 0; background: var(--tint); border-color: transparent; }
-.journey-bar .bar button:has(+ .restore) { border-radius: 9px 0 0 9px; }
+.journey-bar .phone:not(.reading) .bar { justify-content: flex-start; gap: 2px; }
+.journey-bar .phone .bar :is(.travellers,.mode) {
+  border: 0; background: transparent; color: var(--accent); padding: 0; max-width: none;
+}
+.journey-bar .phone .bar .mode { display: grid; place-items: center; width: 44px; }
+.journey-bar .phone .bar .mode svg { width: 26px; height: 26px; filter: drop-shadow(0 0 2px #fff); }
+.journey-bar .phone .bar .mode svg[fill="currentColor"] { width: 32px; height: 32px; stroke-width: 1.5; filter: drop-shadow(0 1px 1px #143d3633); }
+.journey-bar .phone .bar .travellers { position: relative; padding: 0 4px; }
+.journey-bar .phone .bar .travellers.filtered::after {
+  content: ''; position: absolute; top: 5px; right: 1px; width: 8px; height: 8px; border-radius: 50%;
+  background: #e45119; box-shadow: 0 0 0 2px var(--paper);
+}
+.journey-bar .phone .bar .travellers .member-face { width: 28px; height: 28px; font-size: 13px; }
+.journey-bar .phone .bar .travellers .member-face + .member-face { margin-left: -10px; }
+@media (max-width: 190px) {
+  .journey-bar .phone .bar .travellers .member-face { width: 24px; height: 24px; font-size: 12px; }
+}
 .journey-bar .dates {
   display: flex; flex: 1; min-width: 0; position: relative; overflow-x: auto; scroll-snap-type: x mandatory;
   overscroll-behavior-x: contain; touch-action: pan-x; scrollbar-width: none; font-variant-numeric: tabular-nums;
+  background: var(--paper); border-radius: 9px;
 }
 .journey-bar .phone .dates button {
   flex: 1 0 var(--day-width); max-width: 96px; display: grid; align-content: center; gap: 4px; padding: 0 3px; scroll-snap-align: start;
@@ -56,15 +74,8 @@ body.journey-bar {
 .journey-bar .route-editor label { display: grid; grid-template-columns: minmax(76px, 1fr) 2fr; }
 .journey-bar .route-editor input { color: inherit; background: var(--paper); border: 1px solid var(--line); padding: 6px; min-width: 0; }
 .journey-bar .bar > span { flex: none; }
-.journey-bar .bar .mode { display: grid; place-content: center; justify-items: center; gap: 1px; font-size: 12px; }
 .journey-bar .travellers { display: flex; align-items: center; justify-content: center; }
 .journey-bar .bar .travellers { padding: 0 10px; min-width: 40px; }
-.journey-bar .phone.itinerary-mode .bar { justify-content: space-between; gap: 2px; }
-.journey-bar .phone.itinerary-mode .bar .travellers { flex: 1; border: 0; padding: 0 4px; }
-.journey-bar .phone .bar .restore { min-width: 24px; max-width: 24px; }
-.journey-bar .phone .bar .mode { min-width: 42px; padding: 0 5px; }
-.journey-bar .phone .bar button:not(.restore,.mode,.travellers) { max-width: 62px; }
-.journey-bar .phone .bar .travellers .member-face { width: 21px; height: 21px; font-size: 11px; }
 .journey-bar .travellers .member-face + .member-face { margin-left: -7px; }
 .journey-bar .phone section { padding: 7px; }
 .journey-bar .phone label { font-size: 12px; }

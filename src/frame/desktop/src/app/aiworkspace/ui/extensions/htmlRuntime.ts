@@ -106,6 +106,12 @@ function bootstrap(nonce: string, locale: string, version: number): string {
     if (m.type === 'event') { var list = watchers[m.payload && m.payload.name] || []; list.forEach(function(cb){ try { cb(m.payload); } catch (e) { setTimeout(function(){ throw e; }, 0); } }); return; }
     if (m.type === 'config') { context.config = m.payload || {}; configWatchers.forEach(function(cb){ try { cb(context.config); } catch (e) { setTimeout(function(){ throw e; }, 0); } }); return; }
     if (m.type === 'clock') { clockOffset = Number(m.payload && m.payload.offset) || 0; return; }
+    if (m.type === 'insets') {
+      document.documentElement.style.setProperty('--aiws-inset-top', m.payload.top + 'px');
+      document.documentElement.style.setProperty('--aiws-inset-bottom', m.payload.bottom + 'px');
+      document.documentElement.style.setProperty('--aiws-bottom-toolbar-inset', m.payload.toolbarBottom + 'px');
+      return;
+    }
     if (m.type === 'request') {
       var h = handlers[m.name];
       if (!h) { send('response', { error: noHandler.replace('{{name}}', function(){ return m.name; }) }, m.id); return; }
@@ -219,6 +225,7 @@ function bootstrap(nonce: string, locale: string, version: number): string {
 export class HtmlRuntime {
   readonly nonce = Math.random().toString(36).slice(2)
   private frame: HTMLIFrameElement | null = null
+  private insets = { top: 0, bottom: 0, toolbarBottom: 0 }
   private readonly pending = new Map<number, Pending>()
   private seq = 0
   private readyResolve: (() => void) | null = null
@@ -254,11 +261,14 @@ export class HtmlRuntime {
     const css = this.source.css ? `<style>${this.source.css}</style>` : ''
     const js = this.source.js ? `<script>${this.source.js.replace(/<\/script/gi, '<\\/script')}</script>` : ''
     const policy = this.version >= 8 ? `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src blob:; base-uri 'none'; form-action 'none'">` : ''
-    return `<!doctype html><html lang="${locale}"><head><meta charset="utf-8">${policy}${css}<script>${boot}</script></head><body>${this.source.html}${js}</body></html>`
+    const { top, bottom, toolbarBottom } = this.insets
+    const inset = top || bottom || toolbarBottom
+      ? ` style="--aiws-inset-top:${top}px;--aiws-inset-bottom:${bottom}px;--aiws-bottom-toolbar-inset:${toolbarBottom}px"` : ''
+    return `<!doctype html><html lang="${locale}"${inset}><head><meta charset="utf-8">${policy}${css}<script>${boot}</script></head><body>${this.source.html}${js}</body></html>`
   }
 
   /** Mount into `container` (visible) or into the body hidden (headless executor). */
-  mount(container: HTMLElement | null): Promise<void> {
+  mount(container: HTMLElement | null, insets = this.insets): Promise<void> {
     if (this.disposed) return Promise.reject(new Error(aiwsT('aiworkspace.extension.unloaded')))
     if (this.frame) return this.readyPromise
     const frame = document.createElement('iframe')
@@ -274,6 +284,10 @@ export class HtmlRuntime {
       inner?.addEventListener('pointerdown', gesture, true)
       inner?.addEventListener('keydown', gesture, true)
     })
+    this.insets = insets
+    frame.addEventListener('load', () => {
+      if (this.insets !== insets) this.post('insets', null, this.insets)
+    }, { once: true })
     frame.srcdoc = this.document()
     ;(container ?? document.body).appendChild(frame)
     this.frame = frame
@@ -304,6 +318,12 @@ export class HtmlRuntime {
   /** v4 (H1): the instance's properties changed — the running extension hears it (`aiws.onConfig`). */
   pushConfig(config: Json) {
     if (this.version >= 4) this.post('config', null, config)
+  }
+
+  pushInsets(insets: typeof this.insets) {
+    if (this.insets.top === insets.top && this.insets.bottom === insets.bottom && this.insets.toolbarBottom === insets.toolbarBottom) return
+    this.insets = insets
+    this.post('insets', null, insets)
   }
 
   /** v4 (H5): the offset of the service's clock from this device's (`aiws.serverNow()`). */

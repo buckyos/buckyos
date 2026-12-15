@@ -14,7 +14,7 @@ type Save = (root: EntityEnvelope, viewport: ViewportPlacement | null) => void
 const obstacles = '.aiws-chrome-top [role=toolbar], .aiws-chrome-left > .aiws-panel, .aiws-status-row > *, .aiws-status-dock .aiws-alert, .aiws-app-mode-button, .aiws-chrome-top > .aiws-panel, .aiws-phone-title, .aiws-floating-restore, .aiws-note-start'
 
 function useSafeArea(main: RefObject<HTMLDivElement | null>, enabled: boolean) {
-  const [area, setArea] = useState<{ safe: Rect; bars: Rect[] }>({ safe: { x: 0, y: 0, w: 0, h: 0 }, bars: [] })
+  const [area, setArea] = useState({ safe: { x: 0, y: 0, w: 0, h: 0 }, bars: [] as Rect[], insetTop: 0 })
   useLayoutEffect(() => {
     const host = main.current
     const inset = host?.querySelector<HTMLElement>('.aiws-floating-safe')
@@ -33,7 +33,8 @@ function useSafeArea(main: RefObject<HTMLDivElement | null>, enabled: boolean) {
         if (!rect.width || !rect.height || css.visibility === 'hidden' || css.opacity === '0' || rect.bottom <= t || rect.top >= b || rect.left >= r || rect.right <= l) continue
         bars.push({ x: rect.left - box.left, y: rect.top - box.top, w: rect.width, h: rect.height })
       }
-      const next = { safe, bars }
+      const insetTop = Math.max(0, pad.top - Math.max(box.top, vv?.offsetTop ?? 0))
+      const next = { safe, bars, insetTop }
       setArea((last) => JSON.stringify(last) === JSON.stringify(next) ? last : next)
     }
     const size = new ResizeObserver(update)
@@ -60,7 +61,9 @@ function useSafeArea(main: RefObject<HTMLDivElement | null>, enabled: boolean) {
   return area
 }
 
-export function useFloating(main: RefObject<HTMLDivElement | null>, surfaceId: string, enabled: boolean, canLayout: boolean, extendToBottom?: string) {
+type FullscreenLayout = { extend_to_top?: { entity_id: string }; extend_to_bottom?: { entity_id: string } }
+
+export function useFloating(main: RefObject<HTMLDivElement | null>, surfaceId: string, enabled: boolean, canLayout: boolean, config: FullscreenLayout) {
   const store = useStore()
   const { t } = useAiwsText()
   const version = useOutlineVersion()
@@ -77,17 +80,32 @@ export function useFloating(main: RefObject<HTMLDivElement | null>, surfaceId: s
   }) : [],
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the outline is mutable and publishes a revision
     [enabled, store, surfaceId, version, device])
-  const { safe, bars } = useSafeArea(main, roots.length > 0)
-  const boxes = useMemo(() => {
+  const { safe, bars, insetTop } = useSafeArea(main, roots.length > 0)
+  const extendTop = device === 'phone' && fullscreen === config.extend_to_top?.entity_id
+    && roots.some(r => r.entity_id === fullscreen && r.view_type === 'html')
+  const extendBottom = device === 'phone' && fullscreen === config.extend_to_bottom?.entity_id
+  const { boxes, insets } = useMemo(() => {
     const items = roots.filter(r => !hidden.has(r.entity_id)).map(r =>
       ({ id: r.entity_id, viewport: viewportFor(r.placement.viewport, device)! }))
-    const placed = arrangeViewport(items, safe, bars, fullscreen)
-    if (device === 'phone' && fullscreen && fullscreen === extendToBottom) {
-      const box = placed.get(fullscreen)
-      if (box) placed.set(fullscreen, { ...box, h: safe.y + safe.h - box.y })
+    const boxes = arrangeViewport(items, safe, bars, fullscreen)
+    const box = fullscreen && boxes.get(fullscreen)
+    // Report the space gained by extending the background beyond the unobstructed viewport.
+    const top = extendTop && box && box.y === safe.y ? insetTop : 0
+    const bottom = extendBottom && box ? Math.max(0, safe.y + safe.h - (box.y + box.h)) : 0
+    if (fullscreen && box && (top || bottom)) {
+      boxes.set(fullscreen, { ...box, y: box.y - top, h: box.h + top + bottom })
     }
-    return placed
-  }, [roots, hidden, safe, bars, device, fullscreen, extendToBottom])
+    // A floating shortcut can sit above the bottom toolbar without covering the whole row.
+    let toolbarBottom = 0
+    if (extendBottom && box) {
+      for (const { id, viewport } of items) {
+        if (viewport.role !== 'toolbar' || !viewport.anchor.startsWith('bottom')) continue
+        const toolbar = boxes.get(id)
+        if (toolbar) toolbarBottom = Math.max(toolbarBottom, safe.y + safe.h - toolbar.y)
+      }
+    }
+    return { boxes, insets: { top, bottom, toolbarBottom } }
+  }, [roots, hidden, safe, bars, device, fullscreen, extendTop, extendBottom, insetTop])
   const back = useCallback(() => exitFullscreen(store, surfaceId, fullscreen), [store, surfaceId, fullscreen])
   const supported = store.session.info().protocol_version === PROTOCOL_VERSION && store.core.protocol_version?.() === PROTOCOL_VERSION
   const editable = (e: EntityEnvelope) => canLayout && supported && e.capabilities.includes('structure') && !e.locked && e.struct_rev !== undefined
@@ -123,7 +141,7 @@ export function useFloating(main: RefObject<HTMLDivElement | null>, surfaceId: s
     })
     return () => cancelAnimationFrame(next)
   }, [wanted, safe, main, store, t])
-  return { roots, boxes, safe, fullscreen, device, back, supported, hidden, hide, list, setList, locate, save, editable, conflict }
+  return { roots, boxes, safe, fullscreen, insets, device, back, supported, hidden, hide, list, setList, locate, save, editable, conflict }
 }
 
 export type Floating = ReturnType<typeof useFloating>

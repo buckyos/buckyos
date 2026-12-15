@@ -39,6 +39,21 @@ async function workspace(api: Api, camera = false) {
   return String(ws.workspace_id)
 }
 
+test('the floating shortcut centers both the add and close icons on a phone', async ({ page, api }) => {
+  await page.setViewportSize({ width: 393, height: 850 })
+  await openWorkspacePage(page, token, await workspace(api), 'page')
+  const shortcut = page.getByTestId('aiws-quick')
+  for (const expanded of ['false', 'true']) {
+    await expect(shortcut).toHaveAttribute('aria-expanded', expanded)
+    const button = (await shortcut.boundingBox())!
+    const icon = (await shortcut.locator('svg').boundingBox())!
+    expect(icon.x + icon.width / 2).toBeCloseTo(button.x + button.width / 2, 0)
+    expect(icon.y + icon.height / 2).toBeCloseTo(button.y + button.height / 2, 0)
+    await shortcut.click()
+  }
+  await expect(shortcut).toHaveAttribute('aria-expanded', 'false')
+})
+
 test('a quick form captures the page parameter and insert defaults, permits manual place selection when location is denied and checks append rights', async ({ page, api, context }) => {
   const ws = await workspace(api)
   await context.grantPermissions([])

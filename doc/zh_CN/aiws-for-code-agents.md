@@ -103,7 +103,7 @@ D0 是 `trip` 表中 `summary` 行的出发日，D1 是次日。日期未定也�
 
 新建旅行的 Overview 由 [PlanController](../../src/tools/buckyos-agent/aiws-packages/team-trip/src/PlanController.js) 按日期和树序展示行程。`overview-table` 是 HTML 实例，`source_ref` 和 `bindings.stops` 都指向 `plan`。修改行程时读写这张表，保留记录 ID 和父子关系。筹备页的 `plan-1` 仍是编辑用的表格块。处理旧工作区时先读实例的 `view.type`，旧版 `overview-table` 可能仍为表格。
 
-手机默认全屏显示行程，点顶部行程标题选天，用左下角的查看条切换到地图。桌面并排显示两者。地图与行程通过 `aiws.params` 共用个人筛选，可按同一条 Plan 记录相互定位。点画布标题可切换到预订或已建的 Day 页。Day 页按固定日序展示，不受 Overview 筛选影响。
+手机默认全屏显示行程，点顶部行程标题选天。左下角的头像组可打开同行者和筛选面板，旁边的地图和路线图标用于切换视图。桌面并排显示两者。地图与行程通过 `aiws.params` 共用个人筛选，可按同一条 Plan 记录相互定位。点画布标题可切换到预订或已建的 Day 页。Day 页按固定日序展示，不受 Overview 筛选影响。
 
 `template create` 新建工作区，`ext.upgrade` 升级已有定义，二者都不会转换 0.1.8、0.1.9 里的富文本占位。旧旅行迁移时保留已有的 `config.reading`，建议先在副本上核对阅读排版、导航和数据。由管理员在目标工作区预览当前模板声明的转换并核对 `changes`、`warnings`。确认后使用同一份预览的三个版本值，发生冲突时重新预览。
 

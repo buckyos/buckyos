@@ -13,6 +13,7 @@ const planPaths = {
   Bike: 'M9 16a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0m13 0a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0M5 16l5-8 3 8-6 0m6 0 3-8H8m11 8-4-12h-3',
   Route: 'M7 18h10a3 3 0 0 0 0-6H7a3 3 0 0 1 0-6h10M7 18a2.5 2.5 0 1 0 0 .1M22 6a2.5 2.5 0 1 0 0 .1',
   Map: 'm3 5 6-2 6 2 6-2v16l-6 2-6-2-6 2zm6-2v16m6-14v16',
+  MapFilled: 'M2 5 8.5 2l7 3L22 2v17l-6.5 3-7-3L2 22ZM8.5 2v17m7-14v17',
   MapPin: 'M12 22S4 14 4 10a8 8 0 1 1 16 0c0 4-8 12-8 12m3-12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
   ImagePlus: 'M20 12v8H4V4h8m4 2h6m-3-3v6M4 18l6-6 4 4 2-2 4 4M9 8h.1',
   FileText: 'M5 2h9l5 5v15H5ZM14 2v6h5M9 12h6m-6 4h4',
@@ -25,8 +26,8 @@ function planIcon(name) {
   svg.setAttribute('width', '18')
   svg.setAttribute('height', '18')
   svg.setAttribute('aria-hidden', 'true')
-  svg.setAttribute('fill', 'none')
-  svg.setAttribute('stroke', 'currentColor')
+  svg.setAttribute('fill', name === 'MapFilled' ? 'currentColor' : 'none')
+  svg.setAttribute('stroke', name === 'MapFilled' ? 'white' : 'currentColor')
   svg.setAttribute('stroke-width', name === 'Ellipsis' ? '3' : '1.9')
   svg.setAttribute('stroke-linejoin', 'round')
   svg.setAttribute('stroke-linecap', 'round')

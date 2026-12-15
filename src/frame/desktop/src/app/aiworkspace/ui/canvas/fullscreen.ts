@@ -1,9 +1,12 @@
-import { useSyncExternalStore } from 'react'
+import { createContext, useSyncExternalStore } from 'react'
 import { viewportFor, type ViewportDevice } from '@controls/placement'
 import type { EntityEnvelope } from '../../api/types'
 import { useOutlineVersion } from '../../state/hooks'
 import type { WorkspaceStore } from '../../state/store'
 import { useShell } from '../shell/shellContext'
+
+export const noFullscreenInsets = { top: 0, bottom: 0, toolbarBottom: 0 }
+export const FullscreenInsets = createContext(noFullscreenInsets)
 
 interface Selection { id: string | null; previous: string | null }
 const states = new WeakMap<WorkspaceStore, Map<string, Selection>>()

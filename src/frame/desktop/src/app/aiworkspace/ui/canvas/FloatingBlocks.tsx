@@ -4,6 +4,7 @@ import { adjustViewport } from '@controls/viewport'
 import { num, viewportFor, type ViewportPlacement } from '@controls/placement'
 import type { EntityEnvelope } from '../../api/types'
 import type { Floating, Root } from './useFloating'
+import { FullscreenInsets, noFullscreenInsets } from './fullscreen'
 import { useOutlineVersion, useStore } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { EditorToolbarContext } from '../blocks/editorToolbar'
@@ -289,7 +290,9 @@ export function FloatingBlocks(props: LayerProps) {
           const active = f.boxes.get(f.fullscreen)
           return active && <Activity key={root.entity_id} mode={box ? 'visible' : 'hidden'}>
             <EditorToolbarContext.Provider value={null}>
-              <FloatingFrame {...props} root={root} box={active} />
+              <FullscreenInsets.Provider value={box ? f.insets : noFullscreenInsets}>
+                <FloatingFrame {...props} root={root} box={active} />
+              </FullscreenInsets.Provider>
             </EditorToolbarContext.Provider>
           </Activity>
         }

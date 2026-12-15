@@ -1,5 +1,8 @@
 body.plan-controller {
   --ink: #143d36; --paper: #fffdf6; --dim: #50695f; --rule: #e4e6dc; --accent: #087965;
+  --top: var(--aiws-inset-top, 0px);
+  --scene-height: clamp(72px, 21vw, 100px);
+  --banner-height: max(var(--scene-height), calc(var(--top) + clamp(66px, 18vw, 80px)));
   margin: 0; background: var(--paper); color: var(--ink); font: 14px/1.4 "Helvetica Neue", Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
   -webkit-font-smoothing: antialiased;
 }
@@ -18,12 +21,12 @@ body.plan-controller {
 .plan-controller .night { --accent: #854095; --land: #211e39; --sky: #42315e; }
 .plan-controller header {
   position: relative; isolation: isolate; overflow: hidden; flex: none; background: var(--sky);
-  height: clamp(72px, 21vw, 100px); border-bottom: 4px solid var(--land);
+  height: var(--banner-height); padding-top: var(--top); border-bottom: 4px solid var(--land);
 }
 .plan-controller header.night { color: #fff5df; --accent: #ffe5ad; }
-.plan-controller .scene { position: absolute; right: 0; bottom: -1px; width: min(85%, 475px); height: 100%; pointer-events: none; z-index: -1; }
-.plan-controller .scene svg { display: block; width: 100%; height: 100%; }
-.plan-controller header button { margin-left: 5%; max-width: 55%; height: 100%; user-select: none; }
+.plan-controller .scene { position: absolute; right: 0; bottom: -1px; width: min(85%, 475px); height: calc(var(--scene-height) - 4px); pointer-events: none; z-index: -1; }
+.plan-controller .scene svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.plan-controller header button { margin-left: 5%; max-width: 55%; height: 100%; padding-bottom: min(6px, var(--top)); user-select: none; }
 .plan-controller header :is(b, small) { display: flex; align-items: center; gap: 5px; line-height: 1.28; white-space: nowrap; }
 .plan-controller header span { overflow: hidden; text-overflow: ellipsis; }
 .plan-controller header small { font-size: 12px; }
@@ -34,7 +37,12 @@ body.plan-controller {
 .plan-controller header [aria-expanded=true] svg { transform: rotate(180deg); }
 .plan-controller .itinerary {
   flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-width: thin;
-  padding-bottom: 116px; scroll-padding: 5px 0 116px; overflow-anchor: none;
+  /* Let content scroll to the edge. Only the end of the list needs clearance. */
+  --inset: var(--aiws-inset-bottom, 0px);
+  --tail: max(116px, var(--inset) + 16px);
+  padding-bottom: var(--tail); scroll-padding: 5px 0 var(--tail); overflow-anchor: none;
+  /* The phone status button is 36px high and sits 8px above the safe edge. */
+  mask-image: linear-gradient(to top, transparent, black min(26px, var(--inset)));
 }
 .plan-controller h3 { color: var(--accent); padding: 13px 18px 8px; margin: 0; font-size: 14px; border-bottom: 1px solid var(--rule); }
 .plan-controller .empty { padding: 12vh 1em; display: grid; color: var(--dim); justify-items: center; gap: 14px; }
@@ -57,11 +65,11 @@ body.plan-controller {
 .plan-controller .recent button:not(:first-child) { background: #ecebdd; font-size: 11px; overflow-wrap: anywhere; border-radius: 9px; aspect-ratio: 1; overflow: hidden; }
 .plan-controller .recent img { display: block; width: 100%; height: 100%; object-fit: cover; }
 .plan-controller dialog {
-  color: var(--ink); background: var(--paper); border: none; width: min(430px, 94%); max-height: 78vh;
+  color: var(--ink); background: var(--paper); border: none; width: min(430px, 94%); top: var(--top); max-height: calc((100dvh - var(--top)) * .78);
   border-radius: 18px; padding: 0; box-shadow: 0 12px 40px #122e2838; overscroll-behavior: contain;
 }
 .plan-controller dialog::backdrop { background: #132b252f; }
-.plan-controller dialog.picker { margin: 0 auto; top: clamp(72px, 21vw, 100px); max-height: calc(100vh - clamp(72px, 21vw, 100px) - 76px); }
+.plan-controller dialog.picker { margin: 0 auto; top: var(--banner-height); max-height: calc(100dvh - var(--banner-height) - 76px); }
 .plan-controller dialog > div:first-child { display: flex; background: var(--paper); position: sticky; top: 0; z-index: 1; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--rule); padding: 8px 14px; font-size: 16px; overflow-wrap: anywhere; }
 .plan-controller dialog > div:first-child button { flex: none; border-radius: 50%; display: grid; place-items: center; width: 34px; height: 34px; background: #f4f3e9; }
 .plan-controller dialog > div:last-child { padding: 7px; }
@@ -77,8 +85,9 @@ body.plan-controller {
 :is(.plan-controller,.journey-bar) .member-stop { display: flex; align-items: center; gap: 8px; padding: 8px; width: 100%; min-height: 50px; font-size: 13px; overflow-wrap: anywhere; }
 :is(.plan-controller,.journey-bar) .member-stop span:not(.member-face) { flex: 1; color: var(--dim); }
 @media (max-height: 430px) {
-  .plan-controller header { height: 58px; }
+  body.plan-controller { --scene-height: 58px; --banner-height: calc(var(--top) + 58px); }
+  .plan-controller header button { padding-bottom: 0; }
   .plan-controller .scene { width: 265px; }
   .plan-controller header b { font-size: 18px; }
-  .plan-controller dialog.picker { top: 58px; max-height: calc(100vh - 116px); }
+  .plan-controller dialog.picker { max-height: calc(100dvh - var(--banner-height) - 58px); }
 }

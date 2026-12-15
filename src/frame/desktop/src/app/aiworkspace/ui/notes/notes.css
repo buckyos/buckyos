@@ -49,7 +49,7 @@
 .aiws-attached.is-compact { width: auto; height: auto; right: 4px; top: 24px }
 .aiws-root .aiws-record-notes.is-row { position: sticky; right: 0; align-self: center; margin-inline-start: auto; flex-shrink: 0; z-index: 1 }
 .aiws-root .aiws-record-notes.is-card { max-width: 100%; justify-content: space-between; margin-top: 5px }
-.aiws-root .aiws-note-start { position: absolute; z-index: 9; right: 18px; bottom: 54px; width: 42px; height: 42px; padding: 0; border-radius: 50%; font-size: 24px; line-height: 1; background: var(--cp-accent); color: white; box-shadow: 0 3px 10px #0003 }
+.aiws-root .aiws-note-start { position: absolute; z-index: 9; right: 18px; bottom: 54px; width: 42px; height: 42px; padding: 0; border-radius: 50%; justify-content: center; box-shadow: 0 3px 10px #0003 }
 .aiws-note-fields { display: flex; flex-direction: column; gap: 9px; min-width: 0; overflow-wrap: anywhere }
 .aiws-note-fields input:not([type=checkbox]), .aiws-note-fields textarea, .aiws-note-fields select { min-width: 0; width: 100%; box-sizing: border-box }
 .aiws-note-fields textarea { resize: vertical; font: inherit }
