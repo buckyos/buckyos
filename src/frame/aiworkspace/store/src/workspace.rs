@@ -25,6 +25,8 @@ pub const WISH_AICC_CURRENT_USER: &str = "current_user";
 
 #[path = "footprint.rs"]
 mod footprint;
+#[path = "order.rs"]
+mod order;
 
 pub const MAX_REQUEST_BYTES: usize = 8 * 1024 * 1024;
 /// How long a part of a Commit waits for its final `doc.commit`.
@@ -467,6 +469,13 @@ pub(crate) fn filter_rows(
     keep("richtext_updates", "entity_id", rows, can_read)?;
     keep("refs", "src_entity_id", rows, can_read)?;
     keep("refs_deleted", "src_entity_id", rows, can_read)?;
+    if rows["assets"].as_array().is_some_and(|a| !a.is_empty()) {
+        let visible: BTreeSet<String> = rows["refs"].as_array().into_iter().flatten()
+            .filter_map(|edge| edge["dst_object_id"].as_str().map(str::to_owned)).collect();
+        if let Some(assets) = rows.get_mut("assets").and_then(Value::as_array_mut) {
+            assets.retain(|asset| asset["object_id"].as_str().is_some_and(|id| visible.contains(id)));
+        }
+    }
     let mut targets = BTreeMap::new();
     for row in rows.get_mut("entities").and_then(Value::as_array_mut).into_iter().flatten().filter(|r| r["type_id"] == TYPE_ANNOTATION) {
         let raw = &row["payload_json"];
@@ -1211,7 +1220,7 @@ impl Workspace {
                    "head_seq": self.head_seq, "head_commit_id": self.head_commit_id, "base_seq": self.base_seq(), "format_version": FORMAT_VERSION,
                    "protocol_version": PROTOCOL_VERSION, "planner_version": aiworkspace_core::plan::PLANNER_VERSION,
                    "richtext_schema": aiworkspace_core::richtext::schema()["id"], "usage": self.usage()?,
-                   "capabilities": access.ws_caps.names(), "principal": caller.principal, "did": caller.did(), "footprint_version": 1,
+                   "capabilities": access.ws_caps.names(), "principal": caller.principal, "did": caller.did(), "footprint_version": 1, "order_version": 1,
                    "cloned_from": meta_get(&self.doc, "cloned_from")?.and_then(|s| serde_json::from_str::<Value>(&s).ok()),
                    "from_template": meta_get(&self.doc, "from_template")?.and_then(|s| serde_json::from_str::<Value>(&s).ok()),
                    "template_data": meta_get(&self.doc, "template_data")?.and_then(|s| serde_json::from_str::<Value>(&s).ok()),
@@ -1422,6 +1431,10 @@ impl Workspace {
         let (ops, changes, lock_targets, reports, warnings, read_denied) = {
             let ctx = self.ctx(&now);
             let plan = plan_commit(&ctx, &req, &env, &access)?;
+            order::check_orders(&plan.overlay, &access, opts.import).map_err(reject)?;
+            if !opts.import {
+                self.protect_private_assets(caller, &plan.overlay, opts.undoes.is_some()).map_err(reject)?;
+            }
             for id in &plan.comment_images {
                 let staged = self.local.query_row("SELECT 1 FROM staged_assets WHERE object_id=?1 AND principal=?2 AND expires_at>?3",
                     params![id, caller.principal, now], |_| Ok(())).optional().map_err(|e| reject(db_err(e)))?.is_some();
@@ -1935,7 +1948,13 @@ impl Workspace {
     /// are filtered by the caller's *current* read permission; a fully filtered
     /// commit still yields an empty event so `seq` stays contiguous.
     pub fn get_changes(&self, caller: &Caller, epoch: &str, after_seq: u64, limit: usize, with_ops: bool) -> WsResult<Value> {
+        self.get_changes_filtered(caller, epoch, after_seq, limit, with_ops, false)
+    }
+
+    pub fn get_changes_filtered(&self, caller: &Caller, epoch: &str, after_seq: u64, limit: usize, with_ops: bool, notify_private: bool) -> WsResult<Value> {
         let access = self.require_ws_any(caller)?;
+        let notifications = (!with_ops || notify_private).then(|| access.clone());
+        let access = access.without_private();
         self.check_epoch(epoch)?;
         self.check_base(after_seq)?;
         let now = self.now();
@@ -1975,15 +1994,23 @@ impl Workspace {
             let rows: Vec<(usize, String, String)> =
                 ops_st.query_map([seq], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(db_err)?.collect::<rusqlite::Result<_>>().map_err(db_err)?;
             let (mut touched_out, mut ops_out) = (Vec::new(), Vec::new());
+            let mut invalidations = BTreeMap::new();
             for (op_index, op_json, touched_json) in rows {
                 let touched: Vec<Value> = serde_json::from_str(&touched_json).map_err(|e| WsError::io(e.to_string()))?;
                 let op: Value = serde_json::from_str(&op_json).map_err(|e| WsError::io(e.to_string()))?;
                 let primary = op.get("entity_id").or_else(|| op.get("source_id")).and_then(Value::as_str).unwrap_or("").to_string();
                 let mut any = false;
                 for t in touched {
-                    if can_read(t["entity_id"].as_str().unwrap_or(""))? {
+                    let id = t["entity_id"].as_str().unwrap_or("");
+                    if can_read(id)? {
                         touched_out.push(t);
                         any = true;
+                    } else if let Some(authorized) = &notifications {
+                        if let Some(e) = ctx.entity(id)?.filter(aiworkspace_core::access::direct_grants_only) {
+                            if authorized.can_read(&ctx, &e)? {
+                                invalidations.insert(id.to_owned(), json!({ "entity_id": id, "change": t["change"], "rev": t["rev"] }));
+                            }
+                        }
                     }
                 }
                 if with_ops && any && can_read(&primary)? {
@@ -2006,6 +2033,14 @@ impl Workspace {
                     ev["rows"] = rows;
                     self.filter_annotation_ops(&ctx, seq, &mut ops_out, targets, &target_visible)?;
                     ev["ops"] = Value::Array(ops_out.into_iter().map(|(_, op)| op).collect());
+                }
+            }
+            if !invalidations.is_empty() {
+                if ev["touched"].is_null() {
+                    ev["touched"] = json!([]);
+                }
+                if let Some(touched) = ev["touched"].as_array_mut() {
+                    touched.extend(invalidations.into_values());
                 }
             }
             if principal == caller.principal {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { connect, mapRows, phonePhotoUpdate, phoneUpdates, planNotes, upgrade, upgradeFilter } from "./upgrade.ts";
-import { notesDefaults, notesWall, phoneBar, phoneMap, photoDefaults, upgradeDefinitions } from "./make.ts";
+import { bookingRows, connect, mapRows, phonePhotoUpdate, phoneUpdates, planNotes, upgrade, upgradeFilter } from "./upgrade.ts";
+import { bookingConfig, notesDefaults, notesWall, phoneBar, phoneMap, photoDefaults, upgradeDefinitions } from "./make.ts";
 import { filter } from "./src/overview.ts";
 
 const row = (record_id: string, values: Record<string, unknown>) => ({ record_id, values, revs: {} });
@@ -244,6 +244,8 @@ Deno.test({
     const first = await upgrade(call, workspace_id);
     assert.equal(first.status, "preview");
     assert(first.add.includes("notes-wall"));
+    assert(first.add.includes("booking-notes-1"));
+    assert.deepEqual(first.bookings.roots, ["ticket"]);
     assert.equal((await info()).head_seq, start.head_seq);
     assert.deepEqual((await read("overview-table")).content.payload.filter, oldFilter);
     await commit([{ op: "table.set_values", source_id: "plan", values: [
@@ -292,6 +294,8 @@ Deno.test({
       const target = { workspace_id };
       assert.deepEqual((await read("page-tips", target)).content.payload.config.default_note_wall, { entity_id: "notes-wall" });
       assert.equal((await read("notes-wall", target)).parent_id, "page-tips");
+      assert.equal((await read("page-bookings", target)).content.payload.layout.mode, "flow");
+      assert.equal((await read("bookings", target)).content.payload.tree.parent_field, "parent");
       const activities = await rows("plan", target);
       assert.equal(activities.length, 2);
       const walk = activities.find((r: {record_id: string}) => r.record_id === "walk").values;
@@ -325,4 +329,41 @@ Deno.test({
     assert.equal(redo.status, "accepted", JSON.stringify(redo.conflicts || redo.errors));
     await verify(ws);
   },
+});
+
+Deno.test("Bookings composes a shared note, a summary tree and a filtered view of the same todos", () => {
+  const creates = new Map(upgradeDefinitions().filter(op => op.op === "entity.create").map(op => [op.entity_id, op]));
+  const flow = [...creates.values()].filter(op => op.parent_id === "page-bookings" && !op.placement);
+  assert.deepEqual(flow.map(e => e.entity_id), ["booking-notes-1", "bookings-1", "bookings-todos"]);
+  assert.equal(creates.get("booking-notes")!.type_id, "buckyos.richtext");
+  assert.equal(creates.get("order-sources")!.schema_id, "buckyos.order@1");
+  assert.deepEqual((creates.get("private-files")!.payload as {meta: object}).meta, { private: true });
+  const block = creates.get("bookings-1")!.payload as { view: object; source_ref: object; config: Record<string, unknown> };
+  assert.deepEqual(block.view, { type: "table" });
+  assert.deepEqual(block.source_ref, { entity_id: "bookings" });
+  assert.equal(block.config.layout, "cards");
+  assert.equal(block.config.expand_depth, 1);
+  assert(!block.config.tree_date_field);
+  const table = creates.get("bookings")!.payload as { tree: object; config: object };
+  assert.deepEqual(table.tree, { parent_field: "parent", order_field: "order" });
+  assert.deepEqual(table.config, bookingConfig(true));
+  assert.doesNotMatch(JSON.stringify(bookingConfig(false)), /"(quote|paid|currency|billing)"/);
+  const todo = creates.get("bookings-todos")!.payload as { bindings: {items: {entity_id: string; selector: {filter: object}}}; config: {create_defaults: object} };
+  assert.equal(todo.bindings.items.entity_id, "todos");
+  assert.deepEqual(todo.config.create_defaults, { category: "booking" });
+  assert.deepEqual(todo.bindings.items.selector.filter, { op: "or", args: [
+    { op: "cmp", field_id: "booking", operator: "is_not_empty" },
+    { op: "cmp", field_id: "category", operator: "eq", value: "booking" },
+  ] });
+});
+
+Deno.test("upgrade preserves top-level order and links only verifiable review ids", () => {
+  const prior = [row("z", { title: "F" }), row("a-b", { title: "F" })];
+  const result = bookingRows(prior, [row("review-a-b", {}), row("review-missing", {}), row("review-F", {}),
+    row("tickets", {}), row("collect", {}), row("review-z", { booking: "manual", category: "manual" })]);
+  assert.deepEqual(result.order.map(r => r.record_id), ["z", "a-b"]);
+  assert(result.order[0].value < result.order[1].value);
+  assert.deepEqual(result.links, ["review-a-b"]);
+  assert.deepEqual(result.changes.map(r => r.record_id), ["review-a-b", "review-a-b", "tickets"]);
+  assert.deepEqual(result.changes[0].value.selector, { kind: "table_record", record_id: "a-b" });
 });

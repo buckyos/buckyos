@@ -300,6 +300,12 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   const mainRef = useRef<HTMLDivElement>(null)
   const canLayout = policy.layout && surface.capabilities.includes('structure') && !readOnlyNow
   const floating = useFloating(mainRef, surfaceId, available && !reading && shell.topMode === 'canvas', canLayout && !surface.locked, surfaceLook.config)
+  const secondaryRefs = surfaceLook.config.secondary
+  const secondary = !isFree && Array.isArray(secondaryRefs)
+    ? floating.roots.filter(r => r.placement.viewport.fill === 'alternate' &&
+        secondaryRefs.some(ref => ref && typeof ref === 'object' && 'entity_id' in ref && ref.entity_id === r.entity_id))
+    : []
+  const showingSecondary = secondary.some(item => item.entity_id === floating.fullscreen)
   const isFloating = (e: EntityEnvelope | null | undefined) => floatingOn(e?.placement?.viewport, floating.device, !!floating.fullscreen)
   const { laid, index, shapeBook } = useSurfaceLayout(surfaceId, floating.device, !!floating.fullscreen)
   // Blocks of time-limited slots this viewer's time is up for (G19): hidden on their screen only
@@ -2171,13 +2177,13 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
               </EditorToolbarContext.Provider>
             ) : (
               <div className={'aiws-flow-host' + (Object.keys(themeStyle).length || theme.creators ? ' aiws-themed' : '')} style={themeStyle} data-testid="aiws-flow-host">
-                <FlowSurface device={floating.device} fullscreen={!!floating.fullscreen} surfaceId={surfaceId} mode={mode} selected={selection} onSelect={setSelection}
+                <FlowSurface secondary={secondary} onSecondary={floating.locate} device={floating.device} fullscreen={!!floating.fullscreen} surfaceId={surfaceId} mode={mode} selected={selection} onSelect={setSelection}
                   onInsertMenu={(parentId, at) => setMenu({ at, world: null, blockId: null, parentId })} insertAt={insertFlow} existingNote={pickExisting} insertGroup={insertGroup}
                   onBlockMenu={(id, at) => { setSelection(new Set([id])); setMenu({ at, world: null, blockId: id }) }} />
               </div>
             )}
             <EditorToolbarContext.Provider value={toolbarSink}>
-              {!reading && <FloatingBlocks floating={floating} mode={mode} design={mode === 'edit' && !runMode.interactive} app={isAppMode(toolbar)}
+              {!reading && <FloatingBlocks secondary={secondary} floating={floating} mode={mode} design={mode === 'edit' && !runMode.interactive} app={isAppMode(toolbar)}
                 selected={single?.entity_id ?? null} editing={editing} edit={setEditing} select={(id) => setSelection(new Set(id ? [id] : []))}
                 menu={(id, el) => menuFrom(el, id)} properties={openProperties} near={near} />}
             </EditorToolbarContext.Provider>
@@ -2215,9 +2221,11 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
                   },
                 }} />
               ) : <MainToolbar canvas={commands} />}
+              {showingSecondary && !phone && <button className="aiws-panel aiws-flow-return" type="button" data-testid="aiws-viewport-exit"
+                onClick={floating.back}>{t('aiworkspace.float.exit')}</button>}
               {!phone && !toolbar.collab.hidden && <ViewToolbar canvas={commands} zone={toolbar.collab} />}
             </div>
-            {showObjectToolbar && (
+            {showObjectToolbar && !showingSecondary && (
               <div className="aiws-chrome-left">
                 <ObjectToolbar isFree={isFree} tool={tool} onTool={chooseTool} placingKey={placing?.entry.key ?? (tool === 'connector' ? 'block:connector' : null)} insertReason={insertReason} noteReason={toolNoteReason}
                   onPick={pickEntry} onPickFile={(entry, file) => pick({ entry, file })} onOpenCatalog={(tab, key) => openCatalog(tab, key)} collapsed={collapsed} onCollapsed={setCollapsed}

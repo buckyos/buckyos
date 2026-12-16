@@ -169,6 +169,27 @@ const eq = (field_id: string, value: unknown) => ({ op: "cmp", field_id, operato
 const timeFields = { group: "时长与预约", fields: ["duration_min", "period", "time", "start_tz", "end_tz"] };
 const person_source = { field: "members", source: { entity_id: "roster" }, did: "did", name: "title" };
 const attendees = { group: "参与范围", fields: ["audience", "group_ids", "members", "member_names"] };
+export function bookingConfig(accounting: boolean) {
+  const fields = ["title", "kind", "date", "end_date", "service_time", "status", "assignee", "tips", "cover", "parent", "members", "member_names"];
+  if (accounting) fields.push("billing", "currency", "quote", "paid");
+  return {
+    form: "order",
+    forms: [{ id: "order", title: "订单 · Order", person_source, fields }],
+    displays: [
+      { id: "summary", title: "订单卡片 · Cards", config: { layout: "cards" } },
+      { id: "grid", title: "订单明细 · Grid", config: { layout: "grid" } },
+    ],
+    card: {
+      mode: "summary", style: "media", action: "open", title: "title", kind: "kind", date: "date", end_date: "end_date",
+      time: "service_time", summary: "tips", thumbnail: "cover", status: "status", assignee: "assignee",
+      ...(accounting ? { paid: "paid", quote: "quote", currency: "currency" } : {}), appearance: { accent: { field_id: "status" } },
+    },
+    order_source: { source: ref("order-sources"), title: "title", ...(accounting ? { paid: "paid", currency: "currency" } : {}) },
+    attachments: { shared: ref("booking-files"), private: ref("private-files") },
+    related_todos: { source: ref("todos"), field: "booking", defaults: { category: "booking" } },
+    tree_notice: "层级变更不会自动改账，记账时请核对计费归属。删除将保留待办与凭证，请复核关联行程和费用。",
+  };
+}
 const CONFIGS: Record<string, Op> = {
   plan: {
     form: "stop",
@@ -201,17 +222,31 @@ const CONFIGS: Record<string, Op> = {
       form: "place-edit", create_defaults: { category: "food" } }],
     card: { mode: "summary", style: "cover", title: "title", summary: "address", status: "category", appearance: { accent: { field_id: "category" } }, thumbnail: "cover", action: "open" },
   },
-  bookings: {
-    form: "order",
-    forms: [{ id: "order", title: "订单 · Order", fields: ["title", "kind", "date", "service_time", "status", "assignee", "members", "currency", "quote", "paid"] }],
-    card: { mode: "summary", style: "compact", title: "title", date: "date", time: "service_time", status: "status", action: "open" },
-  },
+  bookings: bookingConfig(true),
 };
 const BOOKINGS = [
-  TITLE, select("kind", ["lodging", "transport", "ticket", "restaurant", "other"]),
-  { field_id: "date", name: "Service date", type: "date", nullable: true },
-  ...cols("service_time"), select("status", ["to-book", "partial", "booked", "cancelled", "review"]),
-  people("assignee"), people("members"), ...cols("member_names", "currency"), amount("quote"), amount("paid"),
+  TITLE, { ...select("kind", []), name: "类型", options: opt(["lodging", "transport", "ticket", "restaurant", "other"]).map((o, i) => ({
+    ...o, label: ["住宿", "交通", "门票", "餐饮", "其他"][i], icon: ["bed", "plane", "ticket", "utensils", "star"][i],
+  })) },
+  { field_id: "date", name: "服务日", type: "date", nullable: true },
+  { field_id: "end_date", name: "结束日", type: "date", nullable: true },
+  { ...cols("service_time")[0], name: "服务时间" },
+  { ...select("status", []), name: "办理进度", default: "to-book", options: opt(["to-book", "partial", "booked", "cancelled", "review"]).map((o, i) => ({
+    ...o, label: ["待预订", "部分完成", "已预订", "已取消", "待复核"][i],
+    color: ["blue", "amber", "green", "gray", "red"][i], icon: ["clock", "half", "check", "dash", "flag"][i],
+  })) },
+  { ...people("assignee"), name: "负责人" }, { ...people("members"), name: "覆盖成员" },
+  { ...cols("member_names")[0], name: "其他成员姓名" },
+  { ...cols("tips")[0], name: "旅行提示" }, { ...COVER_FIELD, name: "封面" },
+  relation("parent", "父订单", "bookings"), ...cols("order"),
+  { ...select("billing", []), name: "计费归属", default: "independent", options: opt(["independent", "summary", "included"]).map((o, i) => ({
+    ...o, label: ["独立计费", "组合汇总（只计独立子单）", "已含在其他订单中（仅展示分摊）"][i],
+  })) },
+  { ...cols("currency")[0], name: "币种" }, { ...amount("quote"), name: "报价" }, { ...amount("paid"), name: "实付" },
+];
+const ORDER_SOURCES = [
+  TITLE, ...cols("identity", "object_id", "object").map(field => ({ ...field, required: true, nullable: false })),
+  ...cols("previous"), { ...relation("target", "Order", "bookings"), required: true, nullable: false },
 ];
 const LINKS = [TITLE, relation("item", "Plan", "plan"), relation("booking", "Order", "bookings"), ...cols("confirmed_version"), amount("nights")];
 const EXPENSES = [TITLE, ...cols("currency"), amount("budget"), amount("paid"), relation("booking", "Order", "bookings")];
@@ -261,9 +296,9 @@ export const photoDefaults = {
 };
 const migration = {
   cells: Object.fromEntries(Object.entries(modes).map(([key, mode]) => [key, mode === "bar" ? { trip_bar: true } : { trip_panel: mode }])),
-  surfaces: PAGES.map(p => p.id).filter(id => id !== NOTES),
+  surfaces: PAGES.map(p => p.id).filter(id => id !== NOTES && id !== ORDERS),
   defaults: {
-    [NOTES]: ["context_actions", "interactive", "theme"],
+    [NOTES]: ["context_actions", "interactive", "theme"], [ORDERS]: ["context_actions", "interactive"],
     "overview-table": ["stop_fields", "item_fields", "filter_presets"], "places-map": ["stop_fields", "item_fields", "phone_overview", "phone_presenter", "phone_prepare_walks"],
     "plan-1": ["stop_fields"], "itinerary-1": ["plan_fields"],
     "prep-photos": ["item_fields"], [PHOTOS]: ["extend_to_edges"],
@@ -286,13 +321,17 @@ const table = (id: string, page: string, order: string, name: string, fields: Fi
   ...(schema ? { schema_id: schema } : {}), payload: { title_field_id: fields[0].field_id, fields,
     ...(["plan", "todos", "itinerary-events"].includes(id) ? { base_date: BASE } : {}),
     ...(id === "plan" ? { tree: { parent_field: "parent", order_field: "sort_key" } } : {}),
-    ...(id === "todos" ? { tree: { parent_field: "parent", order_field: "order" } } : {}),
+    ...(["todos", "bookings"].includes(id) ? { tree: { parent_field: "parent", order_field: "order" } } : {}),
     ...(CONFIGS[id] ? { config: CONFIGS[id] } : {}),
   },
 });
 const box = (x: number, y: number, w: number, h: number, fill = "alternate") => ({
   x, y, w, h, viewport: { anchor: "top-left", device: "phone", w, h, fill },
 });
+const alternate = (x: number, y: number, w: number, h: number) => ({
+  x, y, w, h, viewport: { anchor: "top-left", w, h, fill: "alternate" },
+});
+export const bookingSecondary = ["coverage", "coverage-1", "expenses-1"].map(ref);
 export const notesWall = {
   op: "entity.create", entity_id: "notes-wall", type_id: "buckyos.container", parent_id: NOTES, order_key: "a",
   placement: box(0, 0, 1000, 740, "primary"),
@@ -303,7 +342,7 @@ const cell = (id: string, page: string, order: string, source: string, title: st
   op: "entity.create", entity_id: id, type_id: "buckyos.cell", parent_id: page, order_key: order, placement,
   payload: { view: { type }, source_ref: ref(source), title, ...extra },
 });
-const control = (id: string, page: string, order: string, kind: string, title: string, placement: Op, bindings: Op, config: Op = {}): Op => ({
+const control = (id: string, page: string, order: string, kind: string, title: string, placement: Op | undefined, bindings: Op, config: Op = {}): Op => ({
   op: "entity.create", entity_id: id, type_id: "buckyos.container", parent_id: page, order_key: order, placement,
   payload: { kind, layout: { mode: "data" }, title, bindings, config },
 });
@@ -319,7 +358,7 @@ const wish = (id: string, order: string, title: string, prompt: string, inputs: 
       output: { container_id: content(PREP), surface_id: PREP, name: title } } },
   cell(id, PREP, order, id + "-w", title, { x, y: 1480, w: 520, h: 300 }, {}, "wish"),
 ];
-const tasks = [
+export const tasks = [
   ["tickets", "买票"], ["assign", "确定经办人", "tickets"], ["check", "核对成员", "tickets"], ["compare", "比价", "tickets"],
   ["pay", "付款前确认", "tickets"], ["proof", "私下保存凭证，仅记录核对进度", "tickets"],
   ["hotel", "订房"], ["stay", "核对日期", "hotel"], ["count", "核对人数", "hotel"], ["rooms", "选房间", "hotel"],
@@ -327,6 +366,7 @@ const tasks = [
   ["collect", "整理照片和视频"], ["memory", "完成旅行回忆页"],
 ].map(([record_id, title, parent], i) => ({ record_id, values: {
   title, status: "todo", order: String.fromCharCode(98 + i),
+  ...(["tickets", "hotel", "review"].includes(parent || record_id) ? { category: "booking" } : {}),
   ...(record_id === "review" ? { due: "D-3" } : {}),
   ...(parent ? { parent: { ...ref("todos"), version: { mode: "live_head" }, selector: { kind: "table_record", record_id: parent } } } : {}),
 } }));
@@ -369,8 +409,9 @@ function operations(theme: Op, assets: Op[], overview: { layout: Op; blocks: Op[
     { op: "entity.create", entity_id: content(p.id), type_id: "buckyos.container", parent_id: "canvas-content", order_key: String.fromCharCode(98 + i),
       payload: { kind: "folder", title: p.title, system: "surface_content", surface_id: p.id } },
     { op: "entity.create", entity_id: p.id, type_id: "buckyos.container", parent_id: "surfaces", order_key: String.fromCharCode(98 + i),
-      payload: { kind: "surface", layout: { mode: p.id === NOTES ? "flow" : "free" }, title: p.title, content_folder_id: content(p.id),
+      payload: { kind: "surface", layout: { mode: [NOTES, ORDERS].includes(p.id) ? "flow" : "free" }, title: p.title, content_folder_id: content(p.id),
         config: { context_actions: actions, interactive: true,
+          ...(p.id === ORDERS ? { secondary: bookingSecondary } : {}),
           ...(p.id === NOTES ? { theme: { creators: true }, ...notesDefaults } : {}),
           ...(p.id === PHOTOS ? photoDefaults[PHOTOS] : {}),
           ...(p.id === OVERVIEW ? { params, toolbar, ...overview.layout } : {}) } } },
@@ -402,9 +443,15 @@ function operations(theme: Op, assets: Op[], overview: { layout: Op; blocks: Op[
     table("place_media", PREP, "fm", "Place media", PLACE_MEDIA),
     ...Object.entries(VIEWS).map(([entity_id, value]) => ({ op: "entity.set_keys", entity_id, keys: [{ key: "view", value, expect: { rev: 0 } }] })),
     table("itinerary-events", PREP, "g", "Independent events", CALENDAR, "buckyos.calendar@1"),
-    table("todos", PREP, "h", "Travel tasks", [...TODO, relation("parent", "Parent", "todos"), people("assignee")], "buckyos.todo@1"),
-    { op: "table.insert_records", source_id: "todos", records: tasks },
+    { op: "entity.create", entity_id: "booking-notes", type_id: "buckyos.richtext", parent_id: content(ORDERS), order_key: "a", name: "预订备注（团队共享）",
+      payload: { content: { type: "doc", content: [{ type: "paragraph", attrs: { block_id: "booking-notes-body" } }] } } },
     table("bookings", ORDERS, "b", "Bookings", BOOKINGS),
+    table("order-sources", ORDERS, "e", "Authorized orders", ORDER_SOURCES, "buckyos.order@1"),
+    ...["booking-files", "private-files"].map((id, i) => ({ op: "entity.create", entity_id: id, type_id: "buckyos.dir", parent_id: content(ORDERS),
+      order_key: i ? "g" : "f", name: i ? "私人凭证" : "共享预订材料", payload: { members: {}, ...(i ? { meta: { private: true } } : {}) } })),
+    table("todos", PREP, "h", "Travel tasks", [...TODO, relation("parent", "Parent", "todos"), people("assignee"),
+      relation("booking", "关联订单", "bookings"), ...cols("category")], "buckyos.todo@1"),
+    { op: "table.insert_records", source_id: "todos", records: tasks },
     table("booking-links", ORDERS, "c", "Booking coverage", LINKS),
     table("expenses", ORDERS, "d", "Expenses", EXPENSES),
     table("tips", NOTES, "b", "Team tips", TIPS),
@@ -437,11 +484,18 @@ function operations(theme: Op, assets: Op[], overview: { layout: Op; blocks: Op[
     ...overview.blocks,
     ...panel("trip-bar", OVERVIEW, "a", "行程查看条", { viewport: { anchor: "top-left", w: 750, h: 68, role: "toolbar",
       phone: phoneBar } }),
-    ...panel("coverage", ORDERS, "a", "预订核对", box(0, 0, 510, 760)),
-    cell("bookings-1", ORDERS, "b", "bookings", "订单 · Bookings", box(530, 0, 850, 370, "primary")),
-    cell("coverage-1", ORDERS, "c", "booking-links", "行程与订单", box(530, 390, 850, 370)),
-    cell("expenses-1", ORDERS, "d", "expenses", "预算与实际", box(530, 780, 850, 460)),
-    control("bookings-todos", ORDERS, "e", "todo", "待办 · Tasks", box(0, 780, 510, 460), { items: ref("todos") }),
+    cell("booking-notes-1", ORDERS, "a", "booking-notes", "预订备注（团队共享）", undefined,
+      { config: { placeholder: "预订备注（团队共享） · 写下办理安排和提醒，请勿填写个人票据信息" } }, "richtext"),
+    cell("bookings-1", ORDERS, "b", "bookings", "订单 · Bookings", undefined,
+      { config: { layout: "cards", expand_depth: 1, add_label: "添加订单" } }),
+    control("bookings-todos", ORDERS, "c", "todo", "预订待办 · Tasks", undefined, {
+      items: { ...ref("todos"), selector: { kind: "table_query", tree: false, filter: { op: "or", args: [
+        { op: "cmp", field_id: "booking", operator: "is_not_empty" }, eq("category", "booking"),
+      ] } } },
+    }, { create_defaults: { category: "booking" }, fit_content: true }),
+    ...panel("coverage", ORDERS, "d", "预订核对", alternate(0, 0, 510, 760)),
+    cell("coverage-1", ORDERS, "e", "booking-links", "行程与订单", alternate(530, 390, 850, 370)),
+    cell("expenses-1", ORDERS, "f", "expenses", "预算与实际", alternate(530, 780, 850, 460)),
     notesWall,
     cell("tips-1", NOTES, "b", "tips", "团队偏好 · Tips", undefined, {
       config: { layout: "cards", card: { mode: "summary", title: "who", status: "kind", summary: "text" } },

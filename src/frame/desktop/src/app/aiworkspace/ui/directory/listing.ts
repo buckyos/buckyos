@@ -59,9 +59,10 @@ export function useDirectoryListing(store: WorkspaceStore, entityId: string, opt
   const [tick, setTick] = useState(0)
   const reload = useCallback(() => setTick((v) => v + 1), [])
   const key = JSON.stringify(options)
-  const [displayed, setDisplayed] = useState(key)
-  if (key !== displayed) {
-    setDisplayed(key)
+  const scope = JSON.stringify([entityId, key])
+  const [displayed, setDisplayed] = useState(scope)
+  if (scope !== displayed) {
+    setDisplayed(scope)
     setData(null)
     setError(null)
   }

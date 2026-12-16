@@ -1,0 +1,1 @@
+{"content":{"config":{"placeholder":"预订备注（团队共享） · 写下办理安排和提醒，请勿填写个人票据信息"},"source_ref":{"entity_id":"booking-notes","version":{"mode":"live_head"}},"title":"预订备注（团队共享）","view":{"type":"richtext"}},"schema_version":1,"ws_type":"buckyos.cell"}

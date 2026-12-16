@@ -364,7 +364,7 @@ fn strip_fields(row: &mut Value, dead: &[String]) {
 impl Workspace {
     /// What one print of `req.surface_id` holds (README “Printing”), at the current head: nothing is written.
     pub fn print_contents(&self, caller: &Caller, req: &PrintRequest) -> WsResult<PrintContents> {
-        let access = self.require_ws_any(caller)?;
+        let access = self.require_ws_any(caller)?.without_private();
         let now = self.now();
         let ctx = self.ctx(&now);
         let surface = readable(&ctx, &access, &req.surface_id)?.ok_or_else(|| WsError::not_found(format!("{} not found", req.surface_id)))?;

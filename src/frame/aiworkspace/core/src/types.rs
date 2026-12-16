@@ -1853,6 +1853,9 @@ pub fn validate_dir(p: &mut Planner, e: &mut EntityRow) -> WsResult<()> {
                 }
                 match p.ov.entity(child)? {
                     Some(c) if c.alive() && c.type_id == TYPE_DIR => {
+                        if crate::access::direct_grants_only(&c) {
+                            return Err(bad("a private directory cannot be nested in another directory"));
+                        }
                         if dir_reaches(&p.ov, child, &e.entity_id, 0)? {
                             return Err(WsError::sub(Code::InvalidOperation, "TREE_CYCLE", format!("{child} already contains {}", e.entity_id)));
                         }
@@ -3353,14 +3356,17 @@ pub fn check_query_reference(v: &Value) -> WsResult<()> {
 /// definitions). Objects the clients read; the kernel keeps their size and shape only.
 fn check_table_config(c: &Value) -> WsResult<()> {
     let o = c.as_object().ok_or_else(|| bad("table config must be an object"))?;
-    check_keys(o, &["layout", "card", "form", "forms", "displays"], "table config")?;
+    check_keys(o, &["layout", "card", "form", "forms", "displays", "order_source", "attachments", "related_todos", "tree_notice"], "table config")?;
+    opt_text(o, "tree_notice", 1000)?;
     for k in ["layout", "form"] {
         if o.get(k).is_some_and(|l| !l.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 64)) {
             return Err(bad(format!("table config.{k} must be a name of 1-64 bytes")));
         }
     }
-    if o.get("card").is_some_and(|v| !v.is_object()) {
-        return Err(bad("table config.card must be an object"));
+    for k in ["card", "attachments", "order_source", "related_todos"] {
+        if o.get(k).is_some_and(|v| !v.is_object()) {
+            return Err(bad(format!("table config.{k} must be an object")));
+        }
     }
     for k in ["forms", "displays"] {
         if let Some(list) = o.get(k) {
@@ -3557,6 +3563,9 @@ pub fn validate_primitive(p: &mut Planner, before: Option<&EntityRow>, e: &mut E
             if before.is_some() && has("links") && !p.env.internal && !p.env.import && !p.env.replay {
                 return Err(WsError::invalid_op("use dir.link to edit file metadata"));
             }
+            if before.is_some_and(|old| crate::access::direct_grants_only(old) != crate::access::direct_grants_only(e)) {
+                return Err(bad("directory privacy is fixed at creation"));
+            }
             check_dir_mount(p, e, before)?;
             validate_dir(p, e)
         }
@@ -3700,7 +3709,7 @@ fn validate_session_entity(e: &EntityRow) -> WsResult<()> {
 /// Both classes, the second only at admission.
 fn validate_entity(p: &mut Planner, before: Option<&EntityRow>, e: &mut EntityRow, changed: Option<&[String]>) -> WsResult<()> {
     validate_primitive(p, before, e, changed)?;
-    if !p.env.schema_checks && e.schema_id.as_deref() == Some(crate::standard::FOOTPRINT_SCHEMA) {
+    if !p.env.schema_checks && matches!(e.schema_id.as_deref(), Some(crate::standard::FOOTPRINT_SCHEMA | crate::standard::ORDER_SCHEMA)) {
         crate::standard::check_table(p, before, e, changed)?;
     }
     if p.env.schema_checks {

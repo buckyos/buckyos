@@ -7,6 +7,7 @@ import type { CatalogEntry } from '../canvas/catalog'
 
 export interface FlowBlockApi {
   tableHeading?: HTMLElement | null
+  reveal?: () => void
   cellId: string
   /** Insert a Block of `entry` right after this one; an entry that needs a file asks for it first. */
   insertAfter: (entry: CatalogEntry) => void

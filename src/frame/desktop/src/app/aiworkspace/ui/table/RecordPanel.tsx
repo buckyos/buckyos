@@ -35,12 +35,13 @@ import { PointDraft, PointLive } from './PointField'
 import { pointDraftProblem } from './pointRules'
 import { ConfirmPop, TableMenu, usePop, type AnchorRect, type MenuItem } from './TablePop'
 import { PLACE_SCHEMA_ID, placeItem } from '@controls/map'
-import { PlaceLink } from './recordRefs'
+import { PlaceLink, RecordRefDisplay } from './recordRefs'
 import { OriginalRecord, RecordLinks } from './RecordLinks'
 import { ParentPath } from './TableTree'
+import { PanelRelations } from './RecordRelations'
 
 /** `preset`: values a new record starts with that its form does not ask for (a sub-item's parent and place). */
-export type RecordPanelState = { kind: 'edit'; recordId: string } | { kind: 'new'; preset?: Record<string, Json> }
+export type RecordPanelState = { kind: 'edit'; recordId: string; focusField?: string } | { kind: 'new'; preset?: Record<string, Json> }
 
 export interface TableRecordPanelProps {
   onCheckin?: (id: string) => void
@@ -74,7 +75,7 @@ export interface TableRecordPanelProps {
   /** The table's base date as this reader has it; null when it declares none. */
   base?: RelBase | null
   /** A tree table: its declaration, and placing this record under another (absent: not allowed here). */
-  tree?: { decl: TreeDecl; onMove?: (recordId: string, parent: string | null) => void } | null
+  tree?: { decl: TreeDecl; notice?: string; onMove?: (recordId: string, parent: string | null) => void } | null
   /** The host asks before the record is deleted (a tree table says what goes along) and closes the panel itself. */
   onAskDelete?: (recordId: string, anchor: AnchorRect) => void
   onOpen: (recordId: string) => void
@@ -114,7 +115,7 @@ function PanelHead({ title, onClose, children }: { title: string; onClose: () =>
   )
 }
 
-function EditRecord({ onCheckin, recordId, sourceId, schemaId, cellId, bindings, itemFields, fields, titleField, rows, pager, canUpdate, canDelete, readOnlyReason, computed, queryTable, form, base, tree, onAskDelete, onOpen, onClose }: TableRecordPanelProps & { recordId: string }) {
+function EditRecord({ state, onCheckin, recordId, sourceId, schemaId, cellId, bindings, itemFields, fields, titleField, rows, pager, canUpdate, canDelete, readOnlyReason, computed, queryTable, form, base, tree, onAskDelete, onOpen, onClose }: TableRecordPanelProps & { recordId: string }) {
   const { t } = useAiwsText()
   const store = useStore()
   const surface = surfaceOf(store, cellId ?? undefined)
@@ -192,7 +193,8 @@ function EditRecord({ onCheckin, recordId, sourceId, schemaId, cellId, bindings,
         {row && schemaId === PLACE_SCHEMA_ID && <PlaceLink place={placeItem(recordId, row.values)} text={t('aiworkspace.map.navigateHere')} />}
         {row && <RecordLinks sourceId={sourceId} recordId={recordId} onOpen={onOpen} onClose={onClose} />}
         {plan.problems.length > 0 && <div className="aiws-muted aiws-table-record-note" data-testid="aiws-record-form-problems">{t('aiworkspace.table.form.problem', { items: plan.problems.map((p) => p.item).join(', ') })}</div>}
-        {row ? <RecordForm key={recordId} fields={formFields} write={write} testId={`aiws-record-form-${recordId}`}
+        {row && <PanelRelations row={row} />}
+        {row ? <RecordForm key={recordId} focusField={state.kind === 'edit' ? state.focusField : undefined} fields={formFields} write={write} testId={`aiws-record-form-${recordId}`}
           parts={form ? formParts(plan.entries, (title, lat, lon) => <PointLive key={recordId} title={title} lat={lat} lon={lon} />, (id) => formFields.find((f) => f.id === id)) : undefined} />
           : alone.error ? <div className="aiws-error" role="alert">{t('aiworkspace.table.record.readFailed', { error: alone.error })}</div>
             : <div className="aiws-muted">{t('aiworkspace.blocks.loading')}</div>}
@@ -210,6 +212,7 @@ function NewRecord({ state, sourceId, fields, titleField, schemaId, canAppend, r
   const { t } = useAiwsText()
   const store = useStore()
   const preset = state.kind === 'new' ? state.preset : undefined
+  const parent = preset && fields.find(field => field.field_id === tree?.decl.parent_field && preset[field.field_id])
   // what the preset already says (where a sub-item goes) is not asked again; a form definition says what is asked, and
   // a required field it leaves out — with no value from the entry — is asked all the same
   const plan = formPlan(form ?? null, fields, 'create', {
@@ -241,6 +244,7 @@ function NewRecord({ state, sourceId, fields, titleField, schemaId, canAppend, r
     }
     draft.setErrors(errors)
     if (Object.keys(errors).length) { setStatus(null); return }
+    if (tree?.notice && !parent && values[tree.decl.parent_field] && !window.confirm(tree.notice)) return
     submitting.current = true
     setPending(true)
     try {
@@ -281,6 +285,10 @@ function NewRecord({ state, sourceId, fields, titleField, schemaId, canAppend, r
       <PanelHead title={t('aiworkspace.table.record.newTitle')} onClose={onClose} />
       <form className="aiws-table-record-body" onSubmit={(event) => { event.preventDefault(); void add(false) }}>
         {!canAppend && <div className="aiws-muted aiws-table-record-note">{readOnlyReason ?? t('aiworkspace.table.readOnly.noAppend')}</div>}
+        {parent && <div className="aiws-record-row" data-testid="aiws-record-parent">
+          <span className="aiws-record-label">{parent.name}</span>
+          <RecordRefDisplay field={parent} value={preset[parent.field_id]} variant="name" />
+        </div>}
         {visible.length === 0 && <div className="aiws-muted">{t('aiworkspace.data.record.noRequired')}</div>}
         <DraftRecordForm key={round} prefill={form?.prefill_title_from && titleField ? { from: form.prefill_title_from, title: titleField.field_id } : undefined} fields={visible.map((field) => missing.includes(field.id) ? { ...field, def: { ...field.def, required: true } } : field)} draft={draft} ariaLabel={(name) => t('aiworkspace.data.record.newAria', { name })}
           parts={form ? formParts(plan.entries, (title, lat, lon) => <PointDraft title={title} lat={lat} lon={lon} draft={draft} />, (id) => asked.find((f) => f.id === id)) : undefined} />

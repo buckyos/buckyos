@@ -322,9 +322,11 @@ function checkPlan(rows, alternatives, locations, groups, summary, query = {}, r
 function totals(orders, expenses, trip, defaultCurrency) {
   const groups = new Map()
   const counted = new Set()
+  const excluded = new Set(orders.filter(row => ['summary', 'included'].includes(row.values.billing)).map(row => row.record_id))
   for (const rows of [orders, expenses]) for (const row of rows) {
     const v = row.values
     const order = rows === orders ? row.record_id : recordAt(v.booking, trip.bookings.entity_id)
+    if (excluded.has(order)) continue
     const id = order ? 'order:' + order : 'expense:' + row.record_id
     const currency = (String(v.currency || '').trim() || defaultCurrency || '—').toUpperCase()
     const group = groups.get(currency) ?? { paid: 0, budget: 0, quote: 0, quoted: 0 }
@@ -336,7 +338,28 @@ function totals(orders, expenses, trip, defaultCurrency) {
     }
     groups.set(currency, group)
   }
+  for (const [unit, group] of groups) {
+    if (!/^[A-Z]{3}$/.test(unit)) continue
+    const digits = new Intl.NumberFormat('en', { style: 'currency', currency: unit }).resolvedOptions().maximumFractionDigits
+    for (const key of ['paid', 'quote', 'budget']) group[key] = Number(group[key].toFixed(digits))
+  }
   return groups
+}
+
+function reviewTask(order, existing, linked) {
+  const id = order.record_id
+  const record_id = 'review-' + id
+  const fields = linked ? { booking: localRef('bookings', id), category: 'booking' } : {}
+  if (!existing) {
+    const values = { title: t('reviewOrder') + ' · ' + order.values.title, status: 'todo', assignee: order.values.assignee ?? [], ...fields }
+    return { op: 'table.insert_records', source_id: source('todos').entity_id, records: [{ record_id, values }] }
+  }
+  if (linked && existing.values.booking && localId(existing.values.booking, 'bookings') !== id) throw new Error(t('conflict'))
+  const updates = {}
+  if (linked && !existing.values.booking) updates.booking = fields.booking
+  if (linked && !existing.values.category) updates.category = fields.category
+  if (['done', 'skipped'].includes(existing.values.status)) Object.assign(updates, { status: 'todo', done_at: null })
+  return Object.keys(updates).length ? change('todos', existing, updates) : null
 }
 
 const names = (value) => typeof value === 'string' ? value.split(/[,，、\n]+/).map(n => n.trim()).filter(Boolean) : []
@@ -776,12 +799,12 @@ async function save() {
     const due = data('todos').filter(r => String(r.values.due).startsWith('D'))
     if (!await aiws.confirm([t('shift'), t('affectedOrders') + ' · ' + [...affected.values()].map(r => r.values.title).join(', '),
       'Day · ' + pages.map(p => p.title).join(', '), t('deadlines') + ' · ' + due.length].join('\n'))) return
+    const fields = affected.size ? (await read(source('todos').entity_id)).fields : []
+    const linked = fields.some(f => f.field_id === 'booking' && f.ref_table === source('bookings').entity_id) &&
+      fields.some(f => f.field_id === 'category' && f.type === 'text')
     for (const [id, order] of affected) {
-      const record_id = 'review-' + id
-      const existing = data('todos').find(r => r.record_id === record_id)
-      const values = { title: t('reviewOrder') + ' · ' + order.values.title, status: 'todo', assignee: order.values.assignee ?? [] }
-      if (!existing) ops.push({ op: 'table.insert_records', source_id: source('todos').entity_id, records: [{ record_id, values }] })
-      else if (['done', 'skipped'].includes(existing.values.status)) ops.push(change('todos', existing, { ...values, done_at: null }))
+      const task = reviewTask(order, data('todos').find(r => r.record_id === 'review-' + id), linked)
+      if (task) ops.push(task)
     }
   }
   if (zone !== current.values.timezone) {

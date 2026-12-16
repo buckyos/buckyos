@@ -124,6 +124,31 @@ buckyos aiws template migrate "$REF" --workspace "$WS" \
   --expect-digest "$DIGEST" --expect-epoch "$EPOCH" --expect-head-seq "$HEAD_SEQ"
 ```
 
+### 为已有行程启用预订树和关联待办
+
+Team Trip 0.1.26 的预订页依次显示团队共享的预订备注、订单卡片和订单待办。备注写在 `booking-notes`，每条订单的提示写在 `bookings.tips`。尚未拿到商家单号也可以先添加订单。用 `bookings.parent` 关联父单，按同级的 `order` 排序。服务日期与状态由每一行独立维护。核对行程时仍读写 `booking-links` 的活动和订单引用。预订页列出有 `todos.booking` 引用或 `category = "booking"` 的任务。任务上下级单独使用 `todos.parent`。筹备页仍保留所有待办。
+
+记账开启后，`billing` 空值和 `independent` 都按独立订单计算。`summary` 是组合行，`included` 是已计入其他订单的分摊行。两者不重复计入总额。若往返机票按父单实付 8,480 元，两个子单分别分摊 4,160 和 4,320 元，两个子单都应选择 `included`。如果分两笔独立购买，则将父单设为 `summary`，子单各自记账。移动、添加或删除子单后核对归属。只有币种相同的金额才能相加。
+
+经授权的人可从已保存的订单详情关联真实的 CYFS `cyorder`，确认共享哪些字段。原单保留在受限的 `order-sources`。上传私人凭证时使用 `private-files`，只有适合整个团队查看的材料才放入 `booking-files`。转交负责人不会授予原单或私人凭证的读取权限。不要在共享表、团队备注和 Agent 输入中写入原始对象、单号、确认码、私链或私人票据。
+
+安装新版包后，已有行程仍保留原布局。先更新 AIWS 服务和 Desktop，导出自包含备份并以新建方式导入副本。将副本 ID 赋给 `WS`，设置并导出 `AIWS_TOKEN`，将 `AIWS_ENDPOINT` 指向当前用户的工作区服务。从仓库根目录运行下列命令预览。
+
+```bash
+cd src/tools/buckyos-agent/aiws-packages/team-trip
+deno run --allow-env=AIWS_TOKEN --allow-net upgrade.ts --endpoint "$AIWS_ENDPOINT" --workspace "$WS"
+```
+
+脚本会执行 `doc.prepare`。核对 `epoch`、`head_seq`、`acl_rev`、`digest` 和 `warnings`。标准 0.1.25 实例的 `add` 应包含正文和 Cell、共享与私有两个文件目录、受限来源表。`bookings.roots` 保留旧行的顺序，`linked_reviews` 仅列出按 `review-<record_id>` 匹配到现存订单的复核任务。`fields` 列出新增的可选字段。自定义布局、改源或字段冲突会保留预订页并报告警告。更早的版本可能同时转换行程、Notes 或相册。用返回的 `definition` 和 `digest` 设置 `DEF` 和 `DIGEST`，确认后执行以下命令。
+
+```bash
+buckyos aiws ext-upgrade "$DEF" --workspace "$WS" --dry-run
+deno run --allow-env=AIWS_TOKEN --allow-net upgrade.ts --endpoint "$AIWS_ENDPOINT" --workspace "$WS" --apply "$DIGEST"
+buckyos aiws ext-upgrade "$DEF" --workspace "$WS"
+```
+
+数据转换只提交一次。重新预览应返回 `already_converted` 且没有警告。保留数据转换的 `commit_id` 供 `doc.undo` 撤销。检查移动端的滚动、成单状态、权限、关联和金额，核对副本与原件间的成员和授权差异。需要转换原工作区时，使用原 ID 重新预览并确认。任何版本变化均须重新预览。
+
 ### 为已有行程启用 Notes 便签墙
 
 Team Trip 0.1.25 在原来的 `page-tips` 画布中放置 `notes-wall`。手机打开 Notes 后点右下角「＋」发帖，左上角目录可以搜索和定位。通过目录中的画布对象打开「团队偏好」，可以编辑向导写入的 `tips` 表。偏好和讨论分别存放。Overview 和每日页的便签快捷入口仍指向 Notes 画布。关联行程的便签在墙上和对应的每日页共用一条讨论。
@@ -154,11 +179,11 @@ cd src/tools/buckyos-agent/aiws-packages/team-trip
 deno run --allow-env=AIWS_TOKEN --allow-net upgrade.ts --endpoint "$AIWS_ENDPOINT" --workspace "$WS"
 ```
 
-核对 `update` 和 `placement`，确认后用同一命令追加 `--apply "$DIGEST"`，其中 `DIGEST` 取自本次预览的 `digest`。若副本有新提交或权限变化，需重新预览。脚本替换旧版默认工具栏位置，保留已有行程、自定义布局和阅读配置。0.1.25 的脚本也会检查手机相册默认配置和 Notes 便签墙，应用前一并核对。原生表格行程仍保留旧绑定。
+核对 `update` 和 `placement`，确认后用同一命令追加 `--apply "$DIGEST"`，其中 `DIGEST` 取自本次预览的 `digest`。若副本有新提交或权限变化，需重新预览。脚本替换旧版默认工具栏位置，保留已有行程、自定义布局和阅读配置。0.1.26 的脚本也会检查手机相册默认配置、Notes 便签墙和预订页，应用前一并核对。原生表格行程仍保留旧绑定。
 
 ### 转换 0.1.12 的旅行副本
 
-使用同一版本的 Desktop、控件和源码。在原工作区导出自包含个人备份，用“新建”语义导入副本。把副本的工作区 ID 赋给 `WS`。安装 0.1.13 包，在仓库根目录执行以下命令。通过已导出的环境变量 `AIWS_TOKEN` 提供当前用户令牌，`AIWS_ENDPOINT` 指向该用户的工作区服务，例如 `https://host/kapi/aiworkspace`。
+使用同一版本的 Desktop、控件和源码。在原工作区导出自包含个人备份，用“新建”语义导入副本。把副本的工作区 ID 赋给 `WS`。安装 0.1.26 包，在仓库根目录执行以下命令。通过已导出的环境变量 `AIWS_TOKEN` 提供当前用户令牌，`AIWS_ENDPOINT` 指向该用户的工作区服务，例如 `https://host/kapi/aiworkspace`。
 
 ```bash
 cd src/tools/buckyos-agent/aiws-packages/team-trip
@@ -305,7 +330,7 @@ export default async function main(aiws) {
 - `src/frame/aiworkspace/server/src/source.rs`：数据源刷新与同步任务
 - `src/frame/aiworkspace/server/src/wish/`、`src/frame/aiworkspace/store/src/wish/`：许愿格的编排与运行记录
 - `src/frame/desktop/src/app/aiworkspace/`：浏览器执行器（`executor/`）与控件宿主（`ui/extensions/`）
-- `src/tools/buckyos-agent/aiws-packages/team-trip/make.ts` 和 `src/creation.ts` 定义团队旅行的模板、数据绑定和向导任务
+- `src/tools/buckyos-agent/aiws-packages/team-trip/make.ts`、`src/creation.ts`、`src/bookings.js` 和 `upgrade.ts` 定义团队旅行的模板、数据绑定、向导任务、预订核对和旧版迁移
 - `src/tools/buckyos-agent/commands/import_table.ts`：Agent 的表格导入命令
 - `../buckyos-websdk/cli/modules/aiws.ts`、`aiws_place.ts`：`buckyos aiws` 命令行与放置流程
 - `../buckyos-websdk/src/aiws_bind.ts`：放置时的默认绑定规则

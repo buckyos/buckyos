@@ -979,3 +979,99 @@ test('A1 a dated tree keeps manual order and moves a whole folded subtree across
   expect(child?.order).toMatch(/^[a-z0-9]+$/)
   await expectAllCommitted(page)
 })
+
+test('A summary tree in a Flow table keeps dates and single-column cards, reveals filtered children and scrolls across pages', async ({ page, api }) => {
+  const fields = [...FIELDS,
+    { field_id: 'finish', name: 'Until', type: 'date', nullable: true },
+    { field_id: 'lead', name: 'Lead', type: 'person', multiple: true, nullable: true },
+    { field_id: 'description', name: 'Details', type: 'text', nullable: true },
+    { field_id: 'photo', name: 'Icon', type: 'object_ref', ref_purpose: 'image', nullable: true },
+    { field_id: 'estimate', name: 'Estimate', type: 'number', nullable: true },
+    { field_id: 'actual', name: 'Actual', type: 'number', nullable: true },
+    { field_id: 'unit', name: 'Unit', type: 'text', nullable: true }]
+  const card = { mode: 'summary', style: 'media', title: 'title', date: 'due', end_date: 'finish', status: 'status',
+    thumbnail: 'photo', assignee: 'lead', paid: 'actual', quote: 'estimate', currency: 'unit', summary: 'description' }
+  const records = [
+    { record_id: 'opening', values: { title: 'Opening', order: 'b', due: '2027-04-03', finish: '2027-04-04', status: 'todo', actual: 0, estimate: 1122, unit: 'CNY' } },
+    { record_id: 'stage', values: { title: 'Prepare stage', order: 'c', parent: under('opening'), description: 'light check', status: 'doing', estimate: 60000, unit: 'JPY' } },
+    ...Array.from({ length: 207 }, (_, i) => ({ record_id: 'r' + i, values: { title: 'Session ' + i, order: 'd' + String(i).padStart(3, '0') + 'a' } })),
+  ]
+  const ws = await treeWorkspace(api, 'summary-tree ' + Date.now(), { fields, records, base: null, view: {
+    fields: fields.map(f => ({ field_id: f.field_id })), config: { layout: 'cards', card, expand_depth: 1 },
+  } })
+  const head = await api.headSeq(ALICE, ws.workspace_id)
+  await openWorkspacePage(page, ALICE, ws.workspace_id, 'page')
+  const list = table(page).getByTestId('aiws-table-scroll-view')
+  const cardAt = (id: string) => list.locator('[data-record-id="' + id + '"]')
+  const root = cardAt('opening')
+  const child = cardAt('stage')
+  const search = table(page).getByTestId('aiws-card-search')
+  await expect(list).toHaveAttribute('data-mode', 'summary')
+  await expect(table(page).getByTestId('aiws-card-count')).toContainText('208')
+  await expect(root).toContainText('2027-04-03 – 2027-04-04')
+  await expect(root.locator('.aiws-card-placeholder')).toBeVisible()
+  await expect(root.getByTestId('aiws-card-amount')).toContainText('实付')
+  await expect(root.getByTestId('aiws-card-amount')).not.toContainText('1,122')
+  await expect(child).toHaveCount(0)
+  await search.fill('light check')
+  await expect(child).toBeVisible()
+  await expect(root).toHaveAttribute('data-context', 'true')
+  await expect(table(page)).toHaveAttribute('data-matched', '1')
+  await search.clear()
+  await expect(child).toHaveCount(0)
+  await fold(page, 'opening').click()
+  await expect(child).toBeVisible()
+  expect((await child.boundingBox())!.y).toBeGreaterThan((await root.boundingBox())!.y)
+  await expect(child.getByTestId('aiws-card-amount')).toContainText('60,000')
+  await expect(child.getByTestId('aiws-card-amount')).toContainText('报价')
+  expect(await api.headSeq(ALICE, ws.workspace_id)).toBe(head)
+  await root.getByTestId('aiws-card-status').click()
+  await expect(page.getByTestId('aiws-table-record-panel')).toHaveCount(0)
+  await page.getByTestId('aiws-card-quick').getByRole('option', { name: 'Done' }).click()
+  await expect(root.getByTestId('aiws-card-status')).toContainText('Done')
+  await expectAllCommitted(page)
+  await child.getByTestId('aiws-card-assignee').click()
+  const bob = page.getByTestId('aiws-people-picker').locator('[data-principal="bob"]')
+  await bob.click()
+  await page.getByTestId('aiws-card-quick').getByRole('button', { name: '保存' }).click()
+  await expect(child.getByTestId('aiws-card-assignee')).toContainText('bob')
+  await expectAllCommitted(page)
+  await fold(page, 'opening').click()
+  await table(page).getByTestId('aiws-filter-open-view').click()
+  const filter = page.getByTestId('aiws-filter-panel')
+  await filter.getByTestId('aiws-filter-row').locator('select').first().selectOption('lead')
+  await filter.getByTestId('aiws-field-people').click()
+  await bob.click()
+  await page.keyboard.press('Escape')
+  await filter.getByTestId('aiws-filter-apply').click()
+  await expect(table(page)).toHaveAttribute('data-matched', '1')
+  await expect(child).toBeVisible()
+  await filter.getByTestId('aiws-filter-clear').click()
+  await expect(child).toHaveCount(0)
+  await table(page).getByTestId('aiws-filter-open-view').click()
+  await fold(page, 'opening').click()
+  await child.getByTestId('aiws-card-amount').click()
+  await expect(page.getByTestId('aiws-record-field-estimate').locator('input')).toBeFocused()
+  await page.getByTestId('aiws-table-record-close').click()
+  const host = page.getByTestId('aiws-flow-host')
+  expect(await list.evaluate(el => getComputedStyle(el).overflowY)).toBe('visible')
+  await expect.poll(async () => {
+    await host.evaluate(el => { el.scrollTop = el.scrollHeight })
+    return cardAt('r206').count()
+  }).toEqual(1)
+  await expect(cardAt('r206')).toBeInViewport()
+  await host.evaluate(el => { el.scrollTop = 0 })
+  await expect(root).toBeInViewport()
+  await page.getByTestId('aiws-table-properties').click()
+  await page.getByTestId('aiws-setup-cards').click()
+  await expect(page.getByTestId('aiws-card-mode').locator('[value="grouped"]')).toHaveCount(0)
+  await expect(page.getByTestId('aiws-card-field-assignee')).toHaveValue('lead')
+  await page.getByTestId('aiws-card-field-assignee').selectOption('')
+  await page.getByTestId('aiws-card-save').click()
+  await expect(page.getByTestId('aiws-card-setup-panel')).toHaveCount(0)
+  await expectAllCommitted(page)
+  const saved = (await cellPayload(api, ws)).config as { card: Json; item_style?: string }
+  expect(saved.card.mode).toBe('summary')
+  expect(saved.card.assignee).toBeUndefined()
+  expect(saved.item_style).toBeUndefined()
+})

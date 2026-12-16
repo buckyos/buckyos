@@ -148,12 +148,12 @@ export function datedCellOps(edit: Position & { dateField: string }, id: string,
 
 /** A root created without an anchor appends to its day. Read the parent again at submission, since a form
  * may have been open while it moved. 'Save and add another' must not reuse the same sibling key twice. */
-export function datedInsert(edit: Position & { dateField: string }, draft: Record<string, Json>) {
+export function orderedInsert(edit: Position, draft: Record<string, Json>) {
   const { nodes, decl, dateField, sourceId } = edit
   const parent = recordRefId(draft[decl.parent_field], sourceId)
-  const day = parent ? dateOf(nodes, dateField, parent) : (typeof draft[dateField] === 'string' ? draft[dateField] : null)
+  const day = !dateField ? null : parent ? dateOf(nodes, dateField, parent) : (typeof draft[dateField] === 'string' ? draft[dateField] : null)
   const values = { ...draft }
-  if (parent) {
+  if (parent && dateField) {
     if (day === null) delete values[dateField]
     else values[dateField] = day
   }

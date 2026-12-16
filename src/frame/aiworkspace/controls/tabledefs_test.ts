@@ -194,3 +194,14 @@ Deno.test('A display is offered only where the table has what it names', async (
   assertEquals(displayProblems({ id: 'x', filter: { op: 'and', args: [{ op: 'cmp', field_id: 'category', operator: 'in', value: ['food', 'bar'] }, { op: 'not', arg: { op: 'cmp', field_id: 'gone', operator: 'empty' } }] } }, places), ['category=bar', 'gone'])
   assertEquals(displayProblems({ id: 'x', filter: { op: 'cmp', field_id: 'category', operator: 'eq', value: '$param' } }, places), [])
 })
+
+Deno.test('Card roles and appearance resolve in a reusable display and invalid mappings report the affected fields', async () => {
+  const { displayProblems } = await import('./tabledefs.ts')
+  const roles = { owner: { types: ['person'] }, expense: { types: ['decimal'] }, genre: { types: ['select'] }, finish: { types: ['date'] } }
+  const spec = { id: 'events', config: { card: { title: 'title', mode: 'summary', assignee: 'owner', kind: 'genre', end_date: 'finish',
+    paid: 'expense', appearance: { accent: { field_id: 'genre' } } } } }
+  const result = bindDefinition(spec, { owner: 'author', genre: 'category', finish: 'lat' }, roles)
+  assertEquals(result.config.card, { title: 'title', mode: 'summary', assignee: 'author', kind: 'category', end_date: 'lat', appearance: { accent: { field_id: 'category' } } })
+  assertEquals(displayProblems(result, places), ['author', 'lat'])
+  assertEquals(displayProblems(result, [...places.map(f => f.field_id === 'lat' ? { ...f, type: 'date' } : f), { field_id: 'author', type: 'person' }]), [])
+})

@@ -174,8 +174,9 @@ export class AiwsClient {
   }
 
   // ---- change stream
-  getChanges(ws: Ws, epoch: string, after_seq: number, limit = 200) {
-    return this.call<Result<ChangesPage>>('doc.get_changes', { ...ws, epoch, after_seq, limit })
+  getChanges(ws: Ws, epoch: string, after_seq: number, limit = 200, notifyPrivate = false) {
+    return this.call<Result<ChangesPage>>('doc.get_changes', { ...ws, epoch, after_seq, limit,
+      ...(notifyPrivate ? { filter: { notify_private: true } } : {}) })
   }
   /** A Range-playable address of an asset (控件机制 TODO G17, H6): media play while they load. */
   assetStreamUrl(ws: Ws, object_id: string) { return this.call<Result<{ url: string }>>('asset.stream_url', { ...ws, object_id }) }

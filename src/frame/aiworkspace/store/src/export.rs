@@ -100,7 +100,7 @@ pub fn closure(store: &ObjectStore, content_root: &str, assets: bool) -> WsResul
         for f in [content["content"]["records"]["file"].as_str(), content["content"]["doc"]["file"].as_str()].into_iter().flatten() {
             add_file(f, &mut objects, &mut chunks)?;
         }
-        for id in store.footprint_members(&content)? {
+        for id in store.record_members(&content)? {
             if id.starts_with("cyfoot:") && store.has_object(&id) {
                 objects.insert(id);
             } else if !id.starts_with("cyfile:") || !assets || !add_file(&id, &mut objects, &mut chunks)? {
@@ -131,7 +131,8 @@ impl Workspace {
         let now = self.now();
         let ctx = self.ctx(&now);
         let mut sink = StoreSink::new(&self.objects);
-        let visible = |e: &EntityRow| Ok(access.can_read(&ctx, e)? && crate::template::can_export_art(&ctx, access, e)?);
+        let visible = |e: &EntityRow| Ok((access.is_owner() || !aiworkspace_core::access::direct_grants_only(e))
+            && access.can_read(&ctx, e)? && crate::template::can_export_art(&ctx, access, e)?);
         // (entity_id, content_rev) → object id is a pure, rebuildable cache
         let mut cached = |e: &EntityRow, fresh: Option<&ObjId>| -> Option<ObjId> {
             match fresh {
@@ -203,6 +204,7 @@ impl Workspace {
             "personal_backup" => true,
             _ => return Err(WsError::invalid_op("mode must be share or personal_backup")),
         };
+        let access = if personal { access } else { access.without_private() };
         let notes = notes.unwrap_or(personal);
         self.check_quota(0, false)?;
         let cp = self.materialize_notes(&access, "export", &caller.principal, notes)?;
@@ -450,7 +452,7 @@ impl Workspace {
     /// allow-list inside one read transaction. Never "copy the file and delete":
     /// that leaves removed rows in free pages and the WAL.
     pub fn replica_bootstrap(&mut self, caller: &Caller) -> WsResult<Value> {
-        let access = self.require_ws_any(caller)?;
+        let access = self.require_ws_any(caller)?.without_private();
         if !access.ws_caps.has(Cap::Read) {
             return Err(WsError::denied("an offline replica needs workspace-level read"));
         }

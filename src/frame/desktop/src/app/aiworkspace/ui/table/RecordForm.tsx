@@ -24,13 +24,13 @@ import { optionPillStyle, StatusIcon, statusScope, useOptionImages } from '../st
 import { RecordPicker, RecordRefDisplay } from './recordRefs'
 import { TablePop, usePop } from './TablePop'
 
-function OptionIcon({ option }: { option: OptionDef }) {
+export function OptionIcon({ option, size = 14 }: { option: OptionDef; size?: number }) {
   const imageId = option.icon && typeof option.icon === 'object' ? option.icon.entity_id : undefined
   const image = useEntity(imageId ?? '')
   const readable = image?.capabilities.includes('read') && !image.deleted && image.type_id === 'buckyos.asset-ref' && image.media_type?.startsWith('image/')
   const images = useOptionImages(readable ? [option] : undefined)
   if (imageId && (!readable || !images.has(imageId))) return null
-  return <StatusIcon scope={statusScope(option.option_id, option, undefined, images)} size={14} />
+  return <StatusIcon scope={statusScope(option.option_id, option, undefined, images)} size={size} />
 }
 
 /** The value as a page shows it: option pills, or text. */
@@ -44,7 +44,7 @@ export function CellDisplay({ def, value, shown }: { def: ValueDef; value: Json 
     const unknown = ids.filter((id) => !(def.options ?? []).some((option) => option.option_id === id))
     return (
       <span className="aiws-pills">
-        {known.map((option) => <span key={option.option_id} className="aiws-pill" data-tone={toneOf(option.option_id)} data-color={option.color} style={optionPillStyle(option)}>{option.icon && <OptionIcon option={option} />}{option.label}</span>)}
+        {known.map((option) => <span key={option.option_id} className="aiws-pill" data-tone={toneOf(option.option_id)} data-color={option.color} style={optionPillStyle(option)}>{option.icon && <OptionIcon option={option} />}<span className="aiws-pill-label">{option.label}</span></span>)}
         {unknown.map((id) => <span key={id} className="aiws-pill" data-tone="0">{t('aiworkspace.data.value.unknownOption', { id })}</span>)}
       </span>
     )
@@ -136,7 +136,7 @@ function storedDate(type: 'date' | 'datetime', raw: Raw): string | null {
 }
 
 /** People chosen in a list beside the field: one person is written when chosen, several when the list is closed. */
-function PersonControl({ def, raw, ariaLabel, disabled, id, onPick }: { def: ValueDef; raw: Raw; ariaLabel: string; disabled?: boolean; id?: string; onPick: (raw: string) => void }) {
+export function PersonControl({ def, raw, ariaLabel, disabled, id, onPick, inline }: { inline?: boolean; def: ValueDef; raw: Raw; ariaLabel: string; disabled?: boolean; id?: string; onPick: (raw: string) => void }) {
   const { t } = useAiwsText()
   const directory = usePeople()
   const spec = (def as ValueDef & Pick<FormDef, 'person_source'>).person_source
@@ -165,8 +165,12 @@ function PersonControl({ def, raw, ariaLabel, disabled, id, onPick }: { def: Val
     latest.current = null
     pops.close()
     setPicked(null)
-    if (next && next.join('; ') !== stored.join('; ')) onPick(next.join('; '))
+    if (next && (inline || next.join('; ') !== stored.join('; '))) onPick(next.join('; '))
   }
+  if (inline) return <>
+    <PeoplePicker value={ids} multiple={def.multiple} people={people} onChange={pick} onDone={close} />
+    {def.multiple && <button className="is-primary" type="button" disabled={!picked} onClick={close}>{t('aiworkspace.common.save')}</button>}
+  </>
   return (
     <>
       <button id={id} type="button" className="aiws-field-input aiws-field-pick" aria-label={ariaLabel} aria-haspopup="listbox" disabled={disabled} data-testid="aiws-field-people"
@@ -207,6 +211,7 @@ function RecordRefControl({ def, raw, ariaLabel, disabled, id, recordId, onPick,
 }
 
 interface ControlProps {
+  inline?: boolean
   def: ValueDef
   raw: Raw
   ariaLabel: string
@@ -230,7 +235,7 @@ interface ControlProps {
 }
 
 /** The control of a value type: what a phone needs to enter it (date picker, number keyboard, option list, tick box). */
-export function ValueControl({ def, raw, ariaLabel, base, sourceId, recordId, disabled, autoFocus, id, onFocus, onChange, onCommit, onCancel, deferChoices, suggestTitle }: ControlProps) {
+export function ValueControl({ inline, def, raw, ariaLabel, base, sourceId, recordId, disabled, autoFocus, id, onFocus, onChange, onCommit, onCancel, deferChoices, suggestTitle }: ControlProps) {
   const { t } = useAiwsText()
   const choose = (next: Raw) => { onChange(next); if (!deferChoices) onCommit(next) }
   if ((def.type === 'date' || def.type === 'datetime') && base && sourceId) {
@@ -242,7 +247,7 @@ export function ValueControl({ def, raw, ariaLabel, base, sourceId, recordId, di
       </div>
     )
   }
-  if (def.type === 'person') return <PersonControl def={def} raw={raw} ariaLabel={ariaLabel} disabled={disabled} id={id} onPick={choose} />
+  if (def.type === 'person') return <PersonControl inline={inline} def={def} raw={raw} ariaLabel={ariaLabel} disabled={disabled} id={id} onPick={choose} />
   if (def.type === 'object_ref' && def.ref_purpose === 'record') {
     return <RecordRefControl def={def} raw={raw} ariaLabel={ariaLabel} disabled={disabled} id={id} recordId={def.ref_table && def.ref_table === sourceId ? recordId : undefined} onPick={choose} suggestTitle={suggestTitle} />
   }
@@ -256,6 +261,11 @@ export function ValueControl({ def, raw, ariaLabel, base, sourceId, recordId, di
     )
   }
   if (def.type === 'select') {
+    if (inline) return <div className="aiws-card-options" role="listbox" aria-label={ariaLabel}>
+      {(def.options ?? []).map(option => <button key={option.option_id} type="button" role="option" aria-selected={option.option_id === raw}
+        onClick={() => choose(option.option_id)}><CellDisplay def={def} value={option.option_id} shown={option.label} /></button>)}
+      {!def.required && <button type="button" role="option" aria-selected={!raw} onClick={() => choose('')}>{t('aiworkspace.data.value.notSet')}</button>}
+    </div>
     const active = def.options?.find(o => o.option_id === raw)
     return <>
       {active?.icon && <OptionIcon option={active} />}
@@ -341,7 +351,7 @@ function FieldLabel({ field, htmlFor }: { field: { name: string; def: ValueDef }
 }
 
 /** One field of an existing record, edited in place. */
-export function LiveField({ field, write, autoFocus }: { field: FormField; write: FieldWrite; autoFocus?: boolean }) {
+export function LiveField({ field, write, autoFocus, inline, onUnchanged }: { field: FormField; write: FieldWrite; autoFocus?: boolean; inline?: boolean; onUnchanged?: () => void }) {
   const live = useLiveValue(field, write)
   const id = `aiws-f-${field.editId.replace(/[^\w-]/g, '_')}`
   const shown = formatValue(field.def, live.current, field.base)
@@ -352,7 +362,7 @@ export function LiveField({ field, write, autoFocus }: { field: FormField; write
         {field.display !== undefined ? <span className="aiws-record-value">{field.display}</span>
           : field.locked !== null ? <span className="aiws-record-value" title={field.locked || undefined}><CellDisplay def={field.def} value={live.current} shown={shown} /></span>
             : field.control !== undefined ? field.control
-              : <ValueControl id={id} def={field.def} raw={live.raw} ariaLabel={field.name} base={field.base} sourceId={field.sourceId} recordId={field.recordId} autoFocus={autoFocus} onFocus={live.begin} onChange={live.change} onCommit={(raw) => { live.commit(raw) }} onCancel={live.cancel} />}
+              : <ValueControl inline={inline} id={id} def={field.def} raw={live.raw} ariaLabel={field.name} base={field.base} sourceId={field.sourceId} recordId={field.recordId} autoFocus={autoFocus} onFocus={live.begin} onChange={live.change} onCommit={(raw) => { if (live.commit(raw) && sameRaw(raw, live.raw)) onUnchanged?.() }} onCancel={live.cancel} />}
       </div>
       {live.error && <div className="aiws-error aiws-record-error" role="alert">{live.error}</div>}
       {live.entry && <div className="aiws-record-state"><EditState field={field} live={live} write={write} /></div>}
@@ -377,11 +387,11 @@ function FormRows<F extends { id: string }>({ fields, parts, row }: { fields: re
 }
 
 /** Every field of one record, one above the other. */
-export function RecordForm({ fields, write, testId, autoFocusFirst, parts }: { fields: FormField[]; write: FieldWrite; testId?: string; autoFocusFirst?: boolean; parts?: FormParts<FormField> }) {
+export function RecordForm({ fields, write, testId, autoFocusFirst, focusField, parts }: { focusField?: string; fields: FormField[]; write: FieldWrite; testId?: string; autoFocusFirst?: boolean; parts?: FormParts<FormField> }) {
   const firstEditable = fields.find((field) => field.locked === null && field.display === undefined)?.id
   return (
     <div className="aiws-record-form" data-testid={testId}>
-      <FormRows fields={fields} parts={parts} row={(field) => <LiveField field={field} write={write} autoFocus={autoFocusFirst && field.id === firstEditable} />} />
+      <FormRows fields={fields} parts={parts} row={(field) => <LiveField field={field} write={write} autoFocus={field.id === focusField || autoFocusFirst && field.id === firstEditable} />} />
     </div>
   )
 }

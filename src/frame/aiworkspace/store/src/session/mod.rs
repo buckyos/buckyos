@@ -515,6 +515,7 @@ impl Service {
             };
             let seq = point["seq"].as_u64().unwrap_or(0);
             let doc = Connection::open(tmp.join("doc.sqlite")).map_err(db_err)?;
+            Workspace::strip_private_content(&doc)?;
             for (k, v) in [
                 ("workspace_id", id.clone()),
                 ("purpose", PURPOSE_SESSION.to_string()),

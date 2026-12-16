@@ -42,3 +42,19 @@ Deno.test('Group by record identity or people set, long lists keep IDs and count
     assertEquals(new Set(chunks.flatMap(g => g.rows.map(r => r.record_id))).size, many.length)
   }
 })
+
+Deno.test('A summary tree keeps its depth-first order even on a wide display and degrades each optional role separately', () => {
+  const fields = [...visible, { field_id: 'cost', type: 'decimal' }, { field_id: 'estimate', type: 'number' }]
+  const card = { mode: 'summary', title: 'session', end_date: 'day', kind: 'slot', assignee: 'speaker', paid: 'cost', quote: 'estimate', currency: 'track' }
+  const resolved = cardFields(card, fields)!
+  assertEquals([resolved.end_date?.field_id, resolved.kind?.field_id, resolved.assignee?.field_id, resolved.paid?.field_id,
+    resolved.quote?.field_id, resolved.currency?.field_id], ['day', 'slot', 'speaker', 'cost', 'estimate', 'track'])
+  const limited = cardFields({ ...card, assignee: 'track', kind: 'room', end_date: 'start' }, visible)!
+  assert(!limited.assignee && !limited.kind && !limited.end_date && !limited.quote && !limited.paid && limited.currency)
+  const rows = [row('parent'), row('child', 'B'), row('other')].map((r, i) => ({ ...r, tree: { depth: i === 1 ? 1 : 0 } }))
+  for (const style of [resolved, cardFields(config, fields)!]) {
+    const bands = cardBands(rows, style, false, 2)
+    assertEquals(bands.map(b => b.groups.map(g => g.rows.map(r => r.record_id))), [[['parent']], [['child']], [['other']]])
+  }
+  assertEquals(cardBands(rows, resolved, false, 2).map(b => b.date ?? null), [null, null, null])
+})

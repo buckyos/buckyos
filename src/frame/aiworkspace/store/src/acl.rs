@@ -204,6 +204,11 @@ fn judge_one(data: &AclData, caller: &Caller) -> WsResult<Judgment> {
 
 /// Apply the agent ceiling outside the ACL, including when the agent inherits its owner's grants.
 fn agent_ceiling(caller: &Caller, access: Access) -> Access {
+    let access = if caller.is_agent() || caller.acting_for.is_some() || caller.macro_of.is_some() || caller.publication.is_some() {
+        access.without_private()
+    } else {
+        access
+    };
     if caller.agent_read_only {
         let read = Access::uniform(&access.principal, CapSet::of(Cap::Read));
         access.bounded_by(read)
@@ -325,6 +330,7 @@ impl Workspace {
             Some(wish_id) => self.bounded_by_binding(&data, base, wish_id)?,
             None => base,
         };
+        let access = if self.purpose().is_some() { access.without_private() } else { access };
         Ok(agent_ceiling(caller, access))
     }
 
@@ -822,7 +828,7 @@ impl Workspace {
     pub fn macro_access(&self, triggerer: &Caller, wish_id: &str) -> WsResult<Access> {
         let data = self.acl_data()?;
         let base = access_of(&data, &judge(&data, triggerer)?);
-        Ok(agent_ceiling(triggerer, self.bounded_by_binding(&data, base, wish_id)?))
+        Ok(agent_ceiling(triggerer, self.bounded_by_binding(&data, base, wish_id)?).without_private())
     }
 
     fn bounded_by_binding(&self, data: &AclData, base: Access, wish_id: &str) -> WsResult<Access> {
@@ -875,6 +881,9 @@ impl Workspace {
         if !scope.is_empty() {
             let now = self.now();
             let ctx = self.ctx(&now);
+            if ctx.entity(scope)?.as_ref().is_some_and(aiworkspace_core::access::direct_grants_only) {
+                return Ok(vec![scope.to_string()]);
+            }
             let mut cur = scope.to_string();
             for _ in 0..4096 {
                 if cur != ROOT_ID {
@@ -940,7 +949,7 @@ impl Workspace {
                 let who = if me { caller } else { other.unwrap() };
                 let scope = self.resolve_resource(&access, p.get("resource").and_then(Value::as_str).unwrap_or("/"))?;
                 let j = judge(&data, who)?;
-                let theirs = access_of(&data, &j);
+                let theirs = agent_ceiling(who, access_of(&data, &j));
                 let now = self.now();
                 let ctx = self.ctx(&now);
                 let decisions = theirs.explain(&ctx, (!scope.is_empty()).then_some(scope.as_str()))?;

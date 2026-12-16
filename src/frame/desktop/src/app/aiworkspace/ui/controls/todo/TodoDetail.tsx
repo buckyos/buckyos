@@ -7,8 +7,8 @@
 import { RecordNotes } from '../../notes/Targets'
 import { useState } from 'react'
 import { ArrowDown, ArrowUp, ChevronRight, Trash2 } from 'lucide-react'
-import { todoUpdateOps, treePath, type TodoItem } from 'buckyos'
-import type { Json, Operation, OptionDef, TableBase } from '../../../api/types'
+import { recordRefId, setValuesOps, todoUpdateOps, treePath, type TodoItem } from 'buckyos'
+import type { FieldDef, Json, Operation, OptionDef, TableBase } from '../../../api/types'
 import { randomId } from '../../../api/ids'
 import { useEntity, useStore } from '../../../state/hooks'
 import { useAiwsText } from '../../../useAiwsText'
@@ -16,6 +16,7 @@ import { RichTextCell } from '../../blocks/editors'
 import { Faces, PeoplePicker, type People } from '../../people'
 import { RelDateEditor } from '../../RelDateEditor'
 import { StatusIcon, type StatusScope } from '../../statusLook'
+import { RecordRefDisplay, RecordRefInput } from '../../table/recordRefs'
 import { recordSet } from '../data/records'
 import { submitData } from '../data/write'
 import type { Priority, TodoNode } from './model'
@@ -26,7 +27,8 @@ const PRIORITY_LABEL: Record<Priority | 'none', string> = {
   high: 'aiworkspace.todo.priority.high', urgent: 'aiworkspace.todo.priority.urgent',
 }
 
-export function TodoDetail({ sourceId, item, options, lookOf, base, nodes, people, canWrite, noWrite, subtaskWhy, assignWhy, focusSubtask, onOpen, onToggle, onAddSubtask, onPasteSubtasks, onMoveSubtask, onAssign, onDelete }: {
+export function TodoDetail({ relations, onFollow, sourceId, item, options, lookOf, base, nodes, people, canWrite, noWrite, subtaskWhy, assignWhy, focusSubtask, onOpen, onToggle, onAddSubtask, onPasteSubtasks, onMoveSubtask, onAssign, onDelete }: {
+  relations?: readonly FieldDef[]; onFollow?: (table: string, id: string) => void
   sourceId: string; item: TodoItem; options: readonly OptionDef[]; lookOf: (status: string) => StatusScope
   /** The table's base date as the reader has it (null: the table has none — the due date is a plain date). */
   base: TableBase | null
@@ -56,10 +58,12 @@ export function TodoDetail({ sourceId, item, options, lookOf, base, nodes, peopl
   const [titleDraft, setTitle] = useState<{ base: TodoItem; text: string } | null>(null)
   const [tagsDraft, setTags] = useState<string | null>(null)
   const [subtask, setSubtask] = useState('')
+  const [linking, setLinking] = useState<string>()
   const [picking, setPicking] = useState(false)
   const title = titleDraft?.text ?? item.title
   const tags = tagsDraft ?? (Array.isArray(item.ext.tags) ? (item.ext.tags as string[]).join(', ') : '')
   const set = recordSet(store, sourceId)
+  const record = set.snapshot().rows.find(row => row.record_id === item.record_id)
   const save = (label: string, changes: Parameters<typeof todoUpdateOps>[2], overlay: Record<string, Json | undefined>, from = item) => {
     const ops = todoUpdateOps(sourceId, from, changes) as Operation[]
     if (ops.length) void submitData(store, set, { editId: `todo:${sourceId}:${from.record_id}:detail`, label, operations: ops, overlay: { [from.record_id]: overlay } })
@@ -118,6 +122,30 @@ export function TodoDetail({ sourceId, item, options, lookOf, base, nodes, peopl
       </div>
       {assignWhy && canWrite && <div className="aiws-dc-note">{assignWhy}</div>}
       {picking && !assignWhy && <PeoplePicker value={item.assignee} multiple people={people} onChange={onAssign} />}
+      {record && relations?.map(field => {
+        const value = record.values[field.field_id]
+        const id = recordRefId(value, field.ref_table)
+        const change = (next: Json | undefined) => {
+          setLinking(undefined)
+          if (!canWrite || recordRefId(next, field.ref_table) === id) return
+          const changes = { [field.field_id]: next }
+          void submitData(store, set, {
+            editId: `todo:${sourceId}:${record.record_id}:${field.field_id}`, label: field.name,
+            operations: setValuesOps(sourceId, record, changes) as Operation[], overlay: { [record.record_id]: changes },
+          })
+        }
+        return <div key={field.field_id} className="aiws-ctl-form-col">
+          <div className="aiws-ctl-form-row">
+            <span>{field.name}</span>
+            {id && <button type="button" className="aiws-link" onClick={() => onFollow?.(field.ref_table!, id)}>
+              <RecordRefDisplay field={field} value={value} variant="name" />
+            </button>}
+            {canWrite && <button type="button" className="aiws-link" data-testid={'aiws-todo-reference-' + field.field_id}
+              onClick={() => setLinking(linking === field.field_id ? undefined : field.field_id)}>{t('aiworkspace.common.edit')}</button>}
+          </div>
+          {canWrite && linking === field.field_id && <RecordRefInput field={field} value={value} onChange={change} onCancel={() => setLinking(undefined)} />}
+        </div>
+      })}
       {base ? (
         <div className="aiws-ctl-form-col" data-testid="aiws-todo-due">
           <span className="aiws-ctl-form-label">{t('aiworkspace.todo.field.due')}</span>

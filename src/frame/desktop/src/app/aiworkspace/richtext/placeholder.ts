@@ -5,7 +5,7 @@ import { Plugin } from 'prosemirror-state'
 import { Decoration, DecorationSet } from 'prosemirror-view'
 import { aiwsT } from '../i18n'
 
-export function placeholderPlugin(): Plugin {
+export function placeholderPlugin(placeholder?: string): Plugin {
   return new Plugin({
     props: {
       decorations(state) {
@@ -13,7 +13,7 @@ export function placeholderPlugin(): Plugin {
         const decorations: Decoration[] = []
         const only = doc.childCount === 1 ? doc.firstChild : null
         if (only && only.isTextblock && only.content.size === 0 && only.type.name === 'paragraph') {
-          decorations.push(Decoration.node(0, only.nodeSize, { class: 'aiws-empty-doc', 'data-placeholder': aiwsT('aiworkspace.richtext.placeholder.emptyDoc') }))
+          decorations.push(Decoration.node(0, only.nodeSize, { class: 'aiws-empty-doc', 'data-placeholder': placeholder || aiwsT('aiworkspace.richtext.placeholder.emptyDoc') }))
           return DecorationSet.create(doc, decorations)
         }
         const { $from, empty } = state.selection

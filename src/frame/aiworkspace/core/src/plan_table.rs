@@ -18,6 +18,14 @@ mod footprint;
 pub use footprint::{check_footprint, footprint_refs};
 
 pub fn dispatch(p: &mut Planner, name: &str, op: &Value) -> OpResult {
+    if let Some(sid) = op["source_id"].as_str() {
+        if p.ov.entity(sid)?.is_some_and(|e| e.schema_id.as_deref() == Some(crate::standard::ORDER_SCHEMA)) {
+            p.require(sid, Cap::Read)?;
+            if name != "table.insert_records" && !(p.env.internal && matches!(name, "table.delete_records" | "table.restore_records")) {
+                return Err(WsError::invalid_op("order sources are immutable versions"));
+            }
+        }
+    }
     if let (Some(sid), Some(fid)) = (op["source_id"].as_str(), op["field_id"].as_str()) {
         if crate::standard::footprint_column(fid) && p.ov.entity(sid)?.and_then(|s| s.schema_id).as_deref() == Some(crate::standard::FOOTPRINT_SCHEMA) {
             return Err(WsError::invalid_schema("footprint projection fields are fixed"));
@@ -438,6 +446,16 @@ fn insert_records(p: &mut Planner, op: &Value) -> OpResult {
             p.ov.add_ref(body_ref_edge(&sid, rid, &body_id));
             rec.body_entity_id = Some(body_id);
         }
+        if src.schema_id.as_deref() == Some(crate::standard::ORDER_SCHEMA) {
+            for edge in order_refs(&rec)? {
+                if let Some(info) = p.ov.asset(&edge.dst_object_id)? {
+                    p.ov.assets.insert(edge.dst_object_id.clone(), info);
+                } else if !p.env.import && !p.env.replay {
+                    return Err(WsError::new(Code::DependencyUnavailable, "order file unavailable"));
+                }
+                p.ov.add_ref(edge);
+            }
+        }
         let mut n = json!({ "record_id": rid, "values": rec.values });
         if !rec.meta.is_empty() && p.env.internal {
             n["meta"] = Value::Object(rec.meta.clone());
@@ -660,10 +678,27 @@ pub(crate) fn selection_update(p: &Planner) -> WsResult<Option<Value>> {
     Ok((!clear.is_empty()).then(|| json!({ "op": "table.unset_values", "source_id": groups, "values": clear })))
 }
 
+pub fn order_files(text: &str) -> WsResult<BTreeSet<String>> {
+    let raw = crate::canonical::parse_strict(text)?;
+    Ok([("items", "image"), ("documents", "object")].into_iter()
+        .flat_map(|(list, field)| raw[list].as_array().into_iter().flatten().filter_map(move |v| v[field].as_str().map(str::to_string))).collect())
+}
+
+pub fn order_refs(rec: &RecordRow) -> WsResult<Vec<RefEdge>> {
+    let text = rec.values.get("object").and_then(Value::as_str).ok_or_else(|| WsError::invalid_schema("order object required"))?;
+    Ok(order_files(text)?.into_iter().map(|id| {
+        let mut edge = RefEdge::local(&rec.source_id, &format!("order/{}", rec.record_id), "asset", "");
+        edge.dst_object_id = id;
+        edge
+    }).collect())
+}
+
 fn record_refs(p: &Planner, rec: &RecordRow) -> WsResult<Vec<RefEdge>> {
     let mut out = Vec::new();
-    if p.ov.entity(&rec.source_id)?.and_then(|e| e.schema_id).as_deref() == Some(crate::standard::FOOTPRINT_SCHEMA) {
-        out.extend(footprint_refs(rec));
+    match p.ov.entity(&rec.source_id)?.and_then(|e| e.schema_id).as_deref() {
+        Some(crate::standard::FOOTPRINT_SCHEMA) => out.extend(footprint_refs(rec)),
+        Some(crate::standard::ORDER_SCHEMA) => out.extend(order_refs(rec)?),
+        _ => {}
     }
     for f in p.ov.fields(&rec.source_id)? {
         if f.alive() && f.def.ty == FieldType::ObjectRef {

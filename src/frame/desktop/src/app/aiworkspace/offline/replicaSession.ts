@@ -87,6 +87,7 @@ function reverted(touched: Touched[]): Touched[] {
 }
 
 export class ReplicaWorkspaceSession implements WorkspaceSession {
+  onlineSession() { return this.isLive() ? this.direct : null }
   /** Offline there is no service clock to ask: the device's own is all there is. */
   async serverTime() { return null }
   async assetStreamUrl() { return null }
@@ -422,7 +423,7 @@ export class ReplicaWorkspaceSession implements WorkspaceSession {
   private async catchUp() {
     for (;;) {
       if (this.closed || this.isStopped()) return
-      const page = await this.client.getChanges(this.ws, this.epoch, this.confirmedSeq)
+      const page = await this.client.getChanges(this.ws, this.epoch, this.confirmedSeq, 200, this.wsInfo.order_version === 1)
       if (!page.ok) { this.streamError(page.error.code, page.error.detail); return }
       if (page.changes.length > 0) {
         await this.exclusive(async () => {

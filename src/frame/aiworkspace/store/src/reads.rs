@@ -255,7 +255,7 @@ impl Workspace {
         if !self.objects.has_object(&object_id) {
             return Err(WsError::new(Code::ResourceReclaimed, "that version's content was reclaimed after its retention period").with_data(json!({ "object_ids": [object_id] })));
         }
-        let object = self.readable_version_object(&ctx, &access, &object_id)?;
+        let object = self.readable_version_object(&ctx, &access, entity_id, &object_id)?;
         if object["ws_type"] != json!(e.type_id) {
             return Err(WsError::invalid_schema("stored version has another type"));
         }
@@ -329,7 +329,7 @@ impl Workspace {
                 if known.is_none() || !self.objects.has_object(obj) {
                     return Err(WsError::new(Code::ReferenceBroken, "that fixed version is not available here"));
                 }
-                let content = self.readable_version_object(&ctx, &access, obj)?;
+                let content = self.readable_version_object(&ctx, &access, id, obj)?;
                 return Ok(json!({ "ok": true, "reference": with_ws(&reference, &self.workspace_id), "canonical": canonical_reference(&with_ws(&reference, &self.workspace_id))?,
                                   "object_id": obj, "content_rev": known, "fixed": true, "object": content }));
             }
@@ -350,6 +350,9 @@ impl Workspace {
     /// entity's content object in that snapshot. Anything else is `VERSION_NOT_RETAINED`.
     fn resolve_retained(&self, access: &aiworkspace_core::access::Access, canon: &Value) -> WsResult<Value> {
         use aiworkspace_core::materialize::ObjectSource;
+        if !reference_is_local(canon) && canon["workspace_id"] != self.workspace_id {
+            return Err(WsError::new(Code::DependencyUnavailable, "cross-workspace references are resolved by their own workspace"));
+        }
         let not_retained = |what: String| WsError::new(Code::VersionNotRetained, what);
         let epoch = canon["version"]["epoch"].as_str().unwrap_or("");
         let seq = canon["version"]["seq"].as_u64().unwrap_or(0);
@@ -391,7 +394,7 @@ impl Workspace {
         let Some(object_id) = object_id else {
             return Err(WsError::not_found(format!("entity {id} is not part of seq {seq}")));
         };
-        let object = self.readable_version_object(&ctx, access, &object_id)?;
+        let object = self.readable_version_object(&ctx, access, id, &object_id)?;
         let mut reference = canon.clone();
         reference["workspace_id"] = json!(self.workspace_id);
         Ok(json!({ "ok": true, "reference": reference, "canonical": reference, "fixed": true, "snapshot_id": snapshot_id,
@@ -400,9 +403,17 @@ impl Workspace {
 
     /// An immutable version must match its object id. Check the target recorded in that version
     /// against today's permissions before handing out the object or a plan to restore it.
-    fn readable_version_object(&self, ctx: &dyn ReadCtx, access: &Access, id: &str) -> WsResult<Value> {
+    fn readable_version_object(&self, ctx: &dyn ReadCtx, access: &Access, entity_id: &str, id: &str) -> WsResult<Value> {
         use aiworkspace_core::materialize::ObjectSource;
         let object = aiworkspace_core::canonical::parse_strict(&self.objects.get_object(id)?)?;
+        if object["schema_id"] == aiworkspace_core::standard::ORDER_SCHEMA
+            || (object["ws_type"] == TYPE_DIR && object["content"]["meta"]["private"] == true)
+        {
+            let current = read::readable_entity(ctx, access, entity_id)?;
+            if !aiworkspace_core::access::direct_grants_only(&current) || object["ws_type"] != current.type_id {
+                return Err(WsError::not_found("private version unavailable"));
+            }
+        }
         if object["ws_type"] == TYPE_ANNOTATION {
             let payload = object["content"].as_object().ok_or_else(|| WsError::invalid_schema("stored annotation content must be an object"))?;
             if (payload.contains_key("context") || aiworkspace_core::anchor::photo_range(payload).is_some())
@@ -579,6 +590,7 @@ impl Workspace {
         let now = self.now();
         let ctx = self.ctx(&now);
         let mut st = self.doc.prepare_cached("SELECT src_entity_id, kind FROM refs WHERE dst_object_id = ?1 AND kind IN ('asset', 'log')
+            AND src_selector NOT GLOB 'order/*'
             AND (src_selector NOT GLOB 'footprint/*' OR EXISTS(SELECT 1 FROM assets WHERE object_id=?1 AND bucket_version IS NOT NULL))").map_err(db_err)?;
         let ids: Vec<(String, String)> = st.query_map([object_id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(db_err)?.collect::<rusqlite::Result<_>>().map_err(db_err)?;
         for (id, kind) in ids {
@@ -592,10 +604,7 @@ impl Workspace {
             }
         }
         // the uploader may read back what it staged
-        let staged: Option<String> = self
-            .local
-            .query_row("SELECT principal FROM staged_assets WHERE object_id = ?1", [object_id], |r| r.get(0))
-            .ok();
+        let staged = self.staged_by(object_id)?;
         Ok(staged.as_deref() == Some(caller.principal.as_str()) && access.ws_caps.has(Cap::Read))
     }
 }

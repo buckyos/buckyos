@@ -158,7 +158,7 @@ fn entity_content_for(ctx: &dyn ReadCtx, e: &EntityRow, sink: &mut dyn ObjectSin
             content.insert("fields".into(), Value::Array(fields.iter().map(|f| f.def.to_value()).collect()));
             let footprints = e.schema_id.as_deref() == Some(crate::standard::FOOTPRINT_SCHEMA);
             let mut lines = Vec::new();
-            if template && footprints {
+            if template && (footprints || crate::access::direct_grants_only(e)) {
                 content.insert("records".into(), file_ref(sink, &lines)?);
                 return Ok(Value::Object(content));
             }
@@ -366,7 +366,7 @@ pub fn materialize_template_with_stamps(
             let row = out.get_or_insert_with(|| e.clone());
             row.payload.remove("links");
             row.payload.remove("mount_uploads");
-            if albums.contains(&row.entity_id) {
+            if crate::access::direct_grants_only(row) || albums.contains(&row.entity_id) {
                 row.payload.insert("members".into(), json!({}));
             } else if stamp_dirs.contains(&row.entity_id) {
                 let allow = approved.contains(&row.entity_id);
@@ -436,7 +436,7 @@ fn materialize_stripped(
             && !crate::anchor::target_visible(ctx, e.payload.get("target"), visible)? {
             stripped.get_or_insert_with(|| e.clone()).payload.remove("context");
         }
-        let object_id = if template && e.schema_id.as_deref() == Some(crate::standard::FOOTPRINT_SCHEMA) {
+        let object_id = if template && matches!(e.schema_id.as_deref(), Some(crate::standard::FOOTPRINT_SCHEMA | crate::standard::ORDER_SCHEMA)) {
             content_for(ctx, &e, sink, true)?
         } else if let Some(stripped) = stripped {
             content_object(ctx, &stripped, sink)?
@@ -626,6 +626,12 @@ pub fn load_ops(src: &dyn ObjectSource, content_root: &str, collab: &dyn Fn(&str
                     let records = content.remove("records").unwrap_or(Value::Null);
                     payload.remove("records");
                     let lines = if records.is_null() { vec![] } else { read_file_ref(src, &records)? };
+                    if entry["schema_id"] == crate::standard::ORDER_SCHEMA {
+                        for row in &lines {
+                            let text = row["values"]["object"].as_str().ok_or_else(|| WsError::invalid_schema("order object required"))?;
+                            assets.extend(crate::plan_table::order_files(text)?);
+                        }
+                    }
                     if entry["schema_id"] == crate::standard::FOOTPRINT_SCHEMA {
                         for row in lines {
                             let mut extra = row["values"].as_object().cloned().ok_or_else(||WsError::invalid_schema("footprint values required"))?;
@@ -738,6 +744,8 @@ pub fn rebuild_refs(ctx: &dyn ReadCtx, entity_ids: &[String]) -> WsResult<BTreeS
                     if r.alive() {
                         if e.schema_id.as_deref() == Some(crate::standard::FOOTPRINT_SCHEMA) {
                             out.extend(crate::plan_table::footprint_refs(r));
+                        } else if e.schema_id.as_deref() == Some(crate::standard::ORDER_SCHEMA) {
+                            out.extend(crate::plan_table::order_refs(r)?);
                         }
                         for d in &refs {
                             if let Some(v) = r.values.get(&d.field_id).filter(|v| v.is_object()) {

@@ -785,8 +785,9 @@ fn dispatch(state: &Arc<AppState>, method: &str, p: &Value, caller: &Caller, ses
         "doc.undo" => state.with_ws(ws_id()?, |ws| Ok(ws.undo(caller, p)))?,
         "doc.get_changes" => state.with_ws(ws_id()?, |ws| {
             let with_ops = p.get("filter").and_then(|f| f.get("detail")).and_then(Value::as_str) != Some("touched");
-            ws.get_changes(caller, s(p, "epoch")?, p.get("after_seq").and_then(Value::as_u64).unwrap_or(0),
-                           p.get("limit").and_then(Value::as_u64).unwrap_or(200) as usize, with_ops)
+            let notify_private = p["filter"]["notify_private"] == true;
+            ws.get_changes_filtered(caller, s(p, "epoch")?, p.get("after_seq").and_then(Value::as_u64).unwrap_or(0),
+                                    p.get("limit").and_then(Value::as_u64).unwrap_or(200) as usize, with_ops, notify_private)
         })?,
         "doc.checkpoint" => state.with_ws(ws_id()?, |ws| Ok(ws.checkpoint(caller)?.to_json()))?,
         "doc.export" => state.with_ws(ws_id()?, |ws| {
@@ -1265,21 +1266,22 @@ async fn asset(State(state): State<Arc<AppState>>, Path((workspace_id, object_id
     };
     let (st, c, o) = (state.clone(), caller.clone(), object_id.clone());
     let result = blocking(move || {
-        let info = st.with_ws(&workspace_id, |ws| {
+        let (info, private) = st.with_ws(&workspace_id, |ws| {
             if !ws.can_read_asset(&c, &o)? {
                 return Err(WsError::not_found("asset not found"));
             }
-            ws.asset_info(&o)
+            Ok((ws.asset_info(&o)?, ws.private_asset(&o)?))
         })?;
         Ok(match info {
-            Some(a) => (a.media_type, a.size),
+            Some(a) => (a.media_type, a.size, private),
             // staged, not yet referenced: its uploader reads it back
-            None => ("application/octet-stream".to_string(), st.svc.objects.file_size(&o)?),
+            None => ("application/octet-stream".to_string(), st.svc.objects.file_size(&o)?, true),
         })
     })
     .await;
     match result {
-        Ok((media, size)) => stream::ranged(&state, &object_id, passive_type(&media), size, &headers, "private, max-age=31536000, immutable").await,
+        Ok((media, size, private)) => stream::ranged(&state, &object_id, passive_type(&media), size, &headers,
+            if private { "private, no-store" } else { "private, max-age=31536000, immutable" }).await,
         Err(e) => http_error(e, Some(&caller), "asset"),
     }
 }

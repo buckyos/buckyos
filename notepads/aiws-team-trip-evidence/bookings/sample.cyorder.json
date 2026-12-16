@@ -1,0 +1,20 @@
+{
+  "site": "example.com",
+  "order_id": "KIX-DEMO-0426",
+  "placed_on": "2026-03-01",
+  "status": "placed",
+  "items": [
+    {
+      "name": "关西往返机票 · 去程",
+      "quantity": 1
+    },
+    {
+      "name": "关西往返机票 · 返程",
+      "quantity": 1
+    }
+  ],
+  "total": {
+    "currency": "CNY",
+    "amount": 848000
+  }
+}

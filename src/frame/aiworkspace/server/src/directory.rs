@@ -1238,17 +1238,23 @@ pub async fn repr_route(State(state): State<Arc<AppState>>, Path((ws, object_id)
         Err(r) => return r,
     };
     let (st, c, o) = (state.clone(), caller.clone(), object_id.clone());
-    match blocking(move || st.with_ws(&ws, |w| w.can_read_asset(&c, &o))).await {
-        Ok(true) => {}
-        Ok(false) => return http_error(WsError::not_found("asset not found"), Some(&caller), "repr"),
+    let private = match blocking(move || st.with_ws(&ws, |w| {
+        if !w.can_read_asset(&c, &o)? { return Err(WsError::not_found("asset not found")); }
+        w.private_asset(&o)
+    })).await {
+        Ok(private) => private,
         Err(e) => return http_error(e, Some(&caller), "repr"),
-    }
+    };
     let nfs = match Nfs::open(&state).await {
         Ok(n) => n,
         Err(e) => return http_error(e, Some(&caller), "repr"),
     };
     let r = rendition(&nfs, None, Some(json!({ "obj_id": object_id })), edge_of(&q)).await;
-    rendition_response(&nfs, r).await
+    let mut response = rendition_response(&nfs, r).await;
+    if private {
+        response.headers_mut().insert(header::CACHE_CONTROL, "private, no-store".parse().unwrap());
+    }
+    response
 }
 
 /// `GET /kapi/aiworkspace/mount/<workspace_id>/<entity_id>/<name>`: a file of a mounted directory the caller reads, by

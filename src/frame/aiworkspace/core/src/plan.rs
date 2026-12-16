@@ -329,6 +329,9 @@ impl<'a> Planner<'a> {
     /// The entity if it exists and is visible to the caller's scope.
     pub fn entity_opt(&self, id: &str) -> WsResult<Option<EntityRow>> {
         let Some(e) = self.ov.entity(id)?.filter(|e| self.access.sees_scope(e)) else { return Ok(None) };
+        if crate::access::direct_grants_only(&e) && !self.access.can_read(&self.ov, &e)? {
+            return Ok(None);
+        }
         if !self.env.import && !self.env.internal && e.type_id == TYPE_ANNOTATION
             && crate::anchor::photo_range(&e.payload).is_some() && !self.access.can_read(&self.ov, &e)? {
             return Ok(None);
@@ -1294,6 +1297,9 @@ fn entity_clone(p: &mut Planner, op: &Value) -> OpResult {
     let src = p.entity_alive(id)?;
     if !p.access.can_read(&p.ov, &src)? {
         return Err(WsError::not_found(format!("entity {id} not found")));
+    }
+    if crate::access::direct_grants_only(&src) {
+        return Err(WsError::denied("private sources cannot be cloned into shared data"));
     }
     if is_system_id(id) || src.type_id == TYPE_CONTAINER || src.type_id == TYPE_CELL {
         return Err(WsError::invalid_op("entity.clone copies data entities; Blocks and containers are copied by creating them"));

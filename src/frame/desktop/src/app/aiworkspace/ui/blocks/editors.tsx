@@ -133,7 +133,7 @@ export function LockScope({ entity, onAcquired, intentKey, children }: { entity:
 
 // ---- rich text
 
-export function RichTextCell({ entity, entityId, renderEmbed, intentKey }: { entity: EntityEnvelope | undefined; entityId: string; renderEmbed: (reference: Reference) => ReactNode; intentKey?: string }) {
+export function RichTextCell({ entity, entityId, renderEmbed, intentKey, placeholder }: { entity: EntityEnvelope | undefined; entityId: string; renderEmbed: (reference: Reference) => ReactNode; intentKey?: string; placeholder?: string }) {
   const ui = useWorkspaceUi()
   const access = useWriteAccess(entity)
   const collabRef = useRef<RichTextCollab | null>(null)
@@ -153,6 +153,7 @@ export function RichTextCell({ entity, entityId, renderEmbed, intentKey }: { ent
         onAnnotate={ui.annotate ?? undefined}
         onCollab={onCollab}
         intentKey={intentKey}
+        placeholder={placeholder}
       />
     </LockScope>
   )
