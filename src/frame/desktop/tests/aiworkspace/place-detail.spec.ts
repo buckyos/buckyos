@@ -1,5 +1,5 @@
 import { standardTableOp } from 'buckyos'
-import { expect, openWorkspacePage, test } from './fixtures'
+import { expect, openWorkspacePage, test, workspacePage } from './fixtures'
 
 const owner = 'tok-alice'
 const reader = 'tok-bob'
@@ -97,7 +97,8 @@ test('an inspection map uses a trusted desktop presenter, isolates records and f
   await report.press('Enter')
   await expect(output).toHaveText('1/report/sites/gate')
   await page.getByTestId('aiws-panel-expand').click()
-  await expect(detail.getByTestId('aiws-map-manage')).toHaveCount(0)
+  await expect(detail.getByTestId('aiws-map-tab-edit')).toHaveCount(0)
+  await expect(detail.getByTestId('aiws-map-tab-style')).toHaveCount(0)
   const log = detail.getByRole('tab', { name: '巡检记录' })
   await log.click()
   await expect(detail.getByRole('tabpanel')).toContainText('例行检查')
@@ -123,6 +124,16 @@ test('an inspection map uses a trusted desktop presenter, isolates records and f
   ] }])
   expect(update.status).toBe('accepted')
   await expect(detail).toContainText('负责人 · 周工')
+  const standalone = (surface: string, map: string) =>
+    page.goto(workspacePage(ws.workspace_id, surface) + '&page=control&block=' + map + '&record=gate&occ=place%3Asites')
+  await standalone('other', 'foreign-map')
+  await expect(detail).toHaveAttribute('data-record-id', 'gate')
+  await expect(output).toHaveCount(0)
+  await standalone('free', 'site-map')
+  await expect(page.getByTestId('aiws-control-page-site-map')).toBeVisible()
+  await expect(detail).toContainText('负责人 · 周工')
+  await expect(output).toHaveAttribute('data-commit', 'false')
+  await expect(report).toBeVisible()
   await share({ resource: 'inspector', deny: ['read'] })
   await expect(output).toHaveCount(0)
   await expect(report).toHaveCount(0)

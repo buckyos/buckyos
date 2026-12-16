@@ -71,7 +71,7 @@ function Stamp({ mapId, place, angle }: Props & { angle?: number }) {
 function CornerField(props: Props & { field: string; angle?: number }) {
   const { session } = useStore()
   const file = usePlaceFiles(props, [props.field], true)[0]
-  const still = useAssetStill(sessionAssetReader(session), file?.member ?? null, file?.name ?? '', { width: 100, height: 100 })
+  const still = useAssetStill(sessionAssetReader(session), file?.member ?? null, file?.name ?? '', { width: 136, height: 136 })
   return file && still.status === 'ready' ? <img className="aiws-map-place-corner" data-testid="aiws-map-place-corner"
     style={{ rotate: (props.angle ?? 0) + 'deg' }} alt="" src={still.url} draggable={false} /> : null
 }
@@ -149,7 +149,7 @@ function PhotoButton({ file, more, open, fail }: {
 }) {
   const { t } = useAiwsText()
   const reader = sessionAssetReader(useStore().session)
-  const still = useAssetStill(reader, file?.member ?? null, file?.name ?? '', { width: 100, height: 100 })
+  const still = useAssetStill(reader, file?.member ?? null, file?.name ?? '', { width: 240, height: 240 })
   const error = still.status === 'error' && file?.member.object_id
   useEffect(() => { if (error) fail(error) }, [error, fail])
   return <button type="button" onClick={open} data-testid={more ? 'aiws-map-place-more' : 'aiws-map-place-photo'}
@@ -165,9 +165,9 @@ function Strip({ files, album }: { files: PlaceFile[]; album?: Album }) {
   const fail = useCallback((id: string) => setFailed(old => old.includes(id) ? old : [...old, id]), [])
   const available = files.filter(f => !failed.includes(f.member.object_id))
   if (!available.length) return null
-  const visible = available.slice(0, 8)
+  const visible = available.slice(0, album ? 4 : 8)
   const more = album && visible.length > 1 ? visible.pop() : undefined
-  return <div className="aiws-map-place-photos" data-testid="aiws-map-place-photos">
+  return <div className="aiws-map-place-photos" data-single={available.length === 1 || undefined} data-testid="aiws-map-place-photos">
     {visible.map(f => <PhotoButton key={f.member.object_id} file={f} more={false} open={() => setTarget({ start: f.key })} fail={fail} />)}
     {album && <PhotoButton key="more" file={more} more open={() => setTarget({})} fail={fail} />}
     {target && <Browser files={available} start={target.start} album={target.start ? undefined : album} close={() => setTarget(undefined)} />}

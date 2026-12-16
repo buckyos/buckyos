@@ -717,6 +717,11 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
     ? [...new Map(same.flatMap(p => projection.visits.get(p.key) ?? []).map(row => [row.record_id, row])).values()] : []
   const selectedRecord = popover?.kind === 'detail' && popover.record
   const record = selectedRecord && related.some(row => row.record_id === selectedRecord) ? selectedRecord : visit?.record
+  // Older mapPresentation controls supply labels and callbacks. Offer the same icon row and target picker.
+  const alternatives = !presenter && arrival?.record && arrival.record !== visit?.record
+    ? related.filter(row => row.record_id === visit?.record || row.record_id === arrival.record).map(row => ({
+      label: textOf(row.values[fieldMap.title]) || row.record_id, record: refOf(stopsId, row.record_id),
+    })) : []
   const activity = related.find(r => r.record_id === record)?.values
   const time = textOf(activity?.[fieldMap.time]) || optionLabel(visits.fields, fieldMap.period, textOf(activity?.[fieldMap.period]))
   const routeDetail = (route?: MapRoute, compact = false) => {
@@ -893,21 +898,15 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
           onDelete={() => { setPopover(null); remove(detail) }}
           select={selectVisit} route={id => routeDetail(arrivals.find(route => route.record === id), true)}
           walking={id => arrivals.some(route => route.record === id && route.mode === 'walking')}
-          progress={!presenter && record && presentation?.setLabel && !readOnlyNow && mode !== 'presentation_edit' && <div className="aiws-map-progress">
-            {arrival?.record && arrival.record !== visit?.record && <select aria-label={t('aiworkspace.map.stops')} value={record}
-              onChange={e => setPopover({ ...popover, record: e.target.value })}>
-              {related.filter(row => row.record_id === visit?.record || row.record_id === arrival.record).map(row =>
-                <option key={row.record_id} value={row.record_id}>{textOf(row.values[fieldMap.title]) || row.record_id}</option>)}
-            </select>}
-            <button type="button" className="aiws-primary" data-testid="aiws-map-set-current"
-              disabled={!!presentation.clearLabel && record === presentation.current} onClick={e => { if (e.isTrusted) presentation.onAction(record, 'set') }}>
-              {presentation.setLabel}
-            </button>
-            {presentation.clearLabel && <button type="button" data-testid="aiws-map-clear-current" onClick={e => { if (e.isTrusted) presentation.onAction(record, 'clear') }}>
-              {presentation.clearLabel}
-            </button>}
-          </div>}
-          legacy={readStops && <>
+          progress={!presenter && record && presentation?.setLabel && !readOnlyNow && mode !== 'presentation_edit' ? {
+            actions: [{
+              id: 'set', order: -20, icon: 'flag', label: presentation.setLabel,
+              disabled: !alternatives.length && !!presentation.clearLabel && record === presentation.current,
+              targets: alternatives.length ? alternatives : undefined,
+            }, ...presentation.clearLabel ? [{ id: 'clear', order: -10, icon: 'flag-off' as const, label: presentation.clearLabel }] : []],
+            act: (id, target) => presentation.onAction(target?.selector.record_id ?? record, id === 'clear' ? 'clear' : 'set'),
+          } : undefined}
+          legacy={readStops && (visit || arrivals.length > 0 || related.length > 0) && <>
             {visit && <span data-testid="aiws-map-detail-when">
               {[detail.date || (visit.day === 'none' ? t('aiworkspace.map.unplanned') : visit.day), time, visit.current && presentation?.currentLabel].filter(Boolean).join(' · ')}
             </span>}

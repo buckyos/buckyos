@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { renderPackage } from './print-package'
 import { devices, type Page } from '@playwright/test'
-import { test, expect, asUser, expectAllCommitted, fitAll, mainMenu, openPhoneMenu, openWorkspacePage, phoneRow, setCanvasMode, Api } from './fixtures'
+import { test, expect, asUser, expectAllCommitted, fitAll, mainMenu, openPhoneMenu, openWorkspacePage, phoneRow, setCanvasMode, workspacePage, Api } from './fixtures'
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABAAAAAJCAIAAAC0SDtlAAAAFElEQVR42mPQiDpBEmIY1TAoNAAAk1q5oVLxFXwAAAAASUVORK5CYII=', 'base64')
 const alice = 'tok-alice', bob = 'tok-bob'
@@ -403,6 +403,36 @@ test('TR00–04, O01, B01, C07 · real template, isolated sources, projected vis
 test.describe('M01–02', () => {
   test.use({ isMobile: true, hasTouch: true, userAgent: devices['Pixel 7'].userAgent, viewport: { width: 390, height: 844 } })
   const mapTool = (page: Page, id: string) => page.getByTestId('aiws-map-' + id + '-places-map')
+  test('a phone place link opens the fullscreen map with its actions and visits', async ({ api, page }) => {
+    const ws = await create(api)
+    const head = await api.headSeq(alice, ws.workspace_id)
+    const viewer = 'tok-foot'
+    await asUser(page, viewer)
+    await page.goto(workspacePage(ws.workspace_id, 'page-itinerary') + '&block=places-map&record=p2&occ=place%3Aplaces')
+    const detail = page.getByTestId('aiws-map-detail')
+    await expect(page.getByTestId('aiws-control-page-places-map')).toBeVisible()
+    await expect(detail).toHaveAttribute('data-record-id', 'p2')
+    await expect(page.getByTestId('aiws-html-active-trip-bar')).toHaveCount(1)
+    await expect(page.getByTestId('aiws-html-active-overview-table')).toHaveCount(0)
+    await expect(detail.getByTestId('aiws-map-action-set')).toBeVisible()
+    await expect(detail.getByTestId('aiws-map-set-current')).toHaveCount(0)
+    await page.getByTestId('aiws-panel-expand').tap()
+    await detail.getByTestId('aiws-map-tab-itinerary').tap()
+    await expect(detail.getByTestId('aiws-stop-i3')).toBeVisible()
+    expect(await api.headSeq(alice, ws.workspace_id)).toBe(head)
+    await detail.getByTestId('aiws-map-action-set').tap()
+    await expect(detail.getByTestId('aiws-map-action-clear')).toBeVisible()
+    const current = await api.table(viewer, ws.workspace_id, { source_id: 'current_activities' })
+    expect(current.rows.map(row => row.values.item)).toMatchObject([{ selector: { record_id: 'i3' } }])
+    expect(await api.headSeq(alice, ws.workspace_id)).toBe(head + 1)
+    const revoked = await api.rpc(alice, 'acl.set', { workspace_id: ws.workspace_id, changes: [
+      { subject: 'foot', resource: 'trip-bar', deny: ['read'] },
+    ] })
+    expect(revoked.ok, JSON.stringify(revoked)).toBe(true)
+    await expect(page.getByTestId('aiws-html-active-trip-bar')).toHaveCount(0)
+    await expect(detail.getByTestId('aiws-map-action-clear')).toHaveCount(0)
+    await expect(detail).toHaveAttribute('data-record-id', 'p2')
+  })
   for (const [width, height] of [[390, 844], [320, 700], [844, 390]]) {
     test(`phone companion opens the map and follows a stop at ${width} × ${height}`, async ({ api, page }) => {
       await page.setViewportSize({ width, height })
@@ -981,7 +1011,6 @@ test.describe('M01–02', () => {
     const ws = await create(api, true, { start_date: '2027-12-19', end_date: '2027-12-21' })
     const { workspace_id } = ws
     const viewer = 'tok-foot'
-    const legacy = process.env.AIWS_E2E_PACKAGE_VERSION === '0.1.30'
     const names = ['索玛亚博物馆', '林肯公园', '国家人类学博物馆', '查普尔特佩克城堡', '湖畔餐厅', '水园博物馆', '博拉故居']
     const points = [[19.441, -99.205], [19.431, -99.196], [19.426, -99.185], [19.42, -99.18],
       [19.418, -99.199], [19.411, -99.196], [19.404, -99.186]]
@@ -1074,7 +1103,7 @@ test.describe('M01–02', () => {
     await page.locator('[data-visit="i4"]').tap()
     await expect(page.getByTestId('aiws-map-detail')).toContainText(names[4])
     expect(await api.headSeq(alice, workspace_id)).toBe(before)
-    await page.getByTestId(legacy ? 'aiws-map-set-current' : 'aiws-map-action-set').tap()
+    await page.getByTestId('aiws-map-action-set').tap()
     await progress(5)
     await page.keyboard.press('Escape')
     await page.emulateMedia({ colorScheme: 'dark' })
@@ -1084,7 +1113,7 @@ test.describe('M01–02', () => {
     await expect(lines).toHaveAttribute('opacity', '0.23')
     await selectRange(page, 'all', 'D1')
     await page.locator('[data-visit="i4"]').tap()
-    await page.getByTestId(legacy ? 'aiws-map-clear-current' : 'aiws-map-action-clear').tap()
+    await page.getByTestId('aiws-map-action-clear').tap()
     await progress(2)
     await page.keyboard.press('Escape')
     await set('trip', 'summary', 'status', 'preparing')
@@ -1096,7 +1125,7 @@ test.describe('M01–02', () => {
     await expect(page.locator('g[data-arrival="4"]')).toHaveCount(0)
     await page.locator('[data-visit="i3"]').tap()
     await page.getByTestId('aiws-panel-expand').tap()
-    if (!legacy) await page.getByTestId('aiws-map-tab-itinerary').tap()
+    await page.getByTestId('aiws-map-tab-itinerary').tap()
     await expect(page.getByTestId('aiws-prepare-walks-places-map')).toBeVisible()
     await page.keyboard.press('Escape')
     await page.keyboard.press('Escape')
@@ -1107,7 +1136,7 @@ test.describe('M01–02', () => {
     await schedule(page, 'switch').tap()
     await page.locator('[data-visit="i4"]').tap()
     await expect(page.getByTestId('aiws-map-detail')).toBeVisible()
-    await expect(page.getByTestId(legacy ? 'aiws-map-set-current' : 'aiws-map-action-set')).toHaveCount(0)
+    await expect(page.getByTestId('aiws-map-action-set')).toHaveCount(0)
   })
 
   test('an undated empty trip opens on the itinerary, switches to the map and can start a memory from preparation', async ({ api, page }) => {

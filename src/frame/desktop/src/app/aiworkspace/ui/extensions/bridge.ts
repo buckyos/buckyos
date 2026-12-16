@@ -22,8 +22,7 @@ import { listDirectory } from '../directory/listing'
 import { instantiatePage } from './pages'
 import { readable } from '../canvas/reading'
 import type { CanvasOutline } from '../canvas/canvasOutline'
-import { placeDetailConfig } from '@controls/placeDetail'
-import { registerPlaceDetail } from '../controls/schedule/placeDetail'
+import { placePresenter, registerPlaceDetail } from '../controls/schedule/placeDetail'
 import { canPresentMap, presentMap } from '../controls/schedule/state'
 import { extensionParams, watchParams, readOverrides, surfaceOf } from '../controls/schedule/params'
 import { numericPlacement } from '../canvas/layout'
@@ -49,7 +48,8 @@ export type HtmlPanel =
 
 export interface BridgeTarget {
   canvas?: CanvasOutline | null
-  placeDetails?: boolean
+  /** A standalone map starts its presenter for this map alone. Canvas runtimes may serve several maps. */
+  placeDetails?: boolean | string
   showPanel?: (panel: HtmlPanel) => void
   pickPhotos?: () => Promise<File[]>
   alive?: () => boolean
@@ -425,14 +425,10 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
   const { canvas } = target
   return {
     placeDetail: target.placeDetails && interactive && !action ? (mapId, render, activate) => {
+      if (typeof target.placeDetails === 'string' && target.placeDetails !== mapId) return limit()
       const cellId = target.cell.entity_id
       const surface = surfaceOf(store, cellId)
-      const valid = () => {
-        const map = store.outline.get(mapId)
-        return !!surface && !!available(surface) && !!available(mapId) && map?.kind === 'map' &&
-          surfaceOf(store, mapId) === surface && surfaceOf(store, cellId) === surface &&
-          placeDetailConfig(map.config?.place_detail).presenter?.entity_id === cellId
-      }
+      const valid = () => !!surface && !!available(mapId) && placePresenter(store, mapId, surface) === cellId
       if (!valid()) return limit()
       const sources = new Set(Object.entries(bindings).flatMap(([name, b]) => {
         const ref = name === 'source' ? target.payload.source_ref : b
@@ -444,6 +440,7 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
       return () => { unwatch(); remove() }
     } : undefined,
     present: canvas && interactive && !action ? (mapId, spec, activate) => {
+      if (mapId && typeof target.placeDetails === 'string' && target.placeDetails !== mapId) return limit()
       const cellId = target.cell.entity_id
       const local = (id: string) => available(id) && surfaceOf(store, id) === canvas.surfaceId
       const valid = () => local(cellId) && available(canvas.surfaceId) && (!mapId || local(mapId) && canPresentMap(store, cellId, mapId))

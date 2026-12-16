@@ -15,6 +15,8 @@ import { serverClock } from '../../state/serverClock'
 import { useAiwsText } from '../../useAiwsText'
 import { AssetBlobImage } from './AssetBlobImage'
 import { useBudgetSlot } from '../blocks/budget'
+import { useBlockContext } from '../blocks/useBlockContext'
+import { useParamConfig } from '../controls/schedule/params'
 import { blockRegistry, type BlockDefinition, type RenderContext } from '../blocks/registry'
 import { cellOp } from '../blocks/ops'
 import { makeBridge, type HtmlPanel } from './bridge'
@@ -167,11 +169,12 @@ function HtmlView(context: RenderContext) {
 }
 
 /** Mounted after activation (or by itself in view mode, `live`: nothing to stop or go back to): the real runtime. */
-function HtmlActive(context: RenderContext & { live?: boolean; action?: Json }) {
+function HtmlActive(context: RenderContext & { live?: boolean; action?: Json; detailFor?: string }) {
   const { phone, identity } = useShell()
   const ui = useContext(WorkspaceUiContext)
   const reading = useContext(ReadingContext)
-  const fullscreen = useFullscreen(useStore(), context.cell.parent_id ?? '')
+  const selected = useFullscreen(useStore(), context.cell.parent_id ?? '')
+  const fullscreen = context.detailFor ?? selected
   const insets = useContext(FullscreenInsets)
   const canvas = useContext(CanvasOutlineContext)
   const [height, setHeight] = useState(0)
@@ -215,7 +218,7 @@ function HtmlActive(context: RenderContext & { live?: boolean; action?: Json }) 
     const onEmit = (name: string, params: Record<string, Json>) => (runtime.alive ? raiseEvent({ store, instanceId: cellId, event: name, params, mode, interactive, openEntity, phone, reading, alive: () => runtime.alive }) : Promise.resolve({ handled: false, event_id: null }))
     const runtime: HtmlRuntime = new HtmlRuntime(src, makeBridge(store, { cell, payload: context.payload, keyRevs: context.keyRevs, source: context.source, mode, interactive, onEmit, openEntity, expand: (h, w) => { setHeight(h); setWidth(w) }, openNote: ui?.showAnnotations,
       showPanel, alive: () => runtime.alive, canvas: context.live && source?.trusted ? canvas : null,
-      placeDetails: !!(context.live && source?.trusted),
+      placeDetails: context.live && source?.trusted && (context.detailFor ?? true),
       pickPhotos: () => new Promise<File[]>(resolve => {
         const input = picker.current
         if (!input || input.disabled) throw new Error(t('aiworkspace.table.readOnly.noAppend'))
@@ -239,6 +242,7 @@ function HtmlActive(context: RenderContext & { live?: boolean; action?: Json }) 
     runtime.mount(host, insets).then(() => {
       if (cancelled) return
       runtime.pushClock(clock.now() - Date.now())
+      if (context.detailFor) return
       if (isolated && !context.action && context.source?.type_id === 'buckyos.table-source') {
         offRecord = onRecordFocus(store, cellId, focus => { void runtime.request('record', { ...focus }).catch(() => undefined) })
       }
@@ -246,7 +250,7 @@ function HtmlActive(context: RenderContext & { live?: boolean; action?: Json }) 
     }).catch((error: unknown) => { if (!cancelled && runtime.alive) setFailure(error instanceof Error ? error.message : String(error)) })
     return () => { cancelled = true; offClock(); offForward(); offRecord(); runtime.dispose(); showPanel(undefined); if (runtimeRef.current === runtime) runtimeRef.current = null }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [store, htmlKey, cellId, mode, interactive, attempt, phone, reading, bindingKey, fullscreen, canvas])
+  }, [store, htmlKey, cellId, mode, interactive, attempt, phone, reading, bindingKey, fullscreen, canvas, context.detailFor])
   useEffect(() => { runtimeRef.current?.pushInsets(insets) }, [insets])
   // the instance's properties as they change reach the running extension (H1)
   const configKey = JSON.stringify(context.payload.config ?? {})
@@ -281,6 +285,16 @@ function HtmlActive(context: RenderContext & { live?: boolean; action?: Json }) 
 export function ContextHtml({ context, action }: { context: RenderContext; action: Json }) {
   return context.interactive && context.documentDefinition?.trusted && context.documentDefinition.html?.api_version === 8
     ? <HtmlActive {...context} action={action} live/> : null
+}
+
+/** This page has no visible HTML block. Run only trusted presenters that support the detail contract. */
+export function PlaceDetailHtml({ mapId, cellId }: { mapId: string; cellId: string }) {
+  const { context, resolution } = useBlockContext({ cellId, mode: 'view', view: 'canvas' })
+  const config = useParamConfig(cellId, context?.payload.config)
+  const definition = context?.documentDefinition
+  const live = resolution?.ok && context?.interactive && definition?.trusted && definition.html?.api_version === 8
+  const slot = useBudgetSlot(live ? 'html' : null)
+  return live && slot ? <HtmlActive {...context} payload={{ ...context.payload, config }} detailFor={mapId} live /> : null
 }
 
 export const htmlBlock: BlockDefinition = {

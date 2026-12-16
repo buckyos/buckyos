@@ -20,7 +20,7 @@ type Spec = NonNullable<FormDef['stamp']>
 type Target = { table: string; record: string }
 
 /** Place detail on a map and in a table use the same default form and the same owner-managed directory. */
-export function PlaceStamp({ table, record }: Target) {
+export function PlaceStamp({ table, record, onDone }: Target & { onDone?: () => void }) {
   const store = useStore()
   const source = useEntity(table)
   const allowed = source?.schema_id === PLACE_SCHEMA_ID && !source.deleted && source.capabilities.includes('read')
@@ -32,7 +32,7 @@ export function PlaceStamp({ table, record }: Target) {
   const library = spec && typeof spec.directory?.entity_id === 'string' && data.content.fields.some(f => f.field_id === spec.field && f.type === 'text') ? spec : undefined
   return <>
     {field && <PlaceStyle key={JSON.stringify([table, record])} table={table} record={record} field={field}
-      config={data.content.payload.config} stamp={library} />}
+      config={data.content.payload.config} stamp={library} onDone={onDone} />}
     {library && <Library key={JSON.stringify([table, record, library])} table={table} record={record} spec={library} />}
   </>
 }

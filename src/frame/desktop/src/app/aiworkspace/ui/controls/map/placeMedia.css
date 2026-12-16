@@ -1,14 +1,18 @@
-.aiws-map-place-photos { display:flex; gap:6px; align-items:flex-start; overflow:auto hidden; scrollbar-width:none; overscroll-behavior-x:contain; }
+.aiws-map-place-photos { position:relative; display:flex; gap:5px; align-items:flex-start; overflow:auto hidden; scrollbar-width:none; overscroll-behavior-x:contain; }
 .aiws-map-detail .aiws-map-place-photos button {
   position:relative; border:0; padding:0; border-radius:9px; overflow:hidden; background:var(--cp-surface-2);
-  flex:0 0 max(60px, calc((100% - 18px) / 4)); aspect-ratio:1; color:white;
+  flex:1 0 max(60px, calc((100% - 15px) / 4)); aspect-ratio:1; max-height:clamp(105px, 17dvh, 148px); color:white;
+}
+.aiws-map-detail .aiws-map-place-photos:has(> button:nth-child(5)) button { flex-basis:calc((100% - 30px) / 4); }
+.aiws-map-detail .aiws-map-place-photos[data-single] button:nth-of-type(2) {
+  position:absolute; inset:auto 6px 6px auto; aspect-ratio:auto; height:34px; width:72px; background:rgb(0 0 0 / 55%);
 }
 .aiws-map-place-photos img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
 .aiws-map-place-photos button span {
   position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
   background:rgb(0 0 0 / 45%); font-size:13px; font-weight:600;
 }
-.aiws-map-place-photos button span:first-child { flex-direction:column; gap:3px; background:var(--cp-surface-2); color:var(--cp-accent); }
+.aiws-map-place-photos button span:first-child { gap:4px; background:transparent; }
 .aiws-map-place-photos button span:first-child > svg:last-child { display:none; }
 .aiws-map-place-photos button:focus-visible { outline:3px solid var(--cp-accent); outline-offset:-3px; }
 .aiws-map-place-attachments > div { display:flex; border:1px solid var(--cp-border); border-radius:9px; margin-top:6px; }

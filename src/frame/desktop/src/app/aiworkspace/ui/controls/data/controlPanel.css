@@ -25,7 +25,7 @@
 .aiws-ctl-panel[data-suspended], .aiws-sheet-layer:has(> .is-suspended) { visibility: hidden; pointer-events: none; }
 .aiws-ctl-disclosure { display: flex; flex: none; align-items: center; padding: 0 6px; touch-action: none; }
 .aiws-root .aiws-ctl-disclosure button.aiws-tool { min-width: 44px; height: 44px; color: var(--cp-muted); }
-.aiws-root .aiws-ctl-disclosure .aiws-ctl-toggle { gap: 4px; margin-inline-end: auto; font-size: 13px; }
+.aiws-root .aiws-ctl-disclosure .aiws-ctl-toggle { gap: 4px; margin-inline: auto; font-size: 13px; }
 .aiws-sheet-layer:has(> .has-disclosure) { background: transparent; }
 .aiws-root .aiws-sheet-layer > .has-disclosure { padding-top: 0; border-radius: 22px 22px 0 0; max-height: calc(100% - max(14px, var(--aiws-inset-top, 0px))); height: min(52dvh, 460px); box-shadow: 0 -4px 24px #15263a24; }
 .aiws-root .aiws-sheet-layer > .has-disclosure.is-expanded { height: 92dvh; }

@@ -40,6 +40,7 @@ export interface ControlPanelProps {
     back?: () => void
     suspended?: boolean
     aboveSheet?: ReactNode
+    leading?: ReactNode
   }
   onClose: () => void
   /** The panel's title (on a phone the sheet's). */
@@ -143,6 +144,7 @@ function Disclosure({ disclosure, onClose, phone = false }: Pick<ControlPanelPro
       if (moved.current && event.detail) { event.stopPropagation(); event.preventDefault() }
       moved.current = false
     }}>
+    {!back && disclosure.leading}
     {back && <button type="button" className="aiws-tool" onClick={back} aria-label={t('aiworkspace.phone.back')} data-testid="aiws-panel-back"><ChevronLeft size={20} /></button>}
     <button type="button" className="aiws-tool aiws-ctl-toggle" aria-label={label} title={label} aria-expanded={expanded}
       data-testid="aiws-panel-expand" onClick={toggle} disabled={!!back}>

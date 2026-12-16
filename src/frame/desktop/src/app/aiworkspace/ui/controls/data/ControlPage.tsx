@@ -5,14 +5,44 @@
  * name, Back and those actions are the system's title row's (mobile-app-frame TODO T4.2). */
 
 import { ArrowLeft, Ellipsis } from 'lucide-react'
-import { useEntity, useStore } from '../../../state/hooks'
+import { useMemo } from 'react'
+import { useEntity, useOutlineVersion, useStore } from '../../../state/hooks'
+import { RunModeContext, useRunMode } from '../../../state/runMode'
 import { useAiwsText } from '../../../useAiwsText'
 import { usePublishedActions } from '../../blockui/commands'
+import { BlockBoundary } from '../../blocks/BlockHost'
+import { CanvasOutline, CanvasOutlineContext } from '../../canvas/canvasOutline'
+import { PlaceDetailHtml } from '../../extensions/HtmlBlockHost'
 import { MenuButton, type MenuItem } from '../../shell/popover'
 import { usePhone } from '../../shell/shellContext'
 import { usePhoneRow } from '../../phone/titleRow'
+import { placePresenter } from '../schedule/placeDetail'
+import { surfaceOf } from '../schedule/params'
+import { canPresentMap } from '../schedule/state'
 import { DataFlow } from './DataFlow'
 import './controlPanel.css'
+
+/** Record links on a phone bypass the canvas. Keep only this map's presenter running, without its toolbar. */
+function MapPresenter({ mapId }: { mapId: string }) {
+  const store = useStore()
+  useOutlineVersion()
+  const mode = useRunMode(store.runMode, 'view')
+  const phone = usePhone()
+  const surface = surfaceOf(store, mapId)
+  const cellId = placePresenter(store, mapId, surface, phone)
+  const progress = phone && cellId && canPresentMap(store, cellId, mapId)
+  const outline = useMemo(() => progress && surface ? new CanvasOutline(surface) : null, [progress, surface])
+  if (!mode.interactive || !cellId) return null
+  return <RunModeContext.Provider value={mode}>
+    <CanvasOutlineContext.Provider value={outline}>
+      <div hidden inert>
+        <BlockBoundary resetKey={cellId} fallback={() => null}>
+          <PlaceDetailHtml key={cellId} cellId={cellId} mapId={mapId} />
+        </BlockBoundary>
+      </div>
+    </CanvasOutlineContext.Provider>
+  </RunModeContext.Provider>
+}
 
 export function ControlPage({ containerId, onBack }: { containerId: string; onBack: () => void }) {
   const { t } = useAiwsText()
@@ -40,6 +70,7 @@ export function ControlPage({ containerId, onBack }: { containerId: string; onBa
         )}
       </div>}
       {entity ? <DataFlow containerId={containerId} mode="view" host="page" /> : <div className="aiws-dc-empty">{t('aiworkspace.datactl.gone')}</div>}
+      {entity?.kind === 'map' && <MapPresenter mapId={containerId} />}
     </div>
   )
 }

@@ -25,13 +25,16 @@ type Props = {
   table: string; record: string; field: FieldDef; config?: Record<string, Json>; stamp?: FormDef['stamp']
 }
 
-export function PlaceStyle(props: Props) {
+export function PlaceStyle({ onDone, ...props }: Props & { onDone?: () => void }) {
   const { t } = useAiwsText()
   const source = useEntity(props.table)
   const { editable } = useWriteAccess(source)
   const [open, setOpen] = useState(false)
   const acl = useAclRev()
   if (!editable) return null
+  if (onDone) return <div className="aiws-place-style" data-testid="aiws-place-style">
+    <Settings key={acl} {...props} close={onDone} />
+  </div>
   return <details className="aiws-place-style" data-testid="aiws-place-style" open={open} onToggle={e => setOpen(e.currentTarget.open)}>
     <summary>{t('aiworkspace.foot.style')}</summary>
     {open && <Settings key={acl} {...props} close={() => setOpen(false)} />}

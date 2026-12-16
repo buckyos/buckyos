@@ -76,39 +76,48 @@
 .aiws-root .aiws-map-unlocated:hover:not(:disabled) { color: var(--cp-text); }
 
 .aiws-root .aiws-map-pin-focus { position: absolute; inset: 0; pointer-events: none; padding: 0; border: 0; background: transparent; }
-.aiws-map-detail { --place-accent: var(--cp-accent); display: flex; flex-direction: column; gap: 12px; color: var(--cp-text); font-size: 15px; line-height: 1.45; }
+.aiws-map-detail { --place-accent: var(--cp-accent); display: flex; flex-direction: column; gap: 6px; color: var(--cp-text); font-size: 14px; line-height: 1.45; }
 .aiws-map-detail > * { flex: none; min-width: 0; }
-.aiws-map-detail header { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-content: center; row-gap: 4px; }
-.aiws-map-detail header > :not(img) { grid-column: 1; }
-.aiws-map-detail header.is-multiple > .aiws-map-place-tabs { grid-column: 1 / -1; margin-bottom: 4px; }
-.aiws-map-detail header:has(.aiws-map-place-corner) { column-gap: 10px; }
-.aiws-map-detail header .aiws-map-place-corner { grid-column: 2; grid-row: 1 / span 5; align-self: center; display: block; width: clamp(72px, 24vw, 94px); aspect-ratio: 1; object-fit: contain; }
-.aiws-map-detail header.is-multiple .aiws-map-place-corner { grid-row: 2 / span 4; }
-.aiws-map-detail-title { display: flex; align-items: center; gap: 9px; margin: 0; font-size: clamp(22px, 6.6vw, 28px); font-weight: 730; line-height: 1.2; overflow-wrap: anywhere; }
-.aiws-map-place-line { font-size: 16px; color: var(--cp-muted); overflow-wrap: anywhere; }
-.aiws-map-place-line:last-child { color: var(--place-accent); font-weight: 550; font-size: 15px; }
+.aiws-map-detail > header { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-content: center; row-gap: 2px; }
+.aiws-map-detail > header > :not(img) { grid-column: 1; }
+.aiws-map-detail > header.is-multiple > .aiws-map-place-tabs { grid-column: 1 / -1; margin-bottom: 3px; }
+.aiws-map-detail > header:has(.aiws-map-place-corner) { column-gap: 8px; }
+.aiws-map-detail > header .aiws-map-place-corner { grid-column: 2; grid-row: 1 / span 4; align-self: center; display: block; width: clamp(54px, 17vw, 68px); aspect-ratio: 1; object-fit: contain; }
+.aiws-map-detail > header.is-multiple .aiws-map-place-corner { grid-row: 2 / span 3; width: 50px; }
+.aiws-map-detail-title { display: flex; align-items: center; gap: 7px; margin: 0; font-size: clamp(17px, 4.8vw, 19px); font-weight: 700; line-height: 1.24; overflow-wrap: anywhere; }
+.aiws-map-place-line { font-size: 13px; color: var(--cp-muted); overflow-wrap: anywhere; }
+.aiws-map-place-line:last-child { color: var(--place-accent); font-weight: 550; }
 .aiws-map-place-actions, .aiws-map-place-tabs { display: flex; overflow-x: auto; scrollbar-width: none; overscroll-behavior-inline: contain; }
-.aiws-map-place-actions { align-items: center; justify-content: space-around; gap: 8px; padding: 3px 0; }
-.aiws-root .aiws-map-place-actions > :is(button, a) { flex: 0 0 auto; display: grid; place-content: center; width: clamp(46px, 14vw, 58px); aspect-ratio: 1;
-  font: inherit; padding: 0; border: none; border-radius: 50%; cursor: pointer; background: color-mix(in srgb, var(--place-accent) 11%, transparent); color: var(--place-accent); }
-.aiws-root .aiws-map-place-actions > .is-primary { color: var(--aiws-on-primary, #fff); background: var(--aiws-primary-bg, var(--place-accent)); }
+.aiws-map-place-actions { align-items: center; justify-content: space-around; gap: 6px; }
+/* Keep the tap area independent of the smaller circles. */
+.aiws-root .aiws-map-place-actions > :is(button, a) { flex: none; display: grid; place-items: center; width: 44px; height: 44px;
+  font: inherit; padding: 0; border: none; border-radius: 50%; cursor: pointer; background: transparent; color: var(--place-accent); }
+.aiws-map-place-actions > :is(button, a)::before, .aiws-map-place-actions svg { grid-area: 1 / 1; }
+.aiws-map-place-actions > :is(button, a)::before { content: ''; width: 38px; height: 38px; border-radius: 50%; background: color-mix(in srgb, var(--place-accent) 10%, transparent); }
+.aiws-map-place-actions svg { width: 18px; height: 18px; }
+.aiws-root .aiws-map-place-actions > .is-primary { color: var(--aiws-on-primary, #fff); }
+.aiws-map-place-actions > .is-primary::before { background: var(--aiws-primary-bg, var(--place-accent)); }
 .aiws-root .aiws-map-place-actions > :is(a, button):hover { filter: brightness(.92); }
 .aiws-root .aiws-map-detail :is(button, a, summary):focus-visible { outline: 2px solid var(--cp-text); outline-offset: -2px; }
-.aiws-root .aiws-map-discussion { display: flex; width: 100%; min-height: 44px; border: none; align-items: center; gap: 5px; padding: 0; text-align: start;
-  font: inherit; color: var(--place-accent); cursor: pointer; background: none; }
+.aiws-root .aiws-map-discussion { display: flex; width: 100%; min-height: 36px; border: none; align-items: center; gap: 4px; padding: 0; text-align: start;
+  font: inherit; font-size: 13px; color: var(--place-accent); cursor: pointer; background: none; }
 .aiws-map-discussion > * { flex: none; }
-.aiws-map-discussion .aiws-participants { margin-inline: 4px; padding-inline-start: 10px; border-inline-start: 1px solid var(--cp-border); }
+.aiws-map-discussion > svg { width: 16px; height: 16px; }
+.aiws-map-discussion .aiws-participants { margin-inline: 4px; padding-inline-start: 9px; border-inline-start: 1px solid var(--cp-border); }
 .aiws-map-discussion > span:last-child { flex: 1; color: var(--cp-text); min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.aiws-map-place-tabs { gap: 18px; border-bottom: 1px solid var(--cp-border); }
-.aiws-root .aiws-map-place-tabs button { flex: none; display: inline-flex; justify-content: center; align-items: center; gap: 6px; padding: 4px; min-height: 44px;
-  background: none; cursor: pointer; color: var(--cp-muted); font: inherit; font-size: 16px; font-weight: 500; border: 0; border-radius: 0; border-bottom: 3px solid transparent; }
-.aiws-root .aiws-map-place-tabs button[aria-selected=true] { color: var(--place-accent); border-color: currentColor; font-weight: 700; }
-.aiws-root .aiws-map-place-tabs.is-titles { gap: 10px; }
-.aiws-root .aiws-map-place-tabs.is-titles button { flex: 1 0 auto; font-size: 18px; max-width: 78%; }
-.aiws-root .aiws-map-place-tabs.is-titles button[aria-selected=true] { color: var(--cp-text); border-color: var(--place-accent); }
+.aiws-root .aiws-map-place-tabs button { flex: 1 0 auto; display: inline-flex; justify-content: center; align-items: center; gap: 5px;
+  padding: 3px 6px; min-height: 38px; background: none; cursor: pointer; color: var(--cp-muted); font: inherit; font-weight: 500; border: none; }
+.aiws-map-place-tabs.is-titles { gap: 8px; border-bottom: 1px solid var(--cp-border); }
+.aiws-root .aiws-map-place-tabs.is-titles button { font-size: 16px; max-width: 84%; border-radius: 0; border-bottom: 2px solid transparent; }
+.aiws-root .aiws-map-place-tabs.is-titles button[aria-selected=true] { color: var(--cp-text); border-color: var(--place-accent); font-weight: 700; }
 .aiws-map-place-tabs.is-titles button[aria-selected=false] .aiws-map-num { filter: grayscale(1); opacity: .55; }
 .aiws-map-place-tabs.is-titles button > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.aiws-map-detail .aiws-map-num { width: auto; min-width: 26px; height: 26px; border-radius: 999px; padding: 0 5px; font-size: 15px; box-sizing: border-box; }
+.aiws-map-detail .aiws-map-num { width: auto; min-width: 21px; height: 21px; border-radius: 999px; padding: 0 4px; font-size: 12px; box-sizing: border-box; }
+.aiws-map-place-tabs.is-sections { position: sticky; top: 0; z-index: 1; margin-block: 6px 4px; gap: 2px; padding: 3px; border-radius: 11px; background: var(--cp-surface-2); }
+.aiws-root .aiws-map-place-tabs.is-sections button { padding-inline: 7px; min-height: 35px; font-size: 13px; border-radius: 8px; white-space: nowrap; }
+.aiws-root .aiws-map-place-tabs.is-sections button[aria-selected=true] { background: var(--cp-surface); color: var(--place-accent); font-weight: 650; box-shadow: 0 1px 4px #15263a1c; }
+.aiws-map-detail > [role=tabpanel] { padding: 2px 2px 6px; }
+.aiws-map-visits { display: grid; gap: 10px; }
 .aiws-map-overview { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding-bottom: 8px; }
 .aiws-map-overview h3 { margin: 0 0 6px; font-size: 16px; font-weight: 650; }
 .aiws-map-detail-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; color: var(--cp-muted); }
@@ -118,9 +127,7 @@
 .aiws-map-place-link { display: flex; align-items: center; min-height: 44px; margin-top: 4px; gap: 8px; padding: 0 10px; border-radius: 9px;
   border: 1px solid var(--cp-border); color: var(--place-accent); font-size: 14px; text-decoration: none; overflow-wrap: anywhere; }
 .aiws-map-place-link > svg { flex: none; }
-.aiws-map-manage { border-top: 1px solid var(--cp-border); }
-.aiws-map-manage summary { cursor: pointer; line-height: 44px; }
-.aiws-map-actions, .aiws-map-progress { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.aiws-map-actions { padding-top: 10px; border-top: 1px solid var(--cp-border); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .aiws-map-targets { display: grid; gap: 6px; }
 .aiws-root :is(.aiws-map-targets, .aiws-map-actions, .aiws-map-place-route) button { display: flex; align-items: center; gap: 5px; cursor: pointer;
   background: var(--cp-surface-2); font: inherit; color: inherit; border: 0; border-radius: 8px; min-height: 44px; padding: 4px 12px; text-align: start; }
@@ -244,7 +251,6 @@
 .aiws-map-vehicle { position: absolute; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%;
   transform: translate(-50%, -50%); pointer-events: none; background: white; box-shadow: 0 1px 4px #15263a30; }
 .aiws-map-detail .aiws-map-route { padding: 0; }
-.aiws-map-progress select { max-width: 100%; height: 44px; background: var(--cp-surface-2); color: var(--cp-text); font: inherit; border: 0; border-radius: 8px; padding-inline: 8px; }
 .aiws-map-detail .aiws-schedule-stop > button { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px; font-size: 13px; }
 .aiws-map-detail .aiws-schedule-stop > button span { color: var(--cp-muted); }
 @media (max-height: 460px), (max-width: 350px) {

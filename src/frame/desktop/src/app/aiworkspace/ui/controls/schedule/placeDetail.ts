@@ -7,6 +7,7 @@ import { Emitter, perWorkspace } from '../../../state/emitter'
 import { useDirectReadOnly, useSessionStatus, useStore } from '../../../state/hooks'
 import type { WorkspaceStore } from '../../../state/store'
 import { readable } from '../../canvas/reading'
+import { surfaceOf } from './params'
 
 export type { PlaceContext, PlacePresentation, PlaceAction, PlaceRow, PlaceDetailConfig, Ref } from '@controls/placeDetail'
 
@@ -18,6 +19,17 @@ type Presenter = {
   activate: (event: PlaceActionEvent) => void
 }
 const session = perWorkspace(() => ({ events: new Emitter(), presenters: new Map<string, Presenter>() }))
+
+/** A control page must check the same relationship as the bridge before starting a sibling's code. */
+export function placePresenter(store: WorkspaceStore, mapId: string, surface: string | undefined, allowPhone = false) {
+  const map = store.outline.get(mapId)
+  if (!surface || !readable(store.outline.get(surface)) || !readable(map) || map.kind !== 'map' || surfaceOf(store, mapId) !== surface) return
+  // Older maps register progress via mapPresentation only. This fallback never authorizes placeDetail.
+  const phone = allowPhone && map.config?.phone_overview === true ? map.config.phone_presenter : undefined
+  const id = placeDetailConfig(map.config?.place_detail).presenter?.entity_id ?? placeDetailConfig({ presenter: phone }).presenter?.entity_id
+  const cell = id && store.outline.get(id)
+  if (cell && readable(cell) && cell.type_id === 'buckyos.cell' && cell.view_type === 'html' && surfaceOf(store, id) === surface) return id
+}
 
 export function registerPlaceDetail(store: WorkspaceStore, mapId: string, presenter: Presenter) {
   const { presenters, events } = session(store)
