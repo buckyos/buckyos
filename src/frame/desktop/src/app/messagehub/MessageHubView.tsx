@@ -4,7 +4,7 @@ import './messagehub.css'
 import { useZoneReachable } from '../../api/useZoneReachable'
 import { useI18n } from '../../i18n/provider'
 import { ConversationView } from './ConversationView'
-import { ForwardMessageForm } from './ForwardDialog'
+import { ForwardMessageForm, PickEntityForm } from './ForwardDialog'
 import { InMemoryConversationMessageReader } from '../../components/conversation/history/data-source'
 import type { ConversationMessageReader } from '../../components/conversation/history/types'
 import type { MessageObject } from '../../components/conversation/model/msgobj'
@@ -15,8 +15,10 @@ import { EntityDetails } from './EntityDetails'
 import { AgentSessionPanel } from './agentpanel/AgentSessionPanel'
 import { GoalList } from './agentpanel/GoalList'
 import { GoalConversation } from '../../components/conversation/goals/GoalConversation'
+import type { ShareRequest } from 'buckyos/content'
 import type { Goal } from '../../components/conversation/goals/model'
 import { AgentWorklog } from '../../components/conversation/worklog/AgentWorklog'
+import { filesFromInputList } from '../../components/conversation/input/attachmentDraft'
 import { conversationInputState } from '../../components/conversation/input/inputState'
 import { useSwipe } from '../../components/conversation/swipe'
 import { MessageDetails } from './MessageDetails'
@@ -41,6 +43,8 @@ import { useMobileBackHandler } from '../../desktop/windows/MobileNavContext'
 import { useAppPath } from '../pathContext'
 import { appPath } from '../standalone/address'
 import { useStandalonePage } from '../standalone/context'
+import { standaloneFrame } from '../standalone/frame'
+import { readShareFiles, shareErrorText, shareSummary, shareText, useReceivedShare } from '../standalone/share'
 import { SessionDetails } from './SessionDetails'
 import { confirmDefaultChange } from './defaultChange'
 import { CreateSessionForm, ManageSessionForm } from './SessionDialogs'
@@ -128,6 +132,9 @@ function MessageHubOwnerGate({ initialEntityId, initialSessionId, initialMessage
   const ownerStatus = store.ownerStatus(context)
   const isOwn = context.mode === 'self' && context.ownerDid === context.viewerDid
   const [selfRetry, setSelfRetry] = useState(0)
+  // A share is sent from the user's own conversations.
+  const leavesObserver = !!useReceivedShare() && context.mode === 'observe'
+  useEffect(() => { if (leavesObserver) onExit(JSON.stringify(requested)) }, [leavesObserver]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (store.canView(context)) void store.ensureOwner(context) }, [store, context.ownerDid, context.mode, context.viewerDid]) // eslint-disable-line react-hooks/exhaustive-deps
   // Permission for a new account's own mailbox reaches msg-center a little
   // after the account itself; the own view retries on a backoff instead of
@@ -241,6 +248,10 @@ function MessageHubContent({ initialEntityId, initialSessionId, initialMessageId
   const [panelGoal, setPanelGoal] = useState<Goal | null>(null)
   /** A text put into the composer of a session: each one mounts the conversation again, with the saved draft. */
   const [prefill, setPrefill] = useState({ sessionId: '', request: 0 })
+  const share = useReceivedShare()
+  /** The share last asked about, and the session whose draft has it. */
+  const askedShare = useRef('')
+  const draftedShare = useRef<{ requestId: string; sessionId: string } | null>(null)
   const [rotating, setRotating] = useState(false)
   const [locateMessageId, setLocateMessageId] = useState<string | null>(null)
   const [profile, setProfile] = useState<EntityInfoDialogParams | null>(null)
@@ -588,6 +599,12 @@ function MessageHubContent({ initialEntityId, initialSessionId, initialMessageId
     onOpenProfile: openProfile,
     defaultSessionPending: defaultSessionPending && !activeSession,
     defaultSessionError, onRetryDefaultSession: () => { if (selectedEntityId) handleSelectEntity(selectedEntityId) },
+    onSent: (sessionId: string) => {
+      const drafted = draftedShare.current
+      if (drafted?.sessionId !== sessionId) return
+      draftedShare.current = null
+      standaloneFrame.settleShare(drafted.requestId, 'done')
+    },
     onOpenEntity: handleSelectEntity,
     onOpenSessionDetails: () => handleOpenDetails('session'), onOpenDetails: () => handleOpenDetails('entity'),
   }
@@ -618,9 +635,35 @@ function MessageHubContent({ initialEntityId, initialSessionId, initialMessageId
     const draft = store.draft(context, session.id)
     if (!draft.includes(text.trim())) await store.saveDraft(context, session.id, draft.trim() ? `${draft.trimEnd()}\n${text}` : text)
     if (contextEpoch.current !== epoch) return
-    setPrefill(previous => ({ sessionId: session.id, request: previous.request + 1 }))
-    setSelectedSessionId(session.id); setArchived(false); setDetailsTarget(restingDetails(agentDid)); setShowSessionSidebar(false); setMobileView('conversation')
+    openPrefilled(agentDid, session.id)
   }
+  const openPrefilled = (entityId: string, sessionId: string) => {
+    setPrefill(previous => ({ sessionId, request: previous.request + 1 }))
+    setSelectedEntityId(entityId); setSelectedSessionId(sessionId); setArchived(false); setDetailsTarget(restingDetails(entityId)); setShowSessionSidebar(false); setMobileView('conversation')
+  }
+  /** What another App shared goes into the composer of whoever is picked; the user sends it. */
+  const draftShare = async (received: ShareRequest, entity: Entity) => {
+    const epoch = ++contextEpoch.current
+    setDefaultSessionError(false); setDefaultSessionPending(false)
+    const session = await store.ensureDefaultSession(context, entity.id, { writable: true })
+    if (!session) throw Error('session_missing')
+    const files = await readShareFiles(received)
+    const text = shareText(received), draft = store.draft(context, session.id).trimEnd()
+    if (text) await store.saveDraft(context, session.id, `${draft ? `${draft}\n` : ''}${text}\n`)
+    if (files.length) await store.saveAttachments(context, session.id, [...store.attachments(context, session.id), ...filesFromInputList(files)])
+    draftedShare.current = { requestId: received.requestId, sessionId: session.id }
+    if (contextEpoch.current === epoch) openPrefilled(entity.id, session.id)
+  }
+  useEffect(() => {
+    if (!share || !canManage || askedShare.current === share.requestId) return
+    askedShare.current = share.requestId
+    void dialog.open({ title: t('messagehub.share.title'), size: 'sm', presentation: 'page', dismissible: false, renderBody: controls => <ReceivedShareForm
+      context={context}
+      share={share}
+      onPick={entity => draftShare(share, entity)}
+      onClose={() => controls.close()}
+    /> })
+  }, [share, canManage]) // eslint-disable-line react-hooks/exhaustive-deps
   const agentPane = AGENT_TARGETS.includes(detailsTarget) && entityDetail ? <AgentSessionPanel
     key={activeSession ? viewerSessionKey(context, activeSession.id) : entityDetail.id}
     entity={entityDetail} session={activeSession} context={context}
@@ -968,6 +1011,23 @@ function MessageHubContent({ initialEntityId, initialSessionId, initialMessageId
     </div>
     </HubProfileContext.Provider>
   )
+}
+
+/** Who gets what another App shared. Gone when a later share takes its place. */
+function ReceivedShareForm({ context, share, onPick, onClose }: { context: MessageHubContext; share: ShareRequest; onPick: (entity: Entity) => Promise<void>; onClose: () => void }) {
+  const { t } = useI18n()
+  const current = useReceivedShare()
+  const gone = current?.requestId !== share.requestId
+  const close = useRef(onClose)
+  useEffect(() => { if (gone) close.current() }, [gone])
+  return <PickEntityForm
+    context={context}
+    preview={shareSummary(t, share)}
+    pendingLabel={t('messagehub.share.preparing')}
+    failure={(error, entity) => shareErrorText(t, error) ?? t('messagehub.share.failed', undefined, { name: entity.name })}
+    onPick={async entity => { await onPick(entity); onClose() }}
+    onCancel={() => { standaloneFrame.settleShare(share.requestId, 'canceled'); onClose() }}
+  />
 }
 
 function EmptyConversation({ action }: { action?: React.ReactNode }) {

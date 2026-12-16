@@ -167,5 +167,7 @@
   "conflictCopy": "Konfliktkopie",
   "untitledFile": "unbenannt.txt",
   "transferInsert": "An der Cursorposition einfügen",
-  "transferOpen": "Im Texteditor öffnen"
+  "transferOpen": "Im Texteditor öffnen",
+  "shareExpired": "Diese Freigabe ist beendet. Teile den Inhalt in der anderen App erneut.",
+  "shareFailed": "Die geteilten Dateien konnten nicht gelesen werden. Teile sie in der anderen App erneut."
 }

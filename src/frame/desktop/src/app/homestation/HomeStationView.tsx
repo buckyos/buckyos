@@ -1,10 +1,12 @@
 import { ExternalLink, Link2, PanelRight } from 'lucide-react'
-import { type CSSProperties, useCallback, useMemo, useRef, useState } from 'react'
+import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { WindowDialogProvider } from '../../desktop/windows/dialogs'
 import { useMobileBackHandler, useWindowMenu } from '../../desktop/windows/MobileNavContext'
 import { useI18n } from '../../i18n/provider'
 import { useFormFactor } from '../../models/DesktopUIDataModel'
 import { useStandalonePage } from '../standalone/context'
+import { standaloneFrame } from '../standalone/frame'
+import { useReceivedShare } from '../standalone/share'
 import './homestation.css'
 import './styles/feed.css'
 import './styles/compose.css'
@@ -160,6 +162,15 @@ export function HomeStationView({ launch }: { launch?: HomeStationLaunch } = {})
   /** "New post" is a round button at the bottom right; the BuckyOS client's tab has the client's own navigation there. */
   const composeFab = !isDesktop && !inTab
   const [pages, setPages] = useState<HsPage[]>(() => launchPages(launch))
+  const share = useReceivedShare()
+  const [shownShare, setShownShare] = useState<string | null>(null)
+  if (share && share.requestId !== shownShare) {
+    setShownShare(share.requestId)
+    setPages([{ name: 'feed' }, { name: 'publish', share }])
+  }
+  // Its composer was left without publishing.
+  const shareLeft = share && share.requestId === shownShare && !pages.some(entry => entry.name === 'publish' && entry.share?.requestId === share.requestId) ? share.requestId : null
+  useEffect(() => { if (shareLeft) standaloneFrame.settleShare(shareLeft, 'canceled') }, [shareLeft])
   const pendingCompose = useRef<HomeStationCompose | null>(launch && 'compose' in launch ? launch.compose : null)
   const prefill = useMemo(() => ({ peek: () => pendingCompose.current, clear: () => { pendingCompose.current = null } }), [])
   const [query, setQuery] = useState<ReadingQuery>(DEFAULT_QUERY)

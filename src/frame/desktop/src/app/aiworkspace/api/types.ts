@@ -3,6 +3,7 @@
 
 import type { StoredPlacement } from '@controls/placement'
 import type { OnBindStep, OnInitStep } from 'buckyos'
+import type { ContentSelector } from 'buckyos/content'
 import type { Composition } from '@controls/composite'
 
 export const PROTOCOL_VERSION = '1.3'
@@ -61,6 +62,8 @@ export interface WorkspaceListItem extends WorkspaceSummary {
   /** The card's cover (the Workspace's settings, Q37), or null: the card draws its placeholder. */
   tags?: string[]
   cover?: HomeCover | null
+  /** What can be shared with it from another App of the device: the entries the caller may add to. */
+  share_targets?: ShareTarget[]
 }
 
 /** A home card's cover (UI 框架 PRD §9.2, Q37): the picture the Workspace's managers chose in its settings (a public
@@ -70,6 +73,10 @@ export interface HomeCover { workspace_id: string; object_id: string; media_type
 /** The Workspace's cover as its settings hold it (`config.cover` on the root): an uploaded picture, its media type and
  * size from the verified bytes. */
 export type WorkspaceCover = { object_id: string; media_type: string; size: number }
+
+/** What the Workspace takes when its user shares something with BuckyOS from another App (`config.share_targets` on the
+ * root, at most 8). `fields` (a table's): each field's value as a JSON Pointer into the shared item, or a constant. */
+export type ShareTarget = { id: string; title: string; selectors: ContentSelector[]; to: 'table' | 'directory'; target: { entity_id: string }; fields?: Record<string, string | { const: null | boolean | number | string }> }
 
 /** The Workspace's shared settings (UI 框架 PRD §4.6, K4): the root's `config`, read in `ws.get_info`, written by
  * `manage`. The keys are the client's — `toolbar` is the shared toolbar layer of the Workspace, `fonts` the families a

@@ -2,7 +2,7 @@ import { createRoot } from 'react-dom/client'
 import { buckyos, bucket } from 'buckyos'
 import { NfspClient } from 'buckyos/nfsp'
 import { AppFrameClient, embedderOrigin, originInZone, TransferError, type AppFrameTransferHandlers, type FrameInit, type TransferPoint } from 'buckyos/app-frame'
-import { type OpenRequest } from 'buckyos/content'
+import { type OpenRequest, type ShareRequest } from 'buckyos/content'
 import { EditorView } from '@codemirror/view'
 import { App, activeView, handleBack, headerEvent, mobileHeader } from './ui/App.tsx'
 import { deliverToEditor, offeredSelection, probeAnswer, type OfferedSelection } from './platform/transfer.ts'
@@ -14,6 +14,7 @@ import { RecoveryStore } from './fs/recoveryStore.ts'
 import { LocalStore } from './fs/localStore.ts'
 import { SettingsStore } from './platform/settings.ts'
 import { parseLaunch } from './platform/launch.ts'
+import { sharedDocuments, shareErrorKey, shareStatus } from './platform/share.ts'
 import { browserLocale, matchSupportedLocale } from '../../shared/locale.ts'
 import { translate } from './i18n/index.ts'
 import './ui/styles.css'
@@ -21,6 +22,8 @@ const root = createRoot(document.getElementById('root')!)
 let workspace: Workspace | undefined
 let initial: FrameInit | undefined
 const pending: OpenRequest[] = []
+const pendingShares: ShareRequest[] = []
+let started = false
 let locale = matchSupportedLocale(new URLSearchParams(location.search).get('locale')) ?? browserLocale()
 const t = (key: string) => translate(locale, key)
 function useLocale(tag: string) {
@@ -90,6 +93,7 @@ let frame: AppFrameClient
 const connectFrame = (shellOrigin: string, systemOrigin: string) => new AppFrameClient({ shellOrigin, systemOrigin, appId: APP_ID, transfer,
   onInit: init => { initial = init; useLocale(init.locale); if (workspace) { applyFrame(init); if (init.launch) workspace.run(open(init.launch)) } },
   onOpen: async request => { if (!workspace) pending.push(request); else await open(request); return { accepted: true } },
+  onShare: share => { if (started) workspace!.run(openShare(share)); else pendingShares.push(share) },
   onTheme: theme => { if (workspace) { workspace.theme = theme.mode; workspace.emit() } },
   onLocale: useLocale,
   onBeforeClose: async reason => {
@@ -114,6 +118,23 @@ function applyFrame(init: FrameInit): void {
 async function open(request: OpenRequest): Promise<void> {
   try { await workspace!.open(request) }
   catch (error) { workspace!.notify(String(error instanceof Error ? error.message : error)); throw error }
+}
+// What the user shared with the editor from another App: unsaved documents. The share is done when they are saved.
+async function openShare(share: ShareRequest): Promise<void> {
+  const target = workspace!
+  let contents: Awaited<ReturnType<typeof sharedDocuments>>
+  try { contents = await sharedDocuments(share) }
+  catch (error) { target.notify(shareErrorKey(error)); frame.shareResult(share.requestId, 'canceled'); return }
+  const documents = contents.map(({ text, name }) => target.newDocument(text, name))
+  const saved = documents.map((): boolean | undefined => undefined)
+  const stop = target.subscribe(() => {
+    documents.forEach((doc, index) => {
+      if (doc.source && !dirty(doc)) saved[index] = true
+      else if (!target.documents.has(doc.id)) saved[index] ??= false
+    })
+    const status = shareStatus(saved)
+    if (status) { stop(); frame.shareResult(share.requestId, status) }
+  })
 }
 // The SDK renews the browser session by itself (`getAccountInfo()` refreshes the token when it is
 // about to expire and keeps a renew timer). The app only has to notice when that fails for good:
@@ -185,6 +206,8 @@ async function start(): Promise<void> {
   const request = initial?.launch ?? parseLaunch(location.href)
   if (request) workspace.run(open(request))
   for (const request of pending.splice(0)) workspace.run(open(request))
+  started = true
+  for (const share of pendingShares.splice(0)) workspace.run(openShare(share))
   workspace.run(workspace.recovery.cleanup(workspace.settings.recoveryRetentionDays))
   const recheck = () => { if (document.visibilityState !== 'visible') return; workspace!.run(workspace!.checkDisk()); if (!test) void sessionToken(test).catch(() => {}) }
   document.addEventListener('visibilitychange', recheck)

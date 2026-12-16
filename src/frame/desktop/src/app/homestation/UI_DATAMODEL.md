@@ -49,7 +49,7 @@
 | 收藏 / 稍后再看 | `saved/SavedList.tsx` | `listSaved` |
 | 来源（关注、粘贴网址；没有 Describe） | `source/SourceManager.tsx` | `listSources`、`resolveSourceInput`、`follow`、`unfollow`、`pauseSource` |
 | 过滤与不看 | `prefs/FeedPreferences.tsx` | `setMuteRule`、`setFilterRule`、`setDefaultAudience` |
-| 发布（桌面图标栏 / 手机底栏的“+”、Feed 顶部的发帖行打开整页编辑器；Context 列保留快速发布；有写权限时可勾选“同时发布到 Zone 主页”）；同一编辑器的编辑模式（页面 `publish {edit}`）、长文模式（`article/ArticleEditor.tsx`，封面模板 `covers/`）、草稿（`publish {draftId}`，自动保存）、定时、粘贴拖放、@ 提及（`ui/MentionTextarea.tsx`）、人物 / 地点 / 状态、附加 AI 工作区（`publish/aiws/`） | `publish/PublishPage.tsx`、`publish/PublishComposer.tsx` | `publish`、`retryPublish`、`editEntry`、`saveDraft`、`getDraft`、`uploadAttachment`、`fetchLinkPreview`、`peekHome`、`peekPeople` |
+| 发布（桌面图标栏 / 手机底栏的“+”、Feed 顶部的发帖行打开整页编辑器；Context 列保留快速发布；有写权限时可勾选“同时发布到 Zone 主页”）；同一编辑器的编辑模式（页面 `publish {edit}`）、长文模式（`article/ArticleEditor.tsx`，封面模板 `covers/`）、草稿（`publish {draftId}`，自动保存）、其他 App 分享来的内容（`publish {share}`：第一个链接做卡片，其余文字做正文，文件做附件；发布或排定后报告 `done`，没发布就离开报告 `canceled`）、定时、粘贴拖放、@ 提及（`ui/MentionTextarea.tsx`）、人物 / 地点 / 状态、附加 AI 工作区（`publish/aiws/`） | `publish/PublishPage.tsx`、`publish/PublishComposer.tsx` | `publish`、`retryPublish`、`editEntry`、`saveDraft`、`getDraft`、`uploadAttachment`、`fetchLinkPreview`、`peekHome`、`peekPeople` |
 | 桌面图标栏（首页 / 搜索 / 发布 / 补看 / 我的主页，其余页面在“更多”菜单，Topic 在 Feed 的筛选行）、Context 第二列（默认关闭，可手动展开）、手机底部五栏（首页 / 搜索 / 发布 / 补看 / 我）与“我”页 | `NavRail.tsx`、`InfoPanel.tsx`、`MePage.tsx` | `peekSyncStatus`、`peekTopics`、`peekReadingSummary` |
 
 ---

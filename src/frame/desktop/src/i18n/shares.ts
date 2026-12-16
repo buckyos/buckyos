@@ -173,6 +173,9 @@ export const sharesEn: Record<string, string> = {
   'myContent.date': 'Date',
 
   'share.handoff.messagehub.banner': 'Choose who to send {{name}} to',
+  'share.received.files': '{{count}} files',
+  'share.received.expired': 'This share has ended. Share it again from the other app.',
+  'share.received.readFailed': 'The shared files could not be read. Share them again from the other app.',
   'share.handoff.homestation.banner': 'Shared from Files',
 }
 
@@ -350,5 +353,8 @@ export const sharesZh: Record<string, string> = {
   'myContent.date': '日期',
 
   'share.handoff.messagehub.banner': '选择要把 {{name}} 发给谁',
+  'share.received.files': '{{count}} 个文件',
+  'share.received.expired': '这次分享已经结束，请回到原来的应用重新分享。',
+  'share.received.readFailed': '读取不到分享的文件，请回到原来的应用重新分享。',
   'share.handoff.homestation.banner': '来自“文件”的分享',
 }

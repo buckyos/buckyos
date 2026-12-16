@@ -2,8 +2,10 @@
  * version of an own post (E1) — and how its state becomes a publish input, a draft or an edit. */
 
 import type { ndn } from 'buckyos'
+import type { ShareRequest } from 'buckyos/content'
+import { sharedItemText } from '../../standalone/share'
 import type { HomeStationCompose } from '../launch'
-import type { AttachmentInput, EditInput, PublishInput } from '../datamodel/inputs'
+import { linkCardSchema, type AttachmentInput, type EditInput, type PublishInput } from '../datamodel/inputs'
 import type { AudienceSpec, CardView, DraftInput, DraftMode, DraftView, IdentityView, WrappedBody } from '../datamodel/types'
 import { composeCategory, type Did, type ObjId } from '../protocol/feed'
 import { IMAGE_PREFIX } from '../article/schema'
@@ -30,6 +32,8 @@ export interface ComposerSeed {
   draft?: DraftView
   scheduleAt?: number
   shareId?: string
+  /** What another App shared: its files are attached once the composer is open. */
+  received?: ShareRequest
 }
 
 export const emptyArticle = (): ArticleSeed => ({ title: '', summary: '', markdown: '', images: [], summaryEdited: false })
@@ -59,6 +63,23 @@ export function seedFromShare(compose: HomeStationCompose, audience: AudienceSpe
     article: emptyArticle(),
     mentions: [],
     shareId: compose.shareId,
+  }
+}
+
+/** A share of another App: its first link is the post's card, the rest of its words are the text, however long. */
+export function seedFromReceived(share: ShareRequest, audience: AudienceSpec): ComposerSeed {
+  const card = share.items.find(item => item.kind === 'link' && linkCardSchema.shape.url.safeParse(item.url).success)
+  const text = share.items.map(item => (item === card && item.kind === 'link' ? item.text ?? '' : sharedItemText(item))).filter(Boolean).join('\n\n')
+  return {
+    mode: 'post',
+    input: {
+      ...emptyInput(audience),
+      text,
+      link: card?.kind === 'link' ? { url: card.url, title: (card.title ?? card.url).slice(0, 120), summary: '' } : null,
+    },
+    article: emptyArticle(),
+    mentions: [],
+    received: share,
   }
 }
 

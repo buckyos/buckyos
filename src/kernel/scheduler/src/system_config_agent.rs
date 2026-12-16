@@ -2815,8 +2815,7 @@ pub(crate) async fn refresh_rbac() -> Result<SchedulerRefreshRbacResponse> {
 }
 
 fn content_registry_action(input: &HashMap<String, String>) -> Option<(String, KVAction)> {
-    let mut handlers = serde_json::Map::new();
-    handlers.insert("system#preview".into(), buckyos_api::preview_content_handler());
+    let mut handlers: serde_json::Map<String, Value> = buckyos_api::system_content_handlers().into_iter().collect();
     for (key, value) in input {
         let parts: Vec<_> = key.split('/').collect();
         if parts.len() != 5 || parts[0] != "users" || parts[2] != "apps" || parts[4] != "spec" { continue; }
@@ -2860,7 +2859,11 @@ mod content_registry_tests {
         let mut input = HashMap::from([(key.clone(), serde_json::to_string(&spec).unwrap())]);
         let (registry_key, KVAction::Update(body)) = content_registry_action(&input).unwrap() else { panic!() };
         let registry: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(registry["handlers"].as_object().unwrap().len(), 2);
+        let system = buckyos_api::system_content_handlers();
+        assert_eq!(registry["handlers"].as_object().unwrap().len(), system.len() + 1);
+        for (key, handler) in &system {
+            assert_eq!(&registry["handlers"][key], handler);
+        }
         assert_eq!(registry["handlers"][format!("{}#text", spec.app_instance_id)]["app_instance_id"], spec.app_instance_id.to_string());
         input.insert(registry_key, body);
         assert!(content_registry_action(&input).is_none());
@@ -2868,18 +2871,18 @@ mod content_registry_tests {
             spec.state = state;
             input.insert(key.clone(), serde_json::to_string(&spec).unwrap());
             let (_, KVAction::Update(body)) = content_registry_action(&input).unwrap() else { panic!() };
-            assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["handlers"].as_object().unwrap().len(), 1);
+            assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["handlers"].as_object().unwrap().len(), system.len());
         }
         spec.state = ServiceState::Running;
         spec.enable = false;
         input.insert(key.clone(), serde_json::to_string(&spec).unwrap());
         let (_, KVAction::Update(body)) = content_registry_action(&input).unwrap() else { panic!() };
-        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["handlers"].as_object().unwrap().len(), 1);
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["handlers"].as_object().unwrap().len(), system.len());
         spec.enable = true;
         spec.app_doc.content_handlers[0]["intents"]["open"]["priority"] = json!(81);
         input.insert(key, serde_json::to_string(&spec).unwrap());
         let (_, KVAction::Update(body)) = content_registry_action(&input).unwrap() else { panic!() };
-        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["handlers"].as_object().unwrap().len(), 1);
+        assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["handlers"].as_object().unwrap().len(), system.len());
     }
 }
 

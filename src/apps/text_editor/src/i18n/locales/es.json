@@ -167,5 +167,7 @@
   "conflictCopy": "copia en conflicto",
   "untitledFile": "sin título.txt",
   "transferInsert": "Insertar en el cursor",
-  "transferOpen": "Abrir en el editor de texto"
+  "transferOpen": "Abrir en el editor de texto",
+  "shareExpired": "Este envío ha terminado. Vuelve a compartirlo desde la otra aplicación.",
+  "shareFailed": "No se pudieron leer los archivos compartidos. Vuelve a compartirlos desde la otra aplicación."
 }

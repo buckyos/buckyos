@@ -98,7 +98,7 @@
         }
       },
       "description": "Describe a destination, travel month, group and expense preferences. Let your Agent plan the shared itinerary and artwork, or start planning yourself. Update AI Workspace for the sticky note wall. Older clients can still read discussions in Annotations.",
-      "digest": "sha256:a7c2b80dd1c05840390b3c258ceafe8ecd10e871c25eae3941a631ab4fa4e324",
+      "digest": "sha256:5daba9a571c9de7a9619d780a1c0ba5ba22d819a1dfcc089b9113c1a4c135663",
       "id": "team-trip",
       "meta": {
         "migration": {

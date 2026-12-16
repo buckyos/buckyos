@@ -126,6 +126,8 @@ class BuckyosStartEntrypointTests(unittest.TestCase):
         self.addCleanup(euid.stop)
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(Path, "home", return_value=self.home))
+        # A test that gets as far as start_system must not find this machine's BuckyOS.
+        self.enterContext(patch.dict(os.environ, {"BUCKYOS_ROOT": str(self.home / "buckyos")}))
 
     def test_invalid_dev_override_stops_before_stopping_existing_services(self) -> None:
         module = _load_start_script()
@@ -138,7 +140,7 @@ class BuckyosStartEntrypointTests(unittest.TestCase):
                     settings = {"providers": [], "test_secret": "secret-never-log"}
                     if marker is not None:
                         settings["schema"] = marker
-                    path.write_text(f'"{key}" = """\n{json.dumps(settings)}\n"""\n', encoding="utf-8")
+                    path.write_text(f'"{key}" = """\n{json.dumps(settings)}\n"""\n', encoding="utf-8", newline="\n")
                     with (
                         patch.object(module, "_sdk_tool_distribution_ready", return_value=True),
                         patch.object(module, "kill_all_processes") as stop_services,
@@ -533,6 +535,149 @@ class BuckyosStartEntrypointTests(unittest.TestCase):
                     self.assertNotIn("fail to deploy", text)
                     self.assertIn("Note: seed image paios/exttool:latest-amd64 missing", text)
                     self.assertIn("docker pull paios/exttool:latest-amd64", text)
+
+
+class BuckyosStartMigrateTests(unittest.TestCase):
+    """migrate_data around a node_updater that is replaced by `convert`."""
+
+    def setUp(self) -> None:
+        self.module = _load_start_script()
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.formats = {"aiworkspace": "format 1.4 (from 1.2)"}
+        self.migrations = 0
+        self.updater = self.root / "bin" / "node-updater" / f"node_updater{'.exe' if os.name == 'nt' else ''}"
+        for name, content in {
+            self.updater.relative_to(self.root): "",
+            "local/system_config/db": "config",
+            "local/system_config/blobs/1": "blob",
+            "data/aicc/aicc-usage-log.db": "usage 11",
+            "data/aicc/aicc-usage-log.db-wal": "usage wal",
+            "data/aiworkspace/workspaces/ws_1/doc.sqlite": "doc 1.2",
+            "data/aiworkspace/workspaces/ws_1/local.sqlite": "local",
+            "data/home/alice/agents/jarvis/.cache/browser.db": "not a service's",
+            "storage/named_store1/named_store.db": "objects",
+        }.items():
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+
+    def _migrate(self, convert=lambda root: None, **report):
+        report = {"status": "success", "recovery": "committed", "changed_areas": 1, "reason": "", **report}
+
+        def run_migrate(updater, root, target_build):
+            self.assertEqual((updater, root, target_build), (self.updater, self.root, "0.7.0+build1"))
+            self.migrations += 1
+            convert(root)
+            return report
+
+        def run(command, **_kwargs):
+            self.assertEqual(command, [str(self.updater), "--identity"])
+            identity = {"target_build": "0.7.0+build1", "schemas": self.formats}
+            return subprocess.CompletedProcess(command, 0, stdout=json.dumps(identity).encode())
+
+        with (
+            patch.object(subprocess, "run", side_effect=run),
+            patch.object(self.module, "_run_migrate", side_effect=run_migrate),
+            contextlib.redirect_stdout(io.StringIO()) as stdout,
+        ):
+            self.module.migrate_data(self.root)
+        return stdout.getvalue()
+
+    def _kept(self):
+        """The kept backups: time -> {file: content}."""
+        backups = self.root / self.module.MIGRATE_DIR
+        return [
+            {
+                path.relative_to(folder).as_posix(): path.read_text(encoding="utf-8")
+                for path in folder.rglob("*")
+                if path.is_file()
+            }
+            for folder in sorted(backups.glob("*/"))
+            if folder.is_dir()
+        ]
+
+    def test_only_what_was_converted_is_kept(self) -> None:
+        def convert(root):
+            (root / "data/aiworkspace/workspaces/ws_1/doc.sqlite").write_text("doc 1.4", encoding="utf-8")
+            (root / "data/aicc/aicc-usage-log.db").write_text("usage 12", encoding="utf-8")
+            (root / "data/aicc/aicc-usage-log.db-wal").unlink()
+            (root / "local/system_config/db").write_text("settings 2", encoding="utf-8")
+
+        stdout = self._migrate(convert)
+        self.assertEqual(
+            self._kept(),
+            [
+                {
+                    "data/aiworkspace/workspaces/ws_1/doc.sqlite": "doc 1.2",
+                    "data/aicc/aicc-usage-log.db": "usage 11",
+                    "data/aicc/aicc-usage-log.db-wal": "usage wal",
+                    "local/system_config/db": "config",
+                    "local/system_config/blobs/1": "blob",
+                }
+            ],
+        )
+        self.assertIn("data/aiworkspace/workspaces/ws_1/doc.sqlite", stdout)
+        self.assertNotIn("local.sqlite", stdout)
+
+    def test_runs_once_for_the_same_formats(self) -> None:
+        self._migrate(changed_areas=0)
+        self.assertEqual(self._kept(), [])
+        self.assertEqual(self._migrate(), "")
+        self.assertEqual(self.migrations, 1)
+        self.formats = {"aiworkspace": "format 1.5 (from 1.2, 1.4)"}
+        self._migrate(changed_areas=0)
+        self.assertEqual(self.migrations, 2)
+
+    def test_refused_data_stops_the_start_and_is_tried_again(self) -> None:
+        refused = {
+            "status": "unsupported_schema",
+            "recovery": "unchanged",
+            "changed_areas": 0,
+            "module": "named-store",
+            "area": "named_store.db",
+            "reason": "unrecognized layout",
+        }
+        for _ in range(2):
+            with self.assertRaises(SystemExit) as stopped:
+                self._migrate(**refused)
+            self.assertEqual(stopped.exception.code, 1)
+            self.assertEqual(self._kept(), [])
+        self.assertEqual(self.migrations, 2)
+
+    def test_an_interrupted_conversion_keeps_the_whole_backup(self) -> None:
+        def convert(root):
+            (root / "data/aiworkspace/workspaces/ws_1/doc.sqlite").write_text("half", encoding="utf-8")
+
+        with self.assertRaises(SystemExit):
+            self._migrate(convert, status="migration_failed", recovery="incomplete", reason="disk full")
+        (kept,) = self._kept()
+        self.assertEqual(kept["data/aiworkspace/workspaces/ws_1/doc.sqlite"], "doc 1.2")
+        self.assertIn("storage/named_store1/named_store.db", kept)
+        self.assertNotIn("data/home/alice/agents/jarvis/.cache/browser.db", kept)
+
+    def test_a_store_in_use_stops_before_the_conversion(self) -> None:
+        with patch.object(shutil, "copy2", side_effect=PermissionError("in use")), self.assertRaises(SystemExit):
+            self._migrate()
+        self.assertEqual((self.migrations, self._kept()), (0, []))
+
+    def test_a_root_without_node_updater_only_warns(self) -> None:
+        self.updater.unlink()
+        self.assertIn("is missing", self._migrate())
+        self.assertEqual(self.migrations, 0)
+
+    def test_skip_migrate_starts_without_it(self) -> None:
+        for args, expected in ((["--skip-update"], {}), (["--skip-update", "--skip-migrate"], {"migrate": False})):
+            with (
+                self.subTest(args=args),
+                patch.object(self.module, "kill_all_processes"),
+                patch.object(self.module, "_check_dev_boot_override"),
+                patch.object(self.module, "_root_access_ready", return_value=True),
+                patch.object(self.module, "resolve_buckyos_root", return_value=self.root),
+                patch.object(self.module, "start_system") as start_system,
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(self.module.main(args), 0)
+            start_system.assert_called_once_with(**expected)
 
 
 class BuckyosStartExtToolsSeedTests(unittest.TestCase):

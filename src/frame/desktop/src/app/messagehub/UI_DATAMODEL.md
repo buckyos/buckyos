@@ -700,7 +700,7 @@ Agent 实体会话中对端发来的 `text/plain` 也按 Markdown 渲染，因�
 
 - 复制：写入剪贴板的是显示正文（含编辑后的内容），无正文时为附件名；观察模式同样可用。
 - 转发：选择目标实体后向其默认 Session 发送一条新消息（`store.forward`：显示正文 + `data_obj` 引用，
-  不带 `relates_to` / `mentions` / `machine`，不标注原发送者）；发送中 / 失败的消息与通知卡片不可转发。
+  不带 `relates_to` / `mentions` / `machine`，不标注原发送者）；选人用 `PickEntityForm`，其他 App 的分享也用它（§4.2.2）；发送中 / 失败的消息与通知卡片不可转发。
 - 删除：君子协议语义——向会话各方发出删除请求（`relates_to.rel = redact`），对端的默认实现会照做，但无法强制。
   群内沿用 `Self-Host-Groupv2.md` §2.6 的规则（本人在撤回窗口内、或具备 `message.redact_any`）；
   非群会话没有 host 裁决，任一方可对任意消息发出请求，收到后本端把目标消息折叠为占位。
@@ -1385,6 +1385,17 @@ function buildOutgoingMessage(draft: ComposerDraft, ctx: OutgoingContext): MsgOb
 - 投递状态图标带可读文字（sending / sent / delivered / read / failed）；delivered 明确为“已送达对方收件箱，
   不代表已读”，不使用 live region 以免重复播报。
 - `cyfs-cached` 只表示网关暂存、仍待接收确认；保留该状态提示，不标记 delivered/read。
+
+#### 4.2.2 从其他 App 分享来的内容
+
+客户端把用户在手机上分享的内容经 App Frame 交过来（`standalone/share.ts` 的 `useReceivedShare`，契约见
+`design/sdk/context ext.md` §9.5）。打开选人对话框（`ReceivedShareForm`），选定后写进该实体可写默认会话的草稿：
+文字和链接接在已有草稿后面另起一行，文件加进草稿附件，然后进入会话，由用户发送。
+
+- 分享带结构化数据时也只发文字，例如地点发成名称、地址和链接三行。
+- 该会话的下一条消息（普通、回复或 thread 内的消息，含附件上传）提交成功后报告 `done`；取消选人报告
+  `canceled`；文件读不到时在表单里说明原因。
+- 观察 Agent 会话时先退出观察模式。
 
 ### 4.3 实体备注编辑（Panel C）
 

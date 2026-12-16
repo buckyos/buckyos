@@ -135,6 +135,7 @@ schema:https://ndn.buckyos.org/schemas/canvas-chart/v0.json
 | `icon` | 某类内容在列表 / 图标视图中的静态图标，不读取内容 | 声明式，不调用 | File Browser、Preview 错误态、Open With 菜单 | P0 |
 | `preview` | 生成 Preview Component 可消费的标准结果（含 `purpose: preview | thumbnail`） | `invoke`（转换器）或 `embed`（渲染器） | Preview Component / Preview App、File Browser 缩略图 | P0 |
 | `open` | 以完整语义打开内容，App 接管窗口与生命周期 | `launch` | 桌面 / 窗口管理器 | P0 |
+| `share` | 接收用户从设备上其他 App 分享来的文字、链接和文件（§9.5） | `launch` + App Frame 交付 | BuckyOS 客户端 | P0 |
 | `cell.view` | 在宿主提供的固定区域内只读渲染一个结构化值 | `embed` | AI Canvas、IM 卡片、Mail 附件卡片 | P1 |
 | `cell.edit` | 在宿主区域内编辑一个结构化值并回传新值 | `embed` | AI Canvas | P1 |
 
@@ -146,7 +147,7 @@ schema:https://ndn.buckyos.org/schemas/canvas-chart/v0.json
 | `enrich` | 为 File Browser Meta 面板提取语义标签、摘要、EXIF 等（filebrowser PRD §9.6） |
 | `create` | “新建某类内容”菜单，Handler 负责创建初始内容 |
 | `enumerate` | 把容器类内容（ZIP、相册对象）展开为 Session Items（Preview PRD §11.3） |
-| `share` / `print` | 分享、打印 |
+| `print` | 打印 |
 
 新增意图的要求：在本文追加一节“调用契约”，定义 **调用方式、输入、输出、宿主义务、错误分类**；不得改变注册表条目结构。
 
@@ -482,6 +483,52 @@ type CellWidgetMessage =
 - 组件崩溃或超时只影响该单元格，宿主显示错误占位并提供“用完整应用打开”（走 `cell.request-open` → `open`）；
 - 用户可在设置中禁用某个 `cell.*` Handler（`setEnabled`），禁用后该类型回落到只读 JSON 视图。
 
+### 9.5 `share`
+
+用户在设备上的其他 App 里点“分享”并选择 BuckyOS 后，客户端列出能接收的去处，由用户选一个，再把内容交给它。交付只走 App Frame，内容不进 URL。类型、校验和匹配在 websdk `buckyos/content`，客户端与 App 两侧的实现在 `buckyos/app-frame`。
+
+`share` 与 `open` 用同一个绑定结构：`entry`（Web 入口，路径规则相同）、`window`、`multiSource`（是否一次接收多项）、`priority`（第三方 0–80）。`path` 不带占位符。一个 Handler 可以只声明 `open`、只声明 `share` 或两个都声明，共用选择器。
+
+```ts
+interface ShareRequest {
+  requestId: string;
+  handlerId: string;          // 用户选中的 handler_id；AI 工作区为 share_targets 的条目 id
+  items: ShareItem[];         // 1–20 项
+  origin?: { app?: string };  // 来源 App 的名称，只用于显示，没有任何保证
+}
+type ShareItem =
+  | { kind: "text"; text: string; data?: TypedData }
+  | { kind: "link"; url: string; title?: string; text?: string; data?: TypedData }
+  | { kind: "file"; name: string; mime: string; size: number; data?: TypedData; read(): Promise<File> };
+interface TypedData { schema: string; value: object }   // 识别出的结构化数据，例如 Google Maps 的地点
+```
+
+上限：20 项，文字 64 KB，URL 4096 字符，标题 300 字符，`data` 16 KB。
+
+**匹配。** 选择器看到的是 `shareTraits(item)`：文字为 `text/plain`，链接为 `text/uri-list`，文件为 `objType: cyfile` 加自己的 MIME、扩展名和大小；识别出结构化数据时再加 `schema`。规则与 §7.2 相同，另有两条：
+
+- Handler 要能接收每一项。特异性取各项中最低的那个；多于一项时还要求 `multiSource: true`。
+- 没有“默认分享到”。客户端每次都列出去处；`content_defaults.disabled` 里的不列出。
+
+因此只接文本的 App 在分享图片时不出现。AI 工作区的去处不在注册表里，由 `aiworkspace` 的 `ws.list` 随每个工作区返回（`share_targets`），客户端用同一套规则一起匹配，禁用键为 `<aiws-id>#<条目 id>`。
+
+**交付。**
+
+| 消息 | 方向 | 用途 |
+|---|---|---|
+| `frame.init.share` | 客户端 → App | 页面刚打开，随握手交付 |
+| `frame.share { share }` | 客户端 → App | 页面已经打开；App 以 `frame.shareResult { accepted }` 应答 |
+| `share.result { requestId, status }` | App → 客户端 | `done`：已发送或写入，文件也已上传完；`canceled`：用户放弃 |
+
+- App 在 `frame.hello` 的能力里声明 `share` 才会收到，SDK 在传入 `onShare` 时自动声明。没有声明的页面收不到内容，客户端会说明它还不支持。
+- 同一个 `requestId` 只处理一次。
+- **App 只做预填，由用户在 App 里确认后才发送或写入。** 已打开的页面收到分享时，不能丢掉用户没提交的输入。
+- 收到 `done` 后客户端退到后台，用户回到原来的 App；收到 `canceled` 则留在客户端。两种情况都会删除缓存的文件，之后 `read()` 失败。
+
+**文件。** 在消息里，文件带的是 App 自己源下的一次性地址 `/.buckyos/share/<id>/<序号>`，由客户端原生侧直接应答，不经过网络。地址只对用户选中的那个窗口有效，分享结束后返回 404。SDK 把它包成 `read()`，得到与用户从本机选择的 `File` 相同的对象，App 走原有的上传流程。`read()` 失败时抛出 `ShareError`，`code` 为 `expired`（分享已结束）或 `failed`。页面的 service worker 不能缓存或改写 `/.buckyos/share/` 下的请求。
+
+系统内置的 `share` 条目为 `system#share-message`（MessageHub）、`system#share-post`（HomeStation）、`system#share-save`（存到 `Downloads`，由客户端自己写入，不打开 App）和 `system#share-aiws`（导入为 AI 工作区），优先级 90 / 85 / 80 / 75。
+
 ---
 
 ## 10. 与现有系统的接触点
@@ -495,6 +542,7 @@ type CellWidgetMessage =
 | Preview Component / Preview App | Preview Planner 改为基于 `resolve(preview)`；“使用其他应用打开”改为 `resolve(open)`；错误态“安装支持组件”指向市场中声明了对应选择器的 App |
 | File Browser | 图标视图用 `resolve(icon)`；双击 / 右键“打开方式”用 `resolve(open)`；缩略图用 `preview` + `thumbnail`；Meta 面板未来用 `enrich` |
 | AI Canvas | 单元格 / 自定义块渲染改为 `resolve(cell.view | cell.edit)`；`CanvasWidgetSDK` 收敛为 §9.4 协议 |
+| BuckyOS 客户端（`share`） | Android 上接收系统分享，按 §9.5 列出去处并交付；iOS 还不接收系统分享 |
 | 桌面 Shell（`src/frame/desktop`）、BuckyOS 客户端 | 应用的 https 地址和（客户端）`buckyos://app.open?…` 处理 `open` 的 launch；窗口策略由统一的打开规则（websdk `buckyos/open-app`）决定 |
 
 ---
@@ -508,7 +556,8 @@ type CellWidgetMessage =
 5. `rpc` 类 Handler 的转换任务在受控沙箱中运行，限制 FS / 网络 / GPU / 进程；
 6. 缓存按 `permissionScopeKey` 隔离（Preview PRD §9.7）；
 7. 修改用户默认打开方式必须来自用户交互，App 不能替用户 `setDefault`；
-8. 注册表变更（新 App 接管某类型）应在通知中心提示用户，用户可一键禁用。
+8. 注册表变更（新 App 接管某类型）应在通知中心提示用户，用户可一键禁用；
+9. `share` 的内容来自 Zone 之外，按不可信输入处理：客户端和 App 各校验一次（`readShareMessage`），URL 只接受 `http`、`https`、`buckyos`，来源名称只用于显示，写入必须由用户在 App 内确认。
 
 ---
 
@@ -571,7 +620,7 @@ const plans = await registry.resolve({
 
 | 阶段 | 内容 |
 |---|---|
-| P0 | AppDoc `content_handlers` 字段；`system/content_registry` 投影；`icon` / `preview`(converter) / `open`；File Browser 与 Preview Component 接入；用户默认打开方式 |
+| P0 | AppDoc `content_handlers` 字段；`system/content_registry` 投影；`icon` / `preview`(converter) / `open` / `share`；File Browser 与 Preview Component 接入；用户默认打开方式 |
 | P1 | `cell.view` / `cell.edit` 与 AI Canvas 接入；`preview` renderer；管线拼接 |
 | P2 | `enrich`、`create`、`enumerate`、`convert`；私有意图；市场按选择器推荐“可支持此格式的 App” |
 

@@ -493,6 +493,7 @@ impl Service {
                 if let Some(tags) = settings["tags"].as_array() {
                     item["tags"] = json!(tags.iter().filter_map(Value::as_str).collect::<Vec<_>>());
                 }
+                item["share_targets"] = json!(ws.open_share_targets(&access, &settings).unwrap_or_default());
                 out.push(item);
             }
         }

@@ -19,6 +19,16 @@ Set shared settings using `entity.set_props` on `root`, `key:"config"` and `prop
 
 Import a PNG/JPEG/GIF/WebP/AVIF/BMP ≤8 MiB with `asset.import_object`, then set `config.cover:{object_id}` on root (manage), or `null` to remove it. `ws.list.cover` identifies the image at `/kapi/aiworkspace/asset/<workspace_id>/<object_id>`. Templates, clones and self-contained exports carry bytes. Exports omitting assets list missing covers. Shared settings travel with content and support undo; personal `user.get_prefs`/`user.set_prefs` stay with the person.
 
+#### Receiving shares from other Apps
+`share_targets` in the root's `config` (manage; at most 8) lists what the workspace takes when the user shares something with BuckyOS from another App on the phone. Set it with `entity.set_props` on `root`, or use “接收分享” in the workspace settings. Read the current list first and write it back whole, keeping the other entries:
+
+```json
+[{"id":"links","title":"存到链接","selectors":[{"mime":"text/uri-list"}],"to":"table","target":{"entity_id":"<table>"},"fields":{"title":"/title","link":"/url","note":"/text"}},
+ {"id":"photos","title":"传到照片","selectors":[{"mime":["image/*","video/*"]}],"to":"directory","target":{"entity_id":"<directory>"}}]
+```
+
+A selector sees text as `text/plain`, a link as `text/uri-list`, a file as its own type and `objType:"cyfile"`, and a Google Maps place as a link with `schema:"https://ndn.buckyos.org/schemas/place/v0.json"` (`/data/value/name`, `/data/value/address`, `/data/value/geo/lat`, `/data/value/geo/lon`). `to:"table"` takes one item: the keys of `fields` are the table's field ids, and the user checks the row before it is added. `to:"directory"` takes several files and no `fields`. The entry shows only to people who may add to that table or directory. A template's `root.config` carries the list to new workspaces.
+
 #### Reading and theme
 Read the Surface and root configuration with key revisions before editing. Use `entity.set_props` with an expectation on each changed property. Surface `config.reading` and `config.theme` require structure. Root theme requires manage. For a split page, set `reading.regions` to `[{"layout":"split","items":[{"entity_id":"agenda-view"},{"entity_id":"venue-map"}]}]`. Each referenced Cell or data control must belong directly to that Surface and occur once. Use `single` for one column and `columns` for equal widths. An optional `nav` contains Surface references with `label`, `icon`, `art` and an optional direct child `target:{entity_id}`. `header.title_field` reads `{entity_id,record_id,field_id}`. `header.details` accepts fields and `{entity_id,aggregate:"count"}` from readable tables. Provide a static `header.title` as fallback. Keep the original placement, Day text, selections and record IDs. Ordinary Blocks can show their creator with `theme.creators:true`. Replies keep their own authors.
 

@@ -6,7 +6,7 @@
 
 import { getBuckyApi, getRuntimeEnvironment } from 'buckyos'
 import { AppFrameClient, HEADER_V2_CAPABILITY, type AppOpenReply, type CloseDecision, type FrameInit, type FrameInsets, type HeaderEvent, type HeaderState } from 'buckyos/app-frame'
-import type { ContentHints, OpenRequest } from 'buckyos/content'
+import type { ContentHints, OpenRequest, ShareRequest, ShareStatus } from 'buckyos/content'
 import type { AppOpenRequest } from 'buckyos/open-app'
 import { matchSupportedLocale, type SupportedLocale, type ThemeMode } from '../../models/ui'
 import type { StandalonePageValue } from './context'
@@ -49,6 +49,7 @@ class StandaloneFrame {
   private agreedUntil = 0
   private insets: FrameInsets = { top: 0, bottom: 0 }
   private headerV2 = false
+  private share: ShareRequest | null = null
   /** The scroller to report to the client, kept until there is a connection. */
   private scroller: { element?: Element } | null = null
   private stopScroll: (() => void) | null = null
@@ -75,6 +76,24 @@ class StandaloneFrame {
   /** Whether the client draws the header of this version (`header.v2`): the page then sends it the whole header. */
   getDrawsHeader = (): boolean => this.headerV2
 
+  /** What another App shared with this page, until `settleShare`. */
+  getShare = (): ShareRequest | null => this.share
+
+  /** A later share takes the place of one that is not settled. */
+  private shared(share: ShareRequest) {
+    if (this.share) this.client?.shareResult(this.share.requestId, 'canceled')
+    this.share = share
+    this.listeners.forEach((listener) => listener())
+  }
+
+  /** Tells the client how the share ended: `done` when its content was sent or written, files included. */
+  settleShare(requestId: string, status: ShareStatus) {
+    if (this.share?.requestId !== requestId) return
+    this.share = null
+    this.client?.shareResult(requestId, status)
+    this.listeners.forEach((listener) => listener())
+  }
+
   /** Connects to the client (once) and takes over its requests; returns the function that gives them up. */
   connect(handlers: FrameHandlers): () => void {
     this.handlers = handlers
@@ -85,6 +104,7 @@ class StandaloneFrame {
         onInit: (init) => this.initialized(init),
         onBeforeClose: (reason) => this.beforeClose(reason),
         onBack: () => this.handlers?.back() ?? false,
+        onShare: (share) => this.shared(share),
         onFocus: (focused) => { if (focused) this.focusListeners.forEach((listener) => listener()) },
         onTheme: (theme) => this.setAppearance(theme.mode, this.appearance?.locale),
         onLocale: (locale) => this.setAppearance(this.appearance?.theme ?? 'light', matchSupportedLocale(locale) ?? undefined),

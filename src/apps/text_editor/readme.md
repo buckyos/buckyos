@@ -64,7 +64,7 @@ Text Editor 本质上是一个**网络编辑器**：它编辑的文件位于 Zon
 - 不替代 Preview：Preview 仍是所有格式的快速查看和兜底入口，Text Editor 不实现 `preview` 意图。
 - 不做文件的通用版本历史：编辑器只保证自己的用户的工作成果和自己替换掉的版本可找回；所有写入方的完整历史属于存储层（§8.8 边界）。
 - 不在 P0 实现实时协同编辑、分享与批注（§11 只做设计预留）。
-- 本文只启用 Content Extension 的 `open` 意图；应用 `preview` Handler 不在本文范围。
+- 本文只启用 Content Extension 的 `open` 和 `share` 意图；应用 `preview` Handler 不在本文范围。
 
 ---
 
@@ -270,6 +270,8 @@ Preview 首版已经完成，Preview PRD 中“首版不接入 `content_handlers
 - websdk `resolve` 纯函数与 `ContentRegistryClient`。
 
 字段结构、特异性、排序规则与 Content Extension §4、§6、§7 完全一致，本文只补充 P0 必需的细化。
+
+除了 `open`，编辑器还用 `share-text` 声明了 `share`，接收手机上其他 App 分享来的文字和文本文件（Content Extension §9.5）。实现在 `src/platform/share.ts`：每项开成一个没保存的新文档，文本文件沿用原名；这些文档都保存或关闭之后，有保存的报告 `done`，一个都没保存的报告 `canceled`。
 
 ### 5.2 Text Editor 的声明
 

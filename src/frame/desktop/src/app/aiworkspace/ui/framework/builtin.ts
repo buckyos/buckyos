@@ -21,6 +21,7 @@ import { listMacros, runMacro } from './macros'
 import { requestPageSettings } from './pageSettings'
 import { requestCoverDialog } from '../cover/cover'
 import { beginPrint, requestPrintFonts } from '../print/request'
+import { requestShareTargets } from '../share/targets'
 import { publishToHomeStation } from '../homestation/publish'
 
 const notOnCanvas = () => aiwsT('aiworkspace.shell.notOnCanvas')
@@ -143,6 +144,9 @@ export const BUILTIN_ACTIONS: ActionDef[] = [
     menu: { group: 'workspace', order: 66, id: 'print-fonts' },
     reason: (ctx) => (!caps(ctx).includes('manage') ? aiwsT('aiworkspace.settings.needManage') : !live(ctx) ? aiwsT('aiworkspace.shell.needsOnline') : null),
     run: ({ store }) => requestPrintFonts(store) },
+  // what it takes when its user shares something from another App of the device (Workspace settings `share_targets`)
+  { id: 'ws.share-targets', label: () => aiwsT('aiworkspace.receive.menu'), phone: true, visible: member,
+    menu: { group: 'workspace', order: 67, id: 'share-targets' }, run: ({ store }) => requestShareTargets(store) },
   { id: 'ws.offline', label: () => aiwsT('aiworkspace.shell.menu.offline'), visible: member,
     menu: { group: 'workspace', order: 70, id: 'offline', submenu: true },
     candidates: (ctx) => {

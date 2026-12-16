@@ -238,6 +238,8 @@ export class AiwsClient {
   setMapLocation(ws: Ws, entity_id: string, location: MapLocation | null) {
     return this.call<Result<MapLocations>>('map.set_location', { ...ws, entity_id, location })
   }
+  /** The point a Google Maps link names, or null when the link does not say. */
+  mapResolveLink(url: string) { return this.call<Result<{ geo: { lat: number; lon: number } | null }>>('map.resolve_link', { url }) }
   /** The timeline, newest first: entries older than `before` (the previous page's `next_before`). */
   workLog(ws: Ws, params: { before?: string | null; limit?: number; filter?: WorkLogFilter } = {}) {
     return this.call<Result<WorkLogPage>>('ws.work_log', { ...ws, ...(params.before ? { before: params.before } : {}), ...(params.limit ? { limit: params.limit } : {}), ...(params.filter ? { filter: params.filter } : {}) })

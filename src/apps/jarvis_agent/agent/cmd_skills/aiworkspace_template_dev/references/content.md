@@ -226,7 +226,7 @@ Team Trip uses the top and bottom options for the itinerary and `extend_to_edges
 
 #### Configure check-in defaults
 
-Team Trip 0.1.27 uses the place table’s `config.checkin` for defaults. Keep `media` bound to the local place media table. Point `timezone_source` at the trip time zone cell. Use `by_title` for named defaults in an empty template. For example, `{"by_title":{"Harbor":{"tz":"Asia/Tokyo","cover":{"entity_id":"harbor-cover"},"motif":{"entity_id":"harbor-seal","tint":true}}}}`. Use `tint` only for a monochrome motif. The viewer needs permission to export artwork for composition. Missing or inaccessible art falls back to a paper pattern and a place name.
+Team Trip 0.1.28 uses the place table’s `config.checkin` for defaults. Keep `media` bound to the local place media table. Point `timezone_source` at the trip time zone cell. Use `by_title` for named defaults in an empty template. For example, `{"by_title":{"Harbor":{"tz":"Asia/Tokyo","cover":{"entity_id":"harbor-cover"},"motif":{"entity_id":"harbor-seal","tint":true}}}}`. Use `tint` only for a monochrome motif. The viewer needs permission to export artwork for composition. Missing or inaccessible art falls back to a paper pattern and a place name.
 
 For individual places, merge into `ext.checkin` with a revision check. Preserve unrelated keys. For example, `{"version":1,"notes":{"arrive":"Here at last","leave":"Until next time"},"palette":{"accent":"#26684F","stamp_inks":{"ticket":"#355F78"}}}`. Use at most 32 graphemes per note and six-digit hex colors. Resolve `accent`, `paper`, `ink` and each `stamp_inks` entry (`classic`, `ticket`, `petal`) separately. Remove only the palette override to restore inherited colors.
 

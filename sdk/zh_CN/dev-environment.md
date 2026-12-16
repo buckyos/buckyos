@@ -231,7 +231,9 @@ uv run start.py --reinstall release
 | 检查状态 | `uv run check.py` |
 | 停止 | `uv run stop.py` |
 
-不带参数的 `start.py` 先调用 `stop.py` 停掉正在运行的系统，再用构建产物覆盖已安装的模块，最后启动 `node_daemon`（每个节点上负责把本机收敛到目标状态的进程）。它不会自动构建，也不会重建配置。
+不带参数的 `start.py` 先调用 `stop.py` 停掉正在运行的系统，再用构建产物覆盖已安装的模块，把已有数据转换到这个版本的格式，最后启动 `node_daemon`（每个节点上负责把本机收敛到目标状态的进程）。它不会自动构建，也不会重建配置。
+
+转换数据用的是安装包里的 `node_updater migrate`，格式和上次转换时相同就跳过。被转换的数据库，原件留在运行时目录的 `migrate-backups/<时间>/` 下，不会自动删除。数据无法转换时保持原样，`start.py` 打印原因并退出，不启动系统；加 `--skip-migrate` 可以跳过转换直接启动，这时服务可能拒绝读取旧格式的数据。
 
 各平台的启动方式不同：
 
@@ -305,7 +307,7 @@ uv run src/start.py --skip-update
 - `src/tools/prepare_sdk_tool_distribution.py`：SDK/CLI 分发包，没有本地 SDK 源码时用 `buckyos@latest`
 - `.github/workflows/build-linux.yml`：CI 使用的 Node.js、pnpm、Deno 版本
 - `src/buckyos-install.py`：调用 devkit 的安装命令
-- `src/start.py`：停止、更新、启动；`--all`、`--reinstall`、`--wipe-data`、`--edition`
+- `src/start.py`：停止、更新、转换数据、启动；`--all`、`--reinstall`、`--wipe-data`、`--edition`、`--skip-migrate`
 - `src/stop.py`：停止进程与应用容器
 - `src/check.py`：激活、进程、端口检查
 - `src/bucky_project.yaml`：模块映射、`clean_paths`、`data_paths`

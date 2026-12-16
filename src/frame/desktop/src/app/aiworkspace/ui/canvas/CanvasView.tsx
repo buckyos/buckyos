@@ -97,13 +97,14 @@ import { exportSurfaceDrawio, saveTextFile } from './drawioExport'
 import { classifyFile, importDrawio, importReportsOf, type ImportOutcome } from './drawioImport'
 import { ImportReportDialog } from './ImportReportDialog'
 import { PdfImportHost } from './ImportPdfDialog'
-import { pdfImportsOf } from './pdfImportRequest'
-import { officeImportsOf } from '../import/officeImportRequest'
+import { pdfImportsOf, type PdfImportRequest } from './pdfImportRequest'
+import { officeImportsOf, type OfficeImportRequest } from '../import/officeImportRequest'
 import { OFFICE_ACCEPT, officeKind } from '@office/package'
 import { TABULAR_ACCEPT, tabularKind } from '@table/files'
 import { clipboardTable } from '../import/clipboardTable'
-import { tableImportsOf, type TableImportSource } from '../import/tableImportRequest'
+import { tableImportsOf, type TableImportRequest, type TableImportSource } from '../import/tableImportRequest'
 import { DRAWIO_ACCEPT, externalImports, PDF_ACCEPT } from '../import/externalImport'
+import { HandoverWork } from '../import/handoverWork'
 import { filesOf, zoneItemsOf } from '../handover/windowTarget'
 import { readZoneItems, zoneItemName } from '../import/zoneItems'
 import { libraryShapeConfig, SHAPE_DRAG_TYPE, stencilPack } from './stencilLibrary'
@@ -1133,9 +1134,9 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   const canCreateSurfaces = store.session.info().capabilities.includes('structure')
   // a phone does not insert into its canvas: a draw.io file becomes canvases of its own there (UI 框架 PRD §6.1)
   const importReason = (!isFree || phone) && !canCreateSurfaces ? t('aiworkspace.canvas.reason.noCreateCanvas') : phone ? readOnlyReason : insertReason
-  const runImport = async (input: { name: string; bytes?: Uint8Array; text?: string }, at: { x: number; y: number } | null) => {
-    if (importReason) { store.notify('info', importReason); return }
-    if (!importBusy.take()) { store.notify('info', t('aiworkspace.canvas.import.busy')); return }
+  const runImport = async (input: { name: string; bytes?: Uint8Array; text?: string }, at: { x: number; y: number } | null): Promise<boolean> => {
+    if (importReason) { store.notify('info', importReason); return false }
+    if (!importBusy.take()) { store.notify('info', t('aiworkspace.canvas.import.busy')); return false }
     const progress = store.notify('info', t('aiworkspace.canvas.import.progress', { name: input.name }))
     const c = camera.center
     try {
@@ -1151,8 +1152,10 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
       const { report } = outcome
       if (outcome.error || report.notes.size > 0) importReportsOf(store).show(outcome)
       else store.notify('info', t('aiworkspace.canvas.import.done', { name: outcome.name, pages: t('aiworkspace.drawio.count.pages', { count: report.pages }), objects: t('aiworkspace.drawio.count.objects', { count: report.objects }), lines: t('aiworkspace.drawio.count.lines', { count: report.lines }) }))
+      return !outcome.error
     } catch (error) {
       store.notify('error', t('aiworkspace.canvas.import.failed', { reason: describeError(error) }))
+      return false
     } finally {
       importBusy.release()
       store.dismissNotice(progress)
@@ -1172,9 +1175,11 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     if (!outcome.error) store.notify('info', t('aiworkspace.pdf.done', { name: outcome.name, summary: outcome.summary ?? '' }), pathId ? { label: t('aiworkspace.pdf.startShow'), run: () => shell.startShow({ pathId }) } : undefined)
   }
   /** Open the PDF import for a file: `ask` first when it was dropped or pasted (insert as a file, or as pages). */
-  const openPdfImport = async (file: File, bytes: Uint8Array | null, ask: boolean, at: { x: number; y: number } | null, handover = false) => {
+  const openPdfImport = async (file: File, bytes: Uint8Array | null, ask: boolean, at: { x: number; y: number } | null, work?: HandoverWork) => {
     if (pdfImportsOf(store).busy) { store.notify('info', t('aiworkspace.canvas.import.busy')); return }
-    pdfImportsOf(store).open({ source: { name: file.name, bytes: bytes ?? new Uint8Array(await file.arrayBuffer()) }, step: ask ? 'ask' : 'options', insertAsFile: () => { void insertFile(file, at, handover) }, finish: finishPdfImport })
+    const request: PdfImportRequest = { source: { name: file.name, bytes: bytes ?? new Uint8Array(await file.arrayBuffer()) }, step: ask ? 'ask' : 'options', insertAsFile: () => { void insertFile(file, at, work) }, finish: finishPdfImport }
+    if (work) work.ask(pdfImportsOf(store), request)
+    else pdfImportsOf(store).open(request)
   }
   const importPdfCommand: Command = { reason: pdfReason, run: () => void pickFile.file(PDF_ACCEPT).then((file) => { if (file) void openPdfImport(file, null, false, null) }) }
   // ---- Office documents (Office 导入 TODO §6): a docx as a new flow page, a pptx as pages on a new canvas
@@ -1188,12 +1193,14 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     if (!outcome.error) store.notify('info', t('aiworkspace.office.done', { name: outcome.name, summary: outcome.summary ?? '' }), pathId ? { label: t('aiworkspace.pdf.startShow'), run: () => shell.startShow({ pathId }) } : undefined)
   }
   /** Open the Office import for a file: `ask` first when it was dropped or pasted (insert as a file, or import). */
-  const openOfficeImport = async (file: File, bytes: Uint8Array | null, ask: boolean, at: { x: number; y: number } | null, handover = false) => {
+  const openOfficeImport = async (file: File, bytes: Uint8Array | null, ask: boolean, at: { x: number; y: number } | null, work?: HandoverWork) => {
     if (officeImportsOf(store).busy || pdfImportsOf(store).busy) { store.notify('info', t('aiworkspace.canvas.import.busy')); return }
     const data = bytes ?? new Uint8Array(await file.arrayBuffer())
     const kind = officeKind(file.name, data)
-    if (!kind) { void insertFile(file, at, handover); return }
-    officeImportsOf(store).open({ source: { name: file.name, bytes: data, kind }, step: ask ? 'ask' : 'options', insertAsFile: () => { void insertFile(file, at, handover) }, finish: finishOfficeImport })
+    if (!kind) { void insertFile(file, at, work); return }
+    const request: OfficeImportRequest = { source: { name: file.name, bytes: data, kind }, step: ask ? 'ask' : 'options', insertAsFile: () => { void insertFile(file, at, work) }, finish: finishOfficeImport }
+    if (work) work.ask(officeImportsOf(store), request, pdfImportsOf(store))
+    else officeImportsOf(store).open(request)
   }
   const importOfficeCommand: Command = { reason: pdfReason, run: () => void pickFile.file(OFFICE_ACCEPT).then((file) => { if (file) void openOfficeImport(file, null, false, null) }) }
   const finishOfficeRef = useRef(finishOfficeImport)
@@ -1221,16 +1228,18 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     if (outcome.bounds) camera.fit(outcome.bounds, 60)
   }
   /** Open the table import: `ask` first for a dropped or pasted file (a table, or a file). */
-  const openTableImport = (source: TableImportSource, ask: boolean, at: { x: number; y: number } | null, file?: File) => {
+  const openTableImport = (source: TableImportSource, ask: boolean, at: { x: number; y: number } | null, file?: File, work?: HandoverWork) => {
     if (tableReason) { store.notify('info', tableReason); return }
     if (tableImportsOf(store).busy) { store.notify('info', t('aiworkspace.import.busy')); return }
     const c = camera.center
     // a flow page: after the selected Block (when it sits on the page itself)
     const afterId = !isFree && single && store.outline.get(single.entity_id)?.parent_id === surfaceId ? single.entity_id : null
-    tableImportsOf(store).open({
-      source, step: ask && !tableToData ? 'ask' : 'wizard', finish: finishTableImport, insertAsFile: file && !tableToData ? () => { void insertFile(file, at) } : undefined,
+    const request: TableImportRequest = {
+      source, step: ask && !tableToData ? 'ask' : 'wizard', finish: finishTableImport, insertAsFile: file && !tableToData ? () => { void insertFile(file, at, work) } : undefined,
       destination: tableToData ? { folderId: 'data' } : { canvas: { surfaceId, isFree, contentFolderId: surface.content_folder_id ?? '', at: isFree ? at : null, center: camera.toWorld(c.x, c.y), afterId } },
-    })
+    }
+    if (work) work.ask(tableImportsOf(store), request)
+    else tableImportsOf(store).open(request)
   }
   /** The insert catalog's "From a file…": the picker, the table at the catalog's spot. */
   const importTableAt = (at: { x: number; y: number } | null) => void pickFile.file(TABULAR_ACCEPT).then((file) => {
@@ -1250,17 +1259,18 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   }
   /** A file as an asset Block — a picture, a video, a sound, a PDF or any other file — at its own proportions
    * (at most 480 wide or high), centred on `at` or the view (多媒体对象 §3). */
-  const insertFile = async (file: File, at: { x: number; y: number } | null, handover = false) => {
+  const insertFile = async (file: File, at: { x: number; y: number } | null, work?: HandoverWork) => {
     const entry = registryEntries().find((e) => e.definition.type === 'asset' && !e.variant)
     if (!entry) return
-    const facts = await describeMediaFile(file)
+    const end = work?.begin()
+    const facts = await describeMediaFile(file).catch((error: unknown) => { end?.(false); throw error })
     const size = mediaBlockSize(facts)
-    void insert({ entry: { ...entry, size }, file, facts, handover }, at ? { x: Math.round(at.x - size.w / 2), y: Math.round(at.y - size.h / 2) } : null)
+    void insert({ entry: { ...entry, size }, file, facts, handover: !!work }, at ? { x: Math.round(at.x - size.w / 2), y: Math.round(at.y - size.h / 2) } : null).then((placed) => end?.(placed), () => end?.(false))
   }
   /** An SVG document as a recolourable SVG shape (§2.4); too large for a Block's configuration, it stays a picture. */
-  const insertSvg = (text: string, at: { x: number; y: number } | null, file?: File, handover = false) => {
+  const insertSvg = (text: string, at: { x: number; y: number } | null, file?: File, work?: HandoverWork) => {
     const parsed = svgShapeFromDocument(text)
-    const asPicture = () => { void insertFile(file ?? new File([text], 'image.svg', { type: 'image/svg+xml' }), at, handover) }
+    const asPicture = () => { void insertFile(file ?? new File([text], 'image.svg', { type: 'image/svg+xml' }), at, work) }
     if (!parsed) { if (file) asPicture(); else store.notify('info', t('aiworkspace.canvas.svg.unreadable')); return }
     if (parsed.svg.body.length > 48 * 1024) { store.notify('info', t('aiworkspace.canvas.svg.tooLarge')); asPicture(); return }
     const entry = registryEntries().find((e) => e.definition.type === 'shape' && !e.variant)
@@ -1268,27 +1278,30 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     const k = Math.min(1, 320 / Math.max(parsed.w, parsed.h, 1))
     const size = { w: Math.max(24, Math.round(parsed.w * k)), h: Math.max(24, Math.round(parsed.h * k)) }
     const config: Record<string, Json> = { shape: 'svg', svg: parsed.svg as unknown as Json, fill: parsed.fill, stroke: parsed.stroke ?? 'none', stroke_width: 1 }
-    void insert({ entry: { ...entry, size, config }, handover }, at ? { x: Math.round(at.x - size.w / 2), y: Math.round(at.y - size.h / 2) } : null)
+    const end = work?.begin()
+    void insert({ entry: { ...entry, size, config }, handover: !!work }, at ? { x: Math.round(at.x - size.w / 2), y: Math.round(at.y - size.h / 2) } : null).then((placed) => end?.(placed), () => end?.(false))
   }
-  /** Files dropped, pasted or handed over (`handover`: "Import to AI Workspace…" — they land in the middle of the view,
+  /** Files dropped, pasted or handed over (`work`: "Import to AI Workspace…" — they land in the middle of the view,
    * one after the other, and a phone takes them by its right to add, TODO aiws-import-quick-entry §3.1). */
-  const handleFiles = async (files: File[], at: { x: number; y: number } | null, options: { handover?: boolean } = {}) => {
-    const handover = options.handover === true
-    const blockReason = handover && phone ? phoneInkReason : insertReason
+  const handleFiles = async (files: File[], at: { x: number; y: number } | null, work?: HandoverWork) => {
+    const blockReason = work && phone ? phoneInkReason : insertReason
     let spot = at
     for (const file of files) {
       const { kind, bytes, text } = await classifyFile(file)
       // read once the view is laid out: the middle of what is shown now
-      if (handover && spot === null && isFree) { const c = camera.center; spot = camera.toWorld(c.x, c.y) }
-      if (kind === 'drawio') await runImport({ name: file.name, bytes }, spot)
+      if (work && spot === null && isFree) { const c = camera.center; spot = camera.toWorld(c.x, c.y) }
+      if (kind === 'drawio') {
+        const end = work?.begin()
+        end?.(await runImport({ name: file.name, bytes }, spot))
+      }
       // a single table file asks: a table, or a file (表格数据导入 TODO §5.1); several are inserted as files
-      else if (kind === 'tabular' && files.length === 1 && !blockReason) openTableImport({ kind: 'file', name: file.name, bytes }, true, spot, file)
+      else if (kind === 'tabular' && files.length === 1 && !blockReason) openTableImport({ kind: 'file', name: file.name, bytes }, true, spot, file, work)
       // a single PDF asks: a file, or editable pages (Q7); several are inserted as files
-      else if (kind === 'pdf' && files.length === 1 && pdfReason === null && !blockReason) await openPdfImport(file, bytes, true, spot, handover)
+      else if (kind === 'pdf' && files.length === 1 && pdfReason === null && !blockReason) await openPdfImport(file, bytes, true, spot, work)
       // a single Office document asks the same: a file, or a document / editable pages (Office 导入 TODO §6)
-      else if (kind === 'office' && files.length === 1 && pdfReason === null && !blockReason) await openOfficeImport(file, bytes, true, spot, handover)
+      else if (kind === 'office' && files.length === 1 && pdfReason === null && !blockReason) await openOfficeImport(file, bytes, true, spot, work)
       else if (blockReason) { store.notify('info', blockReason); return }
-      else if (kind === 'svg' && text) insertSvg(text, spot, file, handover)
+      else if (kind === 'svg' && text) insertSvg(text, spot, file, work)
       else {
         // an OPML or Markdown outline becomes a mind map (脑图 TODO M4)
         const decoded = kind === 'other' && file.size < 4 * 1024 * 1024 ? text ?? new TextDecoder().decode(bytes) : ''
@@ -1296,9 +1309,11 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
         if (outline) {
           const c = camera.center
           const at = isFree ? spot ?? camera.toWorld(c.x, c.y) : null
+          const end = work?.begin()
           const id = await importOutline(store, { name: file.name, text: decoded }, outline, surfaceId, at ? { x: Math.round(at.x), y: Math.round(at.y) } : null)
+          end?.(!!id)
           if (id && isFree) setSelectionState(new Set([id]))
-        } else await insertFile(file, spot, handover)
+        } else await insertFile(file, spot, work)
       }
       spot = spot ? { x: spot.x + 24, y: spot.y + 24 } : null
     }
@@ -1306,8 +1321,8 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   /** Zone files (a paste or drop of references, the Shell's delivery, "Import to AI Workspace"; 剪贴板规范 §7 cases 1–2):
    * read with this user's own session, then the way of a file dropped here — the same asks (a PDF: as a file, or its
    * pages). False when they could not be read: the caller goes on with the next representation. */
-  const importZone = async (items: ZoneContent[], at: { x: number; y: number } | null, options: { handover?: boolean } = {}): Promise<boolean> => {
-    const blockReason = options.handover && phone ? phoneInkReason : insertReason
+  const importZone = async (items: ZoneContent[], at: { x: number; y: number } | null, work?: HandoverWork): Promise<boolean> => {
+    const blockReason = work && phone ? phoneInkReason : insertReason
     if (blockReason && importReason) { store.notify('info', blockReason); return true }
     const files = items.filter((item) => item.kind === 'file')
     if (files.length < items.length) store.notify('info', t('aiworkspace.canvas.transfer.foldersSkipped', { count: items.length - files.length }))
@@ -1322,7 +1337,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     } finally {
       store.dismissNotice(reading)
     }
-    await handleFiles(read, at, options)
+    await handleFiles(read, at, work)
     return true
   }
   // files handed over from elsewhere ("Import to AI Workspace…") for this canvas go in as if they were dropped here
@@ -1341,10 +1356,14 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     if (blocked) { externalImports.block(handoverHere.id, blocked); return }
     const taken = externalImports.take(handoverHere.id, windowId)
     if (!taken) return
+    const work = new HandoverWork((placed) => taken.onEnd?.(placed))
     void (async () => {
-      if (taken.items?.length) await takeRef.current.importZone(taken.items, null, { handover: true })
-      if (taken.files?.length) await takeRef.current.handleFiles(taken.files, null, { handover: true })
-    })().finally(() => externalImports.cancel(handoverHere.id))
+      if (taken.items?.length) await takeRef.current.importZone(taken.items, null, work)
+      if (taken.files?.length) await takeRef.current.handleFiles(taken.files, null, work)
+    })().finally(() => {
+      externalImports.cancel(handoverHere.id)
+      work.looked()
+    })
   }, [handoverHere, handoverReason, otherImport, t, windowId])
   /** A library shape dragged from the shape library onto the canvas (§2.4). */
   const dropLibraryShape = async (data: string, at: { x: number; y: number } | null) => {

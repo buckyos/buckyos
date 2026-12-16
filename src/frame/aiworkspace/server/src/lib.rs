@@ -12,6 +12,7 @@ pub mod crop;
 pub mod directory;
 pub mod ext;
 mod joined;
+mod map_link;
 pub mod media;
 pub mod mixer;
 pub mod methods;
@@ -551,6 +552,8 @@ pub(crate) async fn krpc(State(state): State<Arc<AppState>>, body: bytes::Bytes)
         availability::handle(&state,&method,&params,token.unwrap_or_default()).await
     } else if method == "source.bind_contacts" {
         source::bind_contacts(&state, caller.as_ref().expect("authenticated above"), &params).await
+    } else if method == "map.resolve_link" {
+        map_link::handle(&state, &params, caller.as_ref().expect("authenticated above")).await
     } else if method == "ws.import" {
         import_package(&state, &params, caller.as_ref().expect("authenticated above"), req["sys"][1].as_str().unwrap_or_default()).await
     } else if method == "print.package" {

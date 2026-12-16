@@ -48,6 +48,8 @@ interface ConversationViewProps extends ConversationHostActions {
   /** Texts carried out as commands instead of being sent. */
   commands?: Record<string, () => void>
   onRetryDefaultSession?: () => void
+  /** A message of the composer was sent in this session. */
+  onSent?: (sessionId: string) => void
   leadingPane?: ReactNode
   isSessionSidebarOpen?: boolean
   /** Unread messages of the entity's other sessions, shown on the session list button. */
@@ -82,7 +84,7 @@ export function ConversationView({
   confirmed,
   onOpenSessionSidebar,
   onOpenDetails,
-  title = session?.title ?? '', onOpenSessionDetails, creationReason, muted = false, onToggleMute, onClearHistory, defaultSessionPending = false, defaultSessionError, onRetryDefaultSession, commands,
+  title = session?.title ?? '', onOpenSessionDetails, creationReason, muted = false, onToggleMute, onClearHistory, defaultSessionPending = false, defaultSessionError, onRetryDefaultSession, onSent, commands,
   leadingPane = null,
   isSessionSidebarOpen = false,
   otherSessionsUnread = 0,
@@ -100,7 +102,7 @@ export function ConversationView({
   const { t } = useI18n()
   const store = useMessageHubStore()
   useMessageHubRuntime()
-  const source = useMessageHubConversationSource({ context, entityId: entity.id, session, confirmation, confirmed, creationReason })
+  const source = useMessageHubConversationSource({ context, entityId: entity.id, session, confirmation, confirmed, creationReason, onSent })
   const ownerStatus = store.ownerStatus(context)
   const refreshing = ownerStatus.phase === 'ready' && ownerStatus.refreshing
   const requestCount = session?.requestCount ?? 0

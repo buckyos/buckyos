@@ -167,5 +167,7 @@
   "conflictCopy": "충돌 복사본",
   "untitledFile": "제목 없음.txt",
   "transferInsert": "커서 위치에 삽입",
-  "transferOpen": "텍스트 편집기에서 열기"
+  "transferOpen": "텍스트 편집기에서 열기",
+  "shareExpired": "이 공유는 종료되었습니다. 원래 앱에서 다시 공유하세요.",
+  "shareFailed": "공유된 파일을 읽을 수 없습니다. 원래 앱에서 다시 공유하세요."
 }
