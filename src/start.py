@@ -1,6 +1,7 @@
 #!/usr/bin/env -S uv run
 
 import argparse
+import filecmp
 import json
 from contextlib import contextmanager
 import os
@@ -10,6 +11,7 @@ import sys
 import platform
 import re
 import tempfile
+import time
 import tomllib
 from pathlib import Path
 
@@ -23,7 +25,8 @@ build_dir = os.path.dirname(os.path.abspath(__file__))
 # after run build.py ,use this script to restart the dev buckyos system
 # 1) killall process
 # 2) update files to /opt/buckyos (--all to update all files to /opt/buckyos)
-# 3) start the system (node_daemon, as root on Linux; on macOS the BuckyOS Runtime LaunchAgent);
+# 3) convert the data that stayed to the formats of the installed build (migrate_data)
+# 4) start the system (node_daemon, as root on Linux; on macOS the BuckyOS Runtime LaunchAgent);
 #    an extension package seeded from an older bin/ext-tools seed is seeded again (drop_stale_ext_tools_seed)
 
 
@@ -56,6 +59,7 @@ def _print_help() -> int:
                 "BuckyOS development startup helper",
                 "",
                 "Stops existing BuckyOS processes, updates installed files by default,",
+                "converts existing data to this build's formats (node_updater migrate),",
                 "and starts node_daemon from BUCKYOS_ROOT (on macOS in a GUI session:",
                 "binds the root to you and starts the BuckyOS Runtime LaunchAgent).",
                 "On Linux files are updated as you and node_daemon runs as root through sudo,",
@@ -70,6 +74,8 @@ def _print_help() -> int:
                 "  --all                 Fresh dev install before startup; preserve etc/devenv.json.",
                 "  --reinstall [GROUP]   Fresh install before startup, optionally running make_config.ts GROUP.",
                 "  --skip-update         Skip file update and only restart BuckyOS.",
+                "  --skip-migrate        Start without converting existing data; services refuse data in an old format.",
+                f"                        What a conversion replaces is kept in BUCKYOS_ROOT/{MIGRATE_DIR}/<time>/.",
                 "  --wipe-data           With --all/--reinstall: also delete data/ and storage/ (user files,",
                 "                        service databases, named store) for an empty Zone; destroys Zone data.",
                 "  --edition full|lite   With --all/--reinstall GROUP: the product edition to install",
@@ -522,13 +528,181 @@ def _start_macos_runtime(executable: Path, buckyos_root: Path) -> None:
     print(f"BuckyOS Runtime started as {user}'s LaunchAgent (com.buckyos.runtime)")
 
 
-def start_system():
+MIGRATE_DIR = "migrate-backups"
+# Databases of other programs (Agent browsers, tool caches), and the sled stores, which are no SQLite.
+MIGRATE_SKIPPED_DIRS = ("data/home", "data/cache", "local/system_config", "local/kmsg")
+
+
+def _migrate_stores(root: Path) -> list[Path]:
+    """What node_updater may convert, relative to the root: the system-config store (a directory) and the SQLite
+    databases of the services. A database configured outside the root is not in the list."""
+    stores = [Path("local/system_config")] if (root / "local" / "system_config").is_dir() else []
+    for top in ("data", "local", "var"):
+        for folder, names, files in os.walk(root / top):
+            rel = Path(folder).relative_to(root)
+            names[:] = [name for name in names if (rel / name).as_posix() not in MIGRATE_SKIPPED_DIRS]
+            stores += [rel / name for name in files if name.endswith((".db", ".sqlite"))]
+    found = [*root.glob("storage/*/named_store.db"), *root.glob("bin/pkgs/meta_index.db")]
+    return sorted(stores + [path.relative_to(root) for path in found])
+
+
+def _store_files(root: Path, store: Path) -> list[Path]:
+    if (root / store).is_dir():
+        return sorted(path.relative_to(root) for path in (root / store).rglob("*") if path.is_file())
+    files = [store.with_name(store.name + suffix) for suffix in ("", "-wal", "-journal")]
+    return [file for file in files if (root / file).is_file()]
+
+
+def _back_up_store(root: Path, backup: Path, store: Path) -> None:
+    (backup / store).parent.mkdir(parents=True, exist_ok=True)
+    if (root / store).is_dir():
+        shutil.copytree(root / store, backup / store)
+        return
+    for file in _store_files(root, store):
+        shutil.copy2(root / file, backup / file)
+
+
+def _keep_converted_stores(root: Path, backup: Path, stores: list[Path]) -> list[Path]:
+    """Reduce the backup to the stores that are no longer what it holds, and return them."""
+    converted = []
+    for store in stores:
+        files = _store_files(backup, store)
+        if files != _store_files(root, store) or not all(
+            filecmp.cmp(backup / file, root / file, shallow=False) for file in files
+        ):
+            converted.append(store)
+            continue
+        if (backup / store).is_dir():
+            shutil.rmtree(backup / store)
+        for file in files:
+            (backup / file).unlink(missing_ok=True)
+        for parent in list(store.parents)[:-1]:
+            if any((backup / parent).iterdir()):
+                break
+            (backup / parent).rmdir()
+    return converted
+
+
+def _run_migrate(updater: Path, root: Path, target_build: str) -> dict:
+    """`node_updater migrate`, which changes all of the data or none of it, and its report."""
+    try:
+        edition = json.loads((root / "etc" / "product.json").read_text(encoding="utf-8"))["edition"]
+    except (OSError, ValueError, KeyError):
+        edition = "full"
+    with tempfile.TemporaryDirectory(prefix="buckyos-migrate-") as temporary:
+        result = Path(temporary) / "result.json"
+        run = subprocess.run(
+            [
+                str(updater),
+                "migrate",
+                "--root",
+                str(root),
+                "--security-root",
+                os.environ.get("BUCKYOS_SECURITY_ROOT") or str(root / "security"),
+                "--target-build",
+                target_build,
+                "--mode",
+                "silent",
+                "--profile",
+                edition,
+                "--result",
+                str(result),
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            **_windows_subprocess_kwargs(),
+        )
+        try:
+            return json.loads(result.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            reason = run.stderr.strip() or f"node_updater exited with code {run.returncode}"
+            return {"status": "migration_failed", "recovery": "incomplete", "reason": reason}
+
+
+def migrate_data(buckyos_root: Path) -> None:
+    """Bring the data that stayed in the root to the formats of the installed build, like a release install does:
+    the services only read the current format. Ends the script when the data cannot be converted.
+
+    Skipped while node_updater's formats are the ones the data was last brought to. A conversion may drop data, so the
+    stores it replaced are kept in MIGRATE_DIR/<time>/.
+    """
+    root = buckyos_root.absolute()
+    updater = root / "bin" / "node-updater" / f"node_updater{'.exe' if platform.system() == 'Windows' else ''}"
+    if not updater.is_file():
+        print(f"Warning: {updater} is missing; existing data is not converted to this build's formats.")
+        return
+
+    backups = root / MIGRATE_DIR
+    done_path = backups / "formats.json"
+    backup = backups / time.strftime("%Y%m%d-%H%M%S")
+    try:
+        identity = json.loads(
+            subprocess.run(
+                [str(updater), "--identity"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                check=True,
+                **_windows_subprocess_kwargs(),
+            ).stdout
+        )
+        formats = identity["schemas"]
+        if done_path.is_file() and json.loads(done_path.read_text(encoding="utf-8")) == formats:
+            return
+
+        print("Bringing existing data to this build's formats...")
+        backups.mkdir(mode=0o700, exist_ok=True)  # system-config holds keys
+        backup.mkdir()
+        stores = _migrate_stores(root)
+        try:
+            for store in stores:
+                _back_up_store(root, backup, store)
+        except OSError:
+            shutil.rmtree(backup, ignore_errors=True)
+            raise
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+        print(f"Failed to prepare the data conversion, BuckyOS is not started: {error}")
+        print("The data was not changed. A file in use means that a BuckyOS process is still running.")
+        sys.exit(1)
+
+    report = _run_migrate(updater, root, identity["target_build"])
+    if report["status"] != "success":
+        print("Existing data cannot be brought to this build's formats, BuckyOS is not started:")
+        print(f"  {report.get('module', 'node-updater')} {report.get('area', '')}: {report['reason']}")
+        if report.get("advice") == "upgrade_buckyos":
+            print("It was written by a newer build than this one.")
+        if report["recovery"] in ("unchanged", "rolled_back"):
+            shutil.rmtree(backup)
+            print("The data is as it was. Choose one:")
+        else:
+            print(f"The conversion was interrupted; the next start undoes or completes it. The data before it: {backup}")
+            print("Choose one:")
+        print("  repair the data, then                    start.py --skip-update")
+        print("  start anyway, services may refuse it     start.py --skip-update --skip-migrate")
+        print("  delete the Zone's data for an empty one  start.py --all --wipe-data")
+        sys.exit(1)
+
+    converted = _keep_converted_stores(root, backup, stores) if report["changed_areas"] else []
+    if converted:
+        print("Converted to this build's formats:")
+        for store in converted:
+            print(f"  {store.as_posix()}")
+        print(f"What they were before is in {backup}")
+    else:
+        shutil.rmtree(backup)
+    done_path.write_text(json.dumps(formats, indent=2), encoding="utf-8")
+
+
+def start_system(migrate=True):
     """Start BuckyOS system"""
     import stop
 
     if stop.needs_root():
+        call = "start.start_system()" if migrate else "start.start_system(migrate=False)"
         result = subprocess.run(
-            stop.as_root([sys.executable, "-B", "-c", "import start; start.start_system()"]),
+            stop.as_root([sys.executable, "-B", "-c", f"import start; {call}"]),
             cwd=SCRIPT_DIR,
         )
         if result.returncode != 0:
@@ -544,7 +718,9 @@ def start_system():
         print(f"Please check if the installation directory is correct: {buckyos_root}")
         sys.exit(1)
 
-    # Here, after the re-run as root on Linux: tools/ belongs to node_daemon's account.
+    # Here, after the re-run as root on Linux: the data and tools/ belong to node_daemon's account.
+    if migrate:
+        migrate_data(buckyos_root)
     drop_stale_ext_tools_seed(buckyos_root)
 
     try:
@@ -580,6 +756,7 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--skip-update", action="store_true")
     parser.add_argument("--edition", choices=("full", "lite"))
     parser.add_argument("--wipe-data", action="store_true")
+    parser.add_argument("--skip-migrate", action="store_true")
     try:
         options = parser.parse_args(args)
     except SystemExit as error:
@@ -627,8 +804,11 @@ def main(argv: list[str] | None = None) -> int:
             # Step 2: Update files
             update_files(install_all,config_group_name,options.edition)
     
-    # Step 3: Start system
-    start_system()
+    # Step 3: Convert the data that stayed, start system
+    if options.skip_migrate:
+        start_system(migrate=False)
+    else:
+        start_system()
     
     print("=== BuckyOS Startup Complete ===")
     if preserved_devenv is not None:
