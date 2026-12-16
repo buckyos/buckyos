@@ -188,6 +188,15 @@ test.describe('Map media on a narrow phone', () => {
     await openWorkspacePage(page, owner, ws.workspace_id, 'page')
     const detail = await openPin(page, true)
     await detail.getByTestId('aiws-map-place-venues/one').tap()
+    const photos = detail.getByTestId('aiws-map-place-photos')
+    await expect(photos.locator('img')).toHaveCount(2)
+    const strip = (await photos.boundingBox())!
+    expect(strip.height).toBeGreaterThan(90)
+    expect(page.viewportSize()!.height - strip.y - strip.height).toBeLessThan(24)
+    const share = (await page.getByTestId('aiws-map-detail-link').boundingBox())!
+    const close = (await page.getByTestId('aiws-sheet-close').boundingBox())!
+    expect(share.x).toBeLessThan(close.x)
+    expect(share.y).toBeCloseTo(close.y, 0)
     await detail.getByTestId('aiws-map-place-more').tap()
     const album = page.getByTestId('aiws-map-place-album')
     await expect(album.getByTestId('aiws-directory-member')).toHaveCount(2)

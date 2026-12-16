@@ -7,6 +7,12 @@
 .aiws-map-detail .aiws-map-place-photos[data-single] button:nth-of-type(2) {
   position:absolute; inset:auto 6px 6px auto; aspect-ratio:auto; height:34px; width:72px; background:rgb(0 0 0 / 55%);
 }
+/* Use spare space for photos while keeping the sheet height stable when switching places. */
+@media (min-height: 501px) {
+  .aiws-sheet.has-disclosure:not(.is-expanded) .aiws-map-detail { height: 100%; }
+  .aiws-sheet:not(.is-expanded) .aiws-map-detail .aiws-map-place-photos { flex: 1 0 86px; max-height: 180px; }
+  .aiws-sheet:not(.is-expanded) .aiws-map-place-photos button { height: 100%; max-height: none; }
+}
 .aiws-map-place-photos img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
 .aiws-map-place-photos button span {
   position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
