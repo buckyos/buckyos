@@ -376,5 +376,5 @@ interface TypedData { schema: string; value: Record<string, unknown> }
 
 - **S1、S2**：识别规则的用例是按已知格式写的，没有真机采集的样本；短链接没有从三个地区的出口试过。
 - **V3**：§4 里第 2 条的手动放点、第 3 条对方点开链接、第 4 条 Jarvis 读到链接、第 7 条两个 Zone、第 8 条登录后继续，没有端到端走过。第 7 条有单元测试。
-- **V4**：代码按顺序推送到三个仓库的 main。BuckyOSApp 从 npm 取 websdk，现在的 `latest`（0.7.228）没有 `share`，要先发布新版，它的 CI 才能构建。
+- **V4**：代码按顺序推送到三个仓库的 main，websdk 0.7.229 已发布到 npm（BuckyOSApp 从 npm 取它，更早的版本没有 `share`）。还没有发布 buckyos 和 BuckyOSApp 的正式版本。
 - **iOS**：不接收系统分享（阶段 6）。构建通过，不依赖 Zone 的用例通过。
