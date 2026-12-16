@@ -525,6 +525,55 @@ fn the_cover_travels_with_packages_and_templates() {
 }
 
 #[test]
+fn checkin_defaults_carry_only_exportable_pictures_and_remap_local_references() {
+    let env = env();
+    let src = courseware(&env);
+    let handle = env.svc.workspace(&src).unwrap();
+    let mut ws = handle.lock().unwrap();
+    let image = ws.stage_asset(&alice(), &png("checkin")).unwrap()["object_id"].clone();
+    let fields = json!([{"field_id":"zone","name":"Timezone","type":"text"}]);
+    ok(&mut ws, &alice(), json!([
+        {"op":"entity.create","entity_id":"station-picture","type_id":"buckyos.asset-ref","parent_id":"data","order_key":"t","payload":{"object_id":image}},
+        {"op":"entity.create","entity_id":"trip","type_id":"buckyos.table-source","parent_id":"data","order_key":"u","name":"Trip","payload":{"fields":fields}},
+        {"op":"entity.create","entity_id":"places","type_id":"buckyos.table-source","parent_id":"data","order_key":"v","name":"Places",
+            "payload":{"fields":fields,"config":{"checkin":{
+                "media":{"entity_id":"trip"},
+                "timezone_source":{"entity_id":"trip","selector":{"kind":"table_cell","record_id":"meta","field_id":"zone"}},
+                "cover":{"entity_id":"missing"},
+                "by_title":{"Park":{"motif":{"entity_id":"station-picture","tint":true},"palette":{"ink":"#123456"}}}
+            }}}}
+    ]));
+    let spec = json!({"id":"board","title":"Board","category":"canvas"});
+    let source = aiworkspace_store::template::TemplateSource { pkg_id: "kit", version: "1.0.0", vouch_html: true };
+    ws.grant(&alice(), "bob", None, &caps(&["read","export"])).unwrap();
+    ws.acl_set(&alice(), &json!([{"subject":"bob","resource":"station-picture","deny":["export"]}])).unwrap();
+    for (who, allowed, seed) in [(alice(), true, "allowed"), (bob(), false, "denied")] {
+        let mut data = vec!["places".into(),"trip".into()];
+        if !allowed { data.push("station-picture".into()); }
+        let (item, _, files, _) = ws.ext_export_template(&who, &["s-launch".into()], &data, &spec).unwrap();
+        assert_eq!(files.values().any(|v| *v == png("checkin")), allowed);
+        let files = files.into_iter().filter_map(|(k,v)| k.strip_prefix("templates/board/").map(|path| (path.to_string(),v))).collect();
+        let tf = aiworkspace_store::template::parse_template(&item, files).unwrap();
+        let added = ws.template_add(&alice(), &tf, &source, "surfaces", Some(seed), None, &Default::default()).unwrap();
+        let table = ws.read(&alice(), added["ids"]["places"].as_str().unwrap(), None).unwrap();
+        let defaults = &table["content"]["payload"]["config"]["checkin"];
+        assert_ne!(added["ids"]["trip"], "trip");
+        for key in ["media","timezone_source"] {
+            assert_eq!(defaults[key]["entity_id"], added["ids"]["trip"]);
+        }
+        assert!(defaults.get("cover").is_none());
+        let park = &defaults["by_title"]["Park"];
+        assert_eq!(park["palette"]["ink"], "#123456");
+        assert_eq!(park["motif"].is_object(), allowed);
+        if allowed {
+            assert_ne!(added["ids"]["station-picture"], "station-picture");
+            assert_eq!(park["motif"]["entity_id"], added["ids"]["station-picture"]);
+            assert_eq!(park["motif"]["tint"], true);
+        }
+    }
+}
+
+#[test]
 fn theme_art_is_local_checked_and_portable() {
     let env = env();
     let src = courseware(&env);

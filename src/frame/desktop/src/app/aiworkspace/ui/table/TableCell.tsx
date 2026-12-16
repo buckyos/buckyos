@@ -11,11 +11,15 @@ import { ConflictBox } from './ConflictBox'
 import { ValueEditor } from '../ValueEditor'
 import { UNSET, emptyInput, formatValue, type Input } from '../values'
 import { cellAnchor, cellEditId, shownValue, writeCell, writeOperation } from './model'
+import { FootprintMedia } from './FootprintMedia'
+import { localTime } from './footprints'
+import { footprintActionKey } from './appearance'
 import { CellDisplay } from './RecordForm'
 
 const ARROWS: Record<string, [number, number]> = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }
 
 interface TableCellProps extends TableGridProps {
+  duration?: number
   field: FieldDef
   row: QueryRow
   rowIndex: number
@@ -33,7 +37,7 @@ interface TableCellProps extends TableGridProps {
   onTreeKey?: (recordId: string, action: 'indent' | 'outdent') => void
 }
 
-export function TableCell({ showHandles, annotatedRecords, pager, sourceId, field, row, rowIndex, colIndex, onNavigate, onTab, onExit, activeColumn, resizeColumn, compact, activateCells, width, sticky, editable: canEdit, resultTable, annotation, onAnnotate, onActivateAnnotation, phone, phoneCell, onPhoneCell, onPhoneEdit, base, tree, onTreeKey }: TableCellProps) {
+export function TableCell({ footprint, duration, onOpen, showHandles, annotatedRecords, pager, sourceId, field, row, rowIndex, colIndex, onNavigate, onTab, onExit, activeColumn, resizeColumn, compact, activateCells, width, sticky, editable: canEdit, resultTable, annotation, onAnnotate, onActivateAnnotation, phone, phoneCell, onPhoneCell, onPhoneEdit, base, tree, onTreeKey }: TableCellProps) {
   const { t } = useAiwsText()
   const store = useStore()
   const editId = cellEditId(sourceId, row.record_id, field.field_id)
@@ -61,7 +65,8 @@ export function TableCell({ showHandles, annotatedRecords, pager, sourceId, fiel
   const current = pending ? (mine === UNSET ? undefined : mine) : value
   const allowsInput = !field.submitter && (field.type !== 'object_ref' || Boolean(field.ref_purpose))
   const editable = canEdit && allowsInput
-  const disabled = !(editable || (activateCells && allowsInput))
+  const opens = footprint && !canEdit && !field.ref_purpose
+  const disabled = !(opens || editable || (activateCells && allowsInput))
   const shown = shownValue(field, pending ? current : value, base, phone)
   // a date of a table with a base date takes what is typed (`-3`, `D0 9:15`); a plain date has its picker only
   const dated = field.type === 'date' || field.type === 'datetime'
@@ -72,6 +77,7 @@ export function TableCell({ showHandles, annotatedRecords, pager, sourceId, fiel
     setEditing({ baseRev: row.revs[field.field_id] ?? 0, ...(text !== undefined ? { text } : {}) })
   }
   const tap = () => {
+    if (opens) { onOpen(row.record_id); return }
     if (!editable) return
     if (!phone) { startEdit(); return }
     const cell = { recordId: row.record_id, fieldId: field.field_id }
@@ -119,7 +125,7 @@ export function TableCell({ showHandles, annotatedRecords, pager, sourceId, fiel
       data-editable={editable ? 'true' : 'false'}
       data-type={field.type}
       aria-selected={phone ? selectedOnPhone : undefined}
-      onClick={(event) => { if (event.target === event.currentTarget && editable) valueRef.current?.click() }}
+      onClick={(event) => { if (event.target === event.currentTarget && (editable || opens)) valueRef.current?.click() }}
     >
       {place && (
         <span className="aiws-tree-lead" style={{ '--aiws-tree-depth': place.depth } as CSSProperties}>
@@ -154,8 +160,13 @@ export function TableCell({ showHandles, annotatedRecords, pager, sourceId, fiel
       ) : href && !editable ? (
         <a href={href} target="_blank" rel="noreferrer" className="aiws-cell-value" onKeyDown={onCellKey} {...cellAttrs}>{shown}</a>
       ) : (
-        <button ref={valueRef as RefObject<HTMLButtonElement>} type="button" className="aiws-cell-value" aria-disabled={disabled} onClick={tap} onKeyDown={onCellKey} title={editable ? shown || undefined : undefined} {...cellAttrs}>
-          <CellDisplay def={field} value={current} shown={shown} />
+        <button ref={valueRef as RefObject<HTMLButtonElement>} type="button" className={'aiws-cell-value' + (opens ? ' aiws-foot-cell' : '')} aria-disabled={disabled} onClick={tap} onKeyDown={onCellKey} title={editable ? shown || undefined : undefined} {...cellAttrs}>
+          {opens && field.field_id === 'stamp' && typeof value === 'string' ? <span className="aiws-foot-stamp"><FootprintMedia key={value} stamp id={value} /></span>
+            : opens && field.field_id === 'place_name' ? <span><strong>{shown}</strong>{duration !== undefined &&
+              <small>{t('aiworkspace.foot.stay', { hours: Math.floor(duration/3600000), minutes: Math.floor(duration/60000)%60 })}</small>}</span>
+            : opens && field.field_id === 'occurred_at' ? <FootprintTime row={row} />
+            : opens && field.field_id === 'kind' ? t(footprintActionKey(value))
+            : <CellDisplay def={field} value={current} shown={shown} />}
         </button>
       )}
       {place && tree?.onAddChild && !editing && !phone && (
@@ -207,4 +218,12 @@ export function TableCell({ showHandles, annotatedRecords, pager, sourceId, fiel
       )}
     </div>
   )
+}
+
+function FootprintTime({ row }: { row: QueryRow }) {
+  const tz = String(row.values.tz ?? 'UTC')
+  const ms = Date.parse(String(row.values.occurred_at))
+  let clock
+  try { clock = localTime(ms, tz) } catch { return String(row.values.occurred_at) }
+  return <time>{clock.slice(0, 10)}<small>{clock.slice(11, 19)} · {tz}</small></time>
 }

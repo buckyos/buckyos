@@ -15,6 +15,7 @@ import { fieldIcon } from './fieldIcons'
 import { GridFieldName } from './GridFieldName'
 import { trackGridDrag } from './gridDrag'
 import { MAX_WIDTH, MIN_WIDTH, WIDTHS, cellAnchor, writeCell, type Column } from './model'
+import { visibleDurations } from './footprints'
 import { TableCell } from './TableCell'
 import { anchorOf, ConfirmPop, TableMenu, type AnchorRect, type MenuItem } from './TablePop'
 import { TREE_INDENT, dropDepths, type TreeDrop } from './tree'
@@ -91,6 +92,7 @@ function positionRowMenu(button: HTMLButtonElement | null) {
 }
 
 export interface TableGridProps {
+  footprint?: boolean
   highlight?: string
   tableId: string
   sourceId: string
@@ -181,7 +183,8 @@ export function TableGrid(props: TableGridProps) {
   const selecting = useRef(false)
   // Reserve room for touch targets even when a mouse moves over a touchscreen first.
   const touchControls = coarsePointer || navigator.maxTouchPoints > 0 || touch
-  const defaultHeight = touchControls && (showHandles || selection) ? PHONE_ROW_HEIGHT : ROW_HEIGHT
+  const durations = useMemo(() => props.footprint && rows.done ? visibleDurations(rows.rows) : null, [props.footprint, rows.done, rows.rows])
+  const defaultHeight = props.footprint ? 64 : touchControls && (showHandles || selection) ? PHONE_ROW_HEIGHT : ROW_HEIGHT
   const controlSize = touchControls ? 44 : 24
   const gripInset = showHandles ? controlSize / 2 : 0
   const checkWidth = selection ? controlSize : 0
@@ -741,7 +744,7 @@ export function TableGrid(props: TableGridProps) {
                     {focus && trackMenu({ axis: 'row', id }, title)}
                     {focus && props.onResizeRow && separator({ axis: 'row', id }, item.size, t('aiworkspace.table.grid.resizeRow', { name: title }), true)}
                   </div>}
-                  {columns.map((column, col) => <TableCell key={column.field.field_id} {...props} editable={props.editable && (!props.allowCell || props.allowCell(row,column.field.field_id))} field={column.field} row={row} rowIndex={item.index} colIndex={col}
+                  {columns.map((column, col) => <TableCell duration={durations?.get(id)} key={column.field.field_id} {...props} editable={props.editable && (!props.allowCell || props.allowCell(row,column.field.field_id))} field={column.field} row={row} rowIndex={item.index} colIndex={col}
                     resizeColumn={!touch && props.columnsEditable ? (event) => resize(event, { axis: 'column', id: column.field.field_id }, widthOf(column, col)) : undefined}
                     activeColumn={isPicked('column', column.field.field_id)} onTreeKey={tree?.onIndent ? treeKey : undefined}
                     width={widthOf(column, col)} sticky={phone && col === 0 && showHandles ? fieldStart : null} onNavigate={navigate} onTab={tab} onExit={exited}

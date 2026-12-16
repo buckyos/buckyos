@@ -91,7 +91,7 @@ export function cardFields<F extends Field>(config: unknown, visible: readonly F
 }
 
 const isFamily = (v: unknown): v is CardFamily => v === 'sans' || v === 'serif' || v === 'mono'
-const isHex = (v: unknown): v is string => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v)
+export const isHex = (v: unknown): v is string => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v)
 
 /** The case a record's value selects in a `ByField` mapping, or null: the field must be shown and be a select, a
  * boolean or a text. */

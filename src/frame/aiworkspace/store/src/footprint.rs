@@ -10,7 +10,60 @@ pub(super) fn bucket_for_asset(id: &str) -> &'static str {
     }
 }
 
+impl Caller {
+    fn authored_footprint(&self, row: &RecordRow) -> bool {
+        row.values["attribution"] == "self"
+            && row.values["added_by"] == self.principal
+            && self.did().is_some_and(|did| row.values["actor"] == did)
+            && !self.is_agent()
+            && self.acting_for.is_none()
+            && self.macro_of.is_none()
+    }
+}
+
 impl Workspace {
+    /// Check both the live table row and its version. An independent grant on
+    /// another reference to the same bytes does not authorize this postcard.
+    pub fn postcard_access(&self, caller: &Caller, file: &str, scope: &Value) -> WsResult<bool> {
+        let missing = || WsError::not_found("postcard not found");
+        let source = scope["source_id"].as_str().ok_or_else(missing)?;
+        let rid = scope["record_id"].as_str().ok_or_else(missing)?;
+        let access = self.require_ws_any(caller)?;
+        let now = self.now();
+        let ctx = self.ctx(&now);
+        let table = ctx
+            .entity(source)?
+            .filter(|e| {
+                e.alive()
+                    && e.schema_id.as_deref() == Some(aiworkspace_core::standard::FOOTPRINT_SCHEMA)
+            })
+            .ok_or_else(missing)?;
+        if !access.can_read(&ctx, &table)? {
+            return Err(missing());
+        }
+        let row = ctx
+            .record(source, rid)?
+            .filter(|r| {
+                r.alive()
+                    && scope["footprint_id"] == r.values["footprint_id"]
+                    && aiworkspace_core::plan_table::postcard(r) == Some(file)
+            })
+            .ok_or_else(missing)?;
+        let held = self.doc.query_row(
+            "SELECT EXISTS (SELECT 1 FROM assets WHERE object_id=?1 AND bucket_version IS NOT NULL)",
+            [file], |r| r.get::<_,bool>(0)).map_err(db_err)?;
+        if !held {
+            return Err(missing());
+        }
+        let export = caller.authored_footprint(&row) || access.can(&ctx, source, Cap::Export)?;
+        if scope["export"] == true && !export {
+            return Err(WsError::denied(
+                "downloading another person's postcard requires export",
+            ));
+        }
+        Ok(export)
+    }
+
     fn may_share_file(
         &self,
         caller: &Caller,
@@ -46,6 +99,18 @@ impl Workspace {
                 continue;
             };
             if !access.can_read(&ctx, &e)? {
+                continue;
+            }
+            if let Some(rid) = selector.strip_prefix("postcard/") {
+                // Repeating an already accepted submission must work after
+                // its staged upload has become a normal, retained file.
+                if id == sid
+                    && ctx
+                        .record(&id, rid)?
+                        .is_some_and(|r| r.alive() && caller.authored_footprint(&r))
+                {
+                    return Ok(true);
+                }
                 continue;
             }
             if id == sid || access.can(&ctx, &id, Cap::Manage)? {
@@ -129,10 +194,18 @@ impl Workspace {
                     return Err(WsError::invalid_schema("unknown footprint time zone"));
                 }
             }
-            for child in f.child_objs() {
-                let file = child.to_string();
+            let card = aiworkspace_core::plan_table::postcard_file(op)?;
+            for file in f
+                .child_objs()
+                .into_iter()
+                .map(|child| child.to_string())
+                .chain(card.map(str::to_owned))
+            {
                 let stamp = f.stamp.as_ref() == Some(&file);
+                // A server-generated inverse restores the previously authorized
+                // files, which need no remaining live reference after a correction.
                 if !opts.import
+                    && opts.undoes.is_none()
                     && !self.may_share_file(
                         caller,
                         op["source_id"].as_str().unwrap_or_default(),
@@ -154,7 +227,20 @@ impl Workspace {
                         "missing footprint file",
                     ));
                 }
-                let mime = sniff_prefix(&self.objects.file_head(&file, 512)?);
+                let head = self.objects.file_head(&file, 512)?;
+                let mime = sniff_prefix(&head);
+                if card == Some(file.as_str())
+                    && (mime != "image/png"
+                        || head.get(12..16) != Some(b"IHDR")
+                        || head.get(16..20) != Some(&1200u32.to_be_bytes())
+                        || head.get(20..24) != Some(&1280u32.to_be_bytes())
+                        || self.objects.file_size(&file)?
+                            > aiworkspace_core::canonical::MAX_CHUNK_SIZE)
+                {
+                    return Err(WsError::invalid_schema(
+                        "expected a 1200 × 1280 PNG postcard",
+                    ));
+                }
                 if !mime.starts_with("image/")
                     && (stamp || !(mime.starts_with("audio/") || mime.starts_with("video/")))
                 {

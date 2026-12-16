@@ -8,7 +8,7 @@ export type StopFields = Record<StopField, string> & { view_order?: boolean; met
 export const ITEM_FIELDS_SCHEMA = {
   type: 'object', additionalProperties: false,
   properties: {
-    ...Object.fromEntries(['place', 'origin', 'destination', 'kind', 'segment_kind', 'stamp', 'date', 'time', 'duration', 'title', 'timezone'].map(k => [k, { type: 'string', minLength: 1 }])),
+    ...Object.fromEntries(['place', 'place_title', 'origin', 'destination', 'kind', 'segment_kind', 'stamp', 'date', 'time', 'duration', 'title', 'timezone', 'end_timezone'].map(k => [k, { type: 'string', minLength: 1 }])),
     checkin: { type: 'boolean' }, mine: { type: 'boolean' },
   },
 }

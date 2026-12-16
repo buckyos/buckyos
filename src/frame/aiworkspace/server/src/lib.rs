@@ -476,7 +476,9 @@ pub(crate) async fn krpc(State(state): State<Arc<AppState>>, body: bytes::Bytes)
         if method != "ws.list" || params["joined_zones"] != true {
             prepare_caller(&state, c, &method, workspace_id).await;
         }
-        if matches!(method.as_str(), "ws.get_info" | "doc.undo" | "doc.redo") || (matches!(method.as_str(), "doc.commit" | "doc.prepare") &&
+        if matches!(method.as_str(), "ws.get_info" | "doc.undo" | "doc.redo")
+            || (method == "asset.stream_url" && params.get("postcard").is_some())
+            || (matches!(method.as_str(), "doc.commit" | "doc.prepare") &&
             (params.get("staged").is_some() || params["operations"].as_array().is_some_and(|ops| ops.iter().any(|op| op["op"] == "table.put_footprint")))) {
             let _ = state.auth.load_did(c).await;
         }

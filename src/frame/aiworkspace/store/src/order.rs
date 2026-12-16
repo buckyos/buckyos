@@ -125,8 +125,11 @@ impl Workspace {
             "CREATE TEMP TABLE protected AS SELECT entity_id FROM entities
                WHERE schema_id='buckyos.order@1' OR (type_id='buckyos.dir' AND json_extract(payload_json,'$.meta.private')=1);
              CREATE TEMP TABLE protected_files AS SELECT dst_object_id FROM refs
-               WHERE src_entity_id IN protected AND kind='asset';
-             DELETE FROM refs WHERE src_entity_id IN protected;
+               WHERE (src_entity_id IN protected OR src_selector GLOB 'postcard/*') AND kind='asset';
+             UPDATE table_records SET meta_json=json_remove(meta_json,'$.stamp')
+               WHERE source_id IN (SELECT entity_id FROM entities WHERE schema_id='buckyos.footprint@1')
+                 AND json_extract(meta_json,'$.stamp.postcard') IS NOT NULL;
+             DELETE FROM refs WHERE src_entity_id IN protected OR src_selector GLOB 'postcard/*';
              DELETE FROM assets WHERE object_id IN protected_files
                AND NOT EXISTS (SELECT 1 FROM refs WHERE dst_object_id=object_id AND kind='asset');
              DELETE FROM table_records WHERE source_id IN protected;
@@ -160,7 +163,7 @@ impl Workspace {
         self.doc
             .query_row(
                 "SELECT EXISTS (SELECT 1 FROM refs JOIN entities ON entity_id=src_entity_id
-              WHERE dst_object_id=?1 AND kind='asset' AND (src_selector GLOB 'order/*'
+              WHERE dst_object_id=?1 AND kind='asset' AND (src_selector GLOB 'order/*' OR src_selector GLOB 'postcard/*'
                 OR (type_id='buckyos.dir' AND json_extract(payload_json,'$.meta.private')=1)))",
                 [id],
                 |r| r.get(0),

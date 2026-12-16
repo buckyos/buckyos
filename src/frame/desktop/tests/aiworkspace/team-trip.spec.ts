@@ -1418,7 +1418,8 @@ test.describe('M01–02', () => {
   })
 })
 
-test('TR renderer · a card built in settings keeps amounts hidden with accounting off', async ({ page, api }) => {
+const uncachedWorkerTest = test.extend({ serviceWorkers: 'block' })
+uncachedWorkerTest('TR renderer · a card built in settings keeps amounts hidden with accounting off', async ({ page, api }) => {
   const { workspace_id } = await api.rpc(alice, 'ext.create_from_template', {
     pkg_id: 'team-trip.buckyos.bns.did', template_id: 'team-trip', title: 'Without accounting ' + Date.now(),
     data: { destination: { name: 'Kyoto' }, accounting: 'off', members },
@@ -1756,6 +1757,12 @@ test('B01–03, C01–08 · two members share a day, a check-in, one original an
     await peer.getByTestId('aiws-notice').filter({ hasText: '已在目录里' }).getByText('关闭').tap()
     await peer.getByTestId('aiws-quick-footprint').tap()
     const form = peer.getByTestId('aiws-quick-visit')
+    await expect(form.getByTestId('footprint-place')).toHaveValue('p1')
+    const checkin = (await form.boundingBox())!
+    expect(checkin.width).toBeLessThan(390)
+    expect(checkin.height).toBeLessThanOrEqual(600)
+    await picture(peer, 'phone-checkin')
+    await form.getByTestId('footprint-full').tap()
     await expect(form.getByTestId('footprint-place')).toHaveValue('河边')
     await form.locator('select').first().selectOption('checkin')
     await form.locator('input[type=datetime-local]').fill('2027-03-25T15:05')
@@ -2904,6 +2911,7 @@ test('A4 · the second visit keeps its signed-in author, two attachments and sna
   const visit = stations(page).filter({ hasText: '再去河边集合' })
   await visit.locator('.main-button').click()
   await visit.getByTestId('trip-checkin').click()
+  await panel.getByTestId('footprint-full').click()
   await expect(panel.getByTestId('footprint-place')).toHaveValue('河边')
   await panel.locator('input[type=file][multiple]').setInputFiles(['first.png', 'second.png'].map(name => ({
     name, mimeType: 'image/png', buffer: Buffer.concat([PNG, Buffer.from(name)]),
@@ -2977,4 +2985,57 @@ test('A6 · two places with the same name keep separate colors, guides and candi
   await expect(popover).toHaveCount(0)
   await open('p1')
   await expect(detail.locator('[data-look=placeGuide]')).toHaveCount(1)
+})
+
+test('Team Trip check-in keeps the selected place, colours, artwork and draft across station changes', async ({ api, page }) => {
+  const ws = await create(api)
+  const venues = (await api.table(alice, ws.workspace_id, { source_id: 'places' })).rows
+  const updated = await api.commit(alice, ws, [{ op: 'table.set_values', source_id: 'places', values: ['清水寺','岚山'].map((value, index) => {
+    const row = venues.find(r => r.record_id === 'p' + (index + 1))!
+    return { record_id: row.record_id, field_id: 'title', value, expect: { rev: row.revs.title } }
+  }) }])
+  expect(updated.status, JSON.stringify(updated)).toBe('accepted')
+  await openWorkspacePage(page, 'tok-foot', ws.workspace_id)
+  await setCanvasMode(page, 'view')
+  await day(page).selectOption('D1')
+  const panel = page.getByTestId('aiws-visit-panel')
+  const visit = stations(page).filter({ hasText: '再去河边集合' })
+  await visit.locator('.main-button').click()
+  await visit.getByTestId('trip-checkin').click()
+  const place = panel.getByTestId('footprint-place')
+  const save = panel.getByTestId('footprint-save')
+  const message = panel.getByLabel('留一句话')
+  await expect(place).toHaveValue('p1')
+  await expect(panel.locator('time')).toContainText('Asia/Tokyo')
+  await expect(save).toHaveCSS('background-color', 'rgb(185, 59, 36)')
+  await expect(save).toBeEnabled()
+  const artwork = () => panel.locator('.aiws-checkin-card canvas').evaluate((el: HTMLCanvasElement) => {
+    const data = el.getContext('2d')!.getImageData(150, 100, 300, 300).data
+    return new Set(new Uint32Array(data.buffer)).size
+  })
+  await expect.poll(artwork).toBeGreaterThan(1000)
+  await picture(page, 'postcard-temple')
+  await message.fill('清水寺的春天')
+  await panel.getByRole('button', { name: '旅票' }).click()
+  await place.selectOption('p2')
+  await expect(save).toHaveCSS('background-color', 'rgb(38, 104, 79)')
+  await expect(panel.getByRole('button', { name: '朱印' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(message).not.toHaveValue('清水寺的春天')
+  await expect.poll(artwork).toBeGreaterThan(1000)
+  await panel.getByRole('button', { name: '预览', exact: true }).click()
+  await expect(panel.locator('dialog[open]')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(panel).toBeVisible()
+  await expect(panel.locator('dialog[open]')).toHaveCount(0)
+  await place.selectOption('p1')
+  await expect(message).toHaveValue('清水寺的春天')
+  await expect(panel.getByRole('button', { name: '旅票' })).toHaveAttribute('aria-pressed', 'true')
+  await save.click()
+  await expect(panel.getByTestId('footprint-original')).toBeVisible()
+  await picture(page, 'postcard-success')
+  const visits = (await api.table(alice, ws.workspace_id, { source_id: 'footprints' })).rows
+  expect(visits).toHaveLength(1)
+  expect(visits[0].values).toMatchObject({ kind: 'arrive', place_name: '清水寺', note: '清水寺的春天', tz: 'Asia/Tokyo',
+    actor: 'did:bns:foot', item: { selector: { record_id: 'i7' } }, place: { selector: { record_id: 'p1' } } })
+  expect(visits[0].values.attachments).toBeUndefined()
 })

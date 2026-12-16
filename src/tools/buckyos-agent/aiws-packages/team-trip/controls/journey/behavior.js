@@ -432,6 +432,7 @@ async function pageSpec(day) {
   const text = (id, placement) => blocks.push({ id, placement, text: t(id), payload: { view: { type: 'richtext' } } })
   cell('nav', 'html', null, { title, config: { ...cfg, day, mode: memory ? 'publish' : 'day' } }, memory ? box(0, 0, 1000, 128) : undefined)
   const media = { bindings: { places: source('places'), items: source('stops'), footprints: source('footprints') } }
+  const visit = { places: source('places'), stops: source('stops'), roster: source('roster'), photos: source('photos'), stamps: source('stamps') }
   const summary = (await aiws.input('trip').records()).find(r => r.record_id === 'summary')
   const album = { layout: 'photos', group: 'day', accept: 'media', tz: summary?.values.timezone, item_fields: cfg.item_fields,
     base_date: { ...source('trip'), record_id: 'summary', field_id: 'start_date' } }
@@ -440,15 +441,15 @@ async function pageSpec(day) {
     cell('highlights', 'directory', 'photos', { ...media, title: t('highlights'),
       config: { ...album, mode: 'wall', wall: true, curated: true, wall_group: 'place', target: 5, picks: [] } },
       box(0, 144, 1000, 590, 'primary'))
-    cell('passport', 'table', 'footprints', { title: t('passport'), bindings: { photos: source('photos'), stamps: source('stamps') },
-      config: { layout: 'cards', item_style: 'footprint.passport' } }, box(1020, 0, 420, 470))
+    cell('passport', 'table', 'footprints', { title: t('passport'), bindings: visit,
+      config: { layout: 'cards', item_style: 'footprint.passport', visit_fields: cfg.visit_fields } }, box(1020, 0, 420, 470))
     text('story', box(1020, 490, 420, 244))
   } else {
     const value = 'D' + day
     config.toolbar = structuredClone(cfg.toolbar)
     config.toolbar.zones.quick.selection.value = value
     config.theme = { creators: true }
-    cell('plan', 'table', 'stops', { title, sorts: [{ field_id: 'date', direction: 'asc' }], bindings: { stamps: source('stamps'), footprints: source('footprints'), choices: source('choices'), photos: source('photos'), places: source('places') },
+    cell('plan', 'table', 'stops', { title, sorts: [{ field_id: 'date', direction: 'asc' }], bindings: { ...visit, footprints: source('footprints'), choices: source('choices') },
       config: { layout: 'cards', tree_date_field: 'date', fixed_day: day, stop_fields: cfg.stop_fields, item_fields: cfg.visit_fields,
         card: { mode: 'timeline', style: 'cover', title: 'title', time: 'time', period: 'period', place: 'effective_place', location: 'location_text', summary: 'note', action: 'open', status: 'kind',
           thumbnail: 'place_cover',

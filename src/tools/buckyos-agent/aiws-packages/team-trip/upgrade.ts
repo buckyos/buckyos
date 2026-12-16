@@ -1,5 +1,7 @@
 import { isDeepStrictEqual as equal } from "node:util";
-import { bookingConfig, bookingSecondary, tasks, notesDefaults, notesWall, phoneBar, phoneMap, photoDefaults, setDefinition, upgradeDefinitions } from "./make.ts";
+import { bookingConfig, bookingSecondary, tasks, notesDefaults, notesWall, phoneBar, phoneMap, photoDefaults, setDefinition, upgradeDefinitions,
+  checkin, visitBindings, visit_fields } from "./make.ts";
+import { stations } from "./art.ts";
 import { active, filter, stopFields as defaults } from "./src/overview.ts";
 import { stopFields, stopOrder, strings, textOf } from "../../../../frame/aiworkspace/controls/stops.ts";
 
@@ -127,6 +129,7 @@ function tableConfig(old: Wire, target: Wire) {
     const previous: Wire[] = old[key] ?? [];
     config[key] = appendMissing(target[key] ?? [], previous, "id").map(item => {
       const prior = previous.find(p => p.id === item.id);
+      if (item.id === "place-edit" && prior) return { ...item, ...prior };
       return prior?.filter ? { ...item, filter: prior.filter } : item;
     });
   }
@@ -138,6 +141,12 @@ function blockUpdates(id: string, old: Wire, target: Wire) {
   const day = /^trip-day-\d+-plan$/.test(id);
   const config = { ...old.config, ...target.config };
   if (target.bindings) updates.bindings = { ...old.bindings, ...target.bindings };
+  if (updates.bindings) {
+    for (const key of Object.keys(visitBindings)) if (old.bindings?.[key]) updates.bindings[key] = old.bindings[key];
+  }
+  for (const key of ["item_fields", "visit_fields"]) {
+    if (target.config?.[key]?.checkin && old.config?.[key]) config[key] = { ...config[key], ...old.config[key] };
+  }
   if (target.on) updates.on = { ...old.on, ...target.on };
   if (target.sorts) updates.sorts = target.sorts;
   if (target.fields) updates.fields = appendMissing(old.fields ?? [], target.fields, "field_id");
@@ -216,6 +225,48 @@ export function phonePhotoUpdate(id: keyof typeof photoDefaults, parent: string 
     if (Object.hasOwn(config, key) && !equal(config[key], value)) warnings.push(`${id}.config.${key}: custom value retained`);
   }
   return { ...defaults, ...config };
+}
+
+export function installedCheckin(outline: Wire[]) {
+  const art = new Set(outline.filter(e => e.type_id === "buckyos.asset-ref" && e.parent_id === "trip-art").map(e => e.entity_id));
+  const defaults = structuredClone(checkin);
+  for (const { name, sticker } of stations) {
+    const style = defaults.by_title![name];
+    if (!art.has(style.cover!.entity_id)) delete style.cover;
+    if (!art.has(style.motif!.entity_id)) {
+      const entity_id = "art-kyoto-" + sticker;
+      if (art.has(entity_id)) style.motif = { entity_id };
+      else delete style.motif;
+    }
+  }
+  return defaults;
+}
+
+export function checkinBlock(payload: Wire) {
+  const { source_ref, bindings, view } = payload;
+  const config = structuredClone(payload.config ?? {});
+  const update: Wire = { config };
+  if (source_ref?.entity_id === "footprints" && view?.type === "table") {
+    update.bindings = { ...visitBindings, ...bindings };
+    config.visit_fields = { ...visit_fields, ...config.visit_fields };
+  }
+  if (source_ref?.entity_id === "plan" && bindings?.footprints?.entity_id === "footprints" && config.item_fields?.checkin) {
+    update.bindings = { ...visitBindings, ...bindings };
+    config.item_fields = { ...visit_fields, ...config.item_fields };
+  }
+  if (bindings?.stops?.entity_id === "plan" && config.visit_fields?.checkin) {
+    config.visit_fields = { ...visit_fields, ...config.visit_fields };
+  }
+  const quick = config.toolbar?.zones?.quick;
+  if (quick?.selection?.source?.entity_id === "plan" && quick.selection.place?.entity_id === "places" && Array.isArray(quick.items)) {
+    const item = quick.items.find((i: Wire) => i?.action === "footprint" && i.target?.entity_id === "footprints");
+    if (item) {
+      quick.selection = { ...visit_fields, place_field: visit_fields.place, ...quick.selection };
+      item.bindings = { ...visitBindings, ...item.bindings };
+    }
+  }
+  if (!payload.config && !Object.keys(config).length) delete update.config;
+  return update;
 }
 
 async function noteDetails(rpc: RPC, outline: Wire[]) {
@@ -446,8 +497,11 @@ export async function upgrade(call: RPC, workspace_id: string, confirm?: string)
   const warnings: string[] = [];
   const operations: Wire[] = [];
   const preconditions: Wire[] = [];
+  const reads = new Map<string, Wire>();
   async function entity(entity_id: string) {
+    if (reads.has(entity_id)) return reads.get(entity_id)!;
     const result = await rpc("doc.read", { entity_id });
+    reads.set(entity_id, result);
     preconditions.push({ target: { entity_id }, expect: { rev: result.content_rev } });
     return result;
   }
@@ -456,6 +510,31 @@ export async function upgrade(call: RPC, workspace_id: string, confirm?: string)
     const keys = Object.entries(update).filter(([k, v]) => !equal(old.payload[k], v))
       .map(([key, value]) => ({ key, value, expect: { rev: old.key_revs[key] ?? 0 } }));
     if (keys.length) operations.push({ op: "entity.set_keys", entity_id, keys });
+  }
+  async function enableCheckin() {
+    const schema = (id: string) => outline.find(e => e.entity_id === id)?.schema_id;
+    if (schema("places") !== "buckyos.place@1" || schema("footprints") !== "buckyos.footprint@1") return [];
+    const updated = [];
+    for (const id of ids) {
+      if (!["places", "footprints-passport", "footprints-timeline", "page-memory-passport", "overview-table", "page-itinerary",
+        "plan-1", "organizer", "trip-bar", "planning", "finish-trip", "prep-orders", "coverage", "page-memory-nav"].includes(id)
+        && !/^trip-day-\d+(-nav|-plan)?$/.test(id)) continue;
+      const old = await read(id);
+      const pending = operations.find(o => o.op === "entity.set_keys" && o.entity_id === id);
+      const payload = { ...old.payload };
+      for (const { key, value } of pending?.keys ?? []) payload[key] = value;
+      const update = id === "places"
+        ? { config: { checkin: installedCheckin(outline), ...payload.config } }
+        : checkinBlock(payload);
+      if (Object.entries(update).every(([key, value]) => equal(payload[key], value))) continue;
+      updated.push(id);
+      if (pending) {
+        for (const { key, value } of pending.keys) if (!Object.hasOwn(update, key)) update[key] = value;
+        operations.splice(operations.indexOf(pending), 1);
+      }
+      patch(id, old, update);
+    }
+    return updated;
   }
   const plan = await read("plan");
   const added = [...newTables, ...newBlocks];
@@ -480,9 +559,10 @@ export async function upgrade(call: RPC, workspace_id: string, confirm?: string)
   }
   const bookings = await planBookings(outline, warnings, read, rpc, head_seq, operations, patch);
   async function submit(message: string, definition: string, preview: Wire) {
+    const checkins = await enableCheckin();
     if (!operations.length) return { ...stamp, status: "already_converted", definition, warnings };
     const request = { protocol_version: "1.3", epoch, idempotency_key: "team-trip-upgrade-" + head_seq + "-" + acl_rev,
-      message: message + (notes ? " · Notes wall" : "") + (bookings ? " · Bookings" : ""), operations, preconditions };
+      message: message + (notes ? " · Notes wall" : "") + (bookings ? " · Bookings" : "") + (checkins.length ? " · Check-in" : ""), operations, preconditions };
     let prepared;
     try {
       prepared = await rpc("doc.prepare", request);
@@ -500,7 +580,7 @@ export async function upgrade(call: RPC, workspace_id: string, confirm?: string)
     if (!digest || latest.epoch !== epoch || latest.head_seq !== head_seq || latest.acl_rev !== acl_rev ||
       confirm !== undefined && confirm !== digest) throw Error("Preview changed. Run again without --apply.");
     if (confirm === undefined) {
-      return { ...stamp, status: "preview", digest, definition, warnings, ...preview,
+      return { ...stamp, status: "preview", digest, definition, warnings, ...preview, checkins,
         ...notes, ...(bookings ? { bookings } : {}),
         add: [...preview.add, ...(notes ? [notesWall.entity_id] : []), ...bookings?.add ?? []],
         update: operations.filter(o => o.op === "entity.set_keys").map(o => o.entity_id),
@@ -555,6 +635,7 @@ export async function upgrade(call: RPC, workspace_id: string, confirm?: string)
   for (const id of ["trip", "places", "plan"]) {
     const old = id === "plan" ? plan : await read(id);
     const target = create(id).payload;
+    if (id === "places") delete target.config.checkin;
     for (const field of target.fields) {
       const { field_id } = field;
       const previous = old.fields.find((f: Wire) => f.field_id === field_id);

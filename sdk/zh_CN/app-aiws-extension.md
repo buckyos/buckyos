@@ -946,6 +946,10 @@ buckyos aiws build ./booking-card --workspace "$WS"
 
 先检查 `ws.get_info` 的 `footprint_version`。值为 1 时可用 WebSDK 的 `standardTableOp("footprint", args)` 建表，或用 `footprintFields("zh", { place: "places", item: "itinerary-events" })` 声明本地关联。用 `ndn.buildFootprint` 构造正文，提交 `addFootprint(sourceId, object, { expect, place, item })` 返回的操作。首次写入用 `"absent"`，更正带上一版本 ID 和原版扩展。客户端不能指定提交者和核验状态。只对已授权的本人数据调用 `personalFootprints` 去重。向外提供副本时用 `redactFootprint` 去掉原件与敏感字段，再计算新 ID。
 
+当 `ws.get_info.postcard_version === 1` 时，快速打卡可以随足迹原子提交一张 1200 × 1280 的 PNG 明信片。分别上传透明成品章、明信片和可选的照片副本。把成品章的 `cyfile` 写入正文的 `stamp`，照片写入 `attachments`。在操作外层传明信片的文件 ID，例如 `{ ...addFootprint(sourceId, object, { place, item }), postcard: imageId }`。配对的两条足迹要保留相同的完整地点快照和本地地点、活动关联。
+
+读取足迹行后，先核对 `meta.stamp.footprint_id` 等于当前 `values.footprint_id`。仅修改本地关联时保留原图。更正正文后，新版本需另附成图。预览时调用 `asset.stream_url`，传入 `{ workspace_id, object_id: meta.stamp.postcard, postcard: { source_id, record_id, footprint_id, export: false } }`。作者本人和对来源表有 `export` 权限的读者可取回原图，其他读者只获得缩小的预览。仅在返回 `can_export: true` 时提供保存入口，保存时用 `export: true` 重新请求。服务端在发放地址和读取时都核对记录版本与当前权限。
+
 新建足迹时可向 `ndn.buildFootprint` 传入 `origin`。普通网页只需传 `origin: { url: 'https://travel.example/trips/42#visit-7' }`，无需应用标识。请使用稳定的 HTTP(S) 绝对网址，避免写入登录令牌。网址中的查询参数和片段会随足迹一起保存和分享。
 
 `url` 和 `app_id` 至少填写一项，也可同时填写。AIWS 还填写 `workspace_id`、`source_id` 和 `record_id`。可用 `footprintRecordId({ actor, visit_id, kind })` 预先计算记录 ID。更正时把原对象作为第二个参数，导入时直接使用原对象。`redactFootprint` 生成的副本会去掉整个 `origin`。

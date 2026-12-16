@@ -224,5 +224,11 @@ Each Surface option accepts a reference such as `{"entity_id":"overview-table"}`
 
 Team Trip uses the top and bottom options for the itinerary and `extend_to_edges: {"entity_id":"places-map"}` for the alternate view. A floating toolbar may request a temporary height and width with `aiws.expand(height, width)`. Collapse it with `aiws.expand(0)` to release space for touch gestures.
 
+#### Configure check-in defaults
+
+Team Trip 0.1.27 uses the place table’s `config.checkin` for defaults. Keep `media` bound to the local place media table. Point `timezone_source` at the trip time zone cell. Use `by_title` for named defaults in an empty template. For example, `{"by_title":{"Harbor":{"tz":"Asia/Tokyo","cover":{"entity_id":"harbor-cover"},"motif":{"entity_id":"harbor-seal","tint":true}}}}`. Use `tint` only for a monochrome motif. The viewer needs permission to export artwork for composition. Missing or inaccessible art falls back to a paper pattern and a place name.
+
+For individual places, merge into `ext.checkin` with a revision check. Preserve unrelated keys. For example, `{"version":1,"notes":{"arrive":"Here at last","leave":"Until next time"},"palette":{"accent":"#26684F","stamp_inks":{"ticket":"#355F78"}}}`. Use at most 32 graphemes per note and six-digit hex colors. Resolve `accent`, `paper`, `ink` and each `stamp_inks` entry (`classic`, `ticket`, `petal`) separately. Remove only the palette override to restore inherited colors.
+
 #### Create an empty footprint table
 Create the referenced tables first. In team-trip use `buckyos.footprint@1` with the definitions returned by `footprintFields("en", {place:"places", item:"plan"})`. Keep `added_by` as a submitter with `once: false`. Use absolute occurrence times. Only the person's own session may submit `table.put_footprint` with the complete object and an expected version. Never synthesize visits from a schedule or a companion list. Use `src/tools/buckyos-agent/aiws-packages/team-trip/make.ts` as the working example.

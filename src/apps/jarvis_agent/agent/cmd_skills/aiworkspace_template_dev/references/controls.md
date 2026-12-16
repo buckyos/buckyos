@@ -142,6 +142,8 @@ To add check-in actions to an activity Table Block, set `bindings.footprints` to
 
 `checkin` adds the row, card and detail action. `mine` shows the viewer’s verified visits by DID. Moving activities use their two endpoints. Other activities prefer the origin and fall back to the place. On the activity form use `prefill_title_from:"place"` to suggest a title when the user picks a record and the new title is empty.
 
+Use the same field IDs in the passport and timeline Blocks’ `config.visit_fields`, the quick footprint action’s `selection` and the activity Block’s `config.item_fields`. Include `timezone`, `end_timezone` and `place_title` where available. In `selection`, use `place` for the place table reference and `place_field` for the local field. Keep the `photos` and `stamps` bindings consistent across entry points. A person can choose quick check-in or the full form. Only the person can confirm their own visit. The generated postcard is stored separately from the finished stamp and optional photo attachment.
+
 In the default place form, set `stamp:{field:"stamp_id",directory:{entity_id:"stamps"},prompt:"{{title}} ({{category}}) {{features}}"}`. Declare the text field and create the owner’s directory with `meta.footprint_stamps:true`. The optional prompt lets the owner request an image through the Agent and review it before selecting it. The owner may also upload or reuse an image. For place notes, map `theme.note_looks["buckyos.place@1"]` to a named `theme.styles` entry with `for:"note"` and a title. Writers can change the suggested look.
 
 #### 画布参数和表格视图

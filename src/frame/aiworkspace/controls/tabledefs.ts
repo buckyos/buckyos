@@ -7,7 +7,7 @@
  * one writes the display's filter, order and configuration into the Block (`displayPatch`), which every reader — the
  * service, a replica, an Agent — then reads as any Block's. Nothing here reads or writes records. */
 
-import { acceptsCardRole, cardRoles, isRendererRef, type CardRole } from './cards.ts'
+import { acceptsCardRole, cardRoles, isHex, isRendererRef, type CardRole } from './cards.ts'
 
 export type FieldLike = { field_id: string; type: string; name?: string; ref_purpose?: string; ref_table?: string; required?: boolean; options?: readonly { option_id: string }[] }
 /** One entry of a form: a field, a set of fields one editor fills together (`map-point`: a latitude and a longitude),
@@ -32,7 +32,22 @@ export interface DisplayDef {
   /** The values a record added through this display starts with. Declared, never derived from the filter. */
   create_defaults?: Record<string, unknown>
 }
-export interface TableDefs { layout?: string; card?: Record<string, unknown>; form?: string; forms?: FormDef[]; displays?: DisplayDef[] }
+type LocalRef = { entity_id: string }
+export type CheckinPalette = {
+  accent?: string; paper?: string; ink?: string
+  stamp_inks?: Partial<Record<'classic' | 'ticket' | 'petal', string>>
+}
+export type CheckinStyle = {
+  tz?: string
+  notes?: Partial<Record<'arrive' | 'leave', string>>
+  palette?: CheckinPalette
+  motif?: LocalRef & { tint?: boolean }
+  cover?: LocalRef
+  media?: LocalRef
+  timezone_source?: LocalRef & { selector: { kind: 'table_cell'; record_id: string; field_id: string } }
+}
+export type CheckinDefaults = CheckinStyle & { by_title?: Record<string, CheckinStyle> }
+export interface TableDefs { layout?: string; card?: Record<string, unknown>; form?: string; forms?: FormDef[]; displays?: DisplayDef[]; checkin?: CheckinDefaults }
 export type FormUse = 'create' | 'edit' | 'detail'
 
 /** The editors a form may name, and the roles each fills. */
@@ -42,6 +57,47 @@ export const FORM_EDITORS: Record<string, { roles: Record<string, string[]> }> =
 
 const defs = (config: unknown): TableDefs => (config && typeof config === 'object' && !Array.isArray(config) ? config as TableDefs : {})
 const list = <T>(value: unknown): T[] => (Array.isArray(value) ? value as T[] : [])
+function validZone(value: string) {
+  try { return new Intl.DateTimeFormat('en', { timeZone: value }).resolvedOptions().timeZone.length > 0 } catch { return false }
+}
+
+export function placeCheckin(tableConfig: unknown, title: unknown): CheckinStyle {
+  const base = defs(tableConfig).checkin
+  const name = typeof title === 'string' ? title.trim() : ''
+  const places = base?.by_title
+  const specific = name && places && Object.hasOwn(places, name) ? places[name] : undefined
+  const style: CheckinStyle = {}
+  const id = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0
+  const local = (r?: LocalRef) => r && typeof r === 'object' && !('workspace_id' in r) && id(r.entity_id)
+  for (const value of [base, specific]) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue
+    if (id(value.tz) && validZone(value.tz)) style.tz = value.tz
+    const source = value.timezone_source
+    const cell = source?.selector
+    if (source && local(source) && cell?.kind === 'table_cell' && id(cell.record_id) && id(cell.field_id)) {
+      style.timezone_source = { entity_id: source.entity_id, selector: { kind: cell.kind, record_id: cell.record_id, field_id: cell.field_id } }
+    }
+    for (const role of ['cover', 'media', 'motif'] as const) {
+      const ref = value[role]
+      if (ref && local(ref) && !('selector' in ref)) {
+        style[role] = { entity_id: ref.entity_id, ...(role === 'motif' && value.motif?.tint === true ? { tint: true } : {}) }
+      }
+    }
+    for (const kind of ['arrive', 'leave'] as const) {
+      const note = value.notes?.[kind]
+      if (typeof note === 'string') (style.notes ??= {})[kind] = note
+    }
+    for (const key of ['accent', 'paper', 'ink'] as const) {
+      const color = value.palette?.[key]
+      if (isHex(color)) (style.palette ??= {})[key] = color
+    }
+    for (const key of ['classic', 'ticket', 'petal'] as const) {
+      const color = value.palette?.stamp_inks?.[key]
+      if (isHex(color)) ((style.palette ??= {}).stamp_inks ??= {})[key] = color
+    }
+  }
+  return style
+}
 
 /** The form of a record (E1's order): the one the entry names, else the Block's (`config.form`), else the table's
  * default; a name that no longer resolves falls through. Null: the generated form of every field. */

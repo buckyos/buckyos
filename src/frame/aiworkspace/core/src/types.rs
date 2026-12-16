@@ -3356,14 +3356,14 @@ pub fn check_query_reference(v: &Value) -> WsResult<()> {
 /// definitions). Objects the clients read; the kernel keeps their size and shape only.
 fn check_table_config(c: &Value) -> WsResult<()> {
     let o = c.as_object().ok_or_else(|| bad("table config must be an object"))?;
-    check_keys(o, &["layout", "card", "form", "forms", "displays", "order_source", "attachments", "related_todos", "tree_notice"], "table config")?;
+    check_keys(o, &["layout", "card", "form", "forms", "displays", "checkin", "order_source", "attachments", "related_todos", "tree_notice"], "table config")?;
     opt_text(o, "tree_notice", 1000)?;
     for k in ["layout", "form"] {
         if o.get(k).is_some_and(|l| !l.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 64)) {
             return Err(bad(format!("table config.{k} must be a name of 1-64 bytes")));
         }
     }
-    for k in ["card", "attachments", "order_source", "related_todos"] {
+    for k in ["card", "checkin", "attachments", "order_source", "related_todos"] {
         if o.get(k).is_some_and(|v| !v.is_object()) {
             return Err(bad(format!("table config.{k} must be an object")));
         }
@@ -3851,6 +3851,8 @@ pub fn validate_update(p: &mut Planner, before: &EntityRow, e: &mut EntityRow, c
     validate_entity(p, Some(before), e, Some(changed))
 }
 
+pub const CHECKIN_IMAGE: &str = r#"{"key":"config","kind":"entity_prop","name":"checkin"}"#;
+
 fn ref_edge(src: &str, selector: &str, kind: &str, reference: &Value) -> RefEdge {
     let mut edge = RefEdge::local(src, selector, kind, reference_entity_id(reference).unwrap_or(""));
     if let Some(ws) = reference.get("workspace_id").and_then(Value::as_str) {
@@ -3970,6 +3972,18 @@ pub fn entity_refs(e: &EntityRow) -> WsResult<BTreeSet<RefEdge>> {
             for (alias, id) in crate::tableview::bound_tables(e) {
                 let s = selector_string(&json!({ "kind": "view_table", "alias": alias }));
                 out.insert(RefEdge::local(&e.entity_id, &s, "bind", &id));
+            }
+            if let Some(defaults) = e.payload.get("config").and_then(|c| c.get("checkin")) {
+                let stations = defaults["by_title"].as_object().into_iter().flat_map(|m| m.values());
+                for style in std::iter::once(defaults).chain(stations) {
+                    for image in [&style["cover"], &style["motif"]] {
+                        if image.get("workspace_id").is_none() && image.get("selector").is_none() {
+                            if let Some(id) = image["entity_id"].as_str().filter(|id| is_valid_id(id)) {
+                                out.insert(RefEdge::local(&e.entity_id, CHECKIN_IMAGE, "value_link", id));
+                            }
+                        }
+                    }
+                }
             }
         }
         TYPE_DIR => dir_refs(e, &mut out),

@@ -432,6 +432,23 @@ fn materialize_stripped(
             let row = stripped.get_or_insert_with(|| e.clone());
             crate::theme::retain_art(&mut row.payload["config"]["theme"], |target| included.contains(target));
         }
+        if redact_context && e.type_id == TYPE_TABLE && e.payload.get("config").is_some_and(|c| c["checkin"].is_object()) {
+            let defaults = &mut stripped.get_or_insert_with(|| e.clone()).payload["config"]["checkin"];
+            let retain = |style: &mut Value| {
+                if let Some(style) = style.as_object_mut() {
+                    for key in ["cover", "motif", "media", "timezone_source"] {
+                        if style.get(key).filter(|r| r.get("workspace_id").is_none())
+                            .and_then(|r| r["entity_id"].as_str()).is_some_and(|id| !included.contains(id)) {
+                            style.remove(key);
+                        }
+                    }
+                }
+            };
+            retain(defaults);
+            if let Some(stations) = defaults.get_mut("by_title").and_then(Value::as_object_mut) {
+                stations.values_mut().for_each(retain);
+            }
+        }
         if redact_context && e.type_id == TYPE_ANNOTATION && e.payload.contains_key("context")
             && !crate::anchor::target_visible(ctx, e.payload.get("target"), visible)? {
             stripped.get_or_insert_with(|| e.clone()).payload.remove("context");
@@ -640,6 +657,13 @@ pub fn load_ops(src: &dyn ObjectSource, content_root: &str, collab: &dyn Fn(&str
                             assets.extend(body["stamp"].as_str().map(str::to_string));
                             assets.extend(body["attachments"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)));
                             let mut op = json!({"op":"table.import_footprint","source_id":id,"object":body,"footprint_id":oid});
+                            if let Some(file) = row["meta"]["stamp"]["postcard"].as_str() {
+                                if row["meta"]["stamp"]["footprint_id"] != oid {
+                                    return Err(WsError::invalid_schema("stale footprint postcard"));
+                                }
+                                assets.push(file.to_string());
+                                op["postcard"] = json!(file);
+                            }
                             if let Some(jwt) = row["meta"]["attribution"].get("jwt") { op["jwt"] = jwt.clone(); }
                             for k in ["place","item"] {
                                 if let Some(v) = extra.remove(k) { op[k] = v; }

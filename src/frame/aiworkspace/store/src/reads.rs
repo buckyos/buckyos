@@ -589,8 +589,10 @@ impl Workspace {
         let access = self.require_ws_any(caller)?;
         let now = self.now();
         let ctx = self.ctx(&now);
+        // A postcard link grants only a scoped, version-checked stream. It
+        // cannot populate a generic download, preview grant or offline cache.
         let mut st = self.doc.prepare_cached("SELECT src_entity_id, kind FROM refs WHERE dst_object_id = ?1 AND kind IN ('asset', 'log')
-            AND src_selector NOT GLOB 'order/*'
+            AND src_selector NOT GLOB 'order/*' AND src_selector NOT GLOB 'postcard/*'
             AND (src_selector NOT GLOB 'footprint/*' OR EXISTS(SELECT 1 FROM assets WHERE object_id=?1 AND bucket_version IS NOT NULL))").map_err(db_err)?;
         let ids: Vec<(String, String)> = st.query_map([object_id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(db_err)?.collect::<rusqlite::Result<_>>().map_err(db_err)?;
         for (id, kind) in ids {

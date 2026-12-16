@@ -1,5 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { ImageOff, Play, X } from 'lucide-react'
+import type { QueryRow } from '../../api/types'
+import { saveBlob } from '../shell/download'
+import { useAclRev } from '../permissions/aclData'
+import { fetchPostcard } from './footprints'
+import { BookOpen, Download, ImageOff, Play, X } from 'lucide-react'
 import { ndn } from 'buckyos'
 import { useStore } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
@@ -36,4 +40,50 @@ export function FootprintMedia({ id, stamp = false, zoom }: { id: string; stamp?
       {playing && (audio ? <audio controls autoPlay src={playing} /> : video ? <video controls autoPlay src={playing} /> : <img alt={t('aiworkspace.foot.preview')} src={playing} />)}
     </dialog>
   </span>
+}
+
+export function OriginalPostcard({ sourceId, row, initial, onView }: {
+  sourceId: string; row: QueryRow; initial?: Awaited<ReturnType<typeof fetchPostcard>>; onView?: () => void
+}) {
+  const { session } = useStore()
+  const { t } = useAiwsText()
+  const acl = useAclRev()
+  const [image, setImage] = useState<{ url: string; canExport: boolean }>()
+  const [failed, setFailed] = useState(false)
+  const [seed] = useState({ initial, acl })
+  const dialog = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    let url = '', active = true
+    const load = async () => {
+      const data = seed.initial && seed.acl === acl ? seed.initial : await fetchPostcard(session, sourceId, row)
+      if (!active) return
+      url = URL.createObjectURL(data.image)
+      setImage({ url, canExport: data.canExport })
+    }
+    void load().catch(() => { if (active) setFailed(true) })
+    return () => { active = false; if (url) URL.revokeObjectURL(url) }
+  }, [session, sourceId, row, seed, acl])
+  const save = async () => {
+    try {
+      const data = await fetchPostcard(session, sourceId, row, true)
+      saveBlob(data.image, 'postcard-' + row.record_id + '.png')
+    } catch { setFailed(true) }
+  }
+  return <div className="aiws-postcard-original">
+    {image && !failed && <>
+      <button type="button" className="aiws-postcard-picture" aria-label={t('aiworkspace.foot.preview')} onClick={() => dialog.current?.showModal()}>
+        <img src={image.url} alt={t('aiworkspace.foot.postcard')} data-testid="footprint-original" draggable={image.canExport} />
+      </button>
+      <dialog ref={dialog} className="aiws-postcard-dialog" onKeyDown={event => event.stopPropagation()} onClick={() => dialog.current?.close()}>
+        <img src={image.url} alt={t('aiworkspace.foot.postcard')} draggable={image.canExport}/>
+        <button type="button" aria-label={t('aiworkspace.common.close')}><X /></button>
+      </dialog>
+    </>}
+    {failed && <span role="alert">{t('aiworkspace.foot.unavailable')}</span>}
+    {onView && <small>PNG · 1200 × 1280</small>}
+    <div className="aiws-postcard-actions">
+      {onView && <button type="button" onClick={onView}><BookOpen size={18} />{t('aiworkspace.foot.view')}</button>}
+      {image?.canExport && !failed && <button type="button" className="aiws-postcard-primary" onClick={() => void save()}><Download size={18} />{t('aiworkspace.foot.download')}</button>}
+    </div>
+  </div>
 }

@@ -10,7 +10,8 @@
 import { isSubactivity, mapVisits } from "../../../../frame/aiworkspace/controls/map.ts";
 import { fileURLToPath } from "node:url";
 import { active, byDate, params, filter, mapConfig, tableConfig, stopFields, planQuery } from "./src/overview.ts";
-import { tripArt } from "./art.ts";
+import { stations, tripArt } from "./art.ts";
+import type { CheckinDefaults, CheckinPalette } from "../../../../frame/aiworkspace/controls/tabledefs.ts";
 import { creation, setup, wizard } from "./src/creation.ts";
 
 const HERE = new URL("./", import.meta.url);
@@ -110,6 +111,27 @@ const select = (field_id: string, ids: string[]) => ({ field_id, name: field_id,
 const people = (field_id: string) => ({ field_id, name: field_id, type: "person", multiple: true, nullable: true });
 const TITLE = { field_id: "title", name: "Title", type: "text", required: true };
 const TZ = "Asia/Tokyo";
+const stationColors: Record<string, CheckinPalette> = {
+  arashiyama: {
+    accent: "#26684F", paper: "#F4F8ED", ink: "#284036",
+    stamp_inks: { classic: "#236548", ticket: "#355F78", petal: "#785539" },
+  },
+  inari: { accent: "#A1331A", paper: "#FFF5E9", stamp_inks: { classic: "#A1331A" } },
+  nara: { accent: "#845123", paper: "#FFF9ED", ink: "#433126", stamp_inks: { classic: "#845123" } },
+};
+export const checkin: CheckinDefaults = {
+  media: ref("place_media"),
+  timezone_source: { ...ref("trip"), selector: { kind: "table_cell", record_id: "summary", field_id: "timezone" } },
+  palette: {
+    accent: "#B93B24", paper: "#FFFBF1", ink: "#282622",
+    stamp_inks: { classic: "#C33321", ticket: "#235D91", petal: "#207665" },
+  },
+  by_title: Object.fromEntries(stations.map(({ id, name, arrive, leave }) => [name, {
+    tz: TZ, notes: { arrive, leave },
+    motif: { ...ref("art-" + id + "-motif"), tint: true }, cover: ref("art-" + id + "-cover"),
+    ...(stationColors[id] ? { palette: stationColors[id] } : {}),
+  }])),
+};
 const BASE = { ref: { ...ref("trip"), selector: { kind: "table_cell", record_id: "summary", field_id: "start_date" } }, tz: TZ };
 const PERIODS = ["morning", "noon", "afternoon", "evening", "night"];
 const PERIOD_COLORS = ["amber", "green", "blue", "purple", "gray"];
@@ -212,6 +234,7 @@ const CONFIGS: Record<string, Op> = {
     ],
   },
   places: {
+    checkin,
     form: "place-edit",
     forms: [{ id: "place-edit", title: "地点 · Place", schema_id: "buckyos.place@1",
       stamp: { field: "default_stamp", directory: ref("stamps-d"), prompt: "请用 gen_image 生成圆形旅行纪念章候选图。地点 {{title}}，类型 {{category}}，特征 {{features}}。构图简洁、清晰，方形透明背景。" },
@@ -256,7 +279,8 @@ const PAGES = [
   { id: ORDERS, title: "预订 · Bookings" }, { id: NOTES, title: "Notes" }, { id: PHOTOS, title: "照片 · Photos" },
 ];
 const item_fields = { place: "place", date: "date", time: "time", duration: "duration_min", timezone: "start_tz", title: "title" };
-const visit_fields = { ...item_fields, kind: "kind", segment_kind: "transport", origin: "origin", destination: "destination", stamp: "default_stamp", checkin: true };
+export const visit_fields = { ...item_fields, end_timezone: "end_tz", kind: "kind", segment_kind: "transport", origin: "origin", destination: "destination", stamp: "default_stamp", place_title: "title", checkin: true };
+export const visitBindings = { places: ref("places"), stops: ref("plan"), roster: ref("roster"), photos: ref("photos-d"), stamps: ref("stamps-d") };
 const inputs = { routes: "trip_routes", current: "current_activities", notices: "notices", trip: "trip", roster: "roster", places: "places", choices: "choices", stops: "plan", todos: "todos",
   events: "itinerary-events", bookings: "bookings", coverage: "booking-links", expenses: "expenses", photos: "photos-d", stamps: "stamps-d", footprints: "footprints" };
 const bindings = Object.fromEntries(Object.entries(inputs).map(([k, id]) => [k, ref(id)]));
@@ -279,11 +303,11 @@ const actions = {
     { instance: ref("organizer"), source: ref("plan"), title: "设为当前活动" }],
 };
 const toolbar = { zones: { quick: {
-  selection: { source: ref("plan"), map: ref("places-map"), title: "title", field: "date", param: "day", all: "all", empty: "none", label: "关联行程（可选）",
-    place: ref("places"), place_field: "place", kind: "kind", segment_kind: "transport", origin: "origin", destination: "destination", stamp: "default_stamp", place_title: "title", mirror: { prefix: "trip-day-", strip: "D", after: "plan" } },
+  selection: { ...visit_fields, source: ref("plan"), map: ref("places-map"), field: "date", param: "day", all: "all", empty: "none", label: "关联行程（可选）",
+    place: ref("places"), place_field: visit_fields.place, mirror: { prefix: "trip-day-", strip: "D", after: "plan" } },
   items: [
     { action: "upload", title: "上传照片或视频", target: ref("photos-d") },
-    { action: "footprint", target: ref("footprints"), bindings: { photos: ref("photos-d"), stamps: ref("stamps-d") } },
+    { action: "footprint", target: ref("footprints"), bindings: visitBindings },
     { action: "note", target: ref(NOTES) },
   ],
 } } };
@@ -370,7 +394,7 @@ export const tasks = [
   ...(record_id === "review" ? { due: "D-3" } : {}),
   ...(parent ? { parent: { ...ref("todos"), version: { mode: "live_head" }, selector: { kind: "table_record", record_id: parent } } } : {}),
 } }));
-const activityBindings = { footprints: ref("footprints"), photos: ref("photos-d"), places: ref("places"), stamps: ref("stamps-d"), choices: ref("choices") };
+const activityBindings = { footprints: ref("footprints"), ...visitBindings, choices: ref("choices") };
 const media = { footprints: ref("footprints"), items: ref("plan"), places: ref("places") };
 const album = { item_fields, layout: "photos", accept: "media", group: "day", sort: "captured", tz: TZ,
   base_date: { ...ref("trip"), record_id: "summary", field_id: "start_date" } };
@@ -507,7 +531,7 @@ function operations(theme: Op, assets: Op[], overview: { layout: Op; blocks: Op[
     cell("all-photos", PHOTOS, "c", "photos-d", "全部照片和视频", box(0, 640, 870, 460), { bindings: media, config: { ...album, ...photoDefaults["all-photos"] } }, "directory"),
     cell("stamps", PHOTOS, "d", "stamps-d", "章库", box(890, 840, 500, 260), { config: { accept: "media", layout: "photos" } }, "directory"),
     ...["passport", "timeline"].map((style, i) => cell("footprints-" + style, PHOTOS, i ? "f" : "e", "footprints", i ? "时间线" : "旅行护照", box(890, i * 420, 500, 400), {
-      bindings: { photos: ref("photos-d"), stamps: ref("stamps-d") }, config: { layout: "cards", item_style: "footprint." + style }, sorts: [{ field_id: "occurred_at", direction: "asc" }],
+      bindings: visitBindings, config: { layout: "cards", item_style: "footprint." + style, visit_fields }, sorts: [{ field_id: "occurred_at", direction: "asc" }],
     })),
   ];
 }
@@ -567,7 +591,8 @@ async function exportTemplate(base: string, nfs: string) {
     const imported = await rpc(base, "asset.import_object", { workspace_id: ws, bucket_id, key });
     if (!obj_id || imported.object_id !== obj_id || imported.media_type !== "image/webp" || imported.size !== bytes.length) throw new Error(`${id}: import failed`);
     assets.push({ op: "entity.create", entity_id: id, type_id: "buckyos.asset-ref", name: id, parent_id: "trip-art",
-      order_key: String.fromCharCode(98 + assets.length), payload: { object_id: obj_id, file_name: id + ".webp", image: { width, height } } });
+      order_key: assets.length < 24 ? String.fromCharCode(98 + assets.length) : "z" + assets.length + "h",
+      payload: { object_id: obj_id, file_name: id + ".webp", image: { width, height } } });
   }
   await rpc(base, "doc.commit", { protocol_version: "1.3", workspace_id: ws, epoch: info.epoch, idempotency_key: crypto.randomUUID(), message: `template ${TEMPLATE.id}`, operations: operations({ variant: "plain", art, palettes }, assets) });
   // the permission design: the companions group over the whole workspace, less on the photo directories

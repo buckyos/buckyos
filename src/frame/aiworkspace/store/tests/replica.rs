@@ -428,6 +428,10 @@ fn offline_footprints_preserve_the_body_its_author_and_opaque_extension_keys() {
     ok(&mut ws, &who, json!([footprints::create()]));
     let mut rep = bootstrap(&mut ws, &who, 173);
     let mut left = footprints::put("leave", 900000);
+    footprints::attach_postcard(&mut ws, &mut left);
+    for file in [&left["postcard"], &left["object"]["stamp"]] {
+        rep.note_asset(ws.asset_info(file.as_str().unwrap()).unwrap().unwrap());
+    }
     left["object"]["origin"] = json!({"app_id":"aiworkspace","workspace_id":id,"source_id":"foot"});
     left["object"]["x_fields"] = json!({"expect":{"rev":999999}});
     let saved = rep.submit_local(&local(&rep, "visit/1", json!([left])));
@@ -444,6 +448,7 @@ fn offline_footprints_preserve_the_body_its_author_and_opaque_extension_keys() {
     let rid = accepted["footprints"][0]["record_id"].as_str().unwrap();
     let row = &rep.confirmed.records[&("foot".into(), rid.into())];
     assert_eq!(row.meta["footprint_id"], left["object"]);
+    assert_eq!(row.meta["stamp"]["postcard"], left["postcard"]);
     assert_eq!(row.values["added_by"], "alice");
     assert_eq!(root_of(&rep.confirmed), ws.checkpoint_ro());
     let epoch = ws.epoch.clone();

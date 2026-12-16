@@ -524,6 +524,10 @@
             "type": "string",
             "minLength": 1
           },
+          "place_title": {
+            "type": "string",
+            "minLength": 1
+          },
           "origin": {
             "type": "string",
             "minLength": 1
@@ -561,6 +565,10 @@
             "minLength": 1
           },
           "timezone": {
+            "type": "string",
+            "minLength": 1
+          },
+          "end_timezone": {
             "type": "string",
             "minLength": 1
           },

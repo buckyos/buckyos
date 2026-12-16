@@ -7,6 +7,76 @@ mod wishkit;
 use serde_json::json;
 use wishkit::*;
 
+#[path = "../../store/tests/common/footprint.rs"]
+mod footprints;
+
+#[test]
+fn postcard_streams_bind_the_version_and_recheck_read_and_export() {
+    run_test(|| async move {
+        let mut srv = Srv::start_with(tempfile::tempdir().unwrap(), model(),
+            json!({"tok-alice":{"principal":footprints::author().principal,"did":"did:bns:alice"},"tok-bob":{"principal":"bob"}})).await;
+        srv.ws = srv.rpc("ws.create", json!({"title":"Postcards"})).await["workspace_id"].as_str().unwrap().to_string();
+        let picture = |w, h| {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            image::RgbaImage::new(w, h).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+            bytes.into_inner()
+        };
+        let png = picture(1200, 1280);
+        let mut op = footprints::put("arrive", 1000);
+        for (path, data) in [("stamp.png", picture(300, 300)), ("postcard.png", png.clone())] {
+            let file = srv.nfs.put("alice", "assets", &format!("upload/{path}"), data).await;
+            let asset = srv.rpc("asset.import_object", json!({"bucket_id":file["bucket_id"],"key":file["key"]})).await;
+            if path == "stamp.png" {
+                op["object"]["stamp"] = asset["object_id"].clone();
+            } else {
+                op["postcard"] = asset["object_id"].clone();
+            }
+        }
+        let result = srv.commit(json!([footprints::create(), op])).await;
+        let f = &result["footprints"][0];
+        let params = |export| json!({"object_id":op["postcard"],"postcard":{
+            "source_id":"foot","record_id":f["record_id"],"footprint_id":f["footprint_id"],"export":export}});
+        let grant = |allow: Vec<&str>| json!({"changes":[{"subject":"bob","resource":"foot","allow":allow}]});
+        let url = |r: &serde_json::Value| format!("{}{}",srv.base.trim_end_matches("/kapi/aiworkspace"),r["url"].as_str().unwrap());
+        let own = srv.rpc("asset.stream_url",params(true)).await;
+        assert_eq!(own["can_export"], true, "{own}");
+        assert_eq!(srv.http.get(url(&own)).send().await.unwrap().bytes().await.unwrap(), png);
+        srv.rpc("acl.set",grant(vec!["read"])).await;
+        let raw = format!("{}/asset/{}/{}",srv.base,srv.ws,op["postcard"].as_str().unwrap());
+        for who in ["tok-bob","tok-alice"] {
+            assert_eq!(srv.http.get(&raw).bearer_auth(who).send().await.unwrap().status().as_u16(),404);
+            let generic = srv.call_as(who,"asset.stream_url",json!({"object_id":op["postcard"]})).await;
+            assert!(generic["result"]["url"].is_null(), "{generic}");
+            let preview = srv.call_as(who,"asset.grant_preview",json!({"object_ids":[op["postcard"]]})).await;
+            assert_eq!(preview["result"]["refused"], json!([op["postcard"]]));
+        }
+        let denied = srv.call_as("tok-bob","asset.stream_url",params(true)).await;
+        assert!(denied["result"]["url"].is_null(), "{denied}");
+        let preview = srv.call_as("tok-bob","asset.stream_url",params(false)).await;
+        assert_eq!(preview["result"]["can_export"], false, "{preview}");
+        let thumb = url(&preview["result"]);
+        let response = srv.http.get(&thumb).send().await.unwrap();
+        assert!(response.headers()["cache-control"].to_str().unwrap().contains("no-store"));
+        let image = image::load_from_memory(&response.bytes().await.unwrap()).unwrap();
+        assert_eq!((image.width(),image.height()),(600,640));
+        srv.rpc("acl.set",grant(vec!["read","export"])).await;
+        let download = srv.call_as("tok-bob","asset.stream_url",params(true)).await;
+        assert_eq!(download["result"]["can_export"], true, "{download}");
+        let original = url(&download["result"]);
+        assert_eq!(srv.http.get(&original).send().await.unwrap().bytes().await.unwrap(), png);
+        srv.rpc("acl.set",grant(vec!["read"])).await;
+        assert_eq!(srv.http.get(&original).send().await.unwrap().status().as_u16(),404);
+        srv.rpc("acl.set",grant(vec![])).await;
+        assert_eq!(srv.http.get(&thumb).send().await.unwrap().status().as_u16(),404);
+        let mut edit = op.clone();
+        edit.as_object_mut().unwrap().remove("postcard");
+        edit["expect"] = f["footprint_id"].clone();
+        edit["object"]["note"] = json!("corrected");
+        srv.commit(json!([edit])).await;
+        assert_eq!(srv.http.get(url(&own)).send().await.unwrap().status().as_u16(),404);
+    })
+}
+
 #[test]
 fn media_plays_by_range_from_a_short_lived_address() {
     run_test(|| async move {

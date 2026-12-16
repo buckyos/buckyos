@@ -371,13 +371,23 @@ function useReducedMotion(): boolean {
 /** Object URL for blob read refs; URLs pass through. Revoked on change. */
 function useContentUrl(readRef: PreviewReadRef | null): string | null {
   const blob = readRef?.kind === 'blob' ? readRef.blob : null
-  const objectUrl = useMemo(() => (blob ? URL.createObjectURL(blob) : null), [blob])
+  const [preview, setPreview] = useState<{ blob: Blob; url: string } | null>(null)
   useEffect(() => {
-    if (!objectUrl) return
-    return () => URL.revokeObjectURL(objectUrl)
-  }, [objectUrl])
+    let active = true
+    let url: string | undefined
+    queueMicrotask(() => {
+      if (!active) return
+      url = blob ? URL.createObjectURL(blob) : undefined
+      setPreview(blob && url ? { blob, url } : null)
+    })
+    return () => {
+      active = false
+      if (url) URL.revokeObjectURL(url)
+    }
+  }, [blob])
   if (!readRef) return null
-  return readRef.kind === 'url' ? readRef.url : objectUrl
+  if (readRef.kind === 'url') return readRef.url
+  return preview?.blob === blob ? preview.url : null
 }
 
 function useElementSize(ref: React.RefObject<HTMLElement | null>) {

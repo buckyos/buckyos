@@ -1,9 +1,8 @@
 use aiworkspace_store::{Caller, CallerClass};
-use super::common::alice;
 use serde_json::{json, Value};
 
 pub fn author() -> Caller {
-    let mut who = alice();
+    let mut who = Caller::user("alice");
     who.class = CallerClass::Account {
         restricted: false,
         did: Some("did:bns:alice".into()),
@@ -38,4 +37,21 @@ pub fn create() -> Value {
 
 pub fn put(kind: &str, t: i64) -> Value {
     json!({"op":"table.put_footprint","source_id":"foot","object":{"v":1,"kind":kind,"actor":"did:bns:alice","visit_id":"0".repeat(32),"place":{"name":"A"},"occurred_at_ms":t},"expect":"absent"})
+}
+
+// Minimal PNG headers for store-level sniffing. server/tests/stream.rs
+// exercises decoding and export with a complete 1200 × 1280 image.
+#[allow(dead_code)]
+pub fn attach_postcard(ws: &mut aiworkspace_store::Workspace, op: &mut Value) {
+    op["object"]["stamp"] = ws
+        .stage_asset(&author(), b"\x89PNG\r\n\x1a\nstamp")
+        .unwrap()["object_id"]
+        .clone();
+    op["postcard"] = ws
+        .stage_asset(
+            &author(),
+            b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x04\xb0\0\0\x05\0",
+        )
+        .unwrap()["object_id"]
+        .clone();
 }

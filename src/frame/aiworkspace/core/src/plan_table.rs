@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "footprint.rs"]
 mod footprint;
-pub use footprint::{check_footprint, footprint_refs};
+pub use footprint::{check_footprint, footprint_refs, postcard, postcard_file};
 
 pub fn dispatch(p: &mut Planner, name: &str, op: &Value) -> OpResult {
     if let Some(sid) = op["source_id"].as_str() {

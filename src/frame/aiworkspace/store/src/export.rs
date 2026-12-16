@@ -132,6 +132,8 @@ impl Workspace {
         let ctx = self.ctx(&now);
         let mut sink = StoreSink::new(&self.objects);
         let visible = |e: &EntityRow| Ok((access.is_owner() || !aiworkspace_core::access::direct_grants_only(e))
+            && (e.schema_id.as_deref() != Some(aiworkspace_core::standard::FOOTPRINT_SCHEMA)
+                || access.can(&ctx, &e.entity_id, Cap::Export)?)
             && access.can_read(&ctx, e)? && crate::template::can_export_art(&ctx, access, e)?);
         // (entity_id, content_rev) → object id is a pure, rebuildable cache
         let mut cached = |e: &EntityRow, fresh: Option<&ObjId>| -> Option<ObjId> {
@@ -692,7 +694,8 @@ pub fn load_workspace(
                 return Err(WsError::invalid_schema("the package must include each footprint object"));
             }
             let body = &op["object"];
-            for file in body["stamp"].as_str().into_iter().chain(body["attachments"].as_array().into_iter().flatten().filter_map(Value::as_str)) {
+            for file in body["stamp"].as_str().into_iter().chain(op["postcard"].as_str())
+                .chain(body["attachments"].as_array().into_iter().flatten().filter_map(Value::as_str)) {
                 if objects.availability(file) == crate::objects::Availability::Available
                     && (!carried.contains(file) || !carried.contains(&objects.file_chunk(file)?)) {
                     return Err(WsError::denied("the package cannot grant access to local footprint media"));

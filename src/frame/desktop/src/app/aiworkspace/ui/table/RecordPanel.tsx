@@ -6,7 +6,7 @@ import { useWorkspaceRoot } from '../window'
 import { useMobileBackHandler } from '../../../../desktop/windows/MobileNavContext'
 import { VisitPhotos } from '../controls/schedule/LinkedPhotos'
 import { LinkedFootprints } from '../controls/data/LinkedFootprints'
-import { FootprintPanel } from './FootprintPanel'
+import { FootprintLayer, FootprintPanel } from './FootprintPanel'
 import { RecordNotes } from '../notes/Targets'
 import { ContextAction } from '../extensions/ContextAction'
 import { surfaceOf } from '../controls/schedule/params'
@@ -45,6 +45,7 @@ export type RecordPanelState = { kind: 'edit'; recordId: string; focusField?: st
 
 export interface TableRecordPanelProps {
   onCheckin?: (id: string) => void
+  visitFields?: import('./footprints').VisitFields
   itemFields?: Json
   bindings?: Record<string, { entity_id: string }>
   /** The workspace root the panel is placed in. */
@@ -84,21 +85,28 @@ export interface TableRecordPanelProps {
 
 export function TableRecordPanel(props: TableRecordPanelProps) {
   const phone = usePhone()
-  useOverlayMounted(phone)
+  const footprint = props.schemaId === 'buckyos.footprint@1'
+  const checkin = footprint && props.state.kind === 'new'
+  useOverlayMounted(phone && !checkin)
   const { onClose } = props
-  useMobileBackHandler(phone ? onClose : null)
+  const record = useRef<HTMLDivElement>(null)
+  useMobileBackHandler(phone && !checkin ? () => {
+    const dialog = footprint && record.current?.querySelector<HTMLDialogElement>('dialog[open]')
+    if (dialog) dialog.close()
+    else onClose()
+  } : null)
   const root = useWorkspaceRoot()
   const host = props.host ?? root
-  const body = props.schemaId === 'buckyos.footprint@1' ? <FootprintPanel key={props.state.kind === 'edit' ? props.state.recordId : 'new'} {...props} /> : props.state.kind === 'new' ? <NewRecord {...props} /> : <EditRecord {...props} recordId={props.state.recordId} />
-  return createPortal(
-    <div className={`aiws-table-record${phone ? ' is-phone' : ''}`} role="dialog" aria-modal={phone ? 'true' : undefined} data-testid="aiws-table-record-panel"
+  const body = footprint ? <FootprintPanel key={props.state.kind === 'edit' ? props.state.recordId : 'new'} {...props} /> : props.state.kind === 'new' ? <NewRecord {...props} /> : <EditRecord {...props} recordId={props.state.recordId} />
+  const panel = (
+    <div ref={record} className={`aiws-table-record${phone ? ' is-phone' : ''}`} role="dialog" aria-modal={phone || checkin ? 'true' : undefined} data-testid="aiws-table-record-panel"
       data-mode={props.state.kind} data-record-id={props.state.kind === 'edit' ? props.state.recordId : undefined}
       onKeyDown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented) { event.stopPropagation(); onClose() } }}
       onPointerDown={(event) => event.stopPropagation()}>
       {body}
-    </div>,
-    host,
+    </div>
   )
+  return createPortal(checkin ? <FootprintLayer active onClose={onClose}>{panel}</FootprintLayer> : panel, host)
 }
 
 

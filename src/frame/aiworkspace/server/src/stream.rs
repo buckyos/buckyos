@@ -21,6 +21,7 @@ const STREAM_TTL_MS: i64 = 6 * 3_600_000;
 
 enum Source {
     Asset { id: String, ws: String, caller: Caller },
+    Postcard { id: String, ws: String, caller: Caller, scope: Value },
     Mounted { caller: Caller, params: Value, file: directory::MountedFile },
 }
 
@@ -39,6 +40,24 @@ pub struct Streams {
 /// `asset.stream_url`: read access to the asset as for `GET …/asset/…`, then a token for its bytes.
 pub async fn stream_url(state: &Arc<AppState>, caller: &Caller, p: &Value) -> WsResult<Value> {
     let ws = s(p, "workspace_id")?.to_string();
+    if let Some(scope) = p.get("postcard") {
+        let id = s(p, "object_id")?.to_string();
+        let (st, c, w, o) = (state.clone(), caller.clone(), ws.clone(), id.clone());
+        let scope = json!({
+            "source_id": s(scope, "source_id")?, "record_id": s(scope, "record_id")?,
+            "footprint_id": s(scope, "footprint_id")?, "export": scope["export"] == true,
+        });
+        let check = scope.clone();
+        let (can_export, size) = blocking(move || st.with_ws(&w, |ws| {
+            let export = ws.postcard_access(&c, &o, &check)?;
+            let asset = ws.asset_info(&o)?.ok_or_else(|| WsError::not_found("postcard unavailable"))?;
+            Ok((export, asset.size))
+        })).await?;
+        let source = Source::Postcard { id, ws, caller: caller.clone(), scope };
+        let mut result = issue(state, source, "image/png".into(), size)?;
+        result["can_export"] = json!(can_export);
+        return Ok(result);
+    }
     let directory = p.get("entity_id").map(|_| s(p, "entity_id").map(str::to_owned)).transpose()?;
     if let Some(entity_id) = &directory {
         if p.get("object_id").is_none() {
@@ -152,6 +171,29 @@ pub async fn serve(State(state): State<Arc<AppState>>, Path(token): Path<String>
     };
     let Some(grant) = grant else { return StatusCode::NOT_FOUND.into_response() };
     let (object_id, private) = match &grant.source {
+        Source::Postcard { id, ws, caller, scope } => {
+            let (st, c, w, o, check) = (state.clone(), caller.clone(), ws.clone(), id.clone(), scope.clone());
+            let access = blocking(move || st.with_ws(&w, |ws| ws.postcard_access(&c, &o, &check))).await;
+            match access {
+                Err(_) => return StatusCode::NOT_FOUND.into_response(),
+                Ok(true) => return ranged(&state, id, "image/png".into(), grant.size, &headers, "private, no-store").await,
+                Ok(false) => {
+                    // Never hand a reader without export a URL for the full resolution file.
+                    let (objects, file) = (state.svc.objects.clone(), id.clone());
+                    let preview = blocking(move || {
+                        let bytes = objects.file_head(&file, aiworkspace_core::canonical::MAX_CHUNK_SIZE)?;
+                        let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+                            .map_err(|_| WsError::invalid_schema("invalid postcard"))?;
+                        let mut png = Vec::new();
+                        image.thumbnail(600, 640).write_with_encoder(image::codecs::png::PngEncoder::new(&mut png))
+                            .map_err(|e| WsError::io(e.to_string()))?;
+                        Ok(png)
+                    }).await;
+                    let Ok(bytes) = preview else { return StatusCode::GONE.into_response() };
+                    return ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "private, no-store")], bytes).into_response();
+                }
+            }
+        }
         Source::Mounted { caller, params, file } => return directory::download_mounted(&state, caller, params, file, &headers).await,
         Source::Asset { id, ws, caller } => {
             let (st, c, workspace, object) = (state.clone(), caller.clone(), ws.clone(), id.clone());

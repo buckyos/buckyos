@@ -3,7 +3,7 @@ import { ndn } from 'buckyos'
 import { PLACE_SCHEMA_ID } from '@controls/map'
 import { resolveForm, type FormDef } from '@controls/tabledefs'
 import type { Operation, QueryRow, StagedAsset, TableSourceContent } from '../../api/types'
-import { useEntity, useLoad, useReadOnlyReason, useStore, useVersion } from '../../state/hooks'
+import { useEntity, useLoad, useStore, useVersion, useWriteAccess } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { useConversationBackend } from '../../../../components/conversation/backend'
 import { ShellContext } from '../shell/shellContext'
@@ -14,6 +14,7 @@ import { UNSET } from '../values'
 import { writeOperation } from './model'
 import { outcomeReason } from './TableTree'
 import { FootprintMedia } from './FootprintMedia'
+import { PlaceStyle } from './PlaceStyle'
 
 type Spec = NonNullable<FormDef['stamp']>
 type Target = { table: string; record: string }
@@ -27,9 +28,13 @@ export function PlaceStamp({ table, record }: Target) {
   const { data, error } = useLoad(load, useVersion('e:' + table))
   if (!allowed || error || data?.entity_id !== table) return null
   const spec = resolveForm(data.content.payload.config)?.stamp
-  if (!spec || typeof spec.directory?.entity_id !== 'string' || typeof spec.field !== 'string') return null
-  if (!data.content.fields.some(f => f.field_id === spec.field && f.type === 'text')) return null
-  return <Library key={JSON.stringify([table, record, spec])} table={table} record={record} spec={spec} />
+  const field = data.content.fields.find(f => f.field_id === 'ext' && f.type === 'json')
+  const library = spec && typeof spec.directory?.entity_id === 'string' && data.content.fields.some(f => f.field_id === spec.field && f.type === 'text') ? spec : undefined
+  return <>
+    {field && <PlaceStyle key={JSON.stringify([table, record])} table={table} record={record} field={field}
+      config={data.content.payload.config} stamp={library} />}
+    {library && <Library key={JSON.stringify([table, record, library])} table={table} record={record} spec={library} />}
+  </>
 }
 
 type Request = { agent: string; sessionId: string; tag: string }
@@ -56,13 +61,14 @@ function Library({ table, record, spec }: Target & { spec: Spec }) {
   const store = useStore()
   const shell = useContext(ShellContext)
   const { t } = useAiwsText()
-  const readonly = useReadOnlyReason()
   const id = spec.directory.entity_id
   const library = useEntity(id)
   const source = useEntity(table)
   const allowed = library?.type_id === 'buckyos.dir' && !library.deleted && library.capabilities.includes('read')
   const creator = library?.created_by
-  const owner = allowed && !readonly && store.session.info().owner && source?.capabilities.includes('update') && library.capabilities.includes('append')
+  const update = useWriteAccess(source)
+  const append = useWriteAccess(library, 'append')
+  const owner = allowed && store.session.info().owner && update.editable && append.editable
   const load = useCallback(async () => {
     if (!allowed) return null
     const [directory, place, row] = await Promise.all([

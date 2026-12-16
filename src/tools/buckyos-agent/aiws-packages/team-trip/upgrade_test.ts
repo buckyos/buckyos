@@ -1,9 +1,51 @@
 import assert from "node:assert/strict";
-import { bookingRows, connect, mapRows, phonePhotoUpdate, phoneUpdates, planNotes, upgrade, upgradeFilter } from "./upgrade.ts";
-import { bookingConfig, notesDefaults, notesWall, phoneBar, phoneMap, photoDefaults, upgradeDefinitions } from "./make.ts";
+import { bookingRows, checkinBlock, connect, installedCheckin, mapRows, phonePhotoUpdate, phoneUpdates, planNotes, upgrade, upgradeFilter } from "./upgrade.ts";
+import { bookingConfig, checkin, notesDefaults, notesWall, phoneBar, phoneMap, photoDefaults, upgradeDefinitions, visitBindings, visit_fields } from "./make.ts";
+import { placeCheckin } from "../../../../frame/aiworkspace/controls/tabledefs.ts";
 import { filter } from "./src/overview.ts";
 
 const row = (record_id: string, values: Record<string, unknown>) => ({ record_id, values, revs: {} });
+
+Deno.test("Postcards keep a single set of bindings across entrance points and preserve author overrides", () => {
+  const blocks = new Map(upgradeDefinitions().filter(op => op.op === "entity.create").map(op => [op.entity_id, op.payload]));
+  for (const id of ["footprints-passport", "footprints-timeline"]) {
+    const original = blocks.get(id) as { bindings: object; config: { visit_fields: object } };
+    assert.deepEqual(original.bindings, visitBindings);
+    assert.deepEqual(original.config.visit_fields, visit_fields);
+    assert.deepEqual(checkinBlock(original), { config: original.config, bindings: original.bindings });
+    const old = { ...original, bindings: { stamps: { entity_id: "mine" } }, config: { custom: true, visit_fields: { timezone: "start" } } };
+    const next = checkinBlock(old);
+    assert.equal(next.config.custom, true);
+    assert.equal(next.config.visit_fields.timezone, "start");
+    assert.equal(next.config.visit_fields.end_timezone, "end_tz");
+    assert.deepEqual(next.bindings.stamps, old.bindings.stamps);
+    assert.equal(next.bindings.places.entity_id, "places");
+    assert.deepEqual(checkinBlock({ ...old, ...next }), next);
+  }
+  const quick = { selection: { place: { entity_id: "places" }, source: { entity_id: "plan" }, label: "Mine", place_field: "stop" },
+    items: [{ action: "footprint", target: { entity_id: "footprints" }, bindings: { photos: { entity_id: "personal" } } }] };
+  const also = checkinBlock({ config: { toolbar: { zones: { quick } } } }).config.toolbar.zones.quick;
+  assert.deepEqual(also.items[0].bindings.photos, quick.items[0].bindings.photos);
+  assert.equal(also.selection.timezone, "start_tz");
+  assert.equal(also.selection.label, "Mine");
+  assert.equal(also.selection.place_field, "stop");
+  assert.equal(Object.hasOwn(quick.selection, "timezone"), false);
+});
+
+Deno.test("A new trip ships four distinct transparent motifs and covers, an old one reuses only available art", () => {
+  const titles = ["清水寺", "伏见稻荷大社", "岚山", "奈良公园"];
+  const styles = titles.map(title => placeCheckin({ checkin }, title));
+  const art = (entity_id: string) => ({ entity_id, type_id: "buckyos.asset-ref", parent_id: "trip-art" });
+  assert.equal(new Set(styles.map(style => style.motif!.entity_id)).size, 4);
+  assert.equal(new Set(styles.map(style => style.cover!.entity_id)).size, 4);
+  assert(styles.every(s => s.tz === "Asia/Tokyo" && s.motif!.tint && s.notes?.arrive && s.notes.leave));
+  assert.deepEqual(styles.map(s => s.palette!.accent), ["#B93B24", "#A1331A", "#26684F", "#845123"]);
+  assert.deepEqual(installedCheckin(styles.flatMap(s => [art(s.motif!.entity_id), art(s.cover!.entity_id)])), checkin);
+  const old = installedCheckin([art("art-kyoto-tram"), { ...art("art-kyoto-deer"), parent_id: "custom" }]);
+  assert.deepEqual(old.by_title!.岚山.motif, { entity_id: "art-kyoto-tram" });
+  assert.equal(old.by_title!.岚山.cover, undefined);
+  assert.equal(old.by_title!.奈良公园.motif, undefined);
+});
 
 Deno.test("0.1.12 ordering, shared stops and ambiguous identities", () => {
   const groups = [{ group_id: "a", title: "A" }, { group_id: "b", title: "B" }, { group_id: "c", title: "B" }];
@@ -309,6 +351,9 @@ Deno.test({
       assert.equal((await read("planning", target)).content.payload.bindings.routes.entity_id, "trip_routes");
       assert.equal((await read("trip-day-1-plan", target)).content.payload.source_ref.entity_id, "plan");
       assert.equal((await read("places-map", target)).content.payload.bindings.stops.selector.cell_id, "overview-table");
+      assert.equal((await read("places", target)).content.payload.config.checkin.media.entity_id, "place_media");
+      assert.equal((await read("footprints-passport", target)).content.payload.config.visit_fields.end_timezone, "end_tz");
+      assert.equal((await read("trip-day-1-plan", target)).content.payload.config.item_fields.timezone, "start_tz");
     }
     await verify(ws);
     await verify(await call("ws.clone", ws));

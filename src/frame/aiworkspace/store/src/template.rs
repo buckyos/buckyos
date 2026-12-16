@@ -18,7 +18,7 @@ use aiworkspace_core::model::*;
 use aiworkspace_core::naming::{self, Base, Sibling};
 use aiworkspace_core::order_key::order_key_between;
 use aiworkspace_core::plan::clone_id;
-use aiworkspace_core::types::{ident_string, SOURCE_TYPES};
+use aiworkspace_core::types::{ident_string, CHECKIN_IMAGE, SOURCE_TYPES};
 use aiworkspace_core::{Code, WsError, WsResult};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -518,7 +518,11 @@ impl Workspace {
                 queue.push(edge.child_id);
             }
             for r in ctx.refs_from(&cur)? {
-                if follows(&r) {
+                let picture = r.src_selector == CHECKIN_IMAGE
+                    && ctx.entity(&r.dst_entity_id)?.is_some_and(|e| e.alive() && e.type_id == TYPE_ASSET
+                        && e.payload.get("media_type").and_then(Value::as_str).is_some_and(|m| m.starts_with("image/")))
+                    && access.can(&ctx, &r.dst_entity_id, Cap::Export)?;
+                if follows(&r) || picture {
                     queue.push(r.dst_entity_id.clone());
                 }
             }
@@ -1059,7 +1063,7 @@ pub(crate) fn can_export_art(ctx: &dyn ReadCtx, access: &Access, e: &EntityRow) 
     if e.type_id != TYPE_ASSET || access.can(ctx, &e.entity_id, Cap::Export)? {
         return Ok(true);
     }
-    Ok(!ctx.refs_to(&e.entity_id)?.iter().any(|r| r.src_selector == theme::SELECTOR || r.src_selector == "image_ref"))
+    Ok(!ctx.refs_to(&e.entity_id)?.iter().any(|r| matches!(r.src_selector.as_str(), theme::SELECTOR | CHECKIN_IMAGE | "image_ref")))
 }
 
 fn theme_assets(t: &Value) -> impl Iterator<Item = &str> {

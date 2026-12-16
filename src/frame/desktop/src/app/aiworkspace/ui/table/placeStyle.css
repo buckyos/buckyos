@@ -1,0 +1,25 @@
+.aiws-place-style { min-width: 0; }
+.aiws-place-style summary { cursor: pointer; font-weight: 600; line-height: 44px; }
+.aiws-root .aiws-place-style fieldset { margin: 0; padding: 0 0 10px; border: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-width: 0; }
+.aiws-place-style label { display: grid; gap: 4px; min-width: 0; }
+.aiws-style-preview { display: grid; gap: 8px; align-items: center; grid-template-columns: 58% 1fr; padding: 10px; border-radius: 12px; }
+.aiws-style-preview canvas { display: block; width: 100%; min-width: 0; height: auto; }
+.aiws-style-preview > canvas { border: 1px solid color-mix(in srgb, currentColor 20%, transparent); border-radius: 3px; box-shadow: 0 2px 8px rgb(0 0 0 / .09); }
+.aiws-style-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.aiws-style-preview .aiws-style-actions { flex-direction: column; }
+.aiws-style-stamps { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.aiws-root .aiws-place-style :is(button, input, select) { min-height: 44px; min-width: 0; box-sizing: border-box; }
+.aiws-root .aiws-place-style button { flex: 1 1 auto; display: flex; justify-content: center; align-items: center; gap: 3px; padding: 5px 8px; white-space: normal; }
+.aiws-root .aiws-place-style .aiws-style-preview button { color: inherit; background: transparent; border: 2px solid color-mix(in srgb, currentColor 15%, transparent); border-radius: 9px; }
+.aiws-root .aiws-place-style .aiws-style-stamps button { flex-direction: column; padding: 5px; }
+.aiws-place-style .aiws-style-stamps span { display: flex; align-items: center; gap: 3px; }
+.aiws-style-colors { display: grid; grid-template-columns: repeat(auto-fit, minmax(136px, 1fr)); gap: 8px; }
+.aiws-style-colors > div > div, .aiws-style-asset { display: grid; align-items: end; grid-template-columns: 44px minmax(0, 1fr); gap: 4px; }
+.aiws-style-asset { grid-template-columns: minmax(0, 1fr) auto; }
+.aiws-root .aiws-place-style input[type=color] { padding: 3px; cursor: pointer; }
+.aiws-root .aiws-place-style .aiws-style-colors input[type=text] { padding: 4px; font: 14px monospace; }
+.aiws-root .aiws-place-style input[aria-invalid=true] { border-color: var(--cp-danger, #ae2d16); }
+.aiws-place-style [role=alert] { color: var(--cp-danger, #ae2d16); }
+.aiws-root .aiws-style-upload { position: relative; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 8px; border: 1px solid var(--cp-border); overflow: hidden; }
+.aiws-root .aiws-style-upload:focus-within { outline: 2px solid var(--cp-accent); }
+.aiws-root .aiws-style-upload input[type=file] { position: absolute; inset: 0; cursor: pointer; opacity: 0; }

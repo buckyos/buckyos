@@ -56,6 +56,35 @@ fn project(object: &Value, by: &str, attribution: &str) -> WsResult<JsonMap> {
     Ok(values.as_object().cloned().unwrap_or_default())
 }
 
+pub fn postcard(rec: &RecordRow) -> Option<&str> {
+    let stamp = rec.meta.get("stamp")?;
+    if stamp.get("footprint_id")? != rec.values.get("footprint_id")? {
+        return None;
+    }
+    stamp["postcard"].as_str()
+}
+
+/// Shared by the offline planner and the store before looking up any files.
+pub fn postcard_file(op: &Value) -> WsResult<Option<&str>> {
+    let Some(raw) = op.get("postcard") else {
+        return Ok(None);
+    };
+    let file = raw.as_str().ok_or_else(|| bad("invalid postcard cyfile"))?;
+    let object = &op["object"];
+    if !file.starts_with("cyfile:")
+        || file.len() != 71
+        || !crate::canonical::is_obj_id(file)
+        || !object["stamp"].is_string()
+        || object["stamp"] == file
+        || object["attachments"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|v| v == file))
+    {
+        return Err(bad("a postcard requires a stamp and a separate cyfile"));
+    }
+    Ok(Some(file))
+}
+
 pub fn footprint_refs(rec: &RecordRow) -> BTreeSet<RefEdge> {
     let mut ids = BTreeSet::new();
     for k in ["footprint_id", "stamp"] {
@@ -69,7 +98,8 @@ pub fn footprint_refs(rec: &RecordRow) -> BTreeSet<RefEdge> {
             .flatten()
             .filter_map(Value::as_str),
     );
-    ids.into_iter()
+    let mut refs: BTreeSet<_> = ids
+        .into_iter()
         .map(|id| {
             let mut edge = RefEdge::local(
                 &rec.source_id,
@@ -80,7 +110,19 @@ pub fn footprint_refs(rec: &RecordRow) -> BTreeSet<RefEdge> {
             edge.dst_object_id = id.to_string();
             edge
         })
-        .collect()
+        .collect();
+    if let Some(file) = postcard(rec) {
+        // The postcard is a local asset with stricter export rules, outside cyfoot.
+        let mut edge = RefEdge::local(
+            &rec.source_id,
+            &format!("postcard/{}", rec.record_id),
+            "asset",
+            "",
+        );
+        edge.dst_object_id = file.to_string();
+        refs.insert(edge);
+    }
+    refs
 }
 
 pub fn check_footprint(p: &Planner, r: &RecordRow) -> WsResult<()> {
@@ -122,6 +164,9 @@ pub fn check_footprint(p: &Planner, r: &RecordRow) -> WsResult<()> {
             continue;
         };
         if peer.values.get("attribution") == Some(&json!("unverified")) {
+            if kind == "leave" && other == "arrive" && postcard(r).is_some() {
+                return Err(bad("cannot pair a postcard with an unverified arrival"));
+            }
             continue;
         }
         if kind == "checkin" || other == "checkin" {
@@ -136,6 +181,15 @@ pub fn check_footprint(p: &Planner, r: &RecordRow) -> WsResult<()> {
         {
             return Err(bad("visit places differ"));
         }
+        // Quick check-ins can match only the exact same stop. Older visits
+        // without a postcard retain their optional local links.
+        if (postcard(r).is_some() || postcard(&peer).is_some())
+            && ["place", "item"]
+                .iter()
+                .any(|k| r.values.get(*k) != peer.values.get(*k))
+        {
+            return Err(bad("postcard visit links differ"));
+        }
         let (a, b) = if kind == "arrive" {
             (obj, body)
         } else {
@@ -149,7 +203,7 @@ pub fn check_footprint(p: &Planner, r: &RecordRow) -> WsResult<()> {
 }
 
 pub(super) fn put(p: &mut Planner, op: &Value, import: bool) -> OpResult {
-    let mut allowed = vec!["source_id", "object", "place", "item"];
+    let mut allowed = vec!["source_id", "object", "place", "item", "postcard"];
     if import {
         allowed.extend(["footprint_id", "jwt"]);
     } else {
@@ -193,6 +247,7 @@ pub(super) fn put(p: &mut Planner, op: &Value, import: bool) -> OpResult {
     };
     let projection = project(object, by, attribution)?;
     let id = &projection["footprint_id"];
+    let card = postcard_file(op)?;
     if import && op["footprint_id"] != *id {
         return Err(bad("Footprint ObjId mismatch"));
     }
@@ -205,6 +260,9 @@ pub(super) fn put(p: &mut Planner, op: &Value, import: bool) -> OpResult {
             return Err(WsError::denied(
                 "only the original author can correct a footprint",
             ));
+        }
+        if id == &old.values["footprint_id"] && card.is_some() && card != postcard(old) {
+            return Err(bad("a footprint version's postcard is immutable"));
         }
         if op["expect"] == "absent"
             && id == &old.values["footprint_id"]
@@ -292,6 +350,24 @@ pub(super) fn put(p: &mut Planner, op: &Value, import: bool) -> OpResult {
     if let Some(jwt) = op.get("jwt") {
         record.meta.insert("attribution".into(), json!({"jwt":jwt}));
     }
+    // Updating local links alone preserves the image. A different cyfoot
+    // must never inherit the old version's rendered time, stamp or message.
+    if prev
+        .as_ref()
+        .is_none_or(|old| id != &old.values["footprint_id"])
+    {
+        if let Some(file) = card {
+            record
+                .meta
+                .insert("stamp".into(), json!({"footprint_id":id,"postcard":file}));
+        } else {
+            record.meta.remove("stamp");
+        }
+        if card.is_some() || prev.as_ref().and_then(postcard).is_some() {
+            record.revs.insert("stamp".into(), seq);
+            changed.insert("stamp".into());
+        }
+    }
     record.meta.insert("footprint_id".into(), object.clone());
     record.rev = seq;
     let new_refs = footprint_refs(&record);
@@ -330,8 +406,12 @@ pub(super) fn put(p: &mut Planner, op: &Value, import: bool) -> OpResult {
     bump_fields(p, sid, &changed)?;
     p.touch(sid, sel(record_sel(&rid)), "value");
     let inv = if let Some(old) = &prev {
-        json!({"op":"table.put_footprint","source_id":sid,"object":old.meta["footprint_id"],"expect":id,
-            "place":old.values.get("place"),"item":old.values.get("item")})
+        let mut inv = json!({"op":"table.put_footprint","source_id":sid,"object":old.meta["footprint_id"],"expect":id,
+            "place":old.values.get("place"),"item":old.values.get("item")});
+        if let Some(file) = postcard(old) {
+            inv["postcard"] = json!(file);
+        }
+        inv
     } else {
         json!({"op":"table.delete_records","source_id":sid,"records":[{"record_id":rid,"expect":{"rev":seq}}],"owned_bodies":"detach"})
     };

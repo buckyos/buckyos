@@ -410,6 +410,7 @@ impl ObjectStore {
                         continue;
                     }
                     for k in ["footprint_id", "stamp"] { ids.extend(values[k].as_str().map(str::to_string)); }
+                    ids.extend(row["meta"]["stamp"]["postcard"].as_str().map(str::to_string));
                     ids.extend(values["attachments"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)));
                 }
             }

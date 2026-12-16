@@ -253,7 +253,11 @@ class FinishAgentToolsCopyTest(unittest.TestCase):
         self.assertIn("templates/team-trip/snapshot.json", files)
         self.assertFalse(any(name.startswith("art/") or name.endswith((".woff", ".woff2", ".otf", ".ttf", ".ts")) for name in files))
         images = [data for data in files.values() if data.startswith(b"RIFF")]
-        self.assertEqual(len(images), 23)
+        self.assertEqual(len(images), 31)
+        postcards = {d["content"]["file_name"] for d in directories if d.get("ws_type") == "buckyos.asset-ref"
+                     and d["content"]["file_name"].endswith(("-cover.webp", "-motif.webp"))}
+        self.assertEqual(postcards, {f"art-{place}-{role}.webp" for place in ("kiyomizu", "inari", "arashiyama", "nara")
+                                     for role in ("cover", "motif")})
         self.assertTrue(all(data[8:12] == b"WEBP" and len(data) <= 512 * 1024 for data in images))
         # a template carries no uploader and no mount (directory control TODO §3.1, §3.5)
         text = "".join(data.decode("utf-8", "replace") for name, data in files.items() if name.startswith("templates/team-trip/"))

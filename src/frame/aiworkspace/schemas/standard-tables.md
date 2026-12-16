@@ -165,6 +165,22 @@ The WebSDK exports `footprintFields(locale, { place, item })` and `standardTable
 
 Use `table.put_footprint` with `source_id`, the full `object`, and `expect` set to `absent` or the previous cyfoot ID. Omit local links to preserve them or pass null to remove them. Only the author can correct the object. Custom fields survive corrections. Ordinary cell operations can edit local links and custom fields. An administrator may remove a row. `table.import_footprint` takes the claimed `footprint_id` in place of `expect`. An optional `jwt` must verify with the actor’s trusted Ed25519 key. The store resolves self-contained `did:dev` keys and checks the claims against the same ID. Omit the token to import from a DID whose key is unavailable. Imported unsigned objects are read-only, attributed to their original DID with the importer as submitter, and excluded from inference and statistics.
 
+When `ws.get_info.postcard_version === 1`, a quick check-in can include a `postcard` file ID on
+`table.put_footprint`. Upload the finished stamp, the 1200 × 1280 PNG and the optional photo separately.
+Keep only the finished stamp in `object.stamp` and the photo in `object.attachments`. The PNG stays outside
+cyfoot v1. The commit binds it to this row and cyfoot version in `meta.stamp.{footprint_id,postcard}`.
+A local link edit preserves that binding. A new cyfoot version needs its own image or has none. Undo
+restores the previous binding. For paired visits with a postcard, both endpoints must have identical
+`place` and `item` links, including missing links. An unverified arrival cannot supply a quick departure.
+
+Read the current row first and check `meta.stamp.footprint_id === values.footprint_id`. Request
+`asset.stream_url` with `{workspace_id, object_id: meta.stamp.postcard, postcard: {source_id, record_id,
+footprint_id, export: false}}` for preview. The response includes `can_export`. The original author
+and readers with source `export` can obtain the full PNG. Other readers receive a 600 × 640 preview.
+Request a fresh URL with `export: true` to save the original. The service checks the permission,
+live row, version and file again when serving the URL. A postcard link grants no generic file read
+and cannot populate the offline asset cache. Keep this binding out of redacted copies.
+
 An activity Table Block can bind `footprints`, `stamps` and `photos`. Its `config.item_fields.checkin` action
 uses the activity record ID to scope a draft. With `config.item_fields.mine` the timeline filters `actor`
 by the viewer’s DID and includes only `self` and `signed` records. The viewer’s principal is the submitter

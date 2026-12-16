@@ -83,6 +83,7 @@ export interface UserPrefsRead { prefs: Record<string, Json>; revision: number; 
 export interface WorkspaceInfo extends WorkspaceSummary {
   did?: string | null
   footprint_version?: number
+  postcard_version?: number
   order_version?: number
   format_version: string
   protocol_version: string

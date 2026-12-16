@@ -9,7 +9,7 @@ import { cardBands, cardLook, plainCardLines, readableLook, type CardBand, type 
 import type { StopFields } from '@controls/stops'
 import type { MapRoute } from '@controls/map'
 import { useCardRoutes } from '../controls/map/usePreparedWalks'
-import { footprintDurations } from 'buckyos'
+import { visibleDurations } from './footprints'
 import type { ItemStyle } from './appearance'
 import { styledItem } from './TableItem'
 import { RecordNotes } from '../notes/Targets'
@@ -95,8 +95,8 @@ function StandardCards(props: TableCardsProps) {
   const { tableId, columns, titleField, rows, pager, scrollRef } = props
   // a card shows the first three of the other fields that have a value in its record
   const others = useMemo(() => columns.map((column) => column.field).filter((field) => field.field_id !== titleField?.field_id), [columns, titleField])
-  const computeDurations = rows.done && props.itemStyle?.id === 'footprint.timeline' && columns.some(c => c.field.field_id === 'visit_id')
-  const durations = useMemo(() => computeDurations ? footprintDurations(rows.rows) : null, [rows.rows, computeDurations])
+  const computeDurations = rows.done && props.itemStyle?.id.startsWith('footprint.') && columns.some(c => c.field.field_id === 'visit_id')
+  const durations = useMemo(() => computeDurations ? visibleDurations(rows.rows) : null, [rows.rows, computeDurations])
   const cardHeight = props.itemStyle?.height ?? PADDING + TITLE_HEIGHT + Math.min(3, others.length) * LINE_HEIGHT
   const [width, setWidth] = useState(0)
   useEffect(() => {

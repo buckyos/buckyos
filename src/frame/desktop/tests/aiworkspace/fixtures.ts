@@ -524,7 +524,7 @@ export async function asUser(page: Page, who: string | { guest: true }) {
 /** The test accounts' preferences across Workspaces (UI 框架 PRD §4.6, §12: the tool zones' switches, the status bar,
  * the home's category and filters) follow a person from test to test on the shared backend: every test starts without. */
 async function resetPrefs(api: Api) {
-  for (const token of ['tok-alice', 'tok-bob']) await api.rpc(token, 'user.set_prefs', { prefs: {} }).catch(() => undefined)
+  for (const token of ['tok-alice', 'tok-bob', 'tok-foot']) await api.rpc(token, 'user.set_prefs', { prefs: {} }).catch(() => undefined)
 }
 
 export const test = base.extend<{ api: Api; freshPrefs: void }>({

@@ -66,3 +66,5 @@ Keep Overview as the shared start page during the trip. The final to-do opens or
 
 #### Footprint audiences
 Give companions read, append and comment rights on the footprint table. Deny update, delete, structure and export there so they can maintain only their own statements. Keep the organizer's designated stamp directory read-only for members, allow export of approved images and mark its metadata with `footprint_stamps: true`. Public templates carry an empty footprint table. Check directories separately for private files. For an external copy strip names, coordinates and original files as needed, and compute a new object ID. Obtain separate consent before aggregating a person's travel history.
+
+For check-in postcards, verify that the author can save the full PNG and a companion without table `export` can only preview it. Test the original image link again after revoking access. Keep the postcard out of redacted copies and album attachments. Add the photograph to the trip album only when its author chooses to share it. See the version and permission checks in `src/frame/aiworkspace/schemas/standard-tables.md`.

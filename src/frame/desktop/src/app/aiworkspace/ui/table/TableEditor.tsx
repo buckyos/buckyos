@@ -27,6 +27,7 @@ import { BlockTitle } from '../blocks/BlockTitle'
 import { useFlowBlock } from '../blocks/flowContext'
 import { TableBlockContext } from './TableBlockContext'
 import { useRecordAction } from '../extensions/useContextAction'
+import { FootprintFilters } from './FootprintFilters'
 import { FootprintActions } from './FootprintActions'
 import type { VisitFields } from './FootprintPanel'
 import { TableHeading } from './TableHeading'
@@ -160,7 +161,15 @@ function useTableData({ cell, sourceMode }: TableEditorBodyProps) {
   const ownConfig = sourceMode ? pref?.config : payload.config
   const config = useMemo(() => inheritedConfig(tableConfig, ownConfig), [tableConfig, ownConfig])
   const fields = source.data?.content.fields
-  const entries: ColumnEntry[] = useMemo(() => (!fields ? [] : sourceMode ? personalColumns(fields, pref ?? {}) : blockColumns(fields, payload.fields)), [fields, sourceMode, pref, payload.fields])
+  const footprint = source.data?.schema_id === 'buckyos.footprint@1'
+  const entries: ColumnEntry[] = useMemo(() => {
+    if (!fields) return []
+    if (footprint && (sourceMode ? !pref?.order : !payload.fields?.length)) {
+      const order = ['place_name', 'kind', 'occurred_at', 'stamp', 'note', 'actor', 'added_by']
+      return personalColumns(fields, { ...(sourceMode ? pref : {}), order })
+    }
+    return sourceMode ? personalColumns(fields, pref ?? {}) : blockColumns(fields, payload.fields)
+  }, [fields, footprint, sourceMode, pref, payload.fields])
   const card = useMemo(() => cardFields(config?.card, entries.filter(entry => entry.shown).map(entry => entry.field), (payload.group ? { field: payload.group.field_id, common: '' } : undefined)),
     [config?.card, entries, payload.group])
   const summaryTree = asTree && card?.mode === 'summary'
@@ -391,7 +400,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
   const isFootprint = schemaId === 'buckyos.footprint@1'
   const supportsFootprints = store.session.info().footprint_version === 1
   const styles = itemStyles(schemaId, columns, Boolean(decl))
-  const itemStyle = appearance.itemStyle === 'auto' ? styles[0] : styles.find(s => s.id === appearance.itemStyle)
+  const itemStyle = appearance.itemStyle === 'auto' || (isFootprint && !config?.item_style && !card) ? styles[0] : styles.find(s => s.id === appearance.itemStyle)
   const canUpdate = canWriteContent && caps.includes('update')
   const canAppend = canWriteContent && (!isFootprint || supportsFootprints) && caps.some((capability) => capability === 'append' || capability === 'update')
   const canDelete = canWriteContent && (!isFootprint || supportsFootprints) && caps.includes('delete')
@@ -1010,7 +1019,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
     </span>}
     {itemFields && payload.bindings?.footprints && (itemFields.mine || checkin) &&
       <FootprintActions cellId={cellId} bindings={payload.bindings} source={sourceId} fields={itemFields} item={visit} close={() => setVisit(undefined)} />}
-    {isFootprint && allowRow && <button type="button" className="aiws-table-btn" data-testid="aiws-add-footprint" onClick={() => void insertRow()}><Plus size={14} />{t('aiworkspace.foot.add')}</button>}
+    {isFootprint && allowRow && <button type="button" className="aiws-table-btn aiws-foot-shortcut" data-testid="aiws-add-footprint" onClick={() => void insertRow()}><Plus size={14} />{t('aiworkspace.foot.add')}</button>}
     {inlineTools && tableTools}
     {(compact || layout === 'cards' || !rows.total) && (!inlineTools || !tableTools) && !flow && <button type="button" className="aiws-table-tool" aria-label={t('aiworkspace.table.more')} data-testid={`aiws-table-heading-menu-${tableId}`}
       onClick={(e) => pops.open('menu', e.currentTarget)}><MoreHorizontal size={16} /></button>}
@@ -1026,6 +1035,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
       onClickCapture={interactiveStatic || awaitingLock || schedule.enabled ? (e) => {
         const target = e.target as HTMLElement
         const record = target.closest<HTMLElement>('.aiws-tr[data-record-id],.aiws-table-card[data-record-id]')?.dataset.recordId
+        if (record && isFootprint && target.closest('.aiws-foot-cell')) return
         if (record && schedule.enabled) schedule.select(record, 'table')
         if (!interactiveStatic && !awaitingLock) return
         if (target.closest('a[href], .aiws-cell-reference button, .aiws-tree-fold')) return
@@ -1041,6 +1051,8 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
       data-layout={layout} data-interactive-cards={layout === 'cards' && block?.depth === 0 && (interactiveStatic || block.mode === 'view') ? '' : undefined} data-size={canvasGrid ? 'canvas' : size} data-phone={phone ? 'true' : undefined} data-selecting={selection ? 'true' : undefined}
       onFocusCapture={publishes ? (event) => { const id = (event.target as HTMLElement).closest<HTMLElement>('.aiws-tr[data-record-id]')?.dataset.recordId; if (id) setFocusedRecord(id) } : undefined}>
       {flow ? flow.tableHeading && createPortal(heading, flow.tableHeading) : heading}
+      {isFootprint && styles.length > 0 && <FootprintFilters source={sourceId} view={sourceMode ? undefined : cellId}
+        roster={payload.bindings?.roster?.entity_id} filter={sessionView.filter} set={filter => setSessionView({ ...sessionView, filter })} />}
       {addedOutside && <div role="status">{t('aiworkspace.table.insertedElsewhere')} <button type="button" onClick={() => setRecord({ kind: 'edit', recordId: addedOutside })}>{t('aiworkspace.table.openInserted')}</button></div>}
       {!inlineTools && !mobileActions && tableTools}
       {summaryTools && <div className="aiws-card-tools">
@@ -1120,7 +1132,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
           selection={selection} onToggle={toggle} onStartSelect={(id) => setSelection(new Set([id]))} onOpen={(id) => { if (interactiveStatic && !reading) activeBlock({ action: 'openRecord', recordId: id }); else setRecord({ kind: 'edit', recordId: id }) }} annotatedRecords={annotatedSet}
           phone={phone} base={base} tree={tree.grid} onMenu={compact ? undefined : tree.openMenu} />
       ) : (
-        <TableGrid rowActions={rowActions} highlight={highlight} tableId={tableId} sourceId={sourceId} fields={fields} columns={columns} rows={shown} pager={pager} scrollRef={scrollRef} maxHeight={maxHeight} compact={Boolean(compact)} phone={phone}
+        <TableGrid footprint={isFootprint} rowActions={rowActions} highlight={highlight} tableId={tableId} sourceId={sourceId} fields={fields} columns={columns} rows={shown} pager={pager} scrollRef={scrollRef} maxHeight={maxHeight} compact={Boolean(compact)} phone={phone}
           editable={isFootprint ? canAppend : canUpdate} allowCell={allowCell} resultTable={Boolean(source.data.derived)} titleField={titleField} annotations={annotations} onAnnotate={onAnnotate} onActivateAnnotation={onActivateAnnotation}
           viewportRef={canvasGrid ? viewportRef : undefined} showHandles={!compact || interactiveStatic} selection={selection} onToggle={toggle} onToggleAll={toggleAll}
           onOpen={(id) => { if (interactiveStatic) activeBlock({ action: 'openRecord', recordId: id }); else setRecord({ kind: 'edit', recordId: id }) }}
@@ -1203,7 +1215,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
       )}
       {tree.overlays}
       {record && (
-        <TableRecordPanel onCheckin={checkin} bindings={payload.bindings} itemFields={payload.config?.item_fields} host={host} sourceId={sourceId} schemaId={schemaId} onInsert={insert} cellId={sourceMode ? null : cellId} fields={fields} titleField={titleField} state={record} rows={rows.rows} pager={pager}
+        <TableRecordPanel visitFields={payload.config?.visit_fields as VisitFields | undefined} onCheckin={checkin} bindings={payload.bindings} itemFields={payload.config?.item_fields} host={host} sourceId={sourceId} schemaId={schemaId} onInsert={insert} cellId={sourceMode ? null : cellId} fields={fields} titleField={titleField} state={record} rows={rows.rows} pager={pager}
           canUpdate={canUpdate} canAppend={canAppend} canDelete={canDelete} readOnlyReason={noEditing ? reason : null} base={base} computed={computed} queryTable={queryTable} form={form} starts={starts}
           tree={decl ? { decl, notice: relationsOf(tableConfig).notice, onMove: tree.place ? (recordId, parent) => tree.place?.([recordId], { parent }) : undefined } : null}
           onAskDelete={tree.askDelete ? (recordId, at) => tree.askDelete?.([recordId], at) : undefined}

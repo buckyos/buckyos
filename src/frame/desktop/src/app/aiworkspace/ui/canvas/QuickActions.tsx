@@ -5,7 +5,7 @@ import { boundIds } from 'buckyos'
 import { Plus, X } from 'lucide-react'
 import type { Json } from '../../api/types'
 import { QuickForm, type FormItem } from './QuickForm'
-import { recordAt, stopEndpoints, stopFields } from '@controls/stops'
+import { endpoints } from '../table/footprints'
 import { useReadOnlyReason, useStore, useWorkspaceUi } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { useRecords } from '../controls/data/records'
@@ -14,12 +14,12 @@ import type { PhotoRef } from '../directory/model'
 import { uploadQueue } from '../directory/uploads'
 import { recordTarget, type StartNote } from '../notes/model'
 import { usePhone } from '../shell/shellContext'
-import { FootprintPanel } from '../table/FootprintPanel'
+import { FootprintLayer, FootprintPanel } from '../table/FootprintPanel'
 import './quick.css'
 
 type Ref = { entity_id: string }
 export type SelectionSpec = { source: Ref; map?: Ref; title: string; field: string; param: string; value?: string; all?: string; empty?: string;
-  kind?: string; segment_kind?: string; origin?: string; destination?: string; stamp?: string; label?: string; place?: Ref; place_field: string; place_title: string; mirror?: { prefix: string; strip: string; after: string } }
+  kind?: string; segment_kind?: string; origin?: string; destination?: string; stamp?: string; timezone?: string; end_timezone?: string; label?: string; place?: Ref; place_field: string; place_title: string; mirror?: { prefix: string; strip: string; after: string } }
 export type QuickItem = FormItem | { action: 'note' | 'upload' | 'footprint'; target?: Ref; title?: string; args?: StartNote; bindings?: Record<string, Ref> }
 
 export function QuickActions({ selection, surfaceId, items, params, onNote, canNote }: {
@@ -53,13 +53,13 @@ export function QuickActions({ selection, surfaceId, items, params, onNote, canN
   const selected = options.find(r => r.record_id === record)
   const group = selection && selected?.values[selection.field]
   const mirrorId = mirror && typeof group === 'string' && group.startsWith(mirror.strip) ? mirror.prefix + group.slice(mirror.strip.length) : undefined
-  const visitFields = selection && (selection.stamp || selection.origin || selection.destination)
-    ? { place: selection.place_field, kind: selection.kind, segment_kind: selection.segment_kind, origin: selection.origin, destination: selection.destination, stamp: selection.stamp } : undefined
+  const visitFields = selection
+    ? { place: selection.place_field, place_title: selection.place_title, timezone: selection.timezone, end_timezone: selection.end_timezone, kind: selection.kind, segment_kind: selection.segment_kind, origin: selection.origin, destination: selection.destination, stamp: selection.stamp } : undefined
   const visitSource = footprint?.target && ui.byId.get(footprint.target.entity_id)
   const visitReason = !store.session.info().did ? t('aiworkspace.foot.identity') :
     !visitSource?.capabilities.includes('append') || visitSource.source ? t('aiworkspace.table.readOnly.noAppend') : ''
-  const start = selected && visitFields ? stopEndpoints(selected, stopFields(visitFields)).start : selection && selected?.values[selection.place_field]
-  const place = selection?.place ? recordAt(start, selection.place.entity_id) : ''
+  const { from, to } = endpoints(selected, visitFields, selection?.place?.entity_id)
+  const place = from || to
   const placeTitle = selection && places.rows.find(row => row.record_id === place)?.values[selection.place_title]
   const queue = uploadQueue(store)
   useSyncExternalStore(queue.subscribe, queue.snapshot)
@@ -113,12 +113,13 @@ export function QuickActions({ selection, surfaceId, items, params, onNote, canN
     </div>}
     {form && active?.action === 'form' && <QuickForm key={form.key} item={active} title={label(active)} params={form.params} onClose={() => setForm(undefined)} />}
     {footprint?.action === 'footprint' && footprint.target && foot && !visitReason && enabled.some(({ item }) => item.action === 'footprint') && createPortal(
-      <div className={'aiws-table-record' + (phone ? ' is-phone' : '')} role="dialog" data-testid="aiws-quick-visit" onPointerDown={e => e.stopPropagation()} onKeyDown={e => { if (e.key === 'Escape') setFoot(false) }}>
-        {visits.error || (visits.loading ? '…' : <FootprintPanel sourceId={footprint.target.entity_id} surfaceId={surfaceId} state={{ kind: 'new' }}
-          preset={{ itemId: selected?.record_id ?? '', placeId: place, place: placeTitle ? { name: String(placeTitle) } : {},
-            fields: visitFields }}
-          fields={[...visits.fields]} onClose={() => setFoot(false)} canAppend canDelete={false}
-          bindings={footprint.bindings ?? {}} />)}
-      </div>, host)}
+      <FootprintLayer active onClose={() => setFoot(false)}>
+        <div className={'aiws-table-record' + (phone ? ' is-phone' : '')} role="dialog" aria-modal="true" aria-label={labels.footprint}
+          data-testid="aiws-quick-visit" onPointerDown={e => e.stopPropagation()} onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); setFoot(false) } }}>
+          {visits.error || (visits.loading ? '…' : <FootprintPanel sourceId={footprint.target.entity_id} surfaceId={surfaceId} state={{ kind: 'new' }}
+            preset={{ itemId: selected?.record_id ?? '', placeId: place, place: placeTitle ? { name: String(placeTitle) } : {}, fields: visitFields }}
+            fields={[...visits.fields]} onClose={() => setFoot(false)} canAppend canDelete={false} bindings={footprint.bindings ?? {}} />)}
+        </div>
+      </FootprintLayer>, host)}
   </>
 }

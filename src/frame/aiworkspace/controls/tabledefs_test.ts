@@ -1,5 +1,5 @@
 import { cardFields, cardLook, plainCardLines } from './cards.ts'
-import { bindDefinition, bindRoles, boardColumns, boardField, createValues, displayPatch, effectiveSorts, formPlan, resolveDisplay, resolveForm, type DisplayDef, type FormDef, type RoleSpec } from './tabledefs.ts'
+import { bindDefinition, bindRoles, boardColumns, boardField, createValues, displayPatch, effectiveSorts, formPlan, placeCheckin, resolveDisplay, resolveForm, type DisplayDef, type FormDef, type RoleSpec } from './tabledefs.ts'
 import { assert, assertEquals } from './test_assert.ts'
 
 const places = [
@@ -14,6 +14,32 @@ const display: DisplayDef = {
   config: { layout: 'cards', card: { mode: 'summary', style: 'compact', title: 'title', summary: 'address', status: 'category', action: 'open', appearance: { heading: 'serif', primary: '#227767' } } },
 }
 const table = { form: 'place-edit', forms: [form, { id: 'short', fields: ['title'] }], displays: [display] }
+
+Deno.test('Check-in styles select an exact title, inherit valid values independently and copy only local references', () => {
+  const timezone = { entity_id: 'schedule', selector: { kind: 'table_cell', record_id: 'summary', field_id: 'region' } }
+  const config = { checkin: {
+    tz: 'UTC', timezone_source: timezone, media: { entity_id: 'media' },
+    notes: { arrive: 'Hello', leave: 'Bye' },
+    palette: { paper: '#fafafa', stamp_inks: { classic: '#112233', ticket: '#112244' } },
+    by_title: { Park: {
+      notes: { arrive: '' }, tz: 'invalid', timezone_source: { entity_id: 'other', selector: { kind: 'table_record' } },
+      cover: { entity_id: 'unsafe', workspace_id: 'other' }, motif: { entity_id: 'art', tint: true },
+      palette: { paper: '#fff', stamp_inks: { ticket: '#335566', petal: 'url(x)' } },
+    } },
+  } }
+  const style = placeCheckin(config, ' Park ')
+  assertEquals(style.timezone_source, timezone)
+  assertEquals(style.tz, 'UTC')
+  assertEquals(style.notes, { arrive: '', leave: 'Bye' })
+  assertEquals(style.motif, { entity_id: 'art', tint: true })
+  assertEquals(style.cover, undefined)
+  assertEquals(style.palette, { paper: '#fafafa', stamp_inks: { classic: '#112233', ticket: '#335566' } })
+  style.palette!.stamp_inks!.classic = 'changed'
+  style.media!.entity_id = 'other'
+  assertEquals(placeCheckin(config, 'park').palette, config.checkin.palette)
+  assertEquals(config.checkin.media.entity_id, 'media')
+  assertEquals(placeCheckin({}, 'Park'), {})
+})
 
 Deno.test('The form of a record: the entry, then the Block, then the table; a name that is gone falls through', () => {
   assertEquals(resolveForm(table, {}, null)?.id, 'place-edit')

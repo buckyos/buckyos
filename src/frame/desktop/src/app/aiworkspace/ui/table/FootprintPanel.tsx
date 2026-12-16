@@ -1,22 +1,41 @@
 import { footprintActionKey } from './appearance'
-import { recordAt, stopEndpoints, stopFields } from '@controls/stops'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { choices, draftStorage, endpoints, footprintOrigin, localTime, placePreset, postcardId, read, sharePhotos, type Files, type VisitFields } from './footprints'
+import { CheckinPanel } from './CheckinPanel'
+export type { VisitFields } from './footprints'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { X } from 'lucide-react'
-import { addFootprint, footprintRecordId, footprintTimeChoices, ndn, recordRef, recordRefId, zonedParts } from 'buckyos'
+import { addFootprint, footprintRecordId, footprintTimeChoices, ndn, recordRef, recordRefId } from 'buckyos'
+import { useMobileBackHandler, useMobileHeader } from '../../../../desktop/windows/MobileNavContext'
 import { useEntity, useStore } from '../../state/hooks'
-import { workspacePageUrl } from '../../links'
-import { surfaceOf } from '../controls/schedule/params'
 import { useAiwsText } from '../../useAiwsText'
 import type { Operation, QueryRow } from '../../api/types'
-import type { WorkspaceSession } from '../../api/session'
 import type { TableRecordPanelProps } from './RecordPanel'
 import { outcomeReason } from './TableTree'
-import { FootprintMedia } from './FootprintMedia'
-import { recordTarget } from '../notes/model'
+import { FootprintMedia, OriginalPostcard } from './FootprintMedia'
 import { readDirectory } from '../directory/ops'
+import { usePhoneViewport } from '../phone/titleRow'
+import { useOverlayMounted } from '../shell/popover'
 
-export type VisitFields = { checkin?: boolean; mine?: boolean; kind?: string; segment_kind?: string; place?: string; origin?: string; destination?: string; stamp?: string }
-type Files = [string, string][]
+export function FootprintLayer({ active, children, onClose }: { active: boolean; children: ReactNode; onClose: () => void }) {
+  const viewport = usePhoneViewport(active)
+  const dismiss = () => {
+    const dialog = viewport.current?.querySelector<HTMLDialogElement>('dialog[open]')
+    if (dialog) dialog.close()
+    else onClose()
+  }
+  useOverlayMounted(active)
+  useMobileHeader(active ? {} : null, undefined, { cover: true, keepTitle: true })
+  useMobileBackHandler(active ? dismiss : null)
+  if (!active) return children
+  return <div ref={viewport} className="aiws-modal-backdrop aiws-foot-backdrop" data-phone
+    onPointerDown={event => event.stopPropagation()}
+    onKeyDownCapture={event => {
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); dismiss() }
+    }}
+    onClick={event => { event.stopPropagation(); if (event.target === event.currentTarget) dismiss() }}>
+    {children}
+  </div>
+}
 
 type Draft = {
   share?: boolean
@@ -24,48 +43,6 @@ type Draft = {
   place: ndn.Place; placeId: string; itemId: string; pair?: string; title: string; note: string
   companions: { name: string; did?: string }[]; stamp?: string; attachments: string[]
   files: { file: File; stamp: boolean }[]; uploaded?: { file: File; id: string; stamp: boolean }[]; expect: string
-}
-function endpoints(item: QueryRow | undefined, fields?: VisitFields, table?: string) {
-  if (!item || !fields || !table) return { from: '', to: '' }
-  const { start, end, segment } = stopEndpoints(item, stopFields(fields))
-  const from = recordAt(start, table), to = recordAt(end, table)
-  return { from, to: segment || to !== from ? to : '' }
-}
-
-function placePreset(id: string, places: QueryRow[], stamps: Files, field?: string) {
-  const v = places.find(p => p.record_id === id)?.values
-  const stamp = field && v?.[field]
-  const geo = typeof v?.lat === 'number' && Math.abs(v.lat) <= 90 && typeof v.lon === 'number' && Math.abs(v.lon) <= 180
-    ? { lat: v.lat, lon: v.lon } : undefined
-  return {
-    placeId: v ? id : '',
-    place: v ? { name: String(v.title || ''), address: typeof v.address === 'string' ? v.address : undefined, geo } : {},
-    stamp: typeof stamp === 'string' && stamps.some(([, objectId]) => stamp === objectId) ? stamp : undefined,
-  }
-}
-
-/** Share only on request. The two directory operations refer to the staged original, and either commit
- * together with the footprint or leave the draft untouched. The idempotency key covers all three. */
-function sharePhotos(draft: Draft, directory: string, item?: string, place?: string): Operation[] {
-  const link = {
-    ...(item && draft.itemId ? { item: recordTarget(item, draft.itemId) } : {}),
-    ...(place && draft.placeId ? { place: recordTarget(place, draft.placeId) } : {}),
-  }
-  return draft.attachments.flatMap((id, i) => {
-    const upload = draft.uploaded?.find(u => u.id === id && !u.stamp && u.file.type.startsWith('image/'))
-    if (!upload) return []
-    const name = draft.key + '-' + i + (upload.file.name.match(/\.[a-z0-9]{1,8}$/i)?.[0] ?? '')
-    const member = { entity_id: directory, name, expect: { rev: 0 } }
-    return [
-      { op: 'dir.set_member', ...member, member: { kind: 'file', object_id: id } },
-      ...(Object.keys(link).length ? [{ op: 'dir.link', ...member, link }] : []),
-    ]
-  })
-}
-
-const localTime = (ms: number, tz: string) => {
-  const p = zonedParts(ms, tz)
-  return new Date(Date.UTC(p.y, p.m - 1, p.d, p.h, p.mi, p.s, ms % 1000)).toISOString().slice(0, -1)
 }
 function initial(row?: QueryRow, object?: ndn.FootprintObject, zone?: string): Draft {
   let tz = zone ?? (object ? object.tz ?? 'UTC' : Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC')
@@ -78,50 +55,21 @@ function initial(row?: QueryRow, object?: ndn.FootprintObject, zone?: string): D
     files: [], expect: String(row?.values.footprint_id ?? 'absent') }
 }
 
-async function draftStorage(key: string, draft?: Draft | null): Promise<Draft | undefined> {
-  const db = await new Promise<IDBDatabase>((resolve,reject) => {
-    const request = indexedDB.open('aiworkspace-footprints', 1)
-    request.onupgradeneeded = () => request.result.createObjectStore('drafts')
-    request.onerror = () => reject(request.error)
-    request.onsuccess = () => resolve(request.result)
-  })
-  try {
-    return await new Promise<Draft | undefined>((resolve,reject) => {
-      const tx = db.transaction('drafts', draft === undefined ? 'readonly' : 'readwrite')
-      const drafts = tx.objectStore('drafts')
-      const read = draft === undefined ? drafts.get(key) : null
-      if (draft === null) drafts.delete(key)
-      else if (draft) drafts.put(draft,key)
-      tx.oncomplete = () => resolve(read?.result)
-      tx.onabort = () => reject(tx.error)
-    })
-  } finally { db.close() }
-}
-
-async function choices(session: WorkspaceSession, source?: string, actor?: string) {
-  const rows: QueryRow[] = []
-  if (!source) return rows
-  let cursor: string | undefined
-  do {
-    const page = await session.query({ source_id: source, cursor, limit: 300, consistency: 'snapshot',
-      ...(actor ? { filter: { op: 'cmp' as const, field_id: 'actor', operator: 'eq', value: actor } } : {}) })
-    rows.push(...page.rows)
-    cursor = page.next_cursor ?? undefined
-  } while (cursor)
-  return rows
-}
-async function read(session: WorkspaceSession, source: string, id: string) {
-  const row = (await session.read<QueryRow>(source, { kind: 'table_record', record_id: id })).content
-  const [object, oid] = ndn.footprintObjectFromJsonChecked(row.meta?.footprint_id)
-  if (oid.toString() !== row.values.footprint_id) throw new Error('Footprint ObjId mismatch')
-  return { row, object }
-}
-
-export function FootprintPanel({ sourceId, cellId, surfaceId, state, onClose, fields, bindings, canAppend, canDelete, pager, preset }: Pick<TableRecordPanelProps,
+export type FootprintProps = Pick<TableRecordPanelProps,
   'sourceId' | 'state' | 'onClose' | 'fields' | 'bindings' | 'canAppend' | 'canDelete'> & {
-    cellId?: string | null; surfaceId?: string
+    cellId?: string | null; surfaceId?: string; visitFields?: VisitFields
     pager?: TableRecordPanelProps['pager']; preset?: Pick<Draft, 'itemId' | 'placeId' | 'place'> & { fields?: VisitFields }
-  }) {
+  }
+
+export function FootprintPanel(props: FootprintProps) {
+  const enabled = useStore().session.info().postcard_version === 1
+  const [full, setFull] = useState<FootprintProps['preset']>()
+  const [recordId, open] = useState('')
+  if (enabled && props.state.kind === 'new' && !full && !recordId) return <CheckinPanel {...props} onFull={setFull} onView={open} />
+  return <FootprintForm {...props} preset={full ?? props.preset} state={recordId ? { kind: 'edit', recordId } : props.state} />
+}
+
+function FootprintForm({ sourceId, cellId, surfaceId, state, onClose, fields, bindings, canAppend, canDelete, pager, preset }: FootprintProps) {
   const store = useStore()
   const [initialPreset] = useState(preset)
   const { session } = store
@@ -130,7 +78,7 @@ export function FootprintPanel({ sourceId, cellId, surfaceId, state, onClose, fi
   const actor = info.did
   const id = state.kind === 'edit' ? state.recordId : ''
   const scope = JSON.stringify([session.principal, session.workspaceId, info.epoch, sourceId, id,
-    ...(initialPreset?.itemId ? [actor, initialPreset.itemId] : [])])
+    ...(initialPreset?.itemId || initialPreset?.placeId ? [actor, initialPreset.itemId, initialPreset.placeId] : [])])
   const photoDir = bindings?.photos?.entity_id
   const stampDir = bindings?.stamps?.entity_id
   const album = useEntity(photoDir ?? '')
@@ -171,7 +119,7 @@ export function FootprintPanel({ sourceId, cellId, surfaceId, state, onClose, fi
     async function load() {
       const [data, saved, available, stops, stamps] = await Promise.all([
         id ? read(session, sourceId, id) : undefined,
-        draftStorage(scope).catch(() => undefined),
+        draftStorage<Draft>(scope).catch(() => undefined),
         choices(session, placeTable).catch(() => []),
         choices(session, itemTable).catch(() => []),
         directory(canStamp ? stampDir : undefined, true),
@@ -187,8 +135,8 @@ export function FootprintPanel({ sourceId, cellId, surfaceId, state, onClose, fi
       const { itemId, fields, placeId, place } = initialPreset
       const item = stops.find(row => row.record_id === itemId)
       const { from, to } = endpoints(item, fields, placeTable)
-      const preset = fields ? placePreset(from || to, available, stamps, fields.stamp) : { placeId, place }
-      setDraft({ ...fresh, itemId, ...preset })
+      const preset = fields || placeId ? placePreset(placeId || from || to, available, stamps, fields?.stamp, fields?.place_title) : { placeId, place }
+      setDraft({ ...fresh, itemId, ...preset, place: { ...preset.place, geo: undefined } })
     }
     void load().catch(e => { if (active) setError(String(e)) })
     if (actor) void choices(session, sourceId, actor).then(rows => { if (active) setMine(rows) }).catch(() => {})
@@ -212,8 +160,8 @@ export function FootprintPanel({ sourceId, cellId, surfaceId, state, onClose, fi
   }
   const { from, to } = endpoints(items.find(r => r.record_id === d.itemId), initialPreset?.fields, placeTable)
   const pickPlace = (id: string) => {
-    const { place, placeId, stamp } = placePreset(id, places, stamps, initialPreset?.fields?.stamp)
-    change({ place: initialPreset?.fields ? place : { name: place.name, address: place.address }, placeId, ...(fresh && initialPreset?.fields?.stamp ? { stamp } : {}) })
+    const { place, placeId, stamp } = placePreset(id, places, stamps, initialPreset?.fields?.stamp, initialPreset?.fields?.place_title)
+    change({ place: { ...place, geo: undefined }, placeId, ...(fresh && initialPreset?.fields?.stamp ? { stamp } : {}) })
   }
   const other = d.kind === 'arrive' ? 'leave' : 'arrive'
   const paired = new Set(mine.filter(r => r.values.kind === d.kind && r.values.attribution !== 'unverified').map(r => r.values.visit_id))
@@ -254,15 +202,7 @@ export function FootprintPanel({ sourceId, cellId, surfaceId, state, onClose, fi
         await persist(next)
       }
       const identity = { actor, visit_id: d.visit, kind: d.kind }
-      let origin = original?.object.origin
-      if (fresh) {
-        const record = footprintRecordId(identity)
-        const pageId = surfaceId ?? surfaceOf(store, cellId ?? undefined)
-        const page = pageId ? store.outline.get(pageId) : undefined
-        const url = workspacePageUrl(info.public_base, info.title,
-          page && { id: page.entity_id, title: page.title ?? page.name ?? '' }, cellId, cellId ? { record } : undefined)
-        origin = { app_id: 'aiworkspace', workspace_id: session.workspaceId, source_id: sourceId, record_id: record, ...(url ? { url } : {}) }
-      }
+      const origin = fresh ? footprintOrigin(store, sourceId, footprintRecordId(identity), cellId, surfaceId) : original?.object.origin
       const object = ndn.buildFootprint({ ...identity, occurred_at_ms: ms, origin,
         tz: !fresh && !original?.object.tz && d.tz === 'UTC' ? undefined : d.tz,
         place: d.place, companions: d.companions, title: d.title, note: d.note, stamp: next.stamp, attachments: next.attachments },
@@ -271,12 +211,12 @@ export function FootprintPanel({ sourceId, cellId, surfaceId, state, onClose, fi
       const op = addFootprint(sourceId, object, { ...links, expect: d.expect })
       const operations: Operation[] = [op]
       if (next.share && photoDir && canShare) operations.push(...sharePhotos(next, photoDir, itemTable, placeTable))
-      if (!fresh && original && d.kind !== 'checkin' && (JSON.stringify(d.place) !== JSON.stringify(original.object.place) || d.placeId !== (recordRefId(original.row.values.place) ?? ''))) {
+      if (!fresh && original && d.kind !== 'checkin' && (JSON.stringify(d.place) !== JSON.stringify(original.object.place) || d.placeId !== (recordRefId(original.row.values.place) ?? '') || d.itemId !== (recordRefId(original.row.values.item) ?? ''))) {
         const peer = mine.find(r => r.record_id === footprintRecordId({ ...object, kind: other }) && r.values.attribution === 'self')
         if (peer) {
           if (!window.confirm(t('aiworkspace.foot.pairEdit'))) return
           const prev = await read(session,sourceId,peer.record_id)
-          operations.push(addFootprint(sourceId,{ ...prev.object, place: object.place }, { place: links.place, expect: String(peer.values.footprint_id) }))
+          operations.push(addFootprint(sourceId,{ ...prev.object, place: object.place }, { ...links, expect: String(peer.values.footprint_id) }))
         }
       }
       const result = await store.submit({ editId: 'footprint/' + footprintRecordId(object), label: t('aiworkspace.foot.add'), operations, idempotencyKey: d.key })
@@ -305,6 +245,7 @@ export function FootprintPanel({ sourceId, cellId, surfaceId, state, onClose, fi
     change({ files: [...d.files.filter(f => !stamp || !f.stamp), ...Array.from(files).map(file => ({ file, stamp }))] })
   }
   return <>{header}<div className="aiws-table-record-body aiws-foot-form">
+    {original && !fresh && postcardId(original.row) && <OriginalPostcard sourceId={sourceId} row={original.row} />}
     <span>{original?.object.actor ?? actor ?? t('aiworkspace.foot.identity')}</span>
     {original?.row.values.attribution === 'unverified' && <strong>{t('aiworkspace.foot.unverified')}</strong>}
     {!fresh && writable && d.kind !== 'checkin' &&

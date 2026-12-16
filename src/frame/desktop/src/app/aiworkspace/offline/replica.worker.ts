@@ -111,6 +111,14 @@ function fromBase64(text: string): Uint8Array {
 
 type Row = Record<string, SqlValue>
 
+// Keep the reference for replay, but always request postcard bytes through
+// the live, version-scoped stream. Offline blobs would survive revocation.
+const postcardFiles = "SELECT dst_object_id FROM refs WHERE src_selector GLOB 'postcard/*'"
+
+function isPostcard(objectId: string) {
+  return select(postcardFiles + ' AND dst_object_id = ? LIMIT 1', [objectId]).length > 0
+}
+
 /** Worker-only OPFS API (not in the DOM lib this project compiles against). */
 interface SyncAccessHandle {
   truncate(size: number): void
@@ -614,7 +622,7 @@ const handlers: Handlers = {
   },
 
   listAssets(): AssetRow[] {
-    return select('SELECT object_id, media_type, size FROM assets').map((row) => ({ object_id: String(row.object_id), media_type: String(row.media_type), size: Number(row.size) }))
+    return select(`SELECT object_id, media_type, size FROM assets WHERE object_id NOT IN (${postcardFiles})`).map((row) => ({ object_id: String(row.object_id), media_type: String(row.media_type), size: Number(row.size) }))
   },
 
   noteAsset(asset: AssetRow) {
@@ -624,6 +632,7 @@ const handlers: Handlers = {
   },
 
   async putAsset(objectId: string, bytes: ArrayBuffer) {
+    if (isPostcard(objectId)) return null
     try {
       const directory = await assetDirectory(true)
       const file = await (directory as FileSystemDirectoryHandle).getFileHandle(assetFileName(objectId), { create: true })
@@ -640,6 +649,7 @@ const handlers: Handlers = {
   },
 
   async getAsset(objectId: string) {
+    if (isPostcard(objectId)) return null
     const directory = await assetDirectory(false)
     if (!directory) return null
     try {
