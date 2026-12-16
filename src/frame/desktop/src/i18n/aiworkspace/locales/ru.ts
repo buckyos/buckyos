@@ -2537,7 +2537,7 @@ const text: Record<string, string> = {
   'aiworkspace.ext.template.idRule': 'ID состоит из строчных букв, цифр и -.',
   'aiworkspace.ext.template.description': 'Описание',
   'aiworkspace.ext.template.params': 'Параметры',
-  'aiworkspace.ext.template.paramsHint': 'В названиях, свойствах и значениях можно использовать {{example}}: новое рабочее пространство подставит значения.',
+  'aiworkspace.ext.template.paramsHint': 'В названиях, тексте, свойствах и значениях таблиц можно использовать {{example}}: новое рабочее пространство подставит значения.',
   'aiworkspace.ext.template.paramKey': 'Имя',
   'aiworkspace.ext.template.paramType': 'Тип',
   'aiworkspace.ext.template.paramTitle': 'Подпись',

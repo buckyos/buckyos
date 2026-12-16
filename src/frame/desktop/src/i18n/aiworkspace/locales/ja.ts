@@ -2456,7 +2456,7 @@ const text: Record<string, string> = {
   'aiworkspace.ext.template.idRule': 'ID は小文字、数字、- で構成してください。',
   'aiworkspace.ext.template.description': '説明',
   'aiworkspace.ext.template.params': 'パラメーター',
-  'aiworkspace.ext.template.paramsHint': 'タイトル、プロパティ、値には {{example}} を使えます。新しいワークスペースの作成時に入力されます。',
+  'aiworkspace.ext.template.paramsHint': 'タイトル、本文、プロパティ、表の値には {{example}} を使えます。新しいワークスペースの作成時に入力されます。',
   'aiworkspace.ext.template.paramKey': '名前',
   'aiworkspace.ext.template.paramType': '種類',
   'aiworkspace.ext.template.paramTitle': '表示名',

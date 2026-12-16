@@ -864,6 +864,109 @@ fn templates_added_into_existing_workspaces() {
     })
 }
 
+/// What a template carries follows it on both creations: the placeholders in the words of its rich texts are filled
+/// (nested blocks too; a number as text; an empty value leaves no empty text; one half of which is bold stays), and its
+/// controls trace to the package they came in, so `ext.upgrade` takes them to its next version without naming it. The
+/// canvas and the data stay as the Workspace has them, and a control built here since is never replaced silently.
+#[test]
+fn template_rich_texts_are_filled_and_template_controls_upgrade() {
+    run_test(|| async move {
+        let mut srv = Srv::start(tempfile::tempdir().unwrap(), model()).await;
+        let source = workspace(&mut srv, "Team Tasks").await;
+        let def = team_board_source(&srv).await;
+        let text = |t: &str| json!({ "type": "text", "text": t });
+        let para = |id: &str, content: Value| json!({ "type": "paragraph", "attrs": { "block_id": id }, "content": content });
+        srv.commit(json!([
+            { "op": "entity.create", "entity_id": "guide", "type_id": "buckyos.richtext", "parent_id": "sf-content", "order_key": "g", "payload": { "content": { "type": "doc", "content": [
+                para("p1", json!([text("Welcome, {{params.team_name}}! "), text("You are {{params.size}}.")])),
+                para("p2", json!([text("{{params.motto}}")])),
+                { "type": "bullet_list", "attrs": { "block_id": "l" }, "content": [{ "type": "list_item", "attrs": { "block_id": "i" }, "content": [para("p3", json!([text("ask {{params.team_name}}")]))] }] },
+                para("p4", json!([text("{{params."), { "type": "text", "text": "team_name}}", "marks": [{ "type": "strong" }] }])),
+                para("p5", json!([text("plain")])),
+            ] } } },
+            { "op": "entity.create", "entity_id": "guide-1", "type_id": "buckyos.cell", "parent_id": "sf", "order_key": "g", "placement": { "x": 300, "y": 0, "w": 300, "h": 300 },
+              "payload": { "view": { "type": "richtext" }, "source_ref": { "entity_id": "guide" } } },
+            // names people see: a table named with a placeholder beside one already called that, and its columns
+            { "op": "entity.create", "entity_id": "plan", "type_id": "buckyos.table-source", "parent_id": "sf-content", "order_key": "h", "name": "Red plan", "payload": { "fields": [{ "field_id": "x", "name": "x", "type": "text" }] } },
+            { "op": "entity.create", "entity_id": "team-plan", "type_id": "buckyos.table-source", "parent_id": "sf-content", "order_key": "i", "name": "{{params.team_name}} plan", "payload": { "fields": [
+                { "field_id": "a", "name": "Red", "type": "text" }, { "field_id": "b", "name": "{{params.team_name}}", "type": "text" }, { "field_id": "c", "name": "{{params.motto}}", "type": "text" } ] } },
+            { "op": "entity.create", "entity_id": "team-plan-1", "type_id": "buckyos.cell", "parent_id": "sf", "order_key": "h", "placement": { "x": 300, "y": 400, "w": 300, "h": 300 },
+              "payload": { "view": { "type": "table" }, "title": "{{params.team_name}} plan", "source_ref": { "entity_id": "team-plan" } } },
+            { "op": "entity.create", "entity_id": "report", "type_id": "buckyos.wish", "parent_id": "sf-content", "order_key": "j",
+              "payload": { "title": "{{params.size}}", "prompt": "Report for {{params.team_name}}", "knowledge": "{{params.team_name}} is a team", "executor": "xllm", "output_mode": "overwrite", "inputs": [] } },
+            { "op": "entity.create", "entity_id": "report-1", "type_id": "buckyos.cell", "parent_id": "sf", "order_key": "i", "placement": { "x": 700, "y": 400, "w": 300, "h": 300 },
+              "payload": { "view": { "type": "wish" }, "source_ref": { "entity_id": "report" } } },
+            { "op": "table.insert_records", "source_id": "team-plan", "records": [{ "record_id": "r1", "values": { "a": "{{params.size}}", "b": "{{params.size}} people" } }] },
+        ])).await;
+        let params = json!({ "team_name": { "type": "string", "default": "Team" }, "size": { "type": "number", "default": 3 }, "motto": { "type": "string" } });
+        let install = |version: &str| {
+            let spec = |id: &str, category: &str| json!({ "surfaces": ["sf"], "template": { "id": id, "title": "Team board", "params": params, "category": category } });
+            json!({ "from": { "workspace_id": source, "templates": [spec("board", "workspace"), spec("page", "canvas")] }, "package": { "name": "team-kit", "version": version } })
+        };
+        assert_eq!(srv.rpc("ext.install", install("1.0.0")).await["action"], "installed");
+
+        let made = srv.rpc("ext.create_from_template", json!({ "pkg_id": "team-kit", "template_id": "board", "params": { "team_name": "Red" } })).await;
+        let created = made["workspace_id"].as_str().unwrap_or_else(|| panic!("{made}")).to_string();
+        let existing = workspace(&mut srv, "Existing").await;
+        let added = srv.rpc("ext.add_from_template", json!({ "pkg_id": "team-kit", "template_id": "page", "parent_id": "surfaces", "id_seed": "s1", "params": { "team_name": "Red" } })).await;
+        let there = |id: &str| added["ids"][id].as_str().unwrap_or_else(|| panic!("{added}")).to_string();
+        let places = [(created, def.clone(), "guide".to_string(), "kpi-1".to_string()), (existing, there(&def), there("guide"), there("kpi-1"))];
+        for (ws, _, guide, _) in &places {
+            let doc = srv.rpc("doc.read", json!({ "workspace_id": ws, "entity_id": guide })).await;
+            let blocks = doc["content"]["content"]["content"].as_array().unwrap_or_else(|| panic!("{doc}"));
+            let words: Vec<String> = blocks.iter().map(|b| {
+                let inner = if b["type"] == "bullet_list" { &b["content"][0]["content"][0] } else { b };
+                inner["content"].as_array().into_iter().flatten().map(|t| t["text"].as_str().unwrap()).collect()
+            }).collect();
+            assert_eq!(words, ["Welcome, Red! You are 3.", "", "ask Red", "{{params.team_name}}", "plain"], "{doc}");
+            assert_eq!(blocks.iter().map(|b| b["attrs"]["block_id"].as_str().unwrap()).collect::<Vec<_>>(), ["p1", "p2", "l", "p4", "p5"], "the blocks keep their ids");
+        }
+        for (ws, id, block) in [(&places[0].0, "team-plan".to_string(), "team-plan-1".to_string()), (&places[1].0, there("team-plan"), there("team-plan-1"))] {
+            let table = srv.rpc("doc.read", json!({ "workspace_id": ws, "entity_id": id })).await;
+            assert_eq!(table["name"], "Red plan-2", "the name beside it is taken: {table}");
+            let fields = &table["content"]["fields"];
+            assert_eq!(fields.as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap()).collect::<Vec<_>>(), ["Red", "Red 2", "c"], "{fields}");
+            let block = srv.rpc("doc.read", json!({ "workspace_id": ws, "entity_id": block })).await;
+            assert_eq!(block["name"], "Red plan", "{block}");
+        }
+        for (ws, id) in [(&places[0].0, "report".to_string()), (&places[1].0, there("report"))] {
+            let wish = srv.rpc("doc.read", json!({ "workspace_id": ws, "entity_id": id })).await["content"]["payload"].clone();
+            assert_eq!((wish["prompt"].as_str(), wish["knowledge"].as_str()), (Some("Report for Red"), Some("Red is a team")), "{wish}");
+            assert_eq!(wish["title"], "3", "a number is text in a title: {wish}");
+        }
+        for (ws, id) in [(&places[0].0, "team-plan".to_string()), (&places[1].0, there("team-plan"))] {
+            let rows = srv.rpc("doc.read", json!({ "workspace_id": ws, "entity_id": id, "as": "body" })).await;
+            assert!(rows["text"].as_str().unwrap_or_else(|| panic!("{rows}")).contains("r1,3,3 people,"), "{rows}");
+        }
+
+        // the next version of the package: another control, another label on the canvas
+        srv.ws = source.clone();
+        srv.rpc("ext.build", json!({ "files": upload(&srv, "kpi-next", &kpi_files(&component("kpi", json!({})), "Next")).await, "force": true })).await;
+        srv.commit(json!([{ "op": "entity.set_props", "entity_id": "kpi-1", "key": "config", "props": { "label": "template 2" } }])).await;
+        assert_eq!(srv.rpc("ext.install", install("1.1.0")).await["action"], "upgraded");
+        for (ws, def, _, cell) in &places {
+            srv.ws = ws.clone();
+            let provenance = srv.rpc("doc.read", json!({ "entity_id": def })).await["content"]["payload"]["provenance"].clone();
+            assert_eq!((provenance["pkg_id"].as_str(), provenance["version"].as_str()), (Some("team-kit"), Some("1.0.0")), "{provenance}");
+            let item = json!([{ "def_entity_id": def }]);
+            let r = srv.rpc("ext.upgrade", json!({ "items": item })).await;
+            assert_eq!((r["controls"][0]["action"].as_str(), r["controls"][0]["to"].as_str()), (Some("upgraded"), Some("1.1.0")), "{r}");
+            assert_eq!(srv.rpc("doc.read", json!({ "entity_id": cell })).await["content"]["payload"]["config"]["label"], "Red tasks", "the canvas stays");
+            let again = srv.rpc("ext.upgrade", json!({ "items": item })).await;
+            assert_eq!(again["status"], "unchanged", "{again}");
+        }
+
+        // built here since: not replaced without force
+        srv.rpc("ext.build", json!({ "files": upload(&srv, "kpi-own", &kpi_files(&component("kpi", json!({})), "Own")).await, "force": true })).await;
+        srv.ws = source.clone();
+        srv.rpc("ext.build", json!({ "files": upload(&srv, "kpi-third", &kpi_files(&component("kpi", json!({})), "Third")).await, "force": true })).await;
+        assert_eq!(srv.rpc("ext.install", install("1.2.0")).await["action"], "upgraded");
+        srv.ws = places[1].0.clone();
+        let r = srv.rpc("ext.upgrade", json!({ "items": [{ "def_entity_id": places[1].1 }] })).await;
+        assert_eq!(r["error"]["sub_code"], "EXT_LOCAL_CHANGES", "{r}");
+    })
+}
+
 /// An Agent's library is its owner's (权限需求 R16; 画报单 V8): what the Agent packs and installs, the owner lists and
 /// creates from; what the owner installed, the Agent lists and adds from; a read-only Agent reads it and changes nothing.
 /// (Who may install a package file: `agents_install_package_files_under_rule_a`.)

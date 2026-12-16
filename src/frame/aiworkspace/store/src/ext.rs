@@ -1632,9 +1632,14 @@ impl Workspace {
     /// The content digest of a definition's source snapshot (what `provenance.digest` records for an import), with
     /// its members `name → object id`.
     pub(crate) fn ext_snapshot(&self, dir: &EntityRow) -> WsResult<(String, BTreeMap<String, String>)> {
+        self.ext_members(dir.payload.get("members").unwrap_or(&Value::Null))
+    }
+
+    /// `ext_snapshot` of a directory that is not loaded yet, from its `members`.
+    pub(crate) fn ext_members(&self, members: &Value) -> WsResult<(String, BTreeMap<String, String>)> {
         let mut files = Vec::new();
         let mut ids = BTreeMap::new();
-        for (name, m) in dir.payload.get("members").and_then(Value::as_object).into_iter().flatten() {
+        for (name, m) in members.as_object().into_iter().flatten() {
             let Some(oid) = m.get("object_id").and_then(Value::as_str) else { continue };
             files.push((name.clone(), self.objects.get_file(oid)?));
             ids.insert(name.clone(), oid.to_string());

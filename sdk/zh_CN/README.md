@@ -21,6 +21,7 @@ BuckyOS 本身是怎么设计的，见[架构设计](../../doc/zh_CN/README.md)�
 | --- | --- |
 | [App 类型：应该开发哪一种](app-types.md) | 六种应用类型的对比和选择 |
 | [AiWorkspace 扩展](app-aiws-extension.md) | 给 AiWorkspace 写控件 |
+| [开发工作区模板](app-aiws-template.md) | 把工作区做成模板：直接保存、带自定义控件、当作 App 开发和升级 |
 | [静态网页应用](app-static-web.md) | 只有前端的应用 |
 | [脚本应用](app-script-host.md) | 由系统的脚本宿主运行的应用 |
 | [移植已有应用](app-port-existing.md) | 把已有的服务端程序打包成 BuckyOS 应用 |

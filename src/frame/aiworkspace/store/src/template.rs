@@ -18,7 +18,7 @@ use aiworkspace_core::model::*;
 use aiworkspace_core::naming::{self, Base, Sibling};
 use aiworkspace_core::order_key::order_key_between;
 use aiworkspace_core::plan::clone_id;
-use aiworkspace_core::types::{ident_string, CHECKIN_IMAGE, SOURCE_TYPES};
+use aiworkspace_core::types::{ident_string, is_url_table, CHECKIN_IMAGE, SOURCE_TYPES};
 use aiworkspace_core::{Code, WsError, WsResult};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -179,9 +179,16 @@ pub fn check_params(v: &Value) -> WsResult<()> {
     Ok(())
 }
 
-/// Where `{{params.<k>}}` is replaced: titles, Cell and container `config`, record properties; never in rich text.
+/// The keys a placeholder is replaced in: titles, Cell and container `config`, record properties, a wish's prompt and
+/// knowledge. A rich text's words are replaced block by block (`Fill::rich_text`).
 fn substitutable(type_id: &str, key: &str) -> bool {
-    type_id != TYPE_RICHTEXT && (key == "title" || (key == "config" && matches!(type_id, TYPE_CELL | TYPE_CONTAINER)) || (type_id == TYPE_RECORD && key.starts_with("p:")))
+    match type_id {
+        TYPE_RICHTEXT => false,
+        TYPE_CELL | TYPE_CONTAINER if key == "config" => true,
+        TYPE_RECORD if key.starts_with("p:") => true,
+        TYPE_WISH if matches!(key, "prompt" | "knowledge") => true,
+        _ => key == "title",
+    }
 }
 
 /// The value `{{params.<k>}}` stands for: the given one, else the declared default, else an empty text.
@@ -235,35 +242,86 @@ impl Fill<'_> {
                         return self.value(open, k);
                     }
                 }
-                let mut out = String::new();
-                let mut rest = t.as_str();
-                while let Some((i, open)) = self.next(rest) {
-                    out.push_str(&rest[..i]);
-                    let tail = &rest[i + open.len()..];
-                    let Some(end) = tail.find("}}") else {
-                        out.push_str(&rest[i..]);
-                        rest = "";
-                        break;
-                    };
-                    match self.value(open, &tail[..end]) {
-                        Value::String(s) => out.push_str(&s),
-                        other => out.push_str(&other.to_string()),
-                    }
-                    rest = &tail[end + 2..];
-                }
-                out.push_str(rest);
-                Value::String(out)
+                Value::String(self.text(t))
             }
             Value::Array(a) => Value::Array(a.iter().map(|x| self.apply(x)).collect()),
             Value::Object(o) => Value::Object(o.iter().map(|(k, x)| (k.clone(), self.apply(x))).collect()),
             other => other.clone(),
         }
     }
+
+    /// The value of a payload key: text stays text, only in a `config` does a whole placeholder take the value's type.
+    fn key(&self, key: &str, v: &Value) -> Value {
+        match v {
+            Value::String(t) if key != "config" => json!(self.text(t)),
+            _ => self.apply(v),
+        }
+    }
+
+    /// `t` with every placeholder replaced by its value as text.
+    fn text(&self, t: &str) -> String {
+        let mut out = String::new();
+        let mut rest = t;
+        while let Some((i, open)) = self.next(rest) {
+            out.push_str(&rest[..i]);
+            let tail = &rest[i + open.len()..];
+            let Some(end) = tail.find("}}") else {
+                out.push_str(&rest[i..]);
+                return out;
+            };
+            match self.value(open, &tail[..end]) {
+                Value::String(s) => out.push_str(&s),
+                other => out.push_str(&other.to_string()),
+            }
+            rest = &tail[end + 2..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// A rich text node (a document, a block) with the placeholders of its words replaced, or `None` when it holds none.
+    /// Only text nodes change, each on its own: a placeholder half of which is bold is two of them and stays. A text
+    /// left empty is dropped when the node is canonicalized.
+    pub fn rich_text(&self, node: &Value) -> Option<Value> {
+        if node["type"] == "text" {
+            let t = node["text"].as_str().filter(|t| self.holds(t))?;
+            let mut out = node.clone();
+            out["text"] = json!(self.text(t));
+            return Some(out);
+        }
+        let content = node["content"].as_array()?;
+        let next: Vec<Option<Value>> = content.iter().map(|c| self.rich_text(c)).collect();
+        if next.iter().all(Option::is_none) {
+            return None;
+        }
+        let mut out = node.clone();
+        out["content"] = content.iter().zip(next).map(|(old, new)| new.unwrap_or_else(|| old.clone())).collect();
+        Some(out)
+    }
 }
 
-/// `v` with every `{{params.<k>}}` replaced; a string that is exactly one placeholder takes the value's type.
-pub fn substitute(v: &Value, given: &Map<String, Value>, declared: &Map<String, Value>) -> Value {
-    Fill { given, declared, data: None }.apply(v)
+/// The name of an entity whose name holds a placeholder, or `None` when it stays: one following the title follows the
+/// filled title, another is filled itself (the counter name of its type when nothing is left).
+fn filled_name(fill: &Fill, type_id: &str, name: Option<&str>, before: &Map<String, Value>, after: &Map<String, Value>) -> Option<Base> {
+    let name = name.filter(|n| fill.holds(n))?;
+    if naming::follows(Some(name), &naming::base_of(type_id, before)) {
+        return Some(naming::base_of(type_id, after));
+    }
+    Some(naming::slug(&fill.text(name)).map_or_else(|| Base::Counter(naming::counter_prefix(type_id, after)), Base::Title))
+}
+
+/// The fields of a table whose name holds a placeholder, by id with the filled name: unique among the table's fields,
+/// the field's id when nothing is left.
+fn filled_fields<'a>(fill: &Fill, fields: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<(&'a str, String)> {
+    let (holding, kept): (Vec<_>, Vec<_>) = fields.partition(|(_, name)| fill.holds(name));
+    let mut taken: BTreeSet<String> = kept.iter().map(|(_, name)| name.to_string()).collect();
+    holding.into_iter().map(|(id, name)| {
+        let text: String = fill.text(name).trim().chars().take(120).collect();
+        let base = if text.is_empty() { id.to_string() } else { text };
+        let name = (1..).map(|n| if n == 1 { base.clone() } else { format!("{base} {n}") }).find(|n| !taken.contains(n)).expect("a free number");
+        taken.insert(name.clone());
+        (id, name)
+    }).collect()
 }
 
 /// The parameters a creation hands over, against the template's `params` (场景模板 schema TODO S9): every name declared,
@@ -668,9 +726,10 @@ impl Workspace {
     }
 
     /// The first Commit of a Workspace created from a template (internal): `{{params.<k>}}` and `{{data:<pointer>}}`
-    /// replaced in titles, Block and container `config`, record properties and table values; the rows of `reset.tables`
-    /// removed; the rows of the table bindings inserted. Then the members of the group bindings join their groups
-    /// (场景模板 schema TODO §3.4). Answers what each binding did.
+    /// replaced in names, titles, Block and container `config`, record properties, wishes, field names, table values and
+    /// the words of rich texts; the rows of `reset.tables` removed; the rows of the table bindings inserted; every
+    /// control definition traced to the template's package, so `ext.upgrade` finds its next version. Then the members of
+    /// the group bindings join their groups (场景模板 schema TODO §3.4). Answers what each binding did.
     pub fn template_finish(&mut self, caller: &Caller, item: &Value, origin: &Value, given: &Map<String, Value>, data: Option<&Value>) -> WsResult<Vec<Value>> {
         let declared = item.get("params").and_then(Value::as_object).cloned().unwrap_or_default();
         let fill = Fill { given, declared: &declared, data };
@@ -678,26 +737,42 @@ impl Workspace {
         let bindings: Vec<Value> = item.get("data").and_then(|d| d.get("bindings")).and_then(Value::as_array).cloned().unwrap_or_default();
         let bound = data.map(|d| crate::scene::bind(&bindings, d));
         let now = self.now();
-        let mut ops = Vec::new();
+        let (mut ops, mut renames) = (Vec::new(), Vec::new());
         {
             let ctx = self.ctx(&now);
-            for (e, _) in aiworkspace_core::materialize::shared_entities(&ctx)? {
+            let mut named: BTreeMap<String, Vec<Sibling>> = BTreeMap::new();
+            for (e, edge) in aiworkspace_core::materialize::shared_entities(&ctx)? {
                 if is_system_id(&e.entity_id) {
                     continue;
                 }
+                // a name following the title changes with it
+                if let Some((base, edge)) = filled_name(&fill, &e.type_id, e.name.as_deref(), &e.payload, &e.payload).filter(|_| !naming::entity_follows(&e)).zip(edge) {
+                    if !named.contains_key(&edge.parent_id) {
+                        named.insert(edge.parent_id.clone(), naming::siblings(&ctx, &edge.parent_id)?);
+                    }
+                    let sibs = named.get_mut(&edge.parent_id).expect("just read");
+                    let name = naming::free_name(sibs, &base, &e.scope, &e.entity_id, None);
+                    sibs.iter_mut().filter(|s| s.entity_id == e.entity_id).for_each(|s| s.name = Some(name.clone()));
+                    renames.push(json!({ "op": "entity.rename", "entity_id": e.entity_id, "name": name, "expect": "any" }));
+                }
                 let mut keys = Vec::new();
-                if e.type_id == TYPE_BLOCK_DEF && e.payload.get("html").and_then(|h| h["api_version"].as_u64()).is_some_and(|v| v >= 8) {
+                if e.type_id == TYPE_BLOCK_DEF {
                     let source_id = e.payload.get("source_dir").and_then(|d| d["entity_id"].as_str()).unwrap_or("");
-                    let dir = ctx.entity(source_id)?.filter(|d| d.type_id == TYPE_DIR && d.alive()).ok_or_else(|| invalid("control source directory missing"))?;
-                    let (digest, _) = self.ext_snapshot(&dir)?;
-                    let provenance = json!({ "pkg_id": origin["pkg_id"], "version": origin["version"], "digest": digest });
-                    keys.push(json!({ "key": "provenance", "value": provenance, "expect": "any" }));
+                    match ctx.entity(source_id)?.filter(|d| d.type_id == TYPE_DIR && d.alive()) {
+                        Some(dir) => {
+                            let (digest, _) = self.ext_snapshot(&dir)?;
+                            let provenance = json!({ "pkg_id": origin["pkg_id"], "version": origin["version"], "digest": digest });
+                            keys.push(json!({ "key": "provenance", "value": provenance, "expect": "any" }));
+                        }
+                        None if e.payload.get("html").and_then(|h| h["api_version"].as_u64()).is_some_and(|v| v >= 8) => return Err(invalid("control source directory missing")),
+                        None => {}
+                    }
                 }
                 for (k, v) in &e.payload {
                     if !substitutable(&e.type_id, k) {
                         continue;
                     }
-                    let next = fill.apply(v);
+                    let next = fill.key(k, v);
                     if &next != v {
                         keys.push(json!({ "key": k, "value": next, "expect": "any" }));
                     }
@@ -705,8 +780,19 @@ impl Workspace {
                 if !keys.is_empty() {
                     ops.push(json!({ "op": "entity.set_keys", "entity_id": e.entity_id, "keys": keys }));
                 }
+                if e.type_id == TYPE_RICHTEXT {
+                    for block in ctx.richtext(&e.entity_id)?.iter().flat_map(|rt| rt.meta.ast["content"].as_array()).flatten() {
+                        if let Some(node) = fill.rich_text(block) {
+                            ops.push(json!({ "op": "richtext.replace_block", "entity_id": e.entity_id, "block_id": node["attrs"]["block_id"], "node": node, "expect": "any" }));
+                        }
+                    }
+                }
                 if e.type_id != TYPE_TABLE {
                     continue;
+                }
+                let fields = if is_url_table(&e) { Vec::new() } else { ctx.fields(&e.entity_id)? };
+                for (field_id, name) in filled_fields(&fill, fields.iter().filter(|f| f.alive()).map(|f| (f.field_id.as_str(), f.def.name.as_str()))) {
+                    ops.push(json!({ "op": "table.update_field", "source_id": e.entity_id, "field_id": field_id, "changes": { "name": name }, "expect": "any" }));
                 }
                 let mut rows = Vec::new();
                 let mut values = Vec::new();
@@ -719,8 +805,8 @@ impl Workspace {
                         return Ok(true);
                     }
                     for (fid, v) in &r.values {
-                        if v.as_str().is_some_and(|t| fill.holds(t)) {
-                            values.push(json!({ "record_id": r.record_id, "field_id": fid, "value": fill.apply(v), "expect": "any" }));
+                        if let Some(t) = v.as_str().filter(|t| fill.holds(t)) {
+                            values.push(json!({ "record_id": r.record_id, "field_id": fid, "value": fill.text(t), "expect": "any" }));
                         }
                     }
                     Ok(true)
@@ -743,6 +829,8 @@ impl Workspace {
                 ops.push(insert.clone());
             }
         }
+        // the names chosen here were free before any title moved one
+        ops.splice(0..0, renames);
         if !ops.is_empty() {
             let req = json!({ "protocol_version": PROTOCOL_VERSION, "workspace_id": self.workspace_id, "epoch": self.epoch, "idempotency_key": random_id("template/"),
                               "origin": "system", "message": "create from template", "operations": ops });
@@ -766,7 +854,7 @@ impl Workspace {
     /// `import` Commit as the caller. Every entity takes `clone_id(seed, its id)` and its references follow; the Surfaces
     /// go under `parent` (the canvas folders above them stay behind), what sat under `data` / `canvas-content` goes there,
     /// appended, a taken name moved aside. A control definition held here (by identity, in `data/extensions`) is used as
-    /// it is; a missing one comes along with its source snapshot. `{{params.<k>}}` and `reset.tables` as at creation;
+    /// it is; a missing one comes along with its source snapshot, traced to the template's package. `{{params.<k>}}` and `reset.tables` as at creation;
     /// `title` is the first Surface's. When the first Surface's id exists already nothing is written (`created: false`).
     pub fn template_add(&mut self, caller: &Caller, tf: &TemplateFiles, source: &TemplateSource, parent: &str, seed: Option<&str>, title: Option<&str>, given: &Map<String, Value>) -> WsResult<Value> {
         self.template_add_plan(caller, tf, source, parent, seed, title, given, None)
@@ -869,6 +957,7 @@ impl Workspace {
             return Ok(out);
         }
         let declared = tf.item.get("params").and_then(Value::as_object).cloned().unwrap_or_default();
+        let fill = Fill { given, declared: &declared, data: None };
         let reset: BTreeSet<&str> = tf.item["reset"]["tables"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         let mut created: BTreeSet<&str> = creates.keys().filter(|id| !dropped.contains(*id)).map(|id| ids[*id].as_str()).collect();
         if ext_op.is_some() {
@@ -879,6 +968,8 @@ impl Workspace {
             let ctx = self.ctx(&now);
             // what goes under a parent that is here already: appended, with a free name
             let mut placed: BTreeMap<String, (Vec<Sibling>, Option<String>)> = BTreeMap::new();
+            // the siblings of the template, by their parent there: where a filled name is chosen
+            let mut inside: BTreeMap<&str, Vec<Sibling>> = BTreeMap::new();
             for o in &plan {
                 let mut op = o.clone();
                 match o["op"].as_str().unwrap_or("") {
@@ -905,15 +996,36 @@ impl Workspace {
                         into_ext |= new_parent == ext;
                         let original = o["payload"].as_object().cloned().unwrap_or_default();
                         let mut payload = original.clone();
-                        for (k, v) in payload.iter_mut() {
-                            if import && substitutable(type_id, k) {
-                                *v = substitute(v, given, &declared);
+                        for (k, v) in payload.iter_mut().filter(|_| import) {
+                            if substitutable(type_id, k) {
+                                *v = fill.key(k, v);
+                            } else if type_id == TYPE_RICHTEXT && k == "content" {
+                                if let Some(next) = fill.rich_text(v) {
+                                    *v = next;
+                                }
+                            }
+                        }
+                        if import && type_id == TYPE_BLOCK_DEF {
+                            let members = original.get("source_dir").and_then(|d| d["entity_id"].as_str()).and_then(|d| creates.get(d)).and_then(|d| d["payload"].get("members"));
+                            if let Some(members) = members {
+                                let (digest, _) = self.ext_members(members)?;
+                                payload.insert("provenance".into(), json!({ "pkg_id": source.pkg_id, "version": source.version, "digest": digest }));
+                            }
+                        }
+                        if let Some(fields) = payload.get_mut("fields").and_then(Value::as_array_mut).filter(|_| import && type_id == TYPE_TABLE) {
+                            let filled: BTreeMap<String, String> = filled_fields(&fill, fields.iter().filter_map(|f| Some((f["field_id"].as_str()?, f["name"].as_str()?))))
+                                .into_iter().map(|(id, name)| (id.to_string(), name)).collect();
+                            for f in fields {
+                                if let Some(name) = f["field_id"].as_str().and_then(|id| filled.get(id)) {
+                                    f["name"] = json!(name);
+                                }
                             }
                         }
                         if let Some(t) = title.filter(|t| old == first && !t.trim().is_empty()) {
                             payload.insert("title".into(), json!(t));
                         }
                         let new_id = ids[old].clone();
+                        let filled = filled_name(&fill, type_id, o["name"].as_str().filter(|_| import), &original, &payload);
                         if !created.contains(new_parent.as_str()) {
                             if !placed.contains_key(&new_parent) {
                                 placed.insert(new_parent.clone(), (naming::siblings(&ctx, &new_parent)?, ctx.children(&new_parent)?.last().map(|e| e.order_key.clone())));
@@ -922,13 +1034,20 @@ impl Workspace {
                             let key = order_key_between(last.as_deref(), None)?;
                             *last = Some(key.clone());
                             // a name the template gave stays (moved aside when taken); one following the title follows the new title
-                            let base = match o["name"].as_str() {
+                            let base = filled.unwrap_or_else(|| match o["name"].as_str() {
                                 Some(n) if !naming::follows(Some(n), &naming::base_of(type_id, &original)) => Base::Title(n.to_string()),
                                 _ => naming::base_of(type_id, &payload),
-                            };
+                            });
                             let name = naming::free_name(sibs, &base, SCOPE_SHARED, &new_id, None);
                             sibs.push(Sibling { entity_id: new_id.clone(), name: Some(name.clone()), scope: SCOPE_SHARED.to_string(), alive: true });
                             op["order_key"] = json!(key);
+                            op["name"] = json!(name);
+                        } else if let Some(base) = filled {
+                            let sibs = inside.entry(up).or_insert_with(|| children[up].iter().map(|(_, id)| Sibling {
+                                entity_id: id.to_string(), name: creates[id]["name"].as_str().map(str::to_string), scope: SCOPE_SHARED.to_string(), alive: true,
+                            }).collect());
+                            let name = naming::free_name(sibs, &base, SCOPE_SHARED, old, None);
+                            sibs.iter_mut().filter(|s| s.entity_id == old).for_each(|s| s.name = Some(name.clone()));
                             op["name"] = json!(name);
                         }
                         let mut payload = Value::Object(payload);
@@ -961,8 +1080,10 @@ impl Workspace {
                         op["source_id"] = json!(ids[old]);
                         for r in op.get_mut("records").and_then(Value::as_array_mut).into_iter().flatten() {
                             if let Some(values) = r.get_mut("values").and_then(Value::as_object_mut) {
-                                for v in values.values_mut().filter(|v| v.as_str().is_some_and(|t| t.contains("{{params."))) {
-                                    *v = substitute(v, given, &declared);
+                                for v in values.values_mut() {
+                                    if let Some(t) = v.as_str().filter(|t| fill.holds(t)) {
+                                        *v = json!(fill.text(t));
+                                    }
                                 }
                             }
                             remap(r, &ids);

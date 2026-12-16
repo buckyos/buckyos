@@ -2527,7 +2527,7 @@ const text: Record<string, string> = {
   'aiworkspace.ext.template.idRule': 'Un identifiant se compose de minuscules, de chiffres et de -.',
   'aiworkspace.ext.template.description': 'Description',
   'aiworkspace.ext.template.params': 'Paramètres',
-  'aiworkspace.ext.template.paramsHint': 'Les titres, propriétés et valeurs peuvent contenir {{example}} : un nouvel espace de travail les renseigne.',
+  'aiworkspace.ext.template.paramsHint': 'Les titres, textes, propriétés et valeurs des tableaux peuvent contenir {{example}} : un nouvel espace de travail les renseigne.',
   'aiworkspace.ext.template.paramKey': 'Nom',
   'aiworkspace.ext.template.paramType': 'Type',
   'aiworkspace.ext.template.paramTitle': 'Libellé',

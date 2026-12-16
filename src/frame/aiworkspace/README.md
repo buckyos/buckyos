@@ -1306,8 +1306,12 @@ can add canvases from the library or an imported instance, import a packaged the
 - **`ext.create_from_template`** (an account that may own Workspaces, the template from its own library — an Agent's
   owner's): `pkg_id`, `template_id`, `title?`, `params?` → `workspace_id`. The snapshot loads through `load_workspace`
   (new id, the caller as owner, rich texts as new lineages: the path of `ws.import new`), then one `internal` Commit
-  replaces `{{params.<k>}}` in titles, Cell / container `config` and record / table values and clears the rows of
-  `reset.tables`. No id is remapped (the snapshot is a whole new Workspace); two creations are independent. A `canvas`
+  replaces `{{params.<k>}}` in titles, Cell / container `config`, the `prompt` and `knowledge` of wishes, record / table
+  values and the words of rich texts (each text node on its own: a placeholder half of which is formatted differently
+  stays as it is) and clears the rows of `reset.tables`. Names of entities and of table fields are filled too, with a
+  number added when the filled name is taken. Text stays text; in a `config`, a string that is exactly one placeholder
+  takes the value's type. Every definition with a source snapshot gets `provenance` of the template's package, so
+  `ext.upgrade` takes it to a later version without a `pkg_id`; the canvases and the data stay as the Workspace has them. No id is remapped (the snapshot is a whole new Workspace); two creations are independent. A `canvas`
   or `paper` template is refused (`INVALID_OPERATION`). The Workspace records where it came from (M18): `ws.get_info`
   `from_template: { pkg_id, template_id, version }`.
 - **`ext.add_from_template`** (an account that may own Workspaces, the template from its own library — an Agent's
@@ -1331,7 +1335,7 @@ can add canvases from the library or an imported instance, import a packaged the
   - *Controls.* A definition with the same identity in the Workspace's `data/extensions` is used as it is, whatever
     its source (as `ext.import` meets a dependency): `ids` maps the template's definition to it, and its source
     snapshot to that definition's. One the Workspace lacks comes along with its source snapshot (the extensions folder
-    is made when missing).
+    is made when missing) and the `provenance` of the template's package, as at creation.
   - *Content.* `{{params.<k>}}` and `reset.tables` as at creation; `title` replaces the first Surface's title. The
     template's permission design is not loaded: the Workspace's own entries apply.
   - *One Commit*, origin `import`, written as the caller and judged on its rights where each entity goes (`structure`
@@ -1388,8 +1392,7 @@ can add canvases from the library or an imported instance, import a packaged the
     the people at `from` (an array, or one) to a group of the template's permission design as members (a string as it
     is, else its `user_id`, else its `did`; one with neither is reported in `skipped`, not added), and `{ from, to:
     "table", table, fields: { <field id>: <JSON Pointer into the item> | { const: <scalar> } } }` inserts one row per
-    item into a table of the template. `{{data:<JSON Pointer>}}` is replaced where `{{params.<k>}}` is (a string
-    that is exactly one placeholder takes the value's type).
+    item into a table of the template. `{{data:<JSON Pointer>}}` is replaced where `{{params.<k>}}` is.
   - `ext.export_template` takes `template.data` and `template.schemas` (documents of the caller's own schemas, which
     are carried with the system's ones the schema uses); group bindings need the permission design (a manager's
     export), table bindings a table of the template. Installing checks the declaration, the documents (present,

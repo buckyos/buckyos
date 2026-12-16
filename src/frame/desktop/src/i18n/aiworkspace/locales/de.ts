@@ -2522,7 +2522,7 @@ const text: Record<string, string> = {
   'aiworkspace.ext.template.idRule': 'Eine ID besteht aus Kleinbuchstaben, Ziffern und -.',
   'aiworkspace.ext.template.description': 'Beschreibung',
   'aiworkspace.ext.template.params': 'Parameter',
-  'aiworkspace.ext.template.paramsHint': 'Titel, Eigenschaften und Werte dürfen {{example}} enthalten: Ein neuer Arbeitsbereich füllt sie aus.',
+  'aiworkspace.ext.template.paramsHint': 'Titel, Texte, Eigenschaften und Tabellenwerte dürfen {{example}} enthalten: Ein neuer Arbeitsbereich füllt sie aus.',
   'aiworkspace.ext.template.paramKey': 'Name',
   'aiworkspace.ext.template.paramType': 'Typ',
   'aiworkspace.ext.template.paramTitle': 'Beschriftung',

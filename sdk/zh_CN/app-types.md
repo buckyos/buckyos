@@ -99,7 +99,7 @@ npx buckyos aiws ext-export <定义 id> --workspace <ws_id> --out ./pack --name 
 
 装包由 Zone 管理员完成，用上表的 `buckyos app install`；`buckyos aiws library install` 也能装，但只接受管理员用命令行自己登录得到的会话。只在自己的几个工作区之间复用时，导出时加 `--install` 直接存进自己的控件库，不需要管理员。
 
-详见 [AiWorkspace 扩展](app-aiws-extension.md)。
+详见 [AiWorkspace 扩展](app-aiws-extension.md)。要做整套工作区模板，见[开发工作区模板](app-aiws-template.md)。
 
 ## 静态网页应用
 

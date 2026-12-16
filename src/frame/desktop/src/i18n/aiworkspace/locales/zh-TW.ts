@@ -2456,7 +2456,7 @@ const text: Record<string, string> = {
   'aiworkspace.ext.template.idRule': 'ID 由小寫字母、數字和 - 組成。',
   'aiworkspace.ext.template.description': '說明',
   'aiworkspace.ext.template.params': '參數',
-  'aiworkspace.ext.template.paramsHint': '標題、屬性和值中可以寫 {{example}}：建立新工作區時會填入。',
+  'aiworkspace.ext.template.paramsHint': '標題、內文、屬性和表格裡的文字都可以寫 {{example}}：建立新工作區時會填入。',
   'aiworkspace.ext.template.paramKey': '名稱',
   'aiworkspace.ext.template.paramType': '類型',
   'aiworkspace.ext.template.paramTitle': '顯示名稱',

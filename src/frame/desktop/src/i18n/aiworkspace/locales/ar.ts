@@ -3055,7 +3055,7 @@ const text: Record<string, string> = {
   "aiworkspace.ext.template.idRule": "الـid يتكون من حروف صغيرة وأرقام وعلامات -.",
   "aiworkspace.ext.template.description": "الوصف",
   "aiworkspace.ext.template.params": "معلمات",
-  "aiworkspace.ext.template.paramsHint": "قد تحتوي العناوين والخصائص والقيم على {{example}}: مساحة عمل جديدة تملأها.",
+  "aiworkspace.ext.template.paramsHint": "قد تحتوي العناوين والنصوص والخصائص وقيم الجداول على {{example}}: مساحة عمل جديدة تملأها.",
   "aiworkspace.ext.template.paramKey": "الاسم",
   "aiworkspace.ext.template.paramType": "النوع",
   "aiworkspace.ext.template.paramTitle": "تسمية التسمية",

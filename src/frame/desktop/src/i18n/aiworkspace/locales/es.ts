@@ -2524,7 +2524,7 @@ const text: Record<string, string> = {
   'aiworkspace.ext.template.idRule': 'Un ID son minúsculas, dígitos y -.',
   'aiworkspace.ext.template.description': 'Descripción',
   'aiworkspace.ext.template.params': 'Parámetros',
-  'aiworkspace.ext.template.paramsHint': 'Los títulos, propiedades y valores pueden contener {{example}}: un espacio de trabajo nuevo los rellena.',
+  'aiworkspace.ext.template.paramsHint': 'Los títulos, textos, propiedades y valores de las tablas pueden contener {{example}}: un espacio de trabajo nuevo los rellena.',
   'aiworkspace.ext.template.paramKey': 'Nombre',
   'aiworkspace.ext.template.paramType': 'Tipo',
   'aiworkspace.ext.template.paramTitle': 'Etiqueta',

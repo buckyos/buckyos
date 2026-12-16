@@ -562,7 +562,7 @@ buckyos aiws template create team-kit#team-board --title "我们组" --param tea
 buckyos aiws template create <pkg_id>#<模板 id> --workspace $WS --parent /surfaces --seed s1   # canvas、paper 类：加进已有工作区
 ```
 
-每次新建都得到一个独立的工作区，之后控件包升级不会影响它。加进已有工作区时按 `--seed` 重新分配 id，同一个种子再执行一次不会重复添加。
+每次新建都得到一个独立的工作区，之后库里的包升级不会自动影响它。其中的控件记录了来自哪个包，可以用 `ext-upgrade` 升级，画布和数据不变。加进已有工作区时按 `--seed` 重新分配 id，同一个种子再执行一次不会重复添加。
 
 ### 阅读排版、卡片和主题
 
@@ -605,6 +605,8 @@ buckyos aiws template create <pkg_id>#<模板 id> --workspace $WS --parent /surf
   }
 }
 ```
+从头做一个模板的步骤、开发循环和升级办法见[开发工作区模板](app-aiws-template.md)，这一节是各项能力的参考。
+
 
 `kind` 取单选项的图标，`end_date` 接受日期或日期时间，`assignee` 接受单人或多人。金额角色接受 `number`、`decimal`、`currency`，优先展示非空的 `paid`（含零），其次是 `quote`，可配文本或单选的 `currency`。可选角色引用的列隐藏、缺失或类型不匹配时省略该项。树表保留父子顺序，不按字段分组。`expand_depth` 与 `add_label` 写在 Block 的 `config` 中。树形摘要卡的搜索框查找标题和摘要中的文本。
 

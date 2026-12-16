@@ -2456,7 +2456,7 @@ const text: Record<string, string> = {
   'aiworkspace.ext.template.idRule': 'ID는 소문자, 숫자, -로 구성합니다.',
   'aiworkspace.ext.template.description': '설명',
   'aiworkspace.ext.template.params': '매개변수',
-  'aiworkspace.ext.template.paramsHint': '제목, 속성, 값에 {{example}}을(를) 쓸 수 있으며, 새 워크스페이스를 만들 때 채워집니다.',
+  'aiworkspace.ext.template.paramsHint': '제목, 본문, 속성, 표의 값에 {{example}}을(를) 쓸 수 있으며, 새 워크스페이스를 만들 때 채워집니다.',
   'aiworkspace.ext.template.paramKey': '이름',
   'aiworkspace.ext.template.paramType': '유형',
   'aiworkspace.ext.template.paramTitle': '표시 이름',
