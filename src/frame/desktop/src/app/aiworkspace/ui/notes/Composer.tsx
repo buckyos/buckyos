@@ -1,17 +1,21 @@
-import { useContext, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
+import { ImagePlus, X } from 'lucide-react'
+import { describeError } from '../../api/session'
 import { PLACE_SCHEMA_ID } from '@controls/map'
 import type { CapturedAnchor } from '../../anchors/registry'
 import { readGuestName } from '../../state/guest'
 import { annotationOp } from '../creators'
 import { randomId } from '../../api/ids'
-import type { NoteOption, NotePoll, NoteRef } from '../../api/types'
+import type { NoteItem, NoteOption, NotePoll, NoteRef } from '../../api/types'
 import { useStore, useWorkspaceUi } from '../../state/hooks'
 import { useWorkspaceSettings } from '../../state/settings'
 import { useAiwsText } from '../../useAiwsText'
-import { usePeople } from '../people'
+import { Faces, usePeople } from '../people'
 import { ShellContext } from '../shell/shellContext'
 import { RecordPicker, useRecordTitle } from '../table/recordRefs'
-import { LookPicker } from './Looks'
+import { Modal } from '../shell/dialogs'
+import { LookPicker, Paper, PaperColors } from './Looks'
+import { shades } from './useLooks'
 import { discussionRecords, proximity, useNoteLook } from './scope'
 import { newPoll, recordTarget, type NotePost } from './model'
 
@@ -86,36 +90,125 @@ export function PollFields({ poll, change, voted }: { poll?: NotePoll; change: (
   </div>
 }
 
-export function Composer({ post, cancel, about, start = false }: {
-  post: (value: NotePost) => Promise<boolean>; cancel: () => void; about?: NoteRef; start?: boolean
+export function ChecklistFields({ items, change }: { items: NoteItem[]; change: (list: NoteItem[]) => void }) {
+  const { t } = useAiwsText()
+  return <div className="aiws-note-fields">
+    {items.map((item, index) => <div key={item.id} className="aiws-note-row">
+      <input value={item.text} required maxLength={200} placeholder={t('aiworkspace.blocks.note.item', { n: index + 1 })}
+        onChange={event => change(items.map(i => i === item ? { ...i, text: event.target.value } : i))} />
+      <button type="button" aria-label={t('aiworkspace.common.delete')} onClick={() => change(items.filter(i => i !== item))}>×</button>
+    </div>)}
+    {items.length < 50 && <button className="aiws-link" type="button" onClick={() => change([...items, { id: randomId('i'), text: '' }])}>
+      {t(items.length ? 'aiworkspace.blocks.note.addItem' : 'aiworkspace.blocks.note.addChecklist')}
+    </button>}
+  </div>
+}
+
+export function Composer({ post, cancel, about, start = false, wall = false }: {
+  post: (value: NotePost) => Promise<boolean>; cancel: () => void; about?: NoteRef; start?: boolean; wall?: boolean
 }) {
   const { t } = useAiwsText()
   const store = useStore()
   const { value } = useWorkspaceSettings()
+  const people = usePeople()
+  const guest = useContext(ShellContext)?.identity.guest
   const [body, setBody] = useState('')
   const [poll, setPoll] = useState<NotePoll>()
+  const [items, setItems] = useState<NoteItem[]>([])
   const [target, setTarget] = useState(about)
   const [all, setAll] = useState(start)
   const [busy, setBusy] = useState(false)
+  const submitting = useRef(false)
   const suggested = useNoteLook(target?.entity_id)
   const [custom, setCustom] = useState<string>()
-  const style = custom ?? suggested?.id ?? store.userState.get<string>('ui:note-look') ?? (value.theme as { note_look?: string })?.note_look ?? 'sticky'
-  return <form className="aiws-note-fields" data-testid="aiws-note-draft" onSubmit={(e) => {
-    e.preventDefault()
-    if (!body.trim() || busy) return
+  const [color, setColor] = useState<string>()
+  const [photo, setPhoto] = useState<{ file: File; url: string }>()
+  const picker = useRef<HTMLInputElement>(null)
+  const [error, setError] = useState<string>()
+  const preferred = store.userState.get<string>('ui:note-look') ?? (value.theme as { note_look?: string })?.note_look
+  const style = custom ?? suggested?.id ?? (wall ? 'sticky' : preferred ?? 'sticky')
+  const ink = color ?? (wall && style === 'sticky' ? shades.lemon.color : undefined)
+  const hasAll = /(^|\s)@all\b/.test(body)
+  const postText = body.trim()
+  const notify = all && !hasAll
+  const text = postText && notify && !wall && postText.length <= 3995 ? postText + '\n@all' : postText
+  const canSend = !busy && (!!postText || !!photo) && text.length <= 4000 && !poll?.options.some(o => !o.text.trim()) && items.every(i => i.text.trim())
+  const close = () => { if (!submitting.current) cancel() }
+  useEffect(() => () => { if (photo) URL.revokeObjectURL(photo.url) }, [photo])
+  const submit = async () => {
+    if (!canSend || submitting.current) return
+    submitting.current = true
     setBusy(true)
-    void post({ body: body.trim() + (all && !/(^|\s)@all\b/.test(body) ? '\n@all' : ''), poll, look: style, target }).finally(() => setBusy(false))
-  }}>
-    <MessageInput label={t(start ? 'aiworkspace.blocks.note.question' : 'aiworkspace.shell.annotations.noteBody')} value={body} onChange={setBody} focus max={all ? 3995 : 4000} />
-    <ChooseRecord page value={target} change={setTarget} />
-    {suggested && <LookPicker value={style} change={setCustom} />}
-    <PollFields poll={poll} change={setPoll} />
-    {start && <label><input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} /> {t('aiworkspace.blocks.note.notify')}</label>}
-    <div className="aiws-note-row">
-      <button type="button" onClick={cancel}>{t('aiworkspace.common.cancel')}</button>
-      <button type="submit" disabled={busy || !body.trim() || poll?.options.some((o) => !o.text.trim())} data-testid="aiws-note-draft-save">{t(start ? 'aiworkspace.blocks.note.publish' : 'aiworkspace.shell.annotations.placeNote')}</button>
+    setError(undefined)
+    try {
+      let image: NotePost['image']
+      if (photo) {
+        const test = new Image()
+        test.src = photo.url
+        await test.decode()
+        const { object_id } = await store.session.uploadAsset(photo.file, photo.file.name)
+        image = { object_id, file_name: photo.file.name }
+      }
+      const ok = await post({ body: text, poll, look: style, color: ink, target, image,
+        ...(notify && text === postText ? { notify_all: true } : {}),
+        ...(items.length ? { checklist: items.map(i => ({ ...i, text: i.text.trim() })) } : {}) })
+      if (!ok) setError(t('aiworkspace.blocks.note.failed'))
+    } catch (failure) {
+      setError(describeError(failure))
+    } finally {
+      submitting.current = false
+      setBusy(false)
+    }
+  }
+  const title = t('aiworkspace.blocks.note.newNote')
+  const input = <MessageInput label={t(start ? 'aiworkspace.blocks.note.question' : 'aiworkspace.shell.annotations.noteBody')}
+    placeholder={wall ? t('aiworkspace.blocks.note.write') : undefined} value={body} onChange={setBody} focus />
+  const preview = photo && <div className="aiws-note-preview">
+    <img src={photo.url} alt={photo.file.name} />
+    <button type="button" disabled={busy} aria-label={t('aiworkspace.common.delete')} onClick={() => setPhoto(undefined)}><X size={15} /></button>
+  </div>
+  const actions = <div className="aiws-note-row aiws-draft-actions">
+    <button type="button" disabled={busy} onClick={close}>{t('aiworkspace.common.cancel')}</button>
+    {wall && <strong>{title}</strong>}
+    <button type="submit" disabled={!canSend} data-testid="aiws-note-draft-save">
+      {t(wall ? 'aiworkspace.blocks.note.postToWall' : start ? 'aiworkspace.blocks.note.publish' : 'aiworkspace.shell.annotations.placeNote')}
+    </button>
+  </div>
+  const form = <form className={'aiws-note-fields' + (wall ? ' aiws-wall-draft' : '')} data-testid="aiws-note-draft" onSubmit={e => { e.preventDefault(); void submit() }}>
+    {wall && actions}
+    <div className="aiws-note-fields aiws-draft-scroll">
+      {wall ? <Paper id="draft" free wall rotated preview style={{ look: style, ...(ink ? { color: ink } : {}) }}>
+        {input}
+        <div className="aiws-note-row">
+          {guest ? readGuestName() : <Faces ids={[store.session.principal ?? '']} people={people} names size={24} />}
+          {preview}
+        </div>
+      </Paper> : <>{input}{preview}</>}
+      <div className="aiws-note-row">
+        <PaperColors value={ink} change={value => { setColor(value); setCustom('sticky') }} />
+        <button className="aiws-note-photo-add" type="button" aria-label={t('aiworkspace.blocks.note.image')} disabled={busy} onClick={() => picker.current?.click()}><ImagePlus size={20} /></button>
+        <input ref={picker} type="file" hidden accept="image/png,image/webp,image/jpeg,image/gif" onChange={event => {
+          const file = event.target.files?.[0]
+          event.target.value = ''
+          if (!file) return
+          if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type)) { setError(t('aiworkspace.blocks.note.invalidPhoto')); return }
+          setError(undefined)
+          setPhoto({ file, url: URL.createObjectURL(file) })
+        }} />
+      </div>
+      {error && <div role="alert" className="aiws-error">{error}</div>}
+      <div className="aiws-draft-options">
+        {(start || wall) && <label><input type="checkbox" checked={all || hasAll} disabled={hasAll} onChange={e => setAll(e.target.checked)} />
+          {t('aiworkspace.blocks.note.notify')}{hasAll && ' · ' + t('aiworkspace.blocks.note.atAll')}</label>}
+        <ChooseRecord page={!wall || !!about} value={target} change={setTarget} />
+        <PollFields poll={poll} change={setPoll} />
+        <ChecklistFields items={items} change={setItems} />
+      </div>
+      {suggested && <LookPicker value={style} change={look => { setCustom(look); setColor(undefined) }} />}
     </div>
+    {!wall && actions}
   </form>
+  return wall ? <Modal label={title} className="aiws-note-compose" onClose={close}>{form}</Modal> : form
 }
 
 /** Use the same record target and style picker inside a detail panel that would cover the side panel. */

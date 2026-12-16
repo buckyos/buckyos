@@ -112,7 +112,7 @@ pub const METHODS: &[MethodSpec] = &[
     m("doc.undo", "stable", &[OPS]),
     m("doc.get_changes", "stable", &[Reads]),
     m("doc.wait_changes", "stable", &[Member]),
-    m("asset.import_object", "stable", &[Handler("a write right anywhere (the Commit that references it is judged where it writes)")]),
+    m("asset.import_object", "stable", &[Handler("update, structure or append anywhere, or comment for PNG, JPEG, WebP and GIF. The Commit that references it is judged where it writes.")]),
     // the directory control (目录控件 TODO §3.2–§3.5)
     m("asset.begin_upload", "experimental", &[Handler("`append` or `update` on `entity_id`; replacing a file someone else added needs `update`")]),
     m("asset.finish_upload", "experimental", &[Handler("the ticket `asset.begin_upload` gave the caller")]),

@@ -80,3 +80,10 @@
 .aiws-ctl-sheet .aiws-status-swatch { width: 32px; height: 32px; }
 .aiws-ctl-sheet .aiws-status-name, .aiws-ctl-sheet .aiws-todo-sub-title, .aiws-ctl-sheet .aiws-todo-sub-add, .aiws-ctl-sheet .aiws-status-add > input { font-size: 15px; min-height: 40px; }
 .aiws-root .aiws-ctl-sheet .aiws-todo-confirm-actions > button { min-height: 48px; font-size: 15px; }
+
+.aiws-data-flow.is-flow:has(> .aiws-todo[data-fit]) { height: auto !important; }
+.aiws-data-flow > .aiws-todo[data-fit] { position: relative; height: auto; }
+.aiws-todo[data-fit] .aiws-dc-scroll { flex: none; min-height: 66px; overflow: clip; overscroll-behavior: auto; }
+.aiws-todo[data-fit] .aiws-dc-canvas { min-height: 54px; }
+.aiws-todo-relation { position: absolute; display: flex; gap: 5px; align-items: center; height: 26px; font-size: 13px; }
+.aiws-todo-relation .aiws-cell-reference { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

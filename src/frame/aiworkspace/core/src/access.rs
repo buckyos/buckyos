@@ -6,7 +6,7 @@
 //! record level grants.
 
 use crate::error::{WsError, WsResult};
-use crate::model::{EntityRow, JsonMap, ReadCtx, ROOT_ID, SCOPE_PRESENTER, TYPE_ANNOTATION, TYPE_CELL, TYPE_DIR};
+use crate::model::{EntityRow, JsonMap, ReadCtx, ROOT_ID, SCOPE_PRESENTER, SCOPE_SHARED, TYPE_ANNOTATION, TYPE_CELL, TYPE_DIR};
 use crate::types::annotation_author;
 use crate::value::{reference_entity_id, reference_is_local};
 use serde_json::{json, Value};
@@ -162,6 +162,7 @@ pub struct Access {
     /// The capabilities on the Workspace itself (`/`).
     pub ws_caps: CapSet,
     full: bool,
+    omit_private: bool,
     member: bool,
     /// Entries that apply to the caller, by layer (`""` = the Workspace).
     layers: BTreeMap<String, Vec<Applied>>,
@@ -170,16 +171,21 @@ pub struct Access {
     limit: Option<Box<Access>>,
 }
 
+pub fn direct_grants_only(e: &EntityRow) -> bool {
+    (e.type_id == crate::model::TYPE_TABLE && e.schema_id.as_deref() == Some(crate::standard::ORDER_SCHEMA))
+        || (e.type_id == TYPE_DIR && e.payload.get("meta").is_some_and(|m| m["private"] == true))
+}
+
 impl Access {
     /// Everything: the owner, or the service's own reads.
     pub fn full(principal: &str) -> Access {
-        Access { principal: principal.to_string(), ws_caps: CapSet::ALL, full: true, member: true, layers: BTreeMap::new(), has_creator: false, limit: None }
+        Access { principal: principal.to_string(), ws_caps: CapSet::ALL, full: true, omit_private: false, member: true, layers: BTreeMap::new(), has_creator: false, limit: None }
     }
 
     /// The same capabilities on everything (a session role's synthesized access).
     pub fn uniform(principal: &str, caps: CapSet) -> Access {
         let layers = BTreeMap::from([(String::new(), vec![Applied { subject: principal.to_string(), tier: Tier::Single, creator: false, allow: caps, deny: CapSet::NONE }])]);
-        Access { principal: principal.to_string(), ws_caps: caps, full: false, member: true, layers, has_creator: false, limit: None }
+        Access { principal: principal.to_string(), ws_caps: caps, full: false, omit_private: false, member: true, layers, has_creator: false, limit: None }
     }
 
     /// Allowances only, on the Workspace and on subtrees (`scope → caps`): the caller's own entries.
@@ -193,7 +199,7 @@ impl Access {
     /// From the entries that apply to the caller. `member`: the caller may enter the Workspace at all.
     pub fn from_layers(principal: &str, member: bool, layers: BTreeMap<String, Vec<Applied>>) -> Access {
         let has_creator = layers.values().flatten().any(|a| a.creator);
-        let mut a = Access { principal: principal.to_string(), ws_caps: CapSet::NONE, full: false, member, layers, has_creator, limit: None };
+        let mut a = Access { principal: principal.to_string(), ws_caps: CapSet::NONE, full: false, omit_private: false, member, layers, has_creator, limit: None };
         a.ws_caps = CapSet(a.walk_scopes(&[String::new()], false, None));
         a
     }
@@ -205,6 +211,11 @@ impl Access {
             Some(previous) => previous.bounded_by(limit),
             None => limit,
         }));
+        self
+    }
+
+    pub fn without_private(mut self) -> Access {
+        self.omit_private = true;
         self
     }
 
@@ -303,7 +314,18 @@ impl Access {
         allowed
     }
 
-    fn own_caps(&self, ctx: &dyn ReadCtx, entity_id: &str, creator: Option<&Option<String>>) -> WsResult<CapSet> {
+    fn own_caps(&self, ctx: &dyn ReadCtx, entity_id: &str, row: Option<&EntityRow>) -> WsResult<CapSet> {
+        if self.full && !self.omit_private {
+            return Ok(CapSet::ALL);
+        }
+        let fetched = if row.is_none() { ctx.entity(entity_id)? } else { None };
+        let row = row.or(fetched.as_ref());
+        if row.is_some_and(direct_grants_only) {
+            if self.omit_private {
+                return Ok(CapSet::NONE);
+            }
+            return Ok(CapSet(self.walk_scopes(&[entity_id.to_string()], false, None)));
+        }
         if self.full {
             return Ok(CapSet::ALL);
         }
@@ -311,22 +333,15 @@ impl Access {
         if !scoped && !self.has_creator {
             return Ok(self.ws_caps);
         }
-        let creator_match = if self.has_creator {
-            match creator {
-                Some(c) => c.as_deref() == Some(self.principal.as_str()),
-                None => ctx.entity(entity_id)?.is_some_and(|e| e.created_by.as_deref() == Some(self.principal.as_str())),
-            }
-        } else {
-            false
-        };
+        let creator_match = self.has_creator && row.is_some_and(|e| e.created_by.as_deref() == Some(self.principal.as_str()));
         let chain = self.chain(ctx, entity_id)?;
         Ok(CapSet(self.walk_scopes(&chain, creator_match, None)))
     }
 
-    fn caps_with(&self, ctx: &dyn ReadCtx, entity_id: &str, creator: Option<&Option<String>>) -> WsResult<CapSet> {
-        let caps = self.own_caps(ctx, entity_id, creator)?;
+    fn caps_with(&self, ctx: &dyn ReadCtx, entity_id: &str, row: Option<&EntityRow>) -> WsResult<CapSet> {
+        let caps = self.own_caps(ctx, entity_id, row)?;
         match &self.limit {
-            Some(l) => Ok(caps.intersect(l.caps_with(ctx, entity_id, creator)?)),
+            Some(l) => Ok(caps.intersect(l.caps_with(ctx, entity_id, row)?)),
             None => Ok(caps),
         }
     }
@@ -347,7 +362,7 @@ impl Access {
 
     /// [`Self::caps`] for a row in hand (its creator need not be read again).
     pub fn caps_of(&self, ctx: &dyn ReadCtx, e: &EntityRow) -> WsResult<CapSet> {
-        self.caps_with(ctx, &e.entity_id, Some(&e.created_by))
+        self.caps_with(ctx, &e.entity_id, Some(e))
     }
 
     pub fn can(&self, ctx: &dyn ReadCtx, entity_id: &str, cap: Cap) -> WsResult<bool> {
@@ -364,10 +379,15 @@ impl Access {
 
     /// Why each capability is allowed or refused on `entity_id` (`None`: the Workspace itself).
     pub fn explain(&self, ctx: &dyn ReadCtx, entity_id: Option<&str>) -> WsResult<Vec<Decision>> {
+        let private = entity_id.map(|id| ctx.entity(id)).transpose()?.flatten().as_ref().is_some_and(direct_grants_only);
+        if self.omit_private && private {
+            return Ok(ALL_CAPS.iter().map(|(c, _)| Decision { cap: *c, allowed: false, by: None, owner: false }).collect());
+        }
         if self.full && self.limit.is_none() {
             return Ok(ALL_CAPS.iter().map(|(c, _)| Decision { cap: *c, allowed: true, by: None, owner: true }).collect());
         }
         let (chain, creator_match) = match entity_id {
+            Some(id) if private => (vec![id.to_string()], false),
             Some(id) => {
                 let creator = self.has_creator && ctx.entity(id)?.is_some_and(|e| e.created_by.as_deref() == Some(self.principal.as_str()));
                 let mut chain = Vec::new();
@@ -435,6 +455,11 @@ impl Access {
             return Ok(false);
         }
         if e.type_id != TYPE_ANNOTATION { return Ok(true); }
+        if e.payload.contains_key("like") || e.payload.contains_key("check") {
+            let Some(id) = e.payload.get("target").and_then(reference_entity_id) else { return Ok(false) };
+            let Some(note) = ctx.entity(id)?.filter(|a| a.alive() && a.type_id == TYPE_ANNOTATION && a.scope == SCOPE_SHARED) else { return Ok(false) };
+            return Ok(self.caps_of(ctx, &note)?.has(Cap::Read) && crate::anchor::photo_range(&note.payload).is_none());
+        }
         let Some(range) = crate::anchor::photo_range(&e.payload) else { return Ok(true) };
         let Some(photos) = photos else { return crate::read::annotation_target_readable(ctx, self, &e.payload) };
         let Some(id) = e.payload.get("target").filter(|t| reference_is_local(t)).and_then(reference_entity_id) else { return Ok(false) };

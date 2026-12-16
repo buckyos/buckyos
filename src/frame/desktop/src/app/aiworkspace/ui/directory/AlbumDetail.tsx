@@ -8,7 +8,7 @@ import { hueStyle, initial } from '../framework/faces'
 import { mediaKindOf } from '../media/kinds'
 import type { AssetReader } from '../media/previewGrant'
 import { usePhoneViewport } from '../phone/titleRow'
-import { useOverlayMounted } from '../shell/popover'
+import { useOverlayMounted, usePopover } from '../shell/popover'
 import { PhotoDiscussion } from './PhotoDiscussion'
 import type { usePhotoComments } from './photoComments'
 import { PreviewPane, Stars, Thumb } from './parts'
@@ -39,11 +39,13 @@ type Props = {
 
 export function AlbumDetail({ directory,file,files,reader,canExport,displayName,comments,rate,caption,close,more,error,expanded,
   expand,covered,onShown,pinned,curate,favorite,toggle }: Props) {
-  const { t } = useAiwsText()
+  const { t, num } = useAiwsText()
   const [tools, setTools] = useState(false)
+  const { open: ratingOpen, toggle: toggleRating, close: closeRating, bindAnchor, bindTrigger } = usePopover()
   const layer = usePhoneViewport(true)
   const button = useRef<HTMLButtonElement>(null)
   const m = file.member
+  const score = num(m.rating?.avg ?? 0, { maximumFractionDigits: 1 })
   const messages = comments?.get(m.object_id) ?? []
   const video = mediaKindOf(m.media_type, file.name) === 'video'
   const date = m.captured_local?.slice(0,16).replace('T', ' · ') ?? m.captured_date ?? t(photoLabels.noDate)
@@ -51,7 +53,7 @@ export function AlbumDetail({ directory,file,files,reader,canExport,displayName,
   useOverlayMounted()
   const ownsEvent = useWorkspaceEvent()
   useEffect(() => {
-    if (covered || expanded) return
+    if (covered || expanded || ratingOpen) return
     const escape = (e: KeyboardEvent) => {
       if (!ownsEvent(e)) return
       if (e.key !== 'Escape') return
@@ -61,7 +63,7 @@ export function AlbumDetail({ directory,file,files,reader,canExport,displayName,
     }
     window.addEventListener('keydown', escape, true)
     return () => window.removeEventListener('keydown', escape, true)
-  }, [ownsEvent, close, covered, expanded, tools])
+  }, [ownsEvent, close, covered, expanded, tools, ratingOpen])
   const heart = <button type="button" data-testid="aiws-album-favorite" aria-label={t('aiworkspace.directory.album.favorite')}
     aria-pressed={favorite} onClick={toggle}><Heart size={20} fill={favorite ? 'currentColor' : 'none'}/></button>
   return createPortal(<>
@@ -84,11 +86,20 @@ export function AlbumDetail({ directory,file,files,reader,canExport,displayName,
               {video ? <Play size={20}/> : <Maximize size={18}/>}
             </button>
           </div>
-          <footer><strong>{caption}</strong>{heart}</footer>
+          <footer>
+            <strong>{caption}</strong>
+            {m.rating && <span className="aiws-album-rating" ref={bindAnchor}>
+              <button type="button" ref={bindTrigger} data-testid="aiws-album-rating" disabled={!rate}
+                aria-label={t(photoLabels.rating) + ' · ' + (m.rating.avg == null ? t('aiworkspace.directory.photo.unrated') : t(photoLabels.avg) + ' ' + score)}
+                aria-expanded={ratingOpen} onClick={() => { setTools(false); toggleRating() }}>
+                <Star size={19} aria-hidden="true" fill={m.rating.avg == null ? 'none' : 'currentColor'}/>× {score}
+              </button>
+              {ratingOpen && rate && <Stars rating={m.rating} name={file.name} onRate={value => { closeRating(); rate(file, value) }}/>}
+            </span>}
+            {heart}
+          </footer>
         </div>
         {tools && <div className="aiws-album-tools">
-          {m.rating && <div><Star size={16}/> {m.rating.avg?.toFixed(1) ?? t(photoLabels.unrated)}
-            <Stars rating={m.rating} name={file.name} onRate={rate && (n => rate(file, n))}/></div>}
           {curate && !pinned?.manual && <button data-testid="aiws-album-pin" onClick={() => { curate(true); setTools(false) }}>{t('aiworkspace.directory.album.pin')}</button>}
           {curate && pinned && <button data-testid="aiws-album-unpin" onClick={() => { curate(false); setTools(false) }}>{t('aiworkspace.directory.album.remove')}</button>}
           <button data-testid="aiws-directory-row-menu" onClick={() => { setTools(false); more(file, anchorOf(button.current)) }}>{t('aiworkspace.directory.more')}</button>

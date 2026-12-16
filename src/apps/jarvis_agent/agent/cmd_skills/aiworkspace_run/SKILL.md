@@ -34,6 +34,8 @@ An input table may carry computed columns (its view part) or be a query table (`
 #### Team trip wishes
 For a workspace created from the optional Team Trip package, the itinerary, restaurant and booking wishes in Prepare produce drafts in their own output areas. The package’s interactive booking checks and page actions run independently. A copied Agent prompt still needs the user to send it. Work only from the authorized snapshot. Keep unknown dates relative, use text for unverified places and keep tickets, identity documents, private links and payment details out of prompts, logs and results. Report uncovered bookings by task or assignee and count. Never infer a paid order or a visit from a plan.
 
+Order sources (`buckyos.order@1`) and private directories are excluded from the wish snapshot. Use only the shared booking fields that the wish provides. Leave missing merchant details unresolved. Keep confirmation numbers, receipts, payment data and private links out of prompts, macros and draft results. A person can link a verified order from its record form.
+
 If the owner requests a separate edit to Plan or a Day page, use `aiworkspace_template_dev/references/content.md` and `sharing.md` outside the wish run. Read the current rows and permissions again, present the proposed changes, then apply only the confirmed scope. Report conflicts and preserve manual edits.
 
 #### Read for the task

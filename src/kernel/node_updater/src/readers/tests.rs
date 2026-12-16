@@ -683,6 +683,8 @@ fn workspaces_require_current_explicit_versions_for_both_databases() {
         "INSERT INTO entities (entity_id,type_id,schema_version,payload_json,created_seq,meta_rev,content_rev,life_rev) VALUES ('budget','buckyos.table-source',1,'{}',1,1,1,1)",
         [],
     ).unwrap();
+    let discussion = r#"{"kind":"note","author":"alice","body":"旧讨论","poll":{"options":[{"id":"a","text":"甲"},{"id":"b","text":"乙"}]},"resolution":{"text":"甲"}}"#;
+    doc.execute("UPDATE entities SET payload_json=?1 WHERE entity_id='old-note'", [discussion]).unwrap();
     let formula = r#"{"$formula":{"lang":"aiws","version":"1","expr":"price * n"}}"#;
     for (record, values, meta) in [
         ("r1", format!(r#"{{"title":"门票","price":"30.00","n":2,"total":{formula}}}"#), "{}".to_string()),
@@ -699,6 +701,7 @@ fn workspaces_require_current_explicit_versions_for_both_databases() {
     assert_eq!(changes.len(), 1);
     let upgraded = Connection::open(changes[0].staged.as_ref().unwrap()).unwrap();
     assert_eq!(version(&upgraded), "1.4");
+    assert_eq!(upgraded.query_row("SELECT payload_json FROM entities WHERE entity_id='old-note'", [], |r| r.get::<_, String>(0)).unwrap(), discussion);
     let record = |db: &Connection, id: &str| -> (serde_json::Value, serde_json::Value) {
         let (v, m): (String, String) = db.query_row("SELECT values_json, meta_json FROM table_records WHERE record_id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         (serde_json::from_str(&v).unwrap(), serde_json::from_str(&m).unwrap())

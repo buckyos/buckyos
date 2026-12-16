@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { renderPackage } from './print-package'
 import { devices, type Page } from '@playwright/test'
-import { test, expect, asUser, fitAll, mainMenu, openPhoneMenu, openWorkspacePage, phoneRow, setCanvasMode, Api } from './fixtures'
+import { test, expect, asUser, expectAllCommitted, fitAll, mainMenu, openPhoneMenu, openWorkspacePage, phoneRow, setCanvasMode, Api } from './fixtures'
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABAAAAAJCAIAAAC0SDtlAAAAFElEQVR42mPQiDpBEmIY1TAoNAAAk1q5oVLxFXwAAAAASUVORK5CYII=', 'base64')
 const alice = 'tok-alice', bob = 'tok-bob'
@@ -52,6 +52,7 @@ const control = (page: Page, id: string) => page.getByTestId('aiws-block-' + id)
 const bar = (page: Page) => control(page, 'trip-bar')
 const day = (page: Page) => bar(page).getByTestId('aiws-schedule-day')
 const schedule = (page: Page, name: string) => bar(page).getByTestId('aiws-schedule-' + name)
+const notesWall = (page: Page) => page.getByTestId('aiws-note-wall-notes-wall')
 const openPhoneFilters = async (page: Page) => {
   await schedule(page, 'members').tap()
   await expect(schedule(page, 'filters')).toBeInViewport({ ratio: 0.99 })
@@ -200,7 +201,8 @@ test('Team trip wizard · direct creation preserves the brief, manual currency a
   await expect(page.getByTestId('aiws-jarvis')).toHaveCount(0)
   expect(await creationRequests(page)).toEqual([])
   await pick(page, 'page-bookings')
-  await expect(page.getByTestId('aiws-block-expenses-1')).toBeAttached()
+  await expect(page.getByTestId('aiws-flow-open-expenses-1')).toBeVisible()
+  await page.getByTestId('aiws-flow-open-coverage').click()
   await expect(control(page, 'coverage').getByTestId('trip-currency')).toContainText('CNY')
 })
 
@@ -238,12 +240,35 @@ test('Team trip wizard · Agent receives the actual workspace, all requirements 
   expect((await api.rpc(alice, 'ws.get_info', { workspace_id: id })).title).toBe('巴黎之旅')
   const bookings = (await api.read(alice, id, 'bookings')).content
   expect(bookings.fields.map((f: { field_id: string }) => f.field_id)).not.toContain('currency')
-  expect(JSON.stringify(bookings.payload.config.forms)).not.toMatch(/"(currency|paid|quote)"/)
+  expect(JSON.stringify(bookings.payload.config)).not.toMatch(/"(currency|paid|quote)"/)
   expect((await api.table(alice, id, { source_id: 'trip' })).rows[0].values).toMatchObject({ accounting: 'off', currency: '' })
   await page.getByTestId('aiws-jarvis-close').click()
   await pick(page, 'page-bookings')
-  await expect(page.getByTestId('aiws-block-bookings-1')).toBeAttached()
+  await expect(page.getByTestId('aiws-cell-frame-bookings-1')).toBeAttached()
+  await expect(page.getByTestId('aiws-flow-open-expenses-1')).toHaveCount(0)
   await expect(page.getByTestId('aiws-block-expenses-1')).toHaveCount(0)
+  await page.getByTestId('aiws-card-add').click()
+  const draft = page.getByTestId('aiws-table-new-form')
+  await draft.getByTestId('aiws-record-field-title').locator('input').fill('巴黎旅馆')
+  await page.getByTestId('aiws-table-record-add').click()
+  await expect(draft).toHaveCount(0)
+  await page.locator('.aiws-table-card').getByText('巴黎旅馆').click()
+  const order = page.getByTestId('aiws-order-source')
+  await expect(page.getByTestId('aiws-record-field-paid')).toHaveCount(0)
+  await order.getByTestId('aiws-link-order').click()
+  await order.getByTestId('aiws-order-json').fill(JSON.stringify({
+    site: 'hotel.example.org', order_id: 'ROOM-42', placed_on: '2027-02-03', status: 'placed',
+    items: [{ name: 'Chambre', quantity: 1 }], total: { currency: 'EUR', amount: 61005 },
+  }))
+  await order.getByTestId('aiws-order-preview').click()
+  await expect(order.getByTestId('aiws-order-confirm')).toBeVisible()
+  await expect(order.getByTestId('aiws-order-paid')).toHaveCount(0)
+  await expect(order).not.toContainText(/total|EUR|61005/)
+  await order.getByTestId('aiws-order-confirm').click()
+  await expect(order.locator(':scope > details > summary')).toContainText('placed')
+  await order.locator(':scope > details > summary').click()
+  await expect(order.locator('pre')).not.toContainText(/total|EUR|61005/)
+  expect((await api.table(alice, id, { source_id: 'bookings' })).rows[0].values).not.toHaveProperty('paid')
 })
 
 test('Team trip wizard · retrying a failed Agent message reuses the workspace', async ({ page }) => {
@@ -888,12 +913,389 @@ test.describe('M01–02', () => {
     await expect(page.locator('.aiws-reading-nav, [data-floating-id=trip-bar]')).toHaveCount(0)
   })
 
-  test('a coverage link opens the matching order from a different full-screen block', async ({ api, page }) => {
+  test('TR07 · save the booking card menu on the block, dismiss it and add a linked task and a child', async ({ page, api }) => {
+    const { workspace_id } = await create(api)
+    await openWorkspacePage(page, alice, workspace_id, 'page-bookings')
+    const hotel = page.locator('.aiws-table-card[data-record-id="hotel"]')
+    await expect(hotel.getByTestId('aiws-card-amount')).toContainText('60,000')
+    await page.getByTestId('aiws-table-properties').tap()
+    await page.getByTestId('aiws-setup-cards').tap()
+    await page.getByTestId('aiws-card-actions-menu').check()
+    await page.getByTestId('aiws-card-amount-status').check()
+    await page.getByTestId('aiws-card-scope').selectOption('block')
+    await page.getByTestId('aiws-card-save').tap()
+    await expect(page.getByTestId('aiws-card-setup-panel')).toHaveCount(0)
+    await expectAllCommitted(page)
+    const config = (await api.read(alice, workspace_id, 'bookings-1')).content.payload.config
+    expect(config.card).toMatchObject({ actions: 'menu', amount_position: 'status', paid: 'paid' })
+    expect((await api.read(alice, workspace_id, 'bookings')).content.payload.config.card.actions).toBeUndefined()
+
+    const more = hotel.getByTestId('aiws-card-menu')
+    const menu = page.getByTestId('aiws-tree-row-menu')
+    await more.tap()
+    await expect(menu).toBeVisible()
+    await page.locator('.aiws-sheet-layer').filter({ has: menu }).tap({ position: { x: 12, y: 12 } })
+    await expect(menu).toHaveCount(0)
+    await expect(page.getByTestId('aiws-table-record-panel')).toHaveCount(0)
+
+    await more.tap()
+    await menu.getByTestId('aiws-ctl-menu-add-task').tap()
+    const task = page.getByTestId('aiws-linked-todo-title')
+    await task.fill('确认酒店入住时间')
+    await task.press('Enter')
+    await expect(task).toHaveCount(0)
+    const find = async (source_id: string, title: string) => (await api.table(alice, workspace_id, { source_id, tree: false })).rows.find(r => r.values.title === title)?.values
+    await expect.poll(() => find('todos', '确认酒店入住时间')).toMatchObject({ category: 'booking', booking: ref('bookings', 'hotel') })
+    await more.tap()
+    page.once('dialog', dialog => dialog.accept())
+    await menu.getByTestId('aiws-ctl-menu-tree-add-child').tap()
+    await page.getByTestId('aiws-table-new-form').getByTestId('aiws-record-field-title').locator('input').fill('第二间客房')
+    await page.getByTestId('aiws-table-record-add').tap()
+    await expect.poll(() => find('bookings', '第二间客房')).toMatchObject({ parent: ref('bookings', 'hotel') })
+  })
+
+  test('TR07 · link a CYFS order in place, restrict attachments and return from its task', async ({ page, api }) => {
+    const ws = await create(api)
+    const { workspace_id } = ws
+    const source_id = 'bookings'
+    const main = (await api.table(alice, workspace_id, { source_id })).rows.find(r => r.record_id === 'flight')!
+    const children = ['去程', '返程'].map((title, i) => ({ record_id: 'leg' + i, values: {
+      title, date: i ? '2027-04-16' : '2027-04-12', kind: 'transport', status: 'booked', billing: 'included', currency: 'CNY',
+      paid: i ? 4320 : 4160, order: i ? 'e' : 'd', parent: ref(source_id, 'flight'),
+    } }))
+    const initial = await api.commit(alice, ws, [
+      { op: 'table.set_values', source_id, values: Object.entries({
+        title: '关西往返机票', date: '2027-04-12', end_date: '2027-04-16', kind: 'transport', order: 'b',
+        tips: '提前两小时到达机场，带好护照。', assignee: ['alice', 'bob'],
+      }).map(([field_id, value]) => ({ field_id, record_id: 'flight', value, expect: { rev: main.revs[field_id] ?? 0 } })) },
+      { op: 'table.insert_records', source_id, records: children },
+    ])
+    expect(initial.status, JSON.stringify(initial)).toBe('accepted')
+    await page.setContent('<h1>Kansai · 04.12</h1><p>PRIVATE-2048</p>')
+    const pdf = await page.pdf({ format: 'A5' })
+    await openWorkspacePage(page, alice, workspace_id, 'page-bookings')
+    const flow = page.getByTestId('aiws-flow-host')
+    const card = (id: string) => flow.locator('[data-record-id="' + id + '"]')
+    const panel = page.getByTestId('aiws-table-record-panel')
+    const close = () => page.getByTestId('aiws-table-record-close').tap()
+    const fold = page.getByTestId('aiws-tree-fold-flight')
+    const todos = page.getByTestId('aiws-todo-bookings-todos')
+    const add = page.getByTestId('aiws-todo-add-bookings-todos')
+    await expect(card('flight')).toContainText('关西往返机票')
+    await expect(card('leg0')).toHaveCount(0)
+    const before = await api.headSeq(alice, workspace_id)
+    await fold.tap()
+    await expect(card('leg0')).toContainText('2027-04-12')
+    await expect(card('leg1')).toContainText('2027-04-16')
+    expect(await api.headSeq(alice, workspace_id)).toEqual(before)
+    await card('flight').getByText('关西往返机票').tap()
+    const order = { site: 'air.example.org', order_id: 'PRIVATE-2048', placed_on: '2027-02-03', status: 'placed',
+      items: [{ name: 'KIX outbound', quantity: 2 }, { name: 'KIX return', quantity: 2 }], total: { currency: 'CNY', amount: 848000 } }
+    await expect(panel.getByTestId('aiws-link-order')).toBeVisible()
+    const propose = async (value: object) => {
+      await panel.getByTestId('aiws-link-order').tap()
+      await panel.getByTestId('aiws-order-json').fill(JSON.stringify(value))
+      await panel.getByTestId('aiws-order-preview').tap()
+    }
+    await propose(order)
+    await expect(panel.getByTestId('aiws-order-paid')).not.toBeChecked()
+    await panel.getByTestId('aiws-order-paid').check()
+    await picture(page, 'bookings-confirm')
+    await panel.getByTestId('aiws-order-confirm').tap()
+    await expect(panel.getByTestId('aiws-order-source').locator(':scope > details > summary')).toContainText('placed')
+    const sources = () => api.table(alice, workspace_id, { source_id: 'order-sources' })
+    expect((await sources()).rows).toHaveLength(1)
+    await propose(order)
+    await expect(panel.getByTestId('aiws-order-source')).toContainText('此版本已关联')
+    await panel.getByTestId('aiws-order-source').getByText('取消', { exact: true }).tap()
+    await panel.getByTestId('aiws-private-file').setInputFiles({ name: 'personal.pdf', mimeType: 'application/pdf', buffer: pdf })
+    await expect(panel.getByText('personal.pdf')).toBeVisible()
+    const original = (await api.rpc(alice, 'dir.list', { workspace_id, entity_id: 'private-files' })).members['personal.pdf']
+    const documents = [{ kind: 'receipt', name: 'personal.pdf', object: original.object_id }]
+    await propose({ ...order, status: 'refunded', documents })
+    await expect(panel.getByTestId('aiws-order-source')).toContainText('变更字段')
+    await panel.getByTestId('aiws-order-confirm').tap()
+    await expect(panel.getByTestId('aiws-order-source').locator(':scope > details > summary')).toContainText('refunded')
+    await expect(panel.getByTestId('aiws-order-source')).toContainText('请核对')
+    await propose(order)
+    await expect(panel.getByTestId('aiws-order-source')).toContainText('旧版本')
+    await panel.getByTestId('aiws-order-source').getByText('取消', { exact: true }).tap()
+    const versions = (await sources()).rows
+    expect(versions).toHaveLength(2)
+    expect(versions.map(r => JSON.parse(String(r.values.object)))).toContainEqual({ ...order, status: 'refunded', documents })
+    const actual = await api.table(alice, workspace_id, { source_id, tree: false })
+    expect(actual.rows).toHaveLength(4)
+    expect(actual.rows.find(r => r.record_id === 'flight')!.values).toMatchObject({ title: '关西往返机票', currency: 'CNY', paid: 8480, status: 'partial' })
+    expect(JSON.stringify(actual.rows)).not.toContain('PRIVATE-2048')
+    await panel.getByRole('button', { name: /personal\.pdf/ }).tap()
+    const preview = page.getByTestId('aiws-directory-preview')
+    await expect(preview).toHaveAttribute('data-name', 'personal.pdf')
+    await expect(preview.locator('canvas').first()).toBeVisible()
+    await picture(page, 'bookings-private')
+    await preview.getByTestId('content-preview-exit').click()
+    await close()
+    await expect(card('flight').getByTestId('aiws-card-amount')).toContainText('8,480')
+    await picture(page, 'bookings-open')
+    await card('leg1').getByTestId('aiws-card-assignee').tap()
+    await page.getByTestId('aiws-people-picker').locator('[data-principal="bob"]').tap()
+    await page.getByTestId('aiws-card-quick').getByRole('button', { name: '保存' }).tap()
+    await expect.poll(async () => (await api.table(alice, workspace_id, { source_id, tree: false })).rows.find(r => r.record_id === 'leg1')?.values.assignee).toEqual(['bob'])
+    await card('leg1').getByTestId('aiws-card-status').tap()
+    const quick = page.getByTestId('aiws-card-quick')
+    await expect(quick).toBeVisible()
+    await picture(page, 'bookings-status')
+    await quick.getByRole('option', { name: /复核/ }).tap()
+    await expect(card('leg1').getByTestId('aiws-card-status')).toContainText('复核')
+    await expect(card('leg0').getByTestId('aiws-card-status')).toContainText('已预订')
+    await card('leg1').locator('..').getByText('添加待办').tap()
+    const input = page.getByTestId('aiws-linked-todo-title')
+    await input.fill('核对返程机票')
+    await input.press('Enter')
+    await expect(input).toHaveCount(0)
+    await fold.tap()
+    await expect(card('leg1')).toHaveCount(0)
+    await add.scrollIntoViewIfNeeded()
+    await expect(todos).toContainText('买票')
+    await expect(todos).not.toContainText('整理照片')
+    await add.fill('打印登机牌')
+    await add.press('Enter')
+    const tasks = () => api.table(alice, workspace_id, { source_id: 'todos', tree: false })
+    await expect.poll(async () => (await tasks()).rows.find(r => r.values.title === '打印登机牌')?.values.category).toBe('booking')
+    const task = (await tasks()).rows.find(r => r.values.title === '核对返程机票')!
+    expect(task.values.booking).toMatchObject(ref('bookings', 'leg1'))
+    const linked = page.getByTestId('aiws-todo-link-' + task.record_id)
+    await flow.evaluate(el => { el.scrollTop = el.scrollHeight })
+    await expect(linked).toBeVisible()
+    await picture(page, 'bookings-tasks')
+    await linked.tap()
+    await expect(card('leg1')).toBeInViewport()
+    expect((await api.read(bob, workspace_id, 'order-sources')).ok).toBe(false)
+    expect((await api.rpc(bob, 'dir.list', { workspace_id, entity_id: 'private-files' })).ok).toBe(false)
+    await openWorkspacePage(page, bob, workspace_id, 'page-bookings')
+    await expect(card('flight')).toContainText('关西往返机票')
+    await expect(card('flight').locator('..')).not.toContainText('附件')
+    await card('flight').getByText('关西往返机票').tap()
+    await expect(panel.getByTestId('aiws-share-file')).toBeAttached()
+    await expect(panel.getByTestId('aiws-private-file')).toHaveCount(0)
+    await expect(panel.getByTestId('aiws-order-source')).toHaveCount(0)
+    await expect(panel).not.toContainText('personal.pdf')
+    await close()
+    await flow.evaluate(el => { el.scrollTop = el.scrollHeight })
+    await linked.tap()
+    await expect(card('leg1')).toBeInViewport()
+    await expect(card('leg1')).toContainText('复核')
+    await flow.evaluate(el => { el.scrollTop = el.scrollHeight })
+    await todos.locator('[data-proj="bookings-todos~check~' + task.record_id + '"]').tap()
+    await expect.poll(async () => (await tasks()).rows.find(r => r.record_id === task.record_id)?.values.done_at).toBeTruthy()
+  })
+
+  test('TR07 · reattach a private file, share a separate document and keep individual row links', async ({ page, api }) => {
+    const { workspace_id } = await create(api)
+    await openWorkspacePage(page, alice, workspace_id, 'page-bookings')
+    const row = (id: string) => page.locator('.aiws-table-card[data-record-id="' + id + '"]')
+    const open = (id: string) => row(id).locator('strong').first().tap()
+    const close = () => page.getByTestId('aiws-table-record-close').tap()
+    const panel = page.getByTestId('aiws-table-record-panel')
+    const secret = { name: 'tickets.png', mimeType: 'image/png', buffer: Buffer.concat([PNG, Buffer.from(workspace_id)]) }
+    const share = { ...secret, name: 'guide.png', buffer: PNG }
+    const file = panel.getByText(secret.name, { exact: true })
+    const privateInput = panel.getByTestId('aiws-private-file')
+    await open('hotel')
+    await privateInput.setInputFiles(secret)
+    await expect(file).toBeVisible()
+    page.on('dialog', dialog => dialog.accept())
+    await panel.getByRole('button', { name: '解除关联' }).tap()
+    await expect(file).toHaveCount(0)
+    await privateInput.setInputFiles(secret)
+    await expect(file).toBeVisible()
+    await panel.getByTestId('aiws-share-file').setInputFiles(share)
+    await expect(panel.getByText(share.name)).toBeVisible()
+    await close()
+    await expect(row('hotel').locator('..')).toContainText('附件 2')
+    await open('flight')
+    await privateInput.setInputFiles(secret)
+    await expect(panel.locator('.aiws-relation-files')).toContainText('tickets')
+    await close()
+    await expect(row('hotel').locator('..')).toContainText('附件 2')
+    await expect(row('flight').locator('..')).toContainText('附件 1')
+    await openWorkspacePage(page, bob, workspace_id, 'page-bookings')
+    await expect(row('hotel').locator('..')).toContainText('附件 1')
+    await expect(row('flight').locator('..')).not.toContainText('附件')
+    await open('hotel')
+    await expect(panel.getByText(share.name)).toBeVisible()
+    await expect(panel).not.toContainText('tickets')
+  })
+
+  test('TR07 · co-edit a booking and invalidate an authorized read-only source without giving access to files', async ({ api, page, browser }) => {
+    const ws = await create(api)
+    const { workspace_id } = ws
+    const rows = async () => (await api.table(alice, workspace_id, { source_id: 'bookings' })).rows
+    const flight = (await rows()).find(r => r.record_id === 'flight')!
+    const change = (actor: string, field_id: string, value: string, rev = flight.revs[field_id]) => api.commit(actor, ws, [
+      { op: 'table.set_values', source_id: 'bookings', values: [{ record_id: 'flight', field_id, value, expect: { rev: rev ?? 0 } }] },
+    ])
+    const edits = await Promise.all([change(alice, 'tips', '请提前值机'), change(bob, 'date', '2027-04-12')])
+    expect(edits.map(e => e.status)).toEqual(['accepted', 'accepted'])
+    expect((await change(bob, 'tips', '晚点值机')).status).toBe('conflict')
+    const next = (await rows()).find(r => r.record_id === 'flight')!
+    expect(next.values).toMatchObject({ tips: '请提前值机', date: '2027-04-12' })
+    expect((await change(bob, 'tips', '起飞前两小时值机', next.revs.tips)).status).toBe('accepted')
+    const grant = async (read: boolean) => {
+      const result = await api.rpc(alice, 'acl.set', { workspace_id, changes: [
+        { subject: 'bob', resource: 'order-sources', ...(read ? { allow: ['read'] } : {}) },
+      ] })
+      expect(result.ok, JSON.stringify(result)).toBe(true)
+    }
+    await grant(true)
+    const peer = await browser.newPage({ ...devices['Pixel 7'], locale: 'zh-CN' })
+    try {
+      await Promise.all([openWorkspacePage(page, alice, workspace_id, 'page-bookings'), openWorkspacePage(peer, bob, workspace_id, 'page-bookings')])
+      const open = (p: Page) => p.locator('.aiws-table-card[data-record-id="flight"] strong').tap()
+      await Promise.all([open(page), open(peer)])
+      const remote = peer.getByTestId('aiws-order-source')
+      await expect(remote).toBeAttached()
+      await expect(peer.getByTestId('aiws-link-order')).toHaveCount(0)
+      await expect(peer.getByTestId('aiws-private-file')).toHaveCount(0)
+      const propose = async () => {
+        await page.getByTestId('aiws-link-order').tap()
+        await page.getByTestId('aiws-order-json').fill(JSON.stringify({ site: 'air.example.org', order_id: 'HIDDEN-001',
+          placed_on: '2027-03-10', status: 'placed', items: [{ name: '机票原单', quantity: 1 }] }))
+        await page.getByTestId('aiws-order-preview').tap()
+      }
+      await propose()
+      await page.getByTestId('aiws-order-source').getByRole('checkbox').check()
+      expect((await change(bob, 'title', '四人机票')).status).toBe('accepted')
+      await page.getByTestId('aiws-order-confirm').tap()
+      await expect(page.getByTestId('aiws-order-source').getByRole('alert')).toBeVisible()
+      expect((await api.table(alice, workspace_id, { source_id: 'order-sources' })).rows).toHaveLength(0)
+      await expect(page.getByTestId('aiws-record-field-title').locator('input')).toHaveValue('四人机票')
+      await page.getByTestId('aiws-order-preview').tap()
+      await expect(page.getByTestId('aiws-order-source').getByRole('checkbox')).not.toBeChecked()
+      await page.getByTestId('aiws-order-confirm').tap()
+      await expect(remote.locator('summary')).toContainText('placed')
+      await remote.locator('summary').tap()
+      await expect(remote.locator('pre')).toContainText('HIDDEN-001')
+      expect((await rows()).find(r => r.record_id === 'flight')!.values.title).toBe('四人机票')
+      await grant(false)
+      await expect(remote).toHaveCount(0)
+      await expect(peer.getByTestId('aiws-table-record-panel')).not.toContainText('HIDDEN-001')
+    } finally { await peer.close() }
+  })
+
+  test('TR07 · a child starts clean, task links survive parent-only deletion and private preview closes on revocation', async ({ api, page }) => {
+    const ws = await create(api)
+    const { workspace_id } = ws
+    const acl = async (grant: boolean) => {
+      const answer = await api.rpc(alice, 'acl.set', { workspace_id, changes: [
+        { subject: 'bob', resource: 'private-files', ...(grant ? { allow: ['read'] } : {}) },
+      ] })
+      expect(answer.ok, JSON.stringify(answer)).toBe(true)
+    }
+    const { object_id } = await api.uploadAsset(alice, workspace_id, Buffer.concat([PNG, Buffer.from(workspace_id)]))
+    const member = { entity_id: 'private-files', name: 'flight-2048.png', expect: { rev: 0 } }
+    const created = await api.commit(alice, ws, [
+      { op: 'dir.set_member', ...member, member: { kind: 'file', object_id } },
+      { op: 'dir.link', ...member, link: { item: { entity_id: 'bookings', selector: { kind: 'table_record', record_id: 'hotel' } } } },
+      { op: 'table.insert_records', source_id: 'todos', records: [{ record_id: 'voucher-check', values: {
+        title: '确认入住凭证', status: 'doing', booking: ref('bookings', 'hotel'), due: 'D-2', parent: ref('todos', 'hotel'),
+      } }] },
+    ])
+    expect(created.status, JSON.stringify(created)).toBe('accepted')
+    await acl(true)
+    await openWorkspacePage(page, bob, workspace_id, 'page-bookings')
+    const row = (id: string) => page.locator('.aiws-table-card[data-record-id="' + id + '"]').locator('..')
+    await row('hotel').getByText('附件 1').tap()
+    await page.getByText(member.name, { exact: true }).tap()
+    const preview = page.getByTestId('aiws-directory-preview')
+    await expect(preview).toBeVisible()
+    await acl(false)
+    await expect(preview).toHaveCount(0)
+    await expect(row('hotel')).not.toContainText('附件')
+    const url = api.base + '/asset/' + workspace_id + '/' + object_id
+    expect([403, 404]).toContain((await fetch(url, { headers: { authorization: 'Bearer ' + bob } })).status)
+    await openWorkspacePage(page, alice, workspace_id, 'page-bookings')
+    page.on('dialog', dialog => dialog.accept())
+    await row('hotel').getByTestId('aiws-card-child').tap()
+    const draft = page.getByTestId('aiws-table-new-form')
+    await draft.getByTestId('aiws-record-field-title').locator('input').fill('第二晚')
+    await expect(draft.getByTestId('aiws-record-field-paid').locator('input')).toHaveValue('')
+    await page.getByTestId('aiws-table-record-add').tap()
+    const orders = async () => (await api.table(alice, workspace_id, { source_id: 'bookings', tree: false })).rows
+    await expect.poll(async () => (await orders()).length).toBe(3)
+    const child = (await orders()).find(r => r.values.title === '第二晚')!
+    expect(child.values.parent).toMatchObject(ref('bookings', 'hotel'))
+    expect(child.values.paid).toBeUndefined()
+    await row('hotel').getByTestId('aiws-card-menu').tap()
+    await page.getByTestId('aiws-ctl-menu-tree-delete').tap()
+    await page.getByTestId('aiws-tree-delete-only').tap()
+    await expect.poll(async () => (await orders()).length).toBe(2)
+    expect((await orders()).find(r => r.record_id === child.record_id)!.values.parent).toBeUndefined()
+    const tasks = (await api.table(alice, workspace_id, { source_id: 'todos', tree: false })).rows
+    const task = tasks.find(r => r.record_id === 'voucher-check')!
+    expect(task.values).toMatchObject({ category: 'booking', status: 'doing', due: 'D-2', parent: ref('todos', 'hotel') })
+    expect(task.values.booking).toBeUndefined()
+    expect((await api.rpc(alice, 'dir.list', { workspace_id, entity_id: 'private-files' })).members[member.name].object_id).toBe(object_id)
+  })
+
+  test('TR07 · shared multiline note and mobile scrolling over a long title, 45 orders and pasted tasks', async ({ page, api }) => {
+    const ws = await create(api, true)
+    const { workspace_id } = ws
+    await openWorkspacePage(page, alice, workspace_id, 'page-bookings')
+    const flow = page.getByTestId('aiws-flow-host')
+    const note = flow.getByTestId('aiws-cell-frame-booking-notes-1')
+    await expect(flow.getByTestId('aiws-card-add')).toBeVisible()
+    await note.locator('.aiws-cell-body').tap()
+    await page.keyboard.insertText('接送由领队确认')
+    await page.keyboard.press('Enter')
+    await page.keyboard.insertText('记得核对人数')
+    await expect(note).toContainText('记得核对人数')
+    await expectAllCommitted(page)
+    await openWorkspacePage(page, bob, workspace_id, 'page-bookings')
+    await expect(note).toContainText('接送由领队确认')
+    await expect(note).toContainText('记得核对人数')
+    const entries = Array.from({ length: 45 }, (_, index) => ({ record_id: 'order-' + index, values: {
+      title: index ? '交通 ' + index : '关西机场往返大阪及京都站的接送专车与全员行李托运安排',
+      status: 'to-book', kind: 'transport', assignee: ['alice', 'bob', 'foot'], order: 'b' + String(index).padStart(2, '0') + 'a',
+    } }))
+    const inserted = await api.commit(alice, ws, [{ op: 'table.insert_records', source_id: 'bookings', records: entries }])
+    expect(inserted.status, JSON.stringify(inserted)).toBe('accepted')
+    const first = flow.locator('[data-record-id="order-0"]')
+    const last = flow.locator('[data-record-id="order-44"]')
+    const add = page.getByTestId('aiws-todo-add-bookings-todos')
+    for (const [width, height] of [[320, 568], [844, 390], [390, 844]]) {
+      await page.setViewportSize({ width, height })
+      await flow.evaluate(el => { el.scrollTop = 0 })
+      await expect(first).toBeInViewport()
+      await picture(page, 'bookings-' + width)
+      await expect.poll(async () => {
+        await flow.evaluate(el => { el.scrollTop = el.scrollHeight })
+        return last.count()
+      }).toBe(1)
+      await last.scrollIntoViewIfNeeded()
+      await expect(last).toBeInViewport()
+      await add.scrollIntoViewIfNeeded()
+      await expect(add).toBeInViewport()
+      expect(await flow.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThan(3)
+    }
+    await add.evaluate(el => {
+      const data = new DataTransfer()
+      data.setData('text/plain', '准备签证\n  核对有效期')
+      el.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }))
+    })
+    const tasks = () => api.table(alice, workspace_id, { source_id: 'todos', tree: false })
+    await expect.poll(async () => (await tasks()).rows.filter(r => ['准备签证', '核对有效期'].includes(String(r.values.title)) && r.values.category === 'booking').length).toBe(2)
+    const pasted = (await tasks()).rows.filter(r => ['准备签证', '核对有效期'].includes(String(r.values.title)))
+    expect(pasted.find(r => r.values.title === '核对有效期')?.values.parent).toMatchObject(ref('todos', pasted.find(r => r.values.title === '准备签证')!.record_id))
+  })
+
+  test('a coverage link opens the matching order from the bookings flow', async ({ api, page }) => {
     const { workspace_id } = await create(api)
     const before = await api.headSeq(bob, workspace_id)
     await openWorkspacePage(page, bob, workspace_id)
     await pick(page, 'page-bookings', true)
-    await showBlock(page, 'coverage')
+    await expect(page.getByTestId('aiws-cell-frame-bookings-1')).toContainText('机票')
+    await picture(page, 'booking-026')
+    await page.getByTestId('aiws-flow-open-coverage').tap()
     await control(page, 'coverage').getByTestId('trip-need-i0').getByRole('button', { name: '机票', exact: true }).tap()
     await expect(page.getByTestId('aiws-table-record-title')).toContainText('机票')
     expect(await api.headSeq(bob, workspace_id)).toBe(before)
@@ -918,6 +1320,9 @@ test('TR12 · clone and package round trip retain local references', async ({ ap
       bindings: { stops: { entity_id: 'plan', selector: { kind: 'table_query', tree: true, sorts: [{ field_id: 'date', direction: 'asc' }] } } },
     })
     expect((await read('photos')).bindings.items.entity_id).toBe('plan')
+    expect((await read('page-tips')).config.default_note_wall).toEqual({ entity_id: 'notes-wall' })
+    expect((await read('notes-wall')).kind).toBe('sticky-note-wall')
+    expect((await read('tips-1')).source_ref.entity_id).toBe('tips')
     expect((await read('all-photos')).config.mobile_album.wall).toEqual({ entity_id: 'photos' })
     expect((await read('page-photos')).config.extend_to_edges).toEqual([{ entity_id: 'photos' }, { entity_id: 'all-photos' }])
     for (const id of ['prep-photos', 'stamps']) expect((await read(id)).config.mobile_album).toBeUndefined()
@@ -959,9 +1364,84 @@ test('B04–06 · lunch lives in one Notes thread, changes choice only with conf
   await bar(page).getByTestId('aiws-schedule-open').click()
   await expect(control(page, 'trip-day-1-nav').getByTestId('trip-day')).toBeVisible()
   await resolveLunch(api, page, ws, 'lunch')
+  const outline = await api.outline(alice, ws.workspace_id)
+  const posted = outline.filter(e => e.parent_id === 'notes-wall')
+  expect(posted).toMatchObject([{ view_type: 'note', slot: 's0' }])
+  expect(outline.filter(e => e.source_id === posted[0].source_id).map(e => e.parent_id).sort()).toEqual(['notes-wall', 'trip-day-1'])
+  expect((await api.read(alice, ws.workspace_id, posted[0].source_id)).content.payload.target).toMatchObject({
+    entity_id: 'plan', selector: { kind: 'table_record', record_id: 'i5' },
+  })
   await openWorkspacePage(page, bob, ws.workspace_id, 'page-tips')
-  await expect(page.locator('.aiws-paper')).toContainText('12:30 车站东口集合')
-  await expect(page.locator('.aiws-paper a.aiws-navigate')).toHaveAttribute('href', /destination=35.03/)
+  await expect(notesWall(page)).toContainText('12:30 车站东口集合')
+  await notesWall(page).getByTestId('aiws-note-' + posted[0].source_id).click()
+  await expect(page.getByTestId('aiws-annotations-filter').locator('.aiws-note-result a.aiws-navigate')).toHaveAttribute('href', /destination=35.03/)
+})
+
+test('A wall post linked in the editor appears on its existing Day in the same commit', async ({ api, page }) => {
+  const { workspace_id } = await create(api)
+  page.on('dialog', d => d.accept())
+  await openWorkspacePage(page, alice, workspace_id)
+  await day(page).selectOption('D1')
+  await schedule(page, 'open').click()
+  await expect(control(page, 'trip-day-1-nav').getByTestId('trip-day')).toBeVisible()
+  await pick(page, 'page-tips')
+  const head = await api.headSeq(alice, workspace_id)
+  await page.getByTestId('aiws-wall-add').click()
+  const draft = page.getByTestId('aiws-note-draft')
+  await draft.locator('textarea').fill('赏樱集合点\n在桥南头等大家')
+  await draft.getByText('选地点或记录').click()
+  await draft.locator('.aiws-note-picker select').selectOption('plan')
+  await draft.getByTestId('aiws-record-option').filter({ hasText: '河边赏樱' }).click()
+  await page.getByTestId('aiws-note-draft-save').click()
+  await expect(notesWall(page)).toContainText('在桥南头等大家')
+  expect(await api.headSeq(alice, workspace_id)).toBe(head + 1)
+  const outline = await api.outline(alice, workspace_id)
+  const posted = outline.filter(e => e.parent_id === 'notes-wall')
+  expect(posted).toHaveLength(1)
+  const { source_id } = posted[0]
+  expect(outline.filter(e => e.source_id === source_id).map(e => e.parent_id).sort()).toEqual(['notes-wall', 'trip-day-1'])
+  expect((await api.read(alice, workspace_id, source_id)).content.payload.target).toMatchObject({
+    entity_id: 'plan', selector: { kind: 'table_record', record_id: 'i2' },
+  })
+  await pick(page, 'trip-day-1')
+  await expect(page.getByTestId('aiws-note-' + source_id)).toContainText('在桥南头等大家')
+})
+
+test('An Overview post keeps one record link when its Day is created later and another member replies from Notes', async ({ api, page, browser }) => {
+  const ws = await create(api)
+  page.on('dialog', d => d.accept())
+  await openWorkspacePage(page, alice, ws.workspace_id)
+  await day(page).selectOption('D1')
+  await page.getByTestId('aiws-quick').click()
+  await page.getByTestId('aiws-quick-record').selectOption('i2')
+  await page.getByTestId('aiws-quick-note').click()
+  await page.getByTestId('aiws-note-draft').locator('textarea').fill('赏樱\n从哪一边上桥？')
+  await page.getByTestId('aiws-note-draft-save').click()
+  await expect(page.getByTestId('aiws-annotations-filter')).toContainText('从哪一边上桥')
+  await page.getByTestId('aiws-annotations-filter-clear').click()
+  const list = () => api.outline(alice, ws.workspace_id)
+  const [cell] = (await list()).filter(e => e.parent_id === 'notes-wall')
+  const source = await api.read(alice, ws.workspace_id, cell.source_id)
+  expect(source.parent_id).toBe('page-tips-content')
+  expect(source.content.payload.target).toMatchObject({ entity_id: 'plan', selector: { kind: 'table_record', record_id: 'i2' } })
+  expect((await list()).some(e => e.entity_id === 'trip-day-1')).toBeFalsy()
+  await schedule(page, 'open').click()
+  await expect(page.getByTestId('aiws-flow-host')).toBeVisible()
+  const dayCard = page.getByTestId('aiws-note-' + cell.source_id)
+  await expect(dayCard).toContainText('从哪一边上桥')
+  expect((await list()).filter(e => e.source_id === cell.source_id).map(e => e.parent_id).sort()).toEqual(['notes-wall', 'trip-day-1'])
+  const peer = await browser.newPage({ ...devices['Pixel 7'], locale: 'zh-CN' })
+  try {
+    await openWorkspacePage(peer, bob, ws.workspace_id, 'page-tips')
+    await notesWall(peer).getByTestId('aiws-note-replies-' + cell.source_id).tap()
+    const thread = peer.getByTestId('aiws-annotations-filter')
+    await thread.locator('.aiws-reply textarea').fill('从东边上桥')
+    await thread.getByTestId('aiws-annotation-save').tap()
+    await expect(thread.getByRole('log')).toContainText('从东边上桥')
+    await dayCard.getByTestId('aiws-note-replies-' + cell.source_id).click()
+    await expect(page.getByTestId('aiws-annotations-filter').getByRole('log')).toContainText('从东边上桥')
+    expect((await list()).filter(e => e.parent_id === 'notes-wall')).toHaveLength(1)
+  } finally { await peer.close() }
 })
 
 async function dropMemory(page: Page, name: string, x: number) {
@@ -1129,7 +1609,7 @@ test('B01–03, C01–08 · two members share a day, a check-in, one original an
     expect(await pages()).toHaveLength(6)
     await resolveLunch(api, page, ws, 'shared-lunch')
     await openWorkspacePage(peer, 'tok-foot', ws.workspace_id, 'page-tips')
-    await expect(peer.locator('.aiws-paper')).toContainText('12:30 车站东口集合')
+    await expect(notesWall(peer)).toContainText('12:30 车站东口集合')
     await picture(peer, 'shared-notes')
     const beforeTime = (await api.table(bob, ws.workspace_id, { source_id: 'plan' })).rows.find(r => r.record_id === 'i7')!
     const edit = await api.commit(bob, ws, [
@@ -1214,6 +1694,7 @@ test('A02, B07–09 · partial ticket coverage, a shared hotel bill and an isola
     { record_id: 'flight', field_id: 'assignee', value: ['foot'], expect: { rev: flight.revs.assignee } },
   ] }])).status).toBe('accepted')
   await openWorkspacePage(page, bob, workspace_id, 'page-bookings')
+  await page.getByTestId('aiws-flow-open-coverage').click()
   await expect(control(page, 'coverage').getByTestId('trip-need-i0')).toContainText('戊, 己')
   await expect(control(page, 'coverage').getByTestId('trip-need-i0')).toContainText('foot')
   await expect(control(page, 'coverage').getByTestId('trip-need-i1')).toContainText('已订齐')
@@ -1227,6 +1708,7 @@ test('A02, B07–09 · partial ticket coverage, a shared hotel bill and an isola
   expect((await api.commit(alice, ws, [{ op: 'table.set_values', source_id: 'plan', values: [
     { record_id: 'i0', field_id: 'date', value: 'D1', expect: { rev: initial.revs.date } },
   ] }])).status).toBe('accepted')
+  if (!await page.getByTestId('aiws-floating-coverage').isVisible()) await page.getByTestId('aiws-flow-open-coverage').click()
   await expect(control(page, 'coverage').getByTestId('trip-need-i0')).toHaveAttribute('data-state', 'review')
   expect((await transfer()).values.date).toBe('2027-03-24')
   await openWorkspacePage(page, alice, workspace_id)
@@ -1302,11 +1784,66 @@ test('V01–V06 · desktop map and itinerary stay side by side on the original c
   }
   expect(await positions()).toEqual(layout)
   await pick(page, 'page-tips')
-  await expect(page.getByTestId('aiws-flow-creator').first()).toBeVisible()
+  await expect(notesWall(page)).toBeInViewport()
+  await expect(page.getByTestId('aiws-flow-creator')).toHaveCount(0)
+  await expect(page.getByTestId('aiws-wall-add')).toHaveCount(1)
+  await expect(page.getByTestId('aiws-block-tips-1')).toBeVisible()
 })
 
 test.describe('V01–V04 mobile', () => {
   test.use({ isMobile: true, hasTouch: true, userAgent: devices['Pixel 7'].userAgent, viewport: { width: 390, height: 844 } })
+  test('Notes opens on the wall and keeps wizard preferences accessible without creating discussions', async ({ api, page }) => {
+    const { workspace_id } = await api.rpc(alice, 'ext.create_from_template', {
+      pkg_id: 'team-trip.buckyos.bns.did', template_id: 'team-trip', title: 'Notes ' + Date.now(),
+      data: { destination: { name: 'Kyoto' }, members, notes: [{ member: '乙', kind: 'diet', text: '午饭不要花生' }] },
+    })
+    expect(workspace_id).toBeTruthy()
+    const rows = async () => (await api.table(alice, workspace_id, { source_id: 'tips' })).rows
+    const before = await rows()
+    expect(before).toMatchObject([{ values: { who: '乙', kind: 'diet', text: '午饭不要花生' } }])
+    const head = await api.headSeq(alice, workspace_id)
+    await openWorkspacePage(page, alice, workspace_id, 'page-tips')
+    const wall = notesWall(page)
+    const add = page.getByTestId('aiws-wall-add')
+    await expect(wall).toBeInViewport()
+    await expect(wall.locator('.aiws-paper')).toHaveCount(0)
+    await expect(add).toHaveCount(1)
+    await expect(page.getByTestId('aiws-start-note')).toHaveCount(0)
+    await openOutline(page)
+    await page.getByTestId('aiws-phone-tree-objects').tap()
+    await page.getByTestId('aiws-phone-object-tips-1').tap()
+    const preference = page.getByTestId('aiws-block-tips-1').getByTestId('aiws-table-card')
+    await expect(preference).toContainText('午饭不要花生')
+    expect(await api.headSeq(alice, workspace_id)).toBe(head)
+    await preference.tap()
+    const tip = page.getByTestId('aiws-record-field-text').getByRole('textbox')
+    await tip.fill('午饭不要花生和坚果')
+    await tip.blur()
+    await expect.poll(async () => (await rows())[0].values.text).toBe('午饭不要花生和坚果')
+    await page.getByTestId('aiws-table-record-close').tap()
+    const edited = await rows()
+    await page.getByTestId('aiws-wall-expand').tap()
+    await expect(page.getByTestId('aiws-floating-notes-wall')).toBeVisible()
+    await expect(wall.locator('.aiws-paper')).toHaveCount(0)
+    expect(await api.headSeq(alice, workspace_id)).toBe(head + 1)
+    await add.tap()
+    await page.getByTestId('aiws-note-draft').locator('textarea').fill('集合时间\n明早八点见')
+    await page.getByTestId('aiws-note-draft-save').tap()
+    await expect(page.getByTestId('aiws-note-draft')).toHaveCount(0)
+    await expect(page.getByTestId('aiws-annotations-filter')).toHaveCount(0)
+    await expect(wall.locator('.aiws-paper')).toContainText('明早八点见')
+    await picture(page, 'notes-wall')
+    expect(await rows()).toEqual(edited)
+    expect(await api.headSeq(alice, workspace_id)).toBe(head + 2)
+    await openWorkspacePage(page, bob, workspace_id, 'page-tips')
+    await expect(notesWall(page).locator('.aiws-paper')).toContainText('明早八点见')
+    await openOutline(page)
+    const [cell] = (await api.outline(bob, workspace_id)).filter(e => e.parent_id === 'notes-wall')
+    await expect(outlineItem(page, cell.entity_id)).toContainText('集合时间')
+    await outlineItem(page, cell.entity_id).tap()
+    await expect(wall.getByTestId('aiws-wall-cell-' + cell.entity_id)).toBeInViewport({ ratio: .99 })
+    expect(await api.headSeq(alice, workspace_id)).toBe(head + 2)
+  })
   test('two viewers select different days and groups on the same map', async ({ api, page, browser }) => {
     const ws = await splitDay(api)
     const before = await api.headSeq(bob, ws.workspace_id)
@@ -1417,7 +1954,7 @@ test.describe('V01–V04 mobile', () => {
     expect(await api.headSeq(bob, ws.workspace_id)).toBe(before)
   })
 
-  test('the title picker opens full-screen bookings, photos and a fixed Day without losing personal filters', async ({ api, page }) => {
+  test('the title picker opens bookings flow, photos and a fixed Day without losing personal filters', async ({ api, page }) => {
     const { workspace_id } = await splitDay(api)
     page.on('dialog', dialog => dialog.accept())
     await openWorkspacePage(page, alice, workspace_id)
@@ -1430,13 +1967,20 @@ test.describe('V01–V04 mobile', () => {
     await pick(page, 'page-itinerary', true)
     await openPhoneFilters(page)
     await schedule(page, 'group-family-b').tap()
-    for (const [id, first, other] of [['page-bookings', 'bookings-1', 'coverage'], ['page-photos', 'photos', 'all-photos'], ['page-prep', 'organizer', 'plan-1']]) {
+    await pick(page, 'page-bookings', true)
+    const flow = page.getByTestId('aiws-flow-host')
+    for (const id of ['aiws-cell-frame-booking-notes-1', 'aiws-cell-frame-bookings-1', 'aiws-todo-bookings-todos']) {
+      await expect(flow.getByTestId(id)).toBeAttached()
+    }
+    await expect(page.getByTestId('aiws-floating-bookings-1')).toHaveCount(0)
+    await flow.getByTestId('aiws-flow-open-expenses-1').tap()
+    await expect(page.getByTestId('aiws-floating-expenses-1')).toBeVisible()
+    for (const [id, first, other] of [['page-photos', 'photos', 'all-photos'], ['page-prep', 'organizer', 'plan-1']]) {
       await pick(page, id, true)
       await expect(page.getByTestId('aiws-floating-' + first)).toBeVisible()
       await expect(page.locator('.aiws-reading-nav, [data-floating-id=trip-bar]')).toHaveCount(0)
       if (id === 'page-photos') await expect(page.getByTestId('aiws-mobile-album')).toHaveAttribute('data-mode', 'wall')
       await showBlock(page, other)
-      if (id === 'page-bookings') await showBlock(page, 'expenses-1')
       if (id === 'page-photos') {
         await expect(page.getByTestId('aiws-mobile-album')).toHaveAttribute('data-mode', 'all')
         await expect(page.getByTestId('aiws-directory-device')).toHaveCount(1)
@@ -1450,11 +1994,14 @@ test.describe('V01–V04 mobile', () => {
         await expect(page.getByTestId('aiws-mobile-album')).toHaveCount(0)
       }
     }
-    for (const id of ['page-tips', 'trip-day-5']) {
-      await pick(page, id, true)
-      await expect(page.getByTestId('aiws-flow-host')).toBeVisible()
-      await expect(page.locator('.aiws-reading-nav, [data-floating-id=trip-bar]')).toHaveCount(0)
-    }
+    await pick(page, 'page-tips', true)
+    await expect(page.getByTestId('aiws-floating-notes-wall')).toBeVisible()
+    await expect(notesWall(page)).toHaveCount(1)
+    await expect(page.getByTestId('aiws-wall-add')).toBeInViewport({ ratio: .99 })
+    await expect(page.locator('.aiws-reading-nav, [data-floating-id=trip-bar]')).toHaveCount(0)
+    await pick(page, 'trip-day-5', true)
+    await expect(page.getByTestId('aiws-flow-host')).toBeVisible()
+    await expect(page.locator('.aiws-reading-nav, [data-floating-id=trip-bar]')).toHaveCount(0)
     await expect(dayPlan).toContainText('新波兰科')
     await expect(dayPlan).toContainText('Las Estacas')
     await expect(dayPlan).not.toContainText('机场')
@@ -1660,7 +2207,8 @@ test.describe('Phone album', () => {
     }
     const checkFrame = async (width: number, height: number) => {
       await expect.poll(() => album.boundingBox()).toEqual({ x: 0, y: 0, width, height })
-      for (const button of await album.locator('.aiws-album-pill button').all()) {
+      await expect(album.getByTestId('aiws-directory-device')).toHaveCount(1)
+      for (const button of await album.locator('.aiws-album-pill button, .aiws-album-upload').all()) {
         await expect(button).toBeInViewport({ ratio: .99 })
         await expect.poll(() => button.evaluate(el => {
           const { x, y, width, height } = el.getBoundingClientRect()
@@ -1677,13 +2225,13 @@ test.describe('Phone album', () => {
     for (const [width, height] of [[320, 568], [844, 390], [390, 844]]) {
       await page.setViewportSize({ width, height })
       await checkFrame(width, height)
-      await expect(album.getByTestId('aiws-directory-device')).toHaveCount(0)
+      const upload = await album.getByTestId('aiws-directory-device').boundingBox()
       await capture('wall-' + width)
       await page.getByTestId('aiws-album-switch').tap()
       await expect(cards).toHaveCount(32)
       await expect.poll(counts).toEqual([6, 13, 7, 6])
-      await expect(album.getByTestId('aiws-directory-device')).toHaveCount(1)
       await checkFrame(width, height)
+      await expect.poll(() => album.getByTestId('aiws-directory-device').boundingBox()).toEqual(upload)
       await expect(cards.first().locator('img').first()).toBeVisible()
       await capture('all-' + width)
       await page.getByTestId('aiws-album-switch').tap()
@@ -2019,8 +2567,14 @@ if (process.env.AIWS_E2E_PREVIOUS_WORKSPACE) test('P10 · convert the saved 0.1.
 test('A5 · status, current scope and a readable notice are independent of the calendar and the viewer', async ({ api, page }) => {
   const ws = await create(api)
   const { workspace_id } = ws
-  const seed = await api.commit(alice, ws, [{ op: 'entity.create', entity_id: 'assembly', type_id: 'buckyos.annotation',
-    parent_id: 'page-tips-content', order_key: 'z', payload: { kind: 'note', body: '北门集合，带上水壶。' } }])
+  const seed = await api.commit(alice, ws, [
+    { op: 'entity.create', entity_id: 'assembly', type_id: 'buckyos.annotation', parent_id: 'page-tips-content', order_key: 'z',
+      payload: { kind: 'note', body: '北门集合，带上水壶。' } },
+    { op: 'entity.create', entity_id: 'assembly-cell', type_id: 'buckyos.cell', parent_id: 'notes-wall', order_key: 'a',
+      placement: { x: 'auto', y: 'auto', w: 176, h: 192 }, payload: { view: { type: 'note', version: 2 }, source_ref: { entity_id: 'assembly' }, slot: 's0' } },
+    { op: 'entity.create', entity_id: 'assembly-reply', type_id: 'buckyos.annotation', parent_id: 'page-tips-content', order_key: 'zx',
+      payload: { kind: 'note', target: { entity_id: 'assembly' }, body: '收到' } },
+  ])
   expect(seed.status, JSON.stringify(seed)).toBe('accepted')
   await page.setViewportSize({ width: 2700, height: 1500 })
   await openWorkspacePage(page, alice, workspace_id, 'page-prep')
@@ -2037,6 +2591,7 @@ test('A5 · status, current scope and a readable notice are independent of the c
   const plan = control(page, 'planning')
   await plan.getByTestId('trip-notices').click()
   await plan.getByTestId('trip-notice-note').selectOption('assembly')
+  await expect(plan.getByTestId('trip-notice-note').locator('option[value="assembly-reply"]')).toHaveCount(0)
   await plan.getByTestId('trip-notice-title').fill('集合提醒')
   await plan.getByTestId('trip-publish-notice').click()
   await expect(plan.getByTestId('trip-toggle-notice')).toBeVisible()

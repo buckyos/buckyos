@@ -14,7 +14,7 @@
 import { useWorkspaceEvent } from '../window'
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import type { ViewportDevice } from '@controls/placement'
-import { GripVertical, Plus } from 'lucide-react'
+import { ArrowUpRight, GripVertical, Plus } from 'lucide-react'
 import { describeError } from '../../api/session'
 import type { EntityEnvelope } from '../../api/types'
 import { orderKeyBetween } from '../../api/wasm'
@@ -33,6 +33,7 @@ import { FlowRowTools, FlowTitleOnly } from '../blockui/FlowTools'
 import { insideSheet, MenuList, useOverlayMounted, type MenuItem } from '../shell/popover'
 import { useShell } from '../shell/shellContext'
 import { registryEntries, type CatalogEntry } from './catalog'
+import { exitFullscreen } from './fullscreen'
 import { flowChildren } from './flowOps'
 import { accepted, renameBase, renameSurface, surfaceWriteReason } from './surfaceManage'
 import { ThemeContext } from './theme'
@@ -42,6 +43,8 @@ import { FormatScope } from '../phone/FormatBar'
 interface DropTarget { parentId: string; refId: string | null; before: boolean; line: { top: number; left: number; width: number } }
 
 export interface FlowSurfaceProps {
+  secondary?: EntityEnvelope[]
+  onSecondary?: (id: string) => void
   device: ViewportDevice
   fullscreen: boolean
   surfaceId: string
@@ -70,7 +73,7 @@ export function FlowSurface(props: FlowSurfaceProps) {
   const [drag, setDrag] = useState<{ id: string; target: DropTarget | null } | null>(null)
   if (!surface) return null
   const canStructure = policy.insert && surface.capabilities.includes('structure')
-  const top = flowChildren(store, surfaceId, props.device, props.fullscreen)
+  const top = flowChildren(store, surfaceId, props.device, props.fullscreen).filter(e => !props.secondary?.some(item => item.entity_id === e.entity_id))
   const last = top.at(-1)
 
   // a click below the last Block continues writing: in the last text, or in a new one
@@ -169,6 +172,10 @@ export function FlowSurface(props: FlowSurfaceProps) {
   return (
     <div ref={bindColumn} className={`aiws-flow${drag ? ' is-dragging' : ''}`} data-testid="aiws-flow" data-surface-id={surfaceId} data-mode={mode}>
       <PageTitle surface={surface} mode={mode} />
+      {!!props.secondary?.length && <nav className="aiws-flow-secondary">
+        {props.secondary.map(item => <button type="button" className="aiws-link" key={item.entity_id} data-testid={'aiws-flow-open-' + item.entity_id}
+          onClick={() => props.onSecondary?.(item.entity_id)}>{item.title || item.name || item.entity_id}<ArrowUpRight size={14} /></button>)}
+      </nav>}
       <ContainerFlow container={surface} {...shared} />
       {canStructure ? (
         <div className="aiws-flow-tail">
@@ -240,7 +247,7 @@ interface ItemProps extends FlowSurfaceProps {
 
 function ContainerFlow({ container, ...props }: ItemProps & { container: EntityEnvelope }) {
   const store = useStore()
-  const shown = flowChildren(store, container.entity_id, props.device, props.fullscreen)
+  const shown = flowChildren(store, container.entity_id, props.device, props.fullscreen).filter(e => !props.secondary?.some(item => item.entity_id === e.entity_id))
   return (
     <>
       {shown.map((entity, index) => (
@@ -399,6 +406,7 @@ function FlowBlock({ cell, siblings, index, ...props }: ItemProps & { cell: Enti
   }, [isSelected])
   const api: FlowBlockApi = {
     cellId: cell.entity_id,
+    reveal: props.fullscreen ? () => exitFullscreen(store, props.surfaceId) : undefined,
     insertAfter: (entry) => props.insertAt(entry, cell.parent_id ?? props.surfaceId, cell.entity_id),
     select: () => { props.onSelect(new Set([cell.entity_id])); ref.current?.focus() },
   }

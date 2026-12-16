@@ -391,6 +391,18 @@ async function openSession(number) {
 
 `actions`（`manifest_version` 4 起）是实例工具栏上的按钮，每个是 `{ id, title, icon, modes, needs, run }`。`run` 的处理除了上面四种，还有 `config`（改实例自己的属性）和 `forward`（交给运行中的 HTML 控件，它用 `aiws.on('action:<id>')` 接收）。
 
+## 便签墙与讨论
+
+普通画布可以先放置空便签，再输入文字。在同一次 `doc.commit` 中创建 `kind: "note"`、`body: ""` 的注释和通过 `source_ref` 指向它的 `note` Cell。便签墙发帖或设置 `notify_all: true` 时需提供正文或配图。
+
+便签墙是内置布局控件。将 `buckyos.container` 的 `kind` 设为 `sticky-note-wall`，`layout.mode` 设为 `free`。画布可用 `config.default_note_wall: {"entity_id":"wall-id"}` 指定默认墙，快捷发帖的 `target` 仍指向画布。手机全屏需给墙设置 `placement.viewport.device: "phone"` 和 `fill: "primary"`，并将画布的 `config.extend_to_edges` 指向墙。
+
+每个直接子级都是 `view.type: "note"` 的 Cell，同一面墙内 `source_ref` 指向的主帖唯一。主帖放在内容文件夹。自动位置用 `payload.slot` 的 `s0`、`s1` 等编号，`placement.x/y` 都填 `"auto"`，宽高为正数。首次固定通过 `tree.move` 同时写入同一父级、`slot: null`、顺序和固定位置，`expect.rev` 填 Cell 的 `struct_rev`。横坐标是可移动宽度中的比例，纵坐标以行距为单位。`placement.slot_hint` 可记录原槽号。后续移动用 `tree.place`。恢复时重新选择可用槽位。遇到 `SLOT_CONFLICT` 先重读再分配。
+
+配图用 `image_ref` 指向有读权限的本地 `buckyos.asset-ref`。有配图时正文可以为空。主帖清单 `checklist` 中每项包含稳定的 `id` 和 `text`。点赞与勾选分别用指向主帖的独立注释记录 `like` 布尔值和 `check: {id, checked}`。按作者取最后一次点赞操作，按清单项取最后一次勾选操作。回复数只统计包含正文的可见回复。
+
+同一画布有多面墙时，跨页发帖必须配置默认墙。目标失效时编辑器会保留草稿。只有一面可见墙且未指定默认墙时，快捷操作会使用这面墙。主帖创建时可通过 `notify_all: true` 通知所有人，纯图片帖也可使用。
+
 ## 在自己的工作区里开发和调试
 
 下面用 `buckyos` CLI 演示；Desktop（WebUI）里有对应的界面。CLI 的安装和登录见[搭建开发环境](dev-environment.md)。
@@ -577,6 +589,27 @@ buckyos aiws template create <pkg_id>#<模板 id> --workspace $WS --parent /surf
 
 标题和 `details` 可取可读表格的字段或记录数，支持 `prefix`、`suffix` 和 `separator`。字段不可读时用静态标题。导航文案、图标和图位由模板提供。`target` 必须属于指定画布，`phone:"separate"` 让手机通过导航单独打开。每个直接子 Cell 或数据控件只能在区域中出现一次。`columns` 为等宽两列。`nav` 可以切换画布或指定主体，标题栏和系统状态区仍由 Desktop 控制。表格的 `config.card` 可写成 `{"mode":"grouped","title":"subject","time":"starts","group":"room","common":"全场","summary":"abstract","action":"open"}`。角色填可见字段 ID。可选模式为 `timeline`、`grouped` 和 `summary`。备用时段用 `period`，状态用 `status`，显式图片字段用 `thumbnail`。缺少匹配的标题列时回到普通卡片。卡片的 `style`、`appearance` 和表上的默认卡片见“表的视图部分与表上的定义”。记录引用与人员可作分组字段。
 
+在树表的 Block 上可配置单列摘要卡。以下示例将初始展开深度设为一层，子项默认收起。
+
+```json
+{
+  "layout": "cards",
+  "expand_depth": 1,
+  "add_label": "添加活动",
+  "card": {
+    "mode": "summary", "style": "media", "action": "open",
+    "title": "subject", "date": "starts", "end_date": "ends", "time": "slot",
+    "thumbnail": "picture", "kind": "category", "summary": "detail",
+    "status": "phase", "assignee": "owners",
+    "paid": "actual", "quote": "estimate", "currency": "unit"
+  }
+}
+```
+
+`kind` 取单选项的图标，`end_date` 接受日期或日期时间，`assignee` 接受单人或多人。金额角色接受 `number`、`decimal`、`currency`，优先展示非空的 `paid`（含零），其次是 `quote`，可配文本或单选的 `currency`。可选角色引用的列隐藏、缺失或类型不匹配时省略该项。树表保留父子顺序，不按字段分组。`expand_depth` 与 `add_label` 写在 Block 的 `config` 中。树形摘要卡的搜索框查找标题和摘要中的文本。
+
+流式画布的 `config.secondary` 可列出页面内的二级入口，如 `[{"entity_id":"report"}]`。目标 Block 使用 `placement.viewport.fill = "alternate"`，页面按可用的 Block 显示入口，打开后全屏查看，返回原页可继续浏览。
+
 根 `config.theme` 由有 `manage` 权限的人修改。画布同名属性按需覆盖，Block 的 `config.look` 只采用 `styles[name].for` 与其类型匹配的样式，最后叠加实例 `config.tokens`。支持十六进制六位颜色 `paper/ink/card/primary/accent/border`、字号 `size`、间距 `spacing`、圆角 `radius` 和阴影 `shadow`。标题和正文字族可在 `tokens.heading/body` 选 `serif/sans/mono`，或在 `fonts.heading/body` 填 `{"family":"Travel","url":"https://example.org/travel.woff2"}`。外部字体按需请求，不写入包。打印只用本地字体及后备字族。
 
 `variant` 选择 `palettes` 和 `art` 中的同名配置。`plain` 或 `images:false` 关闭插画。`header`、区域项和导航项的 `art` 指定图位名，主题里对应的 `art[variant][图位名]` 采用 `{"entity_id":"asset-id"}`。每个图片资源上限 512 KiB。槽位设为 `null` 可单独关闭。素材随模板、克隆和自包含导出迁移。读者无权读取、缺失或解码失败时收起图位。普通流式 Block 显示创建者须开启 `creators:true`，便签与回复仍分别显示各自的作者。
@@ -673,7 +706,7 @@ Team Trip 0.1.14 在随包导出的业务 schema 顶层增加 `x-buckyos:creatio
 ```json
 {
   "setup": [
-    { "when": "/accounting", "equals": "off", "omit_cells": ["expenses-1"], "omit_fields": { "bookings": ["currency", "quote", "paid"] } },
+    { "when": "/accounting", "equals": "off", "omit_cells": ["expenses-1"], "omit_fields": { "bookings": ["currency", "quote", "paid", "billing"] } },
     { "when": "/accounting", "equals": "on", "defaults": { "bookings": { "currency": "/currency" }, "expenses": { "currency": "/currency" } } }
   ]
 }
@@ -807,9 +840,48 @@ Surface 的 `config` 可为下列各项指定单个引用或引用数组。每�
 - `forms` 最多 32 份，`id` 唯一。`fields` 按顺序列出字段 ID，或 `{ "group": "标题", "fields": [...] }` 分组，或 `{ "editor": "map-point", "fields": { "lat": …, "lon": … } }` 把纬度和经度合成一个输入，在临时地图上选点，两个值在一次提交里一起写。`create`、`edit` 可分别给出新建和编辑用的字段列表。必填且没有默认值的字段即使没列出，新建时也会被问到。派生列和提交者字段不会出现在输入里。`form` 是默认表单的 `id`；表格块的 `config.form` 可改选另一份。地图控件编辑地点时用地点表的默认表单。
 - `displays` 最多 32 份。一份展示定义是过滤、排序、`fixed`（`["sorts"]` 表示读者的个人排序不替换它）、块配置（`layout`、`card`）、表单和新建默认值（`create_defaults`，新建时预填，用户可改）。在块上选用展示定义是把它写进这个块（`filter`、`sorts` 和 `config.display/fixed/form/create_defaults/layout/card`），不是活引用：表上的定义以后再改，已经选用的块不变。
 - 定义写在表自己的 `config` 里，按这张表的字段 ID 书写。引用的字段不存在、过滤或默认值用了字段没有的选项时，这份展示定义不可选并列出缺的字段；表单里对不上的条目被略过，成对输入对不上时退回逐个字段输入。`schema_id` 说明定义是为哪种标准表写的。要把一份定义用到字段 ID 不同的同类表上（比如把“餐厅”搬到场馆表），先用 `src/frame/aiworkspace/controls/tabledefs.ts` 的 `bindRoles`、`bindDefinition` 把角色换成那张表的字段 ID 再写入；宿主第一期不自动做这一步。
-- 卡片的 `style` 取 `compact`（只有文字，不请求图片）、`media`（小图在旁）或 `cover`（16∶9 大图在上）；不写 `style` 的旧卡片保持原样。`thumbnail` 是本行的图片引用字段，可以是派生列。图片读不到时收起图片区；`thumbnail` 为空的记录显示它关联的照片。
+- 卡片的 `style` 取 `compact`（只有文字，不请求图片）、`media`（小图在旁）或 `cover`（16∶9 大图在上）；不写 `style` 的旧卡片保持原样。`thumbnail` 是本行的图片引用字段，可以是派生列。`thumbnail` 为空时可回退到关联照片。摘要图文卡在图片为空或不可读时显示选项图标或占位。
 - 卡片的 `appearance` 可写 `accent`、`primary`、`border`、`ink`、`card`（颜色：`#rrggbb`，或 `{ "field_id": "period" }` 取该记录在这个单选字段上所选选项自己的颜色）、`heading`、`body`（`sans`、`serif`、`mono`）、`size`（12–28）、`radius`（0–32）、`spacing`（4–32）、`shadow`（0–20）。字体和数值可以按记录变化：`{ "field_id": "period", "cases": { "evening": "serif" }, "default": "sans" }`。超出范围的数值被夹到范围内，引用不到的字段被忽略；对比度不够时宿主改用主题里可读的颜色。
+- 摘要卡片（`mode: "summary"`）支持两个独立的配置项。树形卡片设置 `actions: "menu"` 时，右上角的「⋯」替代详情箭头和底部操作栏，菜单按权限提供待办、附件、加子项等操作，点卡片仍可打开详情。设置 `amount_position: "status"` 时，金额紧跟状态，负责人排在其后。优先显示 `paid`（包括 0），为空时显示 `quote`，都为空则不显示金额。两项省略时沿用原布局。
 - 定义只引用字段，不带代码。第一期的单元格显示、卡片和表单都是声明式的。
+
+## 给记录添加附件、原单与待办
+
+把以下配置写入协作表的 `payload.config`。各项可独立使用。引用均使用工作区实体 ID，字段映射使用字段 ID。
+
+```json
+{
+  "attachments": {
+    "shared": { "entity_id": "booking-files" },
+    "private": { "entity_id": "private-files" }
+  },
+  "order_source": {
+    "source": { "entity_id": "order-sources" },
+    "title": "title", "paid": "paid", "currency": "currency"
+  },
+  "related_todos": {
+    "source": { "entity_id": "todos" },
+    "field": "booking", "defaults": { "category": "booking" }
+  },
+  "tree_notice": "改变层级后请核对计费归属。删除记录会保留待办和凭证。"
+}
+```
+
+- 为附件创建两个独立的 `buckyos.dir`。仅在私有目录上设置 `payload.meta.private = true`。目录成员的 `dir.link.item` 指向协作行。卡片按访问者可读的目录批量取成员并按行显示，解除关联保留成员。上传到共享目录需要确认，转交人员字段不会变更 ACL。
+- `order_source.source` 绑定 [标准订单来源表](../../src/frame/aiworkspace/schemas/standard-tables.md#buckyosorder1)，`target` 指向协作表。在线服务声明 `order_version = 1` 时才开放受限原单和私有凭证。两者分别授权，权限覆盖对应的整张表或目录。不要在共享行、宏、提示词或分享包里复制来源键、完整原单或私有文件信息。
+- WebSDK 的 `orderToSourceRecord(raw, {target:{entity_id,record_id}, history, accounting})` 以目标行的完整版本记录生成预览，确认后把新增的来源版本和用户勾选的协作字段放在同一个提交中。用 `readOrderSource(values)` 复核回读。被引用的文件需要事先上传并保持独立授权。关掉记账时同时省去 `paid`、`currency` 两项映射。
+- `related_todos.field` 指向 `buckyos.todo@1` 上可空的记录引用列，`ref_table` 为本协作表。卡片快加会填此引用和 `defaults`。树表删除会保留任务并清除失效引用。任务的 `parent` 始终指向任务。
+- 在流式页面的待办 Block 上设置 `config.fit_content = true` 和 `config.create_defaults = {"category":"booking"}`。列表随页面滚动，快加和粘贴沿用默认分类。把以下选择器放在 `bindings.items.selector` 上，可同时显示关联任务和还没选记录的分类任务。移动、删除仍以可操作的整棵任务树为准。
+
+```json
+{
+  "kind": "table_query", "tree": false,
+  "filter": { "op": "or", "args": [
+    { "op": "cmp", "field_id": "booking", "operator": "is_not_empty" },
+    { "op": "cmp", "field_id": "category", "operator": "eq", "value": "booking" }
+  ] }
+}
+```
 
 ## 足迹表与卡片
 

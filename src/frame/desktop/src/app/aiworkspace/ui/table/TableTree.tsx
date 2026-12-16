@@ -17,6 +17,8 @@ import { useRecords } from '../controls/data/records'
 import type { TablePager } from '../tablePager'
 import { formatValue } from '../values'
 import { RecordPicker } from './recordRefs'
+import { CardRelations, type RelationAction } from './RecordRelations'
+import { relationsOf, unlinkTasks } from './relations'
 import { rowOrderOp } from './rowOrder'
 import type { CellRead } from './TableEditor'
 import type { GridTree } from './TableGrid'
@@ -39,6 +41,8 @@ export function outcomeReason(outcome: CommitOutcome): string {
 }
 
 export interface TableTreeArgs {
+  tableConfig?: Record<string, Json>
+  cardActionsInMenu?: boolean
   rowActions?: (id: string) => MenuItem[]
   pager: TablePager
   cell: CellRead
@@ -97,9 +101,10 @@ export function useTableTree(a: TableTreeArgs): TableTree {
   const { t } = useAiwsText()
   const store = useStore()
   const { decl, sourceId, pager } = a
+  const { tasks, notice } = relationsOf(a.tableConfig)
   const [note, setNote] = useState<string | null>(null)
   const [moving, setMoving] = useState<{ ids: string[]; anchor: AnchorRect } | null>(null)
-  const [menu, setMenu] = useState<{ id: string; anchor: AnchorRect } | null>(null)
+  const [menu, setMenu] = useState<{ id: string; anchor: AnchorRect; action?: RelationAction } | null>(null)
   const [doomed, setDoomed] = useState<{ ids: string[]; anchor: AnchorRect; done?: () => void; edit: TreeEdit | null; plan: DeletePlan | null } | null>(null)
   const title = (row: QueryRow | undefined) => (a.titleField && row ? formatValue(a.titleField, row.values[a.titleField.field_id]) : '') || t('aiworkspace.table.record.untitled')
 
@@ -109,7 +114,8 @@ export function useTableTree(a: TableTreeArgs): TableTree {
     const { rows, preconditions } = await readTreeSnapshot(store.session, sourceId)
     return {
       sourceId, decl, nodes: treeNodes(rows, decl, sourceId, a.rowOrder), view: pager.snapshot().rows, core: store.core, rowOrder: a.rowOrder,
-      ...(pager.datedTree ? { dateField: pager.datedTree.dateField, dateBase: pager.datedTree.dateBase, preconditions } : {}),
+      ...(tasks || notice || pager.datedTree ? { preconditions } : {}),
+      ...(pager.datedTree ? { dateField: pager.datedTree.dateField, dateBase: pager.datedTree.dateBase } : {}),
       ordersRows: !decl.order_field && !a.sorted && (a.sourceMode || a.canEditView),
     }
   }
@@ -121,6 +127,7 @@ export function useTableTree(a: TableTreeArgs): TableTree {
       const edit = await readEdit()
       const change = edit ? plan(edit) : null
       if (!change || change.operations.length === 0) { setNote(nothing); return }
+      if (notice && !window.confirm(notice)) return
       const operations = [...change.operations]
       if (change.rowOrder && !a.sourceMode) operations.push(rowOrderOp(a.cell, change.rowOrder))
       const outcome = await store.submit({ editId: `tree:${sourceId}:${randomId().slice(0, 6)}`, label, operations, preconditions: edit?.preconditions })
@@ -142,6 +149,7 @@ export function useTableTree(a: TableTreeArgs): TableTree {
     void run(t('aiworkspace.table.tree.moveEdit'), (edit) => { const at = dropPlace(edit.view, where); return at ? moveChange(edit, ids, at) : null }, null)
   }
   const addChild = (parentId: string) => {
+    if (notice && !window.confirm(notice)) return
     void readEdit().then((edit) => (edit ? a.onInsertChild(childValues(edit, parentId), parentId) : null))
       .then((reason) => setNote(reason ? t('aiworkspace.table.tree.failed', { reason }) : null), (error) => setNote(t('aiworkspace.table.tree.failed', { reason: describeError(error) })))
   }
@@ -159,13 +167,20 @@ export function useTableTree(a: TableTreeArgs): TableTree {
     if (!asked?.plan || !asked.edit || asked.plan.all.length === 0) return
     asked.done?.()
     const rows = only ? [asked.plan.top[0]] : asked.plan.all
-    const outcome = await store.submit({
-      editId: `records:${sourceId}:${randomId().slice(0, 6)}`, label: t('aiworkspace.table.selection.deleteEdit', { count: rows.length }),
-      preconditions: asked.edit.preconditions,
-      operations: only ? deleteOnlyOps(asked.edit, asked.plan.top[0]) : [deleteOp(sourceId, asked.plan.all)],
-    })
-    if (accepted(outcome)) { setNote(null); a.onDeleted(rows.map((row) => row.record_id)) }
-    else setNote(t('aiworkspace.table.tree.failed', { reason: outcomeReason(outcome) }))
+    try {
+      const ids = rows.map(row => row.record_id)
+      const cleanup = tasks && await unlinkTasks(store.session, sourceId, new Set(ids), tasks)
+      const operations = only ? deleteOnlyOps(asked.edit, asked.plan.top[0]) : [deleteOp(sourceId, asked.plan.all)]
+      const outcome = await store.submit({
+        editId: `records:${sourceId}:${randomId().slice(0, 6)}`, label: t('aiworkspace.table.selection.deleteEdit', { count: rows.length }),
+        preconditions: cleanup ? [...asked.edit.preconditions ?? [], ...cleanup.preconditions] : asked.edit.preconditions,
+        operations: cleanup ? [...cleanup.operations, ...operations] : operations,
+      })
+      if (accepted(outcome)) { setNote(null); a.onDeleted(ids) }
+      else setNote(t('aiworkspace.table.tree.failed', { reason: outcomeReason(outcome) }))
+    } catch (error) {
+      setNote(t('aiworkspace.table.tree.failed', { reason: describeError(error) }))
+    }
   }
 
   const onPaste = (event: ReactClipboardEvent<HTMLElement>) => {
@@ -201,7 +216,9 @@ export function useTableTree(a: TableTreeArgs): TableTree {
     ...(a.canAppend && a.canUpdate ? { onAddChild: addChild } : {}),
     ...(editable ? { onIndent: indent, onOutdent: outdent, onDrop: drop, onMoveTo: (ids: string[], anchor: AnchorRect) => setMoving({ ids, anchor }) } : {}),
   }
-  const menuRow = menu ? pager.snapshot().rows.find((row) => row.record_id === menu.id) : undefined
+  const menuRow = menu ? pager.snapshot().rows.find((row) => row?.record_id === menu.id) : undefined
+  const showRelations = a.cardActionsInMenu && menuRow && !menuRow.tree?.context
+  if (menu && (!menuRow || (menu.action && !showRelations))) setMenu(null)
   const menuItems: (MenuItem | 'separator')[] = !menu ? [] : [
     ...a.rowActions?.(menu.id) ?? [],
     { id: 'tree-select', label: t('aiworkspace.table.selection.start'), run: () => a.onStartSelect(menu.id) },
@@ -214,6 +231,8 @@ export function useTableTree(a: TableTreeArgs): TableTree {
     ...(a.canDelete ? ['separator' as const, { id: 'tree-delete', label: t('aiworkspace.table.grid.deleteRow'), danger: true, run: () => askDelete([menu.id], menu.anchor) }] : []),
   ]
 
+  const menuProps = menu && { anchor: menu.anchor, label: title(menuRow), items: menuItems, testId: 'aiws-tree-row-menu',
+    onClose: () => setMenu(current => current === menu ? null : current) }
   const plan = doomed?.plan
   const one = plan && plan.top.length === 1 && doomed.ids.length === 1 ? plan.top[0] : null
   const question = !plan ? t('aiworkspace.table.ref.loading')
@@ -222,7 +241,9 @@ export function useTableTree(a: TableTreeArgs): TableTree {
         : t('aiworkspace.table.tree.deleteManyWith', { records: plan.all.length - plan.extra, count: plan.extra })
   const overlays = (
     <>
-      {menu && <TableMenu anchor={menu.anchor} onClose={() => setMenu(null)} label={title(menuRow)} items={menuItems} testId="aiws-tree-row-menu" />}
+      {menu && menuProps && (showRelations
+        ? <CardRelations key={menu.id} recordId={menu.id} menu={{ ...menuProps, action: menu.action, open: action => setMenu({ ...menu, action }) }} />
+        : <TableMenu {...menuProps} />)}
       {moving && decl && (
         <TablePop anchor={moving.anchor} onClose={() => setMoving(null)} label={t('aiworkspace.table.tree.moveToTitle')} testId="aiws-tree-move-pop">
           <RecordPicker tableId={sourceId} noneLabel={t('aiworkspace.table.tree.topLevel')} moving={moving.ids}
@@ -231,6 +252,7 @@ export function useTableTree(a: TableTreeArgs): TableTree {
       )}
       {doomed && (
         <TablePop anchor={doomed.anchor} onClose={() => setDoomed(null)} label={question} testId="aiws-table-confirm" width={320}>
+          {plan && notice && <p>{notice}</p>}
           {plan && <div className="aiws-muted">{t('aiworkspace.table.undoHint')}</div>}
           <div className="aiws-table-pop-actions">
             <button type="button" onClick={() => setDoomed(null)}>{t('aiworkspace.common.cancel')}</button>

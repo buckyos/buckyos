@@ -57,7 +57,7 @@ everything but NDM uploads and bucket downloads works (the Rust tests). The Desk
 
 ## File and folder imports
 
-Nothing is copied: the FileObject the browser uploaded is the asset (`object_id` is its id). A single file is uploaded through WebSDK NDM with `bind` into the caller's own `user/aiworkspace/<user>/assets` (key `<workspace_id>/<object_id>`), then `asset.import_object { workspace_id, bucket_id, key }` registers it: the service reads the binding (`bucket.get`), checks workspace update/structure access, binds the object under `<workspace_id>/<object_id>` in the Workspace owner's `assets` bucket (a collaborator's upload moves there and its own key goes) and lists it as staged. A folder or several files are uploaded without `bind` (NDM's 24 h hold covers them) and each FileObject is registered with `asset.import_object { workspace_id, obj_id }`: the service authorizes the object at the trusted NDM gateway with the caller's own token, then binds it. The SDK splits files larger than 32 MiB into chunks. Each file, including each leaf of a directory, is subject to `max_asset_bytes` (defaults to the 16 GiB per-user storage quota) or, for audio and video identified by content, `max_media_bytes` (defaults to 2 GiB). When migrating `services/aiworkspace/settings` from v1 to v2, Node Updater replaces only the old `max_asset_bytes` default of 32 MiB with 16 GiB. Other limits and settings are preserved. A 32 MiB limit set in v2 is retained. The service streams media by Range from `asset.stream_url`. A self-contained `doc.export` lists multi-chunk assets as missing because packages carry single chunks only. A file into a directory goes through the Workspace instead, for every caller (an External DID or a Limited account cannot reach the file service): `asset.begin_upload` checks `append` on the directory and the size and answers a ticket and its address `/kapi/aiworkspace/upload/<ticket>`, the browser sends the NDM upload there without a session (the service forwards only the chunks sent with that ticket and looks nothing up), `asset.finish_upload` stages it, and `dir.set_member` adds it with `added_by`. Into a mounted directory the same address takes a tus upload at `<address>/nfs` and the file is written into the folder.
+Nothing is copied: the FileObject the browser uploaded is the asset (`object_id` is its id). A single file is uploaded through WebSDK NDM with `bind` into the caller's own `user/aiworkspace/<user>/assets` (key `<workspace_id>/<object_id>`), then `asset.import_object { workspace_id, bucket_id, key }` registers it: the service reads the binding (`bucket.get`), checks workspace write access (comment alone permits PNG, JPEG, WebP and GIF), binds the object under `<workspace_id>/<object_id>` in the Workspace owner's `assets` bucket (a collaborator's upload moves there and its own key goes) and lists it as staged. A folder or several files are uploaded without `bind` (NDM's 24 h hold covers them) and each FileObject is registered with `asset.import_object { workspace_id, obj_id }`: the service authorizes the object at the trusted NDM gateway with the caller's own token, then binds it. The SDK splits files larger than 32 MiB into chunks. Each file, including each leaf of a directory, is subject to `max_asset_bytes` (defaults to the 16 GiB per-user storage quota) or, for audio and video identified by content, `max_media_bytes` (defaults to 2 GiB). When migrating `services/aiworkspace/settings` from v1 to v2, Node Updater replaces only the old `max_asset_bytes` default of 32 MiB with 16 GiB. Other limits and settings are preserved. A 32 MiB limit set in v2 is retained. The service streams media by Range from `asset.stream_url`. A self-contained `doc.export` lists multi-chunk assets as missing because packages carry single chunks only. A file into a directory goes through the Workspace instead, for every caller (an External DID or a Limited account cannot reach the file service): `asset.begin_upload` checks `append` on the directory and the size and answers a ticket and its address `/kapi/aiworkspace/upload/<ticket>`, the browser sends the NDM upload there without a session (the service forwards only the chunks sent with that ticket and looks nothing up), `asset.finish_upload` stages it, and `dir.set_member` adds it with `added_by`. Into a mounted directory the same address takes a tus upload at `<address>/nfs` and the file is written into the folder.
 
 Apart from the viewer (the preview dialog, a video or sound played after an explicit “play”), the Desktop never downloads an asset's original to show it (Preview 用途档 TODO 第二期, `notepads/preview-renditions-todo.md`): it asks `asset.grant_preview` to hand the assets on screen to its own App session at nfs-server and then shows the Preview Pipeline's renditions (`repr` by `obj_id`) — the still for the size shown (ladder 320 / 640 / 1280 / 2048) of a picture Block or a video's / PDF's poster (`ui/media/AssetMedia.tsx`; a presentation stage the largest), of a table cell's or projected node's picture and an HTML Block's snapshot (`ui/extensions/AssetBlobImage.tsx`), of a directory row (`ui/directory/parts.tsx`) and of a home card's cover (`ui/home/CoverPicture.tsx`); the inline rendition (≤720p MP4) of a broadcast video (`ui/media/BroadcastMedia.tsx`: its poster while it is prepared, and where there is none the viewer taps to play the original) and of an animated GIF on screen. The original stands in only where the Pipeline cannot help: an SVG, a picture of at most 256 KiB, a node without a Pipeline, a session that hands nothing over (a guest, offline, a print page, which shows its packaged files). The hooks are `ui/media/rendition.ts` (`useAssetStill`, `useAssetInline`), the reader and grants `ui/media/previewGrant.ts`, the source `ui/media/source.ts`; extensions ask with HTML host API 7 (“Manifest 5 and 6, HTML host API 5 to 7” below).
 
@@ -149,6 +149,23 @@ record leaves the decision and the link in place. The author with `comment` or a
 `doc.read` and `doc.list_annotations` return `created_seq` and `created_at` and derive `resolution_by` and
 `resolution_at` from the Commit of the current resolution. Times are Unix milliseconds when history is available.
 
+A note can link one uploaded picture with `image_ref: { entity_id }`. The reference is local and weak. Read the
+AssetRef with the caller's permissions and use the existing asset preview routes. Removal or denial leaves the rest
+of the discussion readable. With only `comment`, an author may create an image AssetRef in the same folder and
+Commit as the new shared note that uses it. The service checks that the caller staged the object or can already
+read it. The AssetRef can carry `object_id`, `file_name`, `image`, `media_type` and `size`. Content determines its
+media type and size. Text is limited to 4000 characters. A picture-only note can have an empty body.
+On a regular canvas, place a blank sticky note by creating its annotation and its `note` Cell in the same
+Commit. The user can then type, clear the text or undo the edit. An unanchored note without a display,
+a new wall post and a note with `notify_all: true` need text or a picture.
+
+`checklist` contains 1 to 50 items with unique, stable `id` and nonempty `text` of up to 200 characters. Record each
+reaction as a shared note in the thread's folder with a plain `target: { entity_id }` and either `like: boolean`
+or `check: { id, checked: boolean }`. Both the folder and the readable target require `comment`. Each check names
+an existing item. The server sets the author and a read-only `reaction_order` so that import into a single Commit
+retains the order of reactions. In `doc.list_annotations` order (`created_seq`, `reaction_order` or 0, then
+`entity_id`), the last like per author and last check per item win. Only nonempty reply text counts as a message.
+
 A Cell's `view.type` is any renderer id (format checked here, support
 decided by the front-end registry, D6); it may have no `source_ref`, a `config` (≤ 64 KiB) and a `def_ref` to a
 Block definition entity (blocks its deletion).
@@ -168,7 +185,7 @@ and gets an addressable version in `entity_versions` at every application. Fresh
 A result the user keeps against a later run ("保留人工修改") is re-recorded with that run's read set and `kept_manual: true`, so the wish is current again without regenerating it.
 those versions with the cells now: `current | stale | upstream_stale | unavailable | unknown`.
 
-The online database marker remains `1.2`. Exported content roots, snapshots and packages name the lowest supported reading format. Ordinary content uses 1.0, viewport placement requires 1.1, tree tables and people require 1.2, and dynamic table filters and parameter controls require 1.3. All four import. Earlier immutable snapshots stay unchanged. Protocol 1.1 added Block-controls (container kind `mindmap`, `"auto"` placement components, Cells holding Cells inside a control, `slot`; see “Block-controls”); requests speaking 1.0 are still accepted. Protocol 1.2 (storage schema 6) is “Finding, reading and querying”: `doc.list`, `doc.find`, `doc.read { as, path }`, `doc.query` with `text` or `sql` only, `doc.source_query`, every entity named; Commit requests of 1.0 / 1.1 are still accepted. Extension controls P1 added, within the same versions, the container kind
+The online database marker is `1.4`. Exported content roots, snapshots and packages name the lowest supported reading format. Ordinary content uses 1.0, viewport placement requires 1.1, tree tables and people require 1.2, dynamic table filters and parameter controls require 1.3, and table views, sticky note walls and the new note fields require 1.4. All five import. Earlier immutable snapshots stay unchanged. Protocol 1.1 added Block-controls (container kind `mindmap`, `"auto"` placement components, Cells holding Cells inside a control, `slot`; see “Block-controls”); requests speaking 1.0 are still accepted. Protocol 1.2 (storage schema 6) is “Finding, reading and querying”: `doc.list`, `doc.find`, `doc.read { as, path }`, `doc.query` with `text` or `sql` only, `doc.source_query`, every entity named; Commit requests of 1.0 / 1.1 are still accepted. Extension controls P1 added, within the same versions, the container kind
 `composite` (`def_ref`, `bindings`, `slot` on Block containers), the block-def keys `deps` / `composition`, the reference
 kind `def_dep` (live, strong), the error code `REFERENCE_CYCLE`, the operation `tree.clone`, `tree.move { slot }` and
 directory member names holding `/` (see “Extension controls”). 1.1 also added the value type `currency` (表格数据导入 TODO §6, Q2: format and protocol versions unchanged): a field `{ type: "currency", currency: "<ISO 4217>", scale?: 0–18 (default 2) }` stores `{ "amount": "<decimal of that scale>", "currency": "<code>" }` — the code always written out (a bare amount or number takes the field's default; changing the default, `table.update_field { changes: { currency } }`, never changes stored values); symbols and names (`$12`, `USD 12`) are refused. Values order by (code, amount); `lt / lte / gt / gte` only meet amounts of the operand's currency; `eq` / `ne` / `in` need the same code; no `unique`, no grouping. Migrations: `number | decimal → currency` (the target's default), `currency → decimal` (drops the code), `currency → text` (`"USD 12.00"`), `currency → currency` (another scale).
@@ -181,7 +198,7 @@ A `multi_select` field may declare `max_items` (1–1000): a value with more dis
 
 **Field defaults** (UI 框架 PRD §7.3; versions unchanged). A field may declare `default`: a value of its type, stored in canonical form (`"9.5"` of a scale-2 decimal is `"9.50"`, a currency amount gets the field's currency) — never `null`, never on a `submitter`, `unique` or `object_ref` field, nor on a record property (`INVALID_SCHEMA`, the detail says why). `table.insert_records` gives every record the defaults of the fields it does not name, for every writer (the Desktop, an Agent, `buckyos aiws`, an importer, a control's handler); a field it names keeps what it gives — `null` too, where the field is nullable — and internal writes (undo, package import, replay) keep what was recorded. The filled values are in the normalized operation, so the Commit's log and the replicas see them. A required field with a default may be left out. Set or change it with `table.add_field { field: { …, default } }` or `table.update_field { changes: { default } }` (`null` removes it; judged under the definition as changed, so turning `unique` on, or lowering `max_items` below the default, is refused); stored values never change — existing records get a new field's value only from `backfill`. `table.migrate_field` converts the default as it converts a value and reports it (`report.default { value, converted, convertible }`): one that does not convert fails the migration, or is removed with `on_failure: unset`. `table.delete_option` counts the default as a use — `reject_if_used` refuses (“option … is the field's default”, `data { used_by, default: true }`), `unset` removes the option from it (an emptied list is no default), `replace_with` puts the replacement there; undo puts it back.
 
-**Standard business tables** (控件机制 TODO G8–G10, [schemas/standard-tables.md](schemas/standard-tables.md)): a table whose `schema_id` is `buckyos.todo@1`, `buckyos.calendar@1`, `buckyos.place@1` or `buckyos.footprint@1` has standard fields with fixed ids and types and the business rules of that document, checked at admission and, for footprints, on import and replay ([core/src/standard.rs](core/src/standard.rs), schema class, see “Validator classes”). The record rules judge every record a Commit inserted, changed or restored once, on its **final** values after the whole Commit (moving `start` and `end` together, or turning a timed event into an all-day one over a `table.set_values` and a `table.unset_values`, is one change; its undo replays the inverse operations in another order); a failure is `INVALID_SCHEMA` naming the record and field (`data: { entity_id, record_id, field_id }`) and the last operation that touched the record (`op_index`). `null` counts as absent. Of `ext`, only the keys the document gives a meaning are checked (an RRULE outside the subset is refused with a message naming the part); other keys pass.
+**Standard business tables** (控件机制 TODO G8–G10, [schemas/standard-tables.md](schemas/standard-tables.md)): a table whose `schema_id` is `buckyos.todo@1`, `buckyos.calendar@1`, `buckyos.place@1`, `buckyos.footprint@1` or `buckyos.order@1` has standard fields with fixed ids and types and the business rules of that document, checked at admission and, for footprints and order source schemas, on import and replay ([core/src/standard.rs](core/src/standard.rs), schema class, see “Validator classes”). The record rules judge every record a Commit inserted, changed or restored once, on its **final** values after the whole Commit (moving `start` and `end` together, or turning a timed event into an all-day one over a `table.set_values` and a `table.unset_values`, is one change; its undo replays the inverse operations in another order); a failure is `INVALID_SCHEMA` naming the record and field (`data: { entity_id, record_id, field_id }`) and the last operation that touched the record (`op_index`). `null` counts as absent. Of `ext`, only the keys the document gives a meaning are checked (an RRULE outside the subset is refused with a message naming the part); other keys pass.
 
 ## Floating Blocks
 
@@ -413,9 +430,9 @@ Workspace's writer (one head; nothing is written to the document):
   `owns`, `embed`, `value`, `body`, `def`, `def_dep` and `member` references (tables with their live fields and records,
   rich texts with pending updates folded in, records' bodies, Block definitions); then every ancestor, whole when readable,
   else only its id and kind (as the outline's path nodes). Only `shared` scope; speaker notes (`without_notes`) are left
-  out, captions stay; comments — an annotation with a `target` and a Block showing one — are left out (Q7), a sticky note
-  (an annotation without one) is content. It includes its resolution, the current vote totals and the paper artwork.
-  Replies and individual ballots stay out of the print package. What the caller may not read is left out and counted per canvas
+  out, captions stay. Free notes and record-linked notes displayed as Blocks print with their resolution, poll totals,
+  paper artwork, permitted image and final `print_checked`, `print_likes` and `print_messages` aggregates.
+  Comments, replies, individual reactions and ballots stay out of the print package. What the caller may not read is left out and counted per canvas
   (`content_unreadable`, `detail` = the count).
 - **Assets** (`assets/<obj_id_to_filename>.<ext>`, the extension by media type — svg, png, jpg, gif, webp, avif, bmp, pdf,
   none otherwise — since Chromium types `file://` by it; listed in `assets`): the AssetRefs' files and posters and the Blocks'
@@ -488,7 +505,8 @@ over every Workspace but the copies shows and sessions run on. Standalone mode h
 **Discussion notices** come from human and Agent commits. A reply goes to the author of the note and the people
 who participated in that thread. A comment on a Block or record concerns its creator and earlier participants on
 that target. Photo comments concern the uploader and earlier participants on the same object in that directory.
-When the uploader is unknown the directory creator is used. Free notes notify only the people named in the body.
+When the uploader is unknown the directory creator is used. Free notes notify the people named in the body. Setting `notify_all: true` at creation
+also works for a picture-only post. It has the same delivery rules as an explicit `@all` mention.
 `@all` includes every Zone account that can read
 the discussion, its target and its canvas. The service skips the sender and silent votes. A new or changed
 resolution sends `aiws.comment.resolved` at level `timely` to participants, the note author and the accounts named
@@ -597,6 +615,23 @@ for draw.io), `catalog.ts` + `mindmap.ts` (the control catalogue with each contr
 generated into `aiws/controls.json` by `deno run -A tools/build_catalog.ts`). Layout snapshots:
 `fixtures/mindmap/layout/*.json` (`MINDMAP_REGEN=1 deno test -A` after an intended change; the formula is not
 versioned, R18); outline cases shared with the service's parser: `fixtures/mindmap/outlines.json`.
+
+### Sticky note wall
+
+Create a `buckyos.container` with `kind: "sticky-note-wall"` and the implied `layout: {mode: "free"}`.
+A Surface's optional `config.default_note_wall: {entity_id}` points to a wall on that Surface. The wall supports
+`placement.viewport`. Direct children must be `note` Cells, each bound to a different shared discussion root by
+`source_ref`. Another wall or page can display the same discussion. The last Block deletion removes owned data
+and the thread's replies. Use `tree.move` to move a display out while keeping the discussion.
+
+Use positive `w` and `h`. Automatic notes have `payload.slot` from `s0` through `s99999` without leading zeroes,
+and `placement.x` and `y` both set to `"auto"`. To fix a position, use `tree.move` with `slot: null`, the same
+parent and a new `order_key`. Set `x` to a fraction of horizontal travel (0 to 1), `y` to a row offset (0 to
+10000) and optionally `slot_hint` to the former slot. A hint never reserves space. Adjust with `tree.place`.
+Restore with `tree.move` and a free slot. Both operations require `expect.rev` from the Cell's `struct_rev`.
+A collision returns `SLOT_CONFLICT` for the entire Commit, including any newly created source. Re-read the
+wall and allocate a free slot before retrying. Changing another author's placement requires structural access.
+Locked walls and locked notes must be unlocked before moving. See [the shared layout](controls/stickyNoteWall.ts).
 
 ### Data controls (控件机制 TODO G2–G6, G13, G14)
 
@@ -1713,6 +1748,12 @@ vector `fixtures/vectors/apply-log.json` (`core/tests/apply_log.rs`) proves a re
 its digest without any planner. Local, not-yet-accepted submissions are still planned on the replica for its
 provisional view.
 
+The order source (`buckyos.order@1`) and directories created with `payload.meta.private = true` use independent
+entity grants. The owner can read them. Access on an ancestor or a linked record does not confer access.
+Offline snapshots, operations and row deltas omit private content. For connected clients, `doc.get_changes` with
+`filter.detail = "touched"` or `filter.notify_private = true` reports only the private entity id, change and revision to authorized readers. Refetch
+the entity with current credentials. See [Order source fields and permissions](schemas/standard-tables.md#buckyosorder1).
+
 ## Finding, reading and querying (核心 API 调整, `notepads/aiws-core-api-unification-todo.md`, design `notepads/aiws-core-api-design.md`)
 
 One interface for the vague reads — finding, plain-text reading, text and SQL queries — and the common properties;
@@ -1987,6 +2028,10 @@ SQL over the tables it is bound to. There is no other derived-data object and no
   same by the Desktop and by packages. A Block is bound to a display by copying it (`displayPatch`: `filter`, `sorts`
   and `config.display/fixed/form/create_defaults/layout/card`), so every reader reads the Block as any other.
   Changing `view` or `config` needs `structure`.
+  A summary card can bind visible columns by role, including `kind` (select icon), `end_date` (date or datetime),
+  `assignee` (person), `paid` and `quote` (number, decimal or currency) and `currency` (text or select).
+  `cardFields` omits incompatible optional fields. `cardBands` keeps tree rows in query order and uses one column.
+  The Block's `config.expand_depth` controls the initial tree depth, independent of the table's default card.
 - Cell formulas (`{ "$formula": … }`) are gone: a value is data, a computation is a computed column. A document of an
   older format is upgraded with its formula cells empty (`node_updater`), and a package of an older format imports
   the same way.
@@ -2292,7 +2337,7 @@ they were judged where the Commit was admitted. The doc comment of each validato
 | table-source | `FieldDef::default_value`; `plan_table.rs` `insert_records`, `update_field`, `migrate_field`, `delete_option` | primitive | a default is a canonical value of the field's type, not null, not on a submitter, unique or object_ref field; filled into the fields an insert does not give (not on internal writes); converted by a migration, kept in step with option deletion |
 | table-source | `plan_table.rs` `check_body` | primitive | a record body is a live rich text under this table and the body of no other record |
 | table-source | `plan_table.rs` `delete_field` / `migrate_field` | primitive | the title field cannot be deleted and stays a text field |
-| table-source (standard) | `standard::check_table` (from `validate_schema`) | schema | `schema_id` `buckyos.todo@1` / `buckyos.calendar@1` / `buckyos.place@1` / `buckyos.footprint@1` must be created with every standard field in its type; `title_field_id` is `title`; a user `schema_id` is `<namespace>.<name>@<major>` outside `buckyos.`, a table created with a defined one has its fields; a Zone source names `def.primary_key` |
+| table-source (standard) | `standard::check_table` (from `validate_schema`) | schema | `schema_id` `buckyos.todo@1` / `buckyos.calendar@1` / `buckyos.place@1` / `buckyos.footprint@1` / `buckyos.order@1` must be created with every standard field in its type; `title_field_id` is `title`; a user `schema_id` is `<namespace>.<name>@<major>` outside `buckyos.`, a table created with a defined one has its fields; a Zone source names `def.primary_key` |
 | table-source (standard) | `plan_table.rs` `delete_field` / `migrate_field` → `standard::check_field_change` | schema | a standard field — or a field of a user schema in a table that follows it — is never deleted and keeps its type |
 | sourced entities | `check_source`, `check_data_version`, `require_source_owner` | primitive / schema | the Source's shape and `def`; `data_version` only with a Source and only from a refresh; a Source changed by the workspace owner only |
 | table-source (standard) | `standard::check_records` (end of `plan_commit`; records noted by `insert_records`, `set_values`, `unset_values`, `restore_records`, `put_footprint`, `import_footprint`) | schema | per record, on the Commit's final values: required fields; a timed event has `start` (and no dates), an all-day one `start_date` (and no times); `end` / `end_date` not before the start; `order` an order key; the `ext` keys with a meaning (RRULE subset, `exdate`, `recurrence_id` never with `rrule`, `tz`, `reminders`, …) |
@@ -2456,7 +2501,7 @@ browser-first execution and the three wish stages). The list is `server/src/meth
 | `doc.stage` | stable | one part of a Commit too large for one request: `{ epoch, idempotency_key, part, operations }` → `{ part, digest, operations, expires_at }`; the final `doc.commit` / `doc.prepare` names the digests in `staged` (design §2.6) |
 | `doc.get_submission` | stable | `epoch`, `idempotency_key`; with `source_id`, a table-action receipt rechecks current access to every recorded operation and returns `inserted` and `changed` record IDs. |
 | `doc.undo` | stable | `epoch`, `commit_id`, `idempotency_key`, `mode?`, `plan_digest?`, `session_id?` |
-| `doc.get_changes` | stable | `epoch`, `after_seq`, `limit?`, `filter: { detail: "touched" }?` — each change carries `touched`, and (unless `touched` only) `ops` and the row delta `rows` (D20); `after_seq` below `base_seq` is `BASE_TOO_OLD` |
+| `doc.get_changes` | stable | `epoch`, `after_seq`, `limit?`, `filter: { detail?: "touched", notify_private?: boolean }?` — each visible change carries `touched`. Normal requests also carry public `ops` and the row delta `rows` (D20). Enable `notify_private` to include entity notifications for authorized readers. `after_seq` below `base_seq` is `BASE_TOO_OLD` |
 | `doc.wait_changes` | stable | `epoch?`, `after_seq`, `timeout_ms?` (long poll) → `epoch`, `head_seq`, `timed_out`, `show_lock`, `server_ms` (unix ms when answering: clients calibrate against half the round trip, 控件机制 TODO G16) |
 | `doc.checkpoint`, `doc.export` | experimental | `mode: "share" \| "personal_backup"`, `self_contained`, `include_notes?`; `doc.export` → `export_id`, `manifest`, `download: { bucket_id, key, version, obj_id, token }` (the package in the owner's `exports` bucket, 7 days; `GET /bucket/v1/<bucket_id>/<key>?token=`) |
 | `asset.import_object` | stable | `workspace_id` and either `bucket_id` + `key` (the uploader's own binding in `user/aiworkspace/<user>/assets`) or `obj_id` (an unbound, ready NDM FileObject the caller may read), `aspect?` (`W:H`: a PNG / JPEG / WebP more than 5% off it is staged as its centred crop, in its own format — WebP lossless — and answered with `original` `{ object_id, media_type, size, image }`, the picture as it came, staged too; any other picture as it came) → `object_id`, `media_type`, `size`, `image?` `{ width, height }`, `expires_at`, `bucket_id`, `key`, `version` (staged under `<workspace_id>/<object_id>` in the owner's `assets` bucket) |
@@ -2556,7 +2601,7 @@ a capability on `/` or on a named entity) before the handler, which keeps its fi
 | `doc.undo` | stable | each operation's capability on its target (`schemas/operations.json`) |
 | `doc.get_changes` | stable | may enter; `read` on each entity |
 | `doc.wait_changes` | stable | may enter |
-| `asset.import_object` | stable | a write right anywhere (the Commit that references it is judged where it writes) |
+| `asset.import_object` | stable | update, structure or append anywhere, or comment for PNG, JPEG, WebP and GIF. The Commit that references it is judged where it writes. |
 | `asset.begin_upload` | experimental | `append` or `update` on `entity_id`; replacing a file someone else added needs `update` |
 | `asset.finish_upload` | experimental | the ticket `asset.begin_upload` gave the caller |
 | `asset.rate` | experimental | a signed-in person who reads the file (the asset, or `entity_id` mounted) |

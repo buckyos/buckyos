@@ -27,9 +27,14 @@ import type { ZoneContent } from 'buckyos/content'
 import { CONTENT_REFS_FORMAT, mayCarryContentRefs, TRANSFER_HANDLE_FORMAT, transferTypes, type TransferReader, type TransferRepresentations } from 'buckyos/transfer'
 import { afterShortcut, copyWithCommand, desktopTransfers, isEditableTarget, offerWindowSelection, readClipboardCommand, readTransferEvent, registerWindowTransferTarget, sameClipboard, withTransferHandle, writeTransferEvent, type TransferDelivery, type TransferDeliveryResult, type TransferOffer, type TransferOfferItem, type TransferPoint, type TransferProbe, type TransferProbeAnswer, type ShortcutTurn } from '../../../../transfer'
 import { describeError } from '../../api/session'
+import { STICKY_NOTE_WALL, WALL_SIZE } from '@controls/stickyNoteWall'
+import { WallContext } from '../controls/stickyNoteWall/context'
+import { WallActions } from '../controls/stickyNoteWall/Actions'
+import { Composer } from '../notes/Composer'
+import { mirrorNote, noteContent, noteDestination, placeDiscussion, siblingKey, type NoteDraft } from '../notes/placement'
 import { readGuestName } from '../../state/guest'
 import { useWorkspaceSettings } from '../../state/settings'
-import { atTarget, getNotes, moveNote, type NotePost, type StartNote } from '../notes/model'
+import { atTarget, getNotes, moveNote, type NotePost } from '../notes/model'
 import { Discussion, type PlaceNote } from '../notes/Discussion'
 import { randomId } from '../../api/ids'
 import type { AssetContent, AssetPayload, CellPayload, EntityEnvelope, Json, KeyedContent, Operation, Placement } from '../../api/types'
@@ -37,7 +42,6 @@ import { aiwsT } from '../../i18n'
 import { useAiwsText } from '../../useAiwsText'
 import { useReadOnlyReason, useStore, useUserState, useWorkspaceUi } from '../../state/hooks'
 import { RunModeContext, useRunMode } from '../../state/runMode'
-import type { WorkspaceStore } from '../../state/store'
 import { useBlockContext } from '../blocks/useBlockContext'
 import { BudgetContext, createBudget } from '../blocks/budget'
 import { EditorToolbarContext, getIntent, requestIntent, ToolbarSink, type CanvasCaret } from '../blocks/editorToolbar'
@@ -147,14 +151,6 @@ const PATH_EDITOR_INSET = 324
 const BOTTOM_INSET = 52
 /** What a phone's "展开" opens full screen (UI 框架 PRD §6.4); other data opens where a computer opens it. */
 const PHONE_EDITORS = new Set(['buckyos.table-source', 'buckyos.dir', 'buckyos.richtext', 'buckyos.record'])
-
-/** The order key right after `afterId` among the children of `parent`: first when null, last when undefined (or gone). */
-function siblingKey(store: WorkspaceStore, parent: string, afterId?: string | null): string {
-  const children = store.outline.childrenOf(parent)
-  const index = afterId === undefined ? -2 : afterId === null ? -1 : children.findIndex((child) => child.entity_id === afterId)
-  if (index === -2 || (afterId && index < 0)) return store.core.order_key_between(children.at(-1)?.order_key ?? undefined, undefined)
-  return store.core.order_key_between(children[index]?.order_key ?? undefined, children[index + 1]?.order_key ?? undefined)
-}
 
 export function CanvasView({ focus }: { focus: CanvasFocus | null }) {
   const shell = useShell()
@@ -268,7 +264,13 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   const surfaceLook = useSurfaceConfig(surfaceId)
   const settings = useWorkspaceSettings()
   const pageParams = useSurfaceParams(surfaceId)
-  const theme = useMemo(() => mergeTheme(settings.value.theme as Theme, surfaceLook.config.theme as Theme), [settings.value.theme, surfaceLook.config.theme])
+  const defaultWallId = (surfaceLook.config.default_note_wall as { entity_id?: string } | undefined)?.entity_id
+  const defaultWall = defaultWallId && store.outline.get(defaultWallId)
+  const hasWall = !!defaultWall && defaultWall.kind === STICKY_NOTE_WALL && !defaultWall.deleted && store.outline.ancestors(defaultWall.entity_id).includes(surfaceId)
+  const theme = useMemo(() => {
+    const merged = mergeTheme(settings.value.theme as Theme, surfaceLook.config.theme as Theme)
+    return hasWall ? { ...merged, creators: false } : merged
+  }, [settings.value.theme, surfaceLook.config.theme, hasWall])
   const themeStyle = useThemeStyle(theme)
   const layout = resolveReading(surfaceLook.config.reading, surfaceId, id => store.outline.get(id))
   const target = useReadingTarget(store, surfaceId)
@@ -298,6 +300,12 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   const mainRef = useRef<HTMLDivElement>(null)
   const canLayout = policy.layout && surface.capabilities.includes('structure') && !readOnlyNow
   const floating = useFloating(mainRef, surfaceId, available && !reading && shell.topMode === 'canvas', canLayout && !surface.locked, surfaceLook.config)
+  const secondaryRefs = surfaceLook.config.secondary
+  const secondary = !isFree && Array.isArray(secondaryRefs)
+    ? floating.roots.filter(r => r.placement.viewport.fill === 'alternate' &&
+        secondaryRefs.some(ref => ref && typeof ref === 'object' && 'entity_id' in ref && ref.entity_id === r.entity_id))
+    : []
+  const showingSecondary = secondary.some(item => item.entity_id === floating.fullscreen)
   const isFloating = (e: EntityEnvelope | null | undefined) => floatingOn(e?.placement?.viewport, floating.device, !!floating.fullscreen)
   const { laid, index, shapeBook } = useSurfaceLayout(surfaceId, floating.device, !!floating.fullscreen)
   // Blocks of time-limited slots this viewer's time is up for (G19): hidden on their screen only
@@ -704,23 +712,44 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     // eslint-disable-next-line react-hooks/exhaustive-deps -- centreSpot reads the camera at call time
   }, [store, surface.content_folder_id, surfaceId, laid, isFree, insertReason, noteReason, phone, phoneInkReason, policy.editContent, setEditing, mode, ui.openEntity])
 
-  const [noteDraft, setNoteDraft] = useState<{ world?: { x: number; y: number } | null; parent?: string; after?: string | null; start?: StartNote } | null>(null)
+  const [noteDraft, setNoteDraft] = useState<NoteDraft | null>(null)
+  const [widths] = useState(() => new Map<string, number>())
+  const [locate, locateCell] = useState<{ cell: string }>()
+  const [thread, setThread] = useState<{ cell: string; wall: string; source: string }>()
+  const currentCell = thread && ui.byId.get(thread.cell)
+  const currentSource = thread && ui.byId.get(thread.source)
+  const { showAnnotations, annotationFilter } = ui
+  if (thread && annotationFilter !== thread.source) setThread(undefined)
+  useEffect(() => {
+    if (!thread || annotationFilter !== thread.source) return
+    if (!currentCell || currentCell.deleted || currentCell.parent_id !== thread.wall || currentCell.source_id !== thread.source ||
+      !currentSource || currentSource.deleted || !currentSource.capabilities.includes('read') || !currentCell.capabilities.includes('read')) {
+      showAnnotations(null)
+    }
+  }, [currentCell, currentSource, thread, annotationFilter, showAnnotations])
+  const wallWidth = (wall?: string) => wall && widths.get(wall) || (phone ? 390 : WALL_SIZE.w)
+  const onWall = !!noteDraft?.wallComposer
   const [existing, setExisting] = useState<{ parent: string; after?: string | null; world?: { x: number; y: number } | null }>()
-  if ((noteDraft || existing) && (shell.side !== 'annotations' || ui.annotationFilter)) {
+  if (((noteDraft && !onWall) || existing) && (shell.side !== 'annotations' || ui.annotationFilter)) {
     setNoteDraft(null)
     setExisting(undefined)
   }
   const noteEntry = registryEntries().find((entry) => entry.definition.type === 'note' && entry.catalog.standard)
   type Quick = { zones?: { quick?: { relation?: string; items?: QuickItem[]; selection?: SelectionSpec } } }
   const quickOf = (v: Json | undefined) => (v as Quick)?.zones?.quick
-  const quick = quickOf(surfaceLook.config.toolbar) ?? quickOf(settings.value.toolbar)
+  const configuredQuick = quickOf(surfaceLook.config.toolbar) ?? quickOf(settings.value.toolbar)
+  const quick = hasWall && configuredQuick ? { ...configuredQuick, items: configuredQuick.items?.filter(item =>
+    item.action !== 'note' || (item.target && item.target.entity_id !== surfaceId)) } : configuredQuick
+  const floatingWall = floating.fullscreen && store.outline.get(floating.fullscreen)?.kind === STICKY_NOTE_WALL
   const quickNote = quick?.items?.find((item) => item.action === 'note')
   const openDraft = (draft: NonNullable<typeof noteDraft>) => {
+    const wallComposer = !!draft.start && (!!draft.start.wall ||
+      store.outline.descendants(draft.start.surface ?? surfaceId).some(e => e.kind === STICKY_NOTE_WALL))
     setExisting(undefined)
-    setNoteDraft(draft)
+    setNoteDraft({ ...draft, wallComposer })
     ui.showAnnotations(null)
     setAnnotatePick(false)
-    setSide('annotations')
+    setSide(wallComposer ? null : 'annotations')
   }
   const pickExisting = (parent: string, after?: string | null, world?: { x: number; y: number } | null) => {
     setNoteDraft(null)
@@ -739,47 +768,39 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   const saveNoteDraft = async (post: NotePost) => {
     if (!noteEntry || !noteDraft) return false
     const { start } = noteDraft
-    const dest = start?.surface ? store.outline.get(start.surface) : surface
-    if (!dest?.content_folder_id || dest.kind !== 'surface') { store.notify('error', t('aiworkspace.shell.workspace.targetGone')); return false }
-    const parent = noteDraft.parent ?? dest.entity_id
-    const folder = dest.content_folder_id
-    const free = dest.layout?.mode === 'free'
+    const destination = await noteDestination(store, surface, noteDraft)
+    const { surface: dest, folder, parent, wallId } = destination
+    const free = !wallId && dest.layout?.mode === 'free'
     const size = post.poll ? { w: 290, h: 246 } : noteEntry.definition.defaultSize
-    const center = dest.entity_id === surfaceId ? centreSpot(size) : { x: 80, y: 80 }
-    const spot = { ...(noteDraft.world ?? center) }
+    const spot = { ...(noteDraft.world ?? (dest.entity_id === surfaceId ? centreSpot(size) : { x: 80, y: 80 })) }
     if (free && start) {
       const placed = store.outline.childrenOf(parent).filter((x) => x.view_type === 'note')
       for (let i = 0; i < placed.length && placed.some((b) => Math.abs(Number(b.placement?.x) - spot.x) < 20 && Math.abs(Number(b.placement?.y) - spot.y) < 20); i++) { spot.x += 24; spot.y += 24 }
     }
     const id = randomId('n')
-    const blockId = randomId('c')
-    const author = shell.identity.guest ? readGuestName() : ''
-    const payload = { kind: 'note', body: post.body, style: { look: post.look }, ...(post.poll ? { poll: post.poll } : {}), ...(post.target ? { target: post.target } : {}), ...(author ? { author_name: author } : {}) }
-    const after = start ? start.at === 'bottom' ? undefined : null : noteDraft.after
-    const operations: Operation[] = [
-      { op: 'entity.create', entity_id: id, type_id: 'buckyos.annotation', parent_id: folder, order_key: siblingKey(store, folder), payload },
-      { op: 'entity.create', entity_id: blockId, type_id: 'buckyos.cell', parent_id: parent, order_key: siblingKey(store, parent, after),
-        ...(free ? { placement: { ...spot, ...size } } : {}), payload: { view: { type: 'note', version: 2 }, source_ref: { entity_id: id } } },
-    ]
-    if (start?.mirrorId && start.about && post.target?.entity_id === start.about.entity_id &&
-        post.target?.selector?.record_id === start.about.selector?.record_id) {
-      const mirror = store.outline.get(start.mirrorId)
-      if (mirror && mirror.entity_id !== dest.entity_id && mirror.kind === 'surface' && mirror.capabilities.includes('comment')) {
-        const { content } = await store.session.read<{ payload: { config?: { instance?: { seed?: string } } } }>(mirror.entity_id)
-        const afterId = mirror.entity_id + '-' + start.after
-        if (content.payload.config?.instance?.seed === mirror.entity_id && store.outline.get(afterId)?.source_id === start.about.entity_id) {
-          operations.push({ op: 'entity.create', entity_id: randomId('c'), type_id: 'buckyos.cell', parent_id: mirror.entity_id,
-            order_key: siblingKey(store, mirror.entity_id, afterId), payload: { view: { type: 'note', version: 2 }, source_ref: { entity_id: id } } })
-        }
-      }
-    }
-    const outcome = await store.submit({ editId: 'note:' + id, label: t('aiworkspace.blocks.note.start'), operations })
-    if (outcome.status !== 'accepted' && outcome.status !== 'saved_locally') return false
+    const operations = noteContent(store, folder, id, post, shell.identity.guest ? readGuestName() : '')
+    operations.push(...await mirrorNote(store, dest.entity_id, id, start, post))
+    const blockId = await placeDiscussion(store, destination, noteDraft, id, operations, wallWidth(wallId), free ? { ...spot, ...size } : undefined)
+    if (!blockId) return false
     setNoteDraft(null)
     if (free && dest.entity_id === surfaceId) setSelectionState(new Set([blockId]))
     if (start || phone) setSide(null)
-    if (start) ui.showAnnotations(id)
+    if (wallId && dest.entity_id === surfaceId) locateCell({ cell: blockId })
+    else if (start) ui.showAnnotations(id)
     return true
+  }
+  const putOnWall = async (source: string, wall: string, operations: Operation[] = []) => {
+    const draft = { start: { wall } }
+    try {
+      const dest = await noteDestination(store, surface, draft)
+      const cell = await placeDiscussion(store, dest, draft, source, operations, wallWidth(wall))
+      if (!cell) return false
+      ui.showAnnotations(null)
+      setExisting(undefined)
+      setSide(null)
+      locateCell({ cell })
+      return true
+    } catch (error) { store.notify('error', describeError(error)); return false }
   }
   const placeNote: PlaceNote = async (note, detach) => {
     if (!noteEntry) return false
@@ -789,6 +810,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
       const result = await store.submit({ editId: 'detach:' + note.entityId, label: t('aiworkspace.blocks.note.detach'), operations: [unstick] })
       return result.status === 'accepted' || result.status === 'saved_locally'
     }
+    if (defaultWallId) return putOnWall(note.entityId, defaultWallId, detach ? [unstick] : [])
     return insert({ entry: noteEntry, sourceId: note.entityId }, null, surfaceId, detach ? async () => [unstick] : undefined)
   }
 
@@ -923,8 +945,12 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
       if (ui.entities.some((e) => !doomed.has(e.entity_id) && e.source_id === id)) continue
       const target = store.outline.get(id)?.target_id
       if (target && store.outline.get(target)?.type_id === 'buckyos.cell') continue
-      const count = atTarget(ui.annotations, id).length
-      if (count && !window.confirm(t('aiworkspace.blocks.note.deleteThread', { count }))) return
+      const count = atTarget(ui.annotations, id).filter(r => r.payload.body?.trim()).length
+      const wall = [...doomed].some(key => {
+        const cell = store.outline.get(key)
+        return cell?.source_id === id && store.outline.get(cell.parent_id ?? '')?.kind === STICKY_NOTE_WALL
+      })
+      if ((count || wall) && !window.confirm(t('aiworkspace.blocks.note.deleteThread', { count }))) return
     }
     // the lines of deleted Blocks stay where they are now, still bound (连接线实现方案 §6.2, R3)
     try { ops.push(...await freezeOps(store, laid, doomed)) } catch { /* the lines fall back to their stored spot */ }
@@ -2081,7 +2107,8 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
       case 'inspector': return null
       case 'relations': return single?.source_id ? <RelationsPanel entityId={single.source_id} /> : <div className="aiws-muted">{t('aiworkspace.canvas.side.noDataSelection')}</div>
       case 'annotations': return <AnnotationsPanel parentId={surface.content_folder_id ?? null} noteDraft={noteDraft ? { save: saveNoteDraft, start: noteDraft.start, cancel: () => setNoteDraft(null) } : null}
-        existing={existing && { structure: surface.capabilities.includes('structure'), cancel: () => setExisting(undefined), pick: (sourceId) => {
+        existing={existing && { structure: !!store.outline.get(existing.parent)?.capabilities.includes('structure'), cancel: () => setExisting(undefined), pick: (sourceId) => {
+          if (store.outline.get(existing.parent)?.kind === STICKY_NOTE_WALL) { void putOnWall(sourceId, existing.parent); return }
           if (noteEntry) void insert({ entry: noteEntry, sourceId }, existing.world ?? null, existing.parent, undefined, existing.after).then((ok) => {
             if (ok) { setExisting(undefined); setSide(null); ui.showAnnotations(sourceId) }
           })
@@ -2094,11 +2121,21 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
 
   const placingTitle = placing?.entry.title ?? ''
   return (
+    <WallContext.Provider value={{
+      surfaceId, widths, locate, fullscreen: floating.fullscreen, canPost: !noteReason && canComment,
+      canArrange: (policy.annotate || policy.layout) && !readOnlyNow,
+      compose: wall => openDraft({ start: { wall } }), reuse: wall => pickExisting(wall),
+      discuss: (cell, reply) => {
+        if (!cell.source_id || !cell.parent_id) return
+        setThread({ cell: cell.entity_id, wall: cell.parent_id, source: cell.source_id })
+        ui.showAnnotations(cell.source_id, undefined, reply ? 'reply' : undefined)
+      },
+    }}>
     <CanvasOutlineContext.Provider value={shell.phone ? canvasOutline : null}>
     <BudgetContext.Provider value={budget}>
     <ThemeContext.Provider value={theme}>
     <RunModeContext.Provider value={runContext}>
-      <div className="aiws-canvas-view" data-testid="aiws-canvas-view" data-mode={mode} inert={!!ui.annotationFilter}>
+      <div className="aiws-canvas-view" data-testid="aiws-canvas-view" data-mode={mode} inert={!!ui.annotationFilter || onWall}>
         <div className="aiws-canvas-body" ref={hostRef} data-testid="aiws-canvas-body">
           <div ref={mainRef} style={themeStyle} data-themed={!!Object.keys(themeStyle).length || undefined} data-fullscreen={floating.fullscreen || undefined} data-edge-to-edge={floating.edges || undefined} data-reading={reading || undefined} className={`aiws-canvas-main${shell.prefs.grid ? '' : ' no-grid'}${showObjectToolbar && !collapsed ? ' has-left-tools' : ''}`}
             // a drop takes what a paste takes, at the drop point (剪贴板规范 §4): dragover looks at the types only; a drop an
@@ -2140,13 +2177,13 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
               </EditorToolbarContext.Provider>
             ) : (
               <div className={'aiws-flow-host' + (Object.keys(themeStyle).length || theme.creators ? ' aiws-themed' : '')} style={themeStyle} data-testid="aiws-flow-host">
-                <FlowSurface device={floating.device} fullscreen={!!floating.fullscreen} surfaceId={surfaceId} mode={mode} selected={selection} onSelect={setSelection}
+                <FlowSurface secondary={secondary} onSecondary={floating.locate} device={floating.device} fullscreen={!!floating.fullscreen} surfaceId={surfaceId} mode={mode} selected={selection} onSelect={setSelection}
                   onInsertMenu={(parentId, at) => setMenu({ at, world: null, blockId: null, parentId })} insertAt={insertFlow} existingNote={pickExisting} insertGroup={insertGroup}
                   onBlockMenu={(id, at) => { setSelection(new Set([id])); setMenu({ at, world: null, blockId: id }) }} />
               </div>
             )}
             <EditorToolbarContext.Provider value={toolbarSink}>
-              {!reading && <FloatingBlocks floating={floating} mode={mode} design={mode === 'edit' && !runMode.interactive} app={isAppMode(toolbar)}
+              {!reading && <FloatingBlocks secondary={secondary} floating={floating} mode={mode} design={mode === 'edit' && !runMode.interactive} app={isAppMode(toolbar)}
                 selected={single?.entity_id ?? null} editing={editing} edit={setEditing} select={(id) => setSelection(new Set(id ? [id] : []))}
                 menu={(id, el) => menuFrom(el, id)} properties={openProperties} near={near} />}
             </EditorToolbarContext.Provider>
@@ -2156,11 +2193,11 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
             {available && !reading && layout.regions.length > 0 && <button className="aiws-reading-enter" type="button" data-testid="aiws-reading-enter" onClick={toggleReading}>{t('aiworkspace.canvas.reading.enter')}</button>}
             {available && !reading && <SurfaceParams surfaceId={surfaceId}/>}
             {styling && <ReadingSettings surface={surface} onClose={() => setStyling(false)}/>}
-            {quick?.items?.some(item => item.action !== 'note' || item.target) && quick?.items && quick.relation !== 'hide' && policy.annotate ?
+            {!floatingWall && (quick?.items?.some(item => item.action !== 'note' || item.target) && quick?.items && quick.relation !== 'hide' && policy.annotate ?
               <QuickActions key={surfaceId} selection={quick.selection} surfaceId={surfaceId} canNote={!noteReason && canComment}
                 params={pageParams.loading || pageParams.error ? undefined : pageParams.values} items={quick.items} onNote={start => openDraft({ start })}/> :
               quickNote && quick?.relation !== 'hide' && !noteReason && canComment && <button type="button" className="aiws-note-start is-primary" data-testid="aiws-start-note" title={t('aiworkspace.blocks.note.start')} aria-label={t('aiworkspace.blocks.note.start')}
-              onClick={() => openDraft({ start: quickNote.args ?? {} })}><Plus size={24} aria-hidden="true" /></button>}
+              onClick={() => openDraft({ start: quickNote.args ?? {} })}><Plus size={24} aria-hidden="true" /></button>)}
             <div className="aiws-near-host" ref={setNearHost} />
             {mode === 'presentation_edit' && (isFree
               ? <PathEditor surface={surface} camera={camera} laid={laid} />
@@ -2184,9 +2221,11 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
                   },
                 }} />
               ) : <MainToolbar canvas={commands} />}
+              {showingSecondary && !phone && <button className="aiws-panel aiws-flow-return" type="button" data-testid="aiws-viewport-exit"
+                onClick={floating.back}>{t('aiworkspace.float.exit')}</button>}
               {!phone && !toolbar.collab.hidden && <ViewToolbar canvas={commands} zone={toolbar.collab} />}
             </div>
-            {showObjectToolbar && (
+            {showObjectToolbar && !showingSecondary && (
               <div className="aiws-chrome-left">
                 <ObjectToolbar isFree={isFree} tool={tool} onTool={chooseTool} placingKey={placing?.entry.key ?? (tool === 'connector' ? 'block:connector' : null)} insertReason={insertReason} noteReason={toolNoteReason}
                   onPick={pickEntry} onPickFile={(entry, file) => pick({ entry, file })} onOpenCatalog={(tab, key) => openCatalog(tab, key)} collapsed={collapsed} onCollapsed={setCollapsed}
@@ -2272,11 +2311,16 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
           <SidePanel tabs={sideTabs} render={sideContent} />
         </div>
       </div>
-      {ui.annotationFilter && <Discussion key={ui.annotationFilter} id={ui.annotationFilter} place={placeNote} />}
+      {onWall && <Composer wall start post={saveNoteDraft} cancel={() => setNoteDraft(null)} about={noteDraft?.start?.about} />}
+      {ui.annotationFilter && <Discussion key={ui.annotationFilter} id={ui.annotationFilter} place={placeNote}
+        wallActions={note => currentCell && currentCell.source_id === note.entityId && (policy.annotate || policy.layout) &&
+          <WallActions note={note} cell={currentCell} surface={surface} width={wallWidth(currentCell.parent_id ?? undefined)}
+            locate={() => { ui.showAnnotations(null); locateCell({ cell: currentCell.entity_id }) }} />} />}
     </RunModeContext.Provider>
     </ThemeContext.Provider>
     </BudgetContext.Provider>
     </CanvasOutlineContext.Provider>
+    </WallContext.Provider>
   )
 }
 

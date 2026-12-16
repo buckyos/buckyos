@@ -245,7 +245,7 @@ export function MobileAlbum({ directory, cellId, config, wall, reader, listing, 
     </>
   }
   const style = {
-    '--album-top':insets.top + 'px', '--album-bottom':Math.max(insets.bottom, bottom + 54) + 'px',
+    '--album-top':insets.top + 'px', '--album-bottom':Math.max(insets.bottom, bottom + (upload ? 104 : 54)) + 'px',
     '--album-left':insets.left + 'px', '--album-right':insets.right + 'px',
   } as CSSProperties
   return <div className="aiws-album" style={style} data-testid="aiws-mobile-album" data-mode={mode}>
@@ -283,9 +283,9 @@ export function MobileAlbum({ directory, cellId, config, wall, reader, listing, 
     </div>
     <div className="aiws-album-status">
       {error && <div role="alert">{error}<button onClick={() => onError(null)} aria-label={t('aiworkspace.common.close')}><X size={18}/></button></div>}
-      {!isWall && <UploadList rootId={directory} locate={job => reveal(media.find(p => p.member.object_id === job.objectId)?.key ?? job.added ?? job.name)}/>}
+      <UploadList rootId={directory} locate={job => reveal(media.find(p => p.member.object_id === job.objectId)?.key ?? job.added ?? job.name)}/>
     </div>
-    <div className="aiws-album-pill" style={{ left, bottom, maxWidth:width }} data-narrow={width < 175}>
+    <div className="aiws-album-pill" style={{ left, bottom, maxWidth:width }} data-narrow={width < 144}>
       <button className="aiws-album-people" data-testid="aiws-album-people" aria-label={t('aiworkspace.directory.album.uploader')}
         onClick={e => setPeople(anchorOf(e.currentTarget))}>
         {!isWall && !atStation && view.uploader ? face(view.uploader) : uploaders.length ? uploaders.slice(0,4).map(face) : <Users size={19}/>}
@@ -294,8 +294,9 @@ export function MobileAlbum({ directory, cellId, config, wall, reader, listing, 
         onClick={() => switchMode(isWall ? 'all' : 'wall')}>
         {isWall ? <Grid2X2 size={17}/> : <Images size={17}/>}<span>{isWall ? allLabel : wallLabel}</span>
       </button>}
-      {!isWall && upload && <button className="aiws-album-upload" data-testid="aiws-directory-device" aria-label={t(photoLabels.upload)} onClick={upload}><Plus size={21}/></button>}
     </div>
+    {upload && <button type="button" className="aiws-album-upload" data-testid="aiws-directory-device"
+      aria-label={t(photoLabels.upload)} onClick={upload}><Plus size={24} aria-hidden="true"/></button>}
     {people && <DirMenu anchor={people} label={t('aiworkspace.directory.album.uploader')} testId="aiws-album-uploaders" onClose={() => setPeople(null)}
       items={['', ...uploaders].map((id,i) => ({ id, label:id ? displayName(id) : t('aiworkspace.directory.album.everyone'),
         icon:(view.uploader || '') === id ? Check : undefined, testId:'aiws-album-uploader-' + i,

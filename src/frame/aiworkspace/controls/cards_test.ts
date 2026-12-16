@@ -18,6 +18,15 @@ Deno.test('Card roles resolve by visible id and type, independent of column orde
   assertEquals(cardFields({ title: 'session', mode: 'grouped' }, visible, { field: 'track', common: 'Both' })?.group?.field_id, 'track')
 })
 
+Deno.test('Only summary cards opt into the actions menu and inline amount', () => {
+  const summary = { mode: 'summary', title: 'session' }
+  const options = { actions: 'menu', amount_position: 'status' }
+  const defaults = cardFields(summary, visible)
+  assertEquals(cardFields({ ...summary, ...options }, visible), { ...defaults, ...options })
+  assertEquals(cardFields({ ...summary, actions: true, amount_position: 'above' }, visible), defaults)
+  assertEquals(cardFields({ ...config, ...options }, visible), cardFields(config, visible))
+})
+
 Deno.test('Parallel sessions preserve split and reunion order, common rows appear once', () => {
   const rows = [row('one'), row('two', 'B'), row('three'), row('four'), row('dinner', 'Both'), row('later'), row('next', 'A', 'D6')]
   const fields = cardFields(config, visible)!
@@ -41,4 +50,20 @@ Deno.test('Group by record identity or people set, long lists keep IDs and count
     assertEquals(chunks.filter(g => g.first).map(g => g.count), group === 'room' ? [417, 417, 416] : [1250])
     assertEquals(new Set(chunks.flatMap(g => g.rows.map(r => r.record_id))).size, many.length)
   }
+})
+
+Deno.test('A summary tree keeps its depth-first order even on a wide display and degrades each optional role separately', () => {
+  const fields = [...visible, { field_id: 'cost', type: 'decimal' }, { field_id: 'estimate', type: 'number' }]
+  const card = { mode: 'summary', title: 'session', end_date: 'day', kind: 'slot', assignee: 'speaker', paid: 'cost', quote: 'estimate', currency: 'track' }
+  const resolved = cardFields(card, fields)!
+  assertEquals([resolved.end_date?.field_id, resolved.kind?.field_id, resolved.assignee?.field_id, resolved.paid?.field_id,
+    resolved.quote?.field_id, resolved.currency?.field_id], ['day', 'slot', 'speaker', 'cost', 'estimate', 'track'])
+  const limited = cardFields({ ...card, assignee: 'track', kind: 'room', end_date: 'start' }, visible)!
+  assert(!limited.assignee && !limited.kind && !limited.end_date && !limited.quote && !limited.paid && limited.currency)
+  const rows = [row('parent'), row('child', 'B'), row('other')].map((r, i) => ({ ...r, tree: { depth: i === 1 ? 1 : 0 } }))
+  for (const style of [resolved, cardFields(config, fields)!]) {
+    const bands = cardBands(rows, style, false, 2)
+    assertEquals(bands.map(b => b.groups.map(g => g.rows.map(r => r.record_id))), [[['parent']], [['child']], [['other']]])
+  }
+  assertEquals(cardBands(rows, resolved, false, 2).map(b => b.date ?? null), [null, null, null])
 })

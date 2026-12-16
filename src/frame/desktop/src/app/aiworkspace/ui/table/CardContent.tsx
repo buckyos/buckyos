@@ -1,5 +1,5 @@
 import { useCallback, useState, type ReactNode } from 'react'
-import { ArrowUpRight, MapPin } from 'lucide-react'
+import { ArrowUpRight, ImageIcon, MapPin, MoreHorizontal, UserPlus } from 'lucide-react'
 import { acceptsCardRole, cardFields, cardLook, cardRoles, CARD_STYLES, type CardAppearance, type CardConfig, type CardFamily, type CardFields, type CardRole } from '@controls/cards'
 import { walkingTotal, type MapRoute } from '@controls/map'
 import { walkingSummary } from '../controls/map/walkingText'
@@ -11,7 +11,9 @@ import { Thumb, type PreviewFile } from '../directory/parts'
 import type { RelBase } from '../reldates'
 import { lookStyle } from './cardLook'
 import { shownValue } from './model'
-import { CellDisplay } from './RecordForm'
+import { CellDisplay, OptionIcon } from './RecordForm'
+import { formatMoney, moneyParts } from '../values'
+import { anchorOf, type AnchorRect } from './TablePop'
 import './cards.css'
 
 type Fields = CardFields<FieldDef>
@@ -42,7 +44,9 @@ export function CardPicture({ value }: { value: Json }) {
     member={{ kind: 'file', object_id: asset.object_id, media_type: entity?.media_type ?? undefined, size: asset.size }} />
 }
 
-export function CardContent({ row, fields, photo, base, singleDay, actionButton, fold, route, minutes }: {
+export function CardContent({ row, fields, photo, base, singleDay, actionButton, fold, route, minutes, onField, computed }: {
+  computed?: ReadonlySet<string>
+  onField?: (field: FieldDef, anchor: AnchorRect) => void
   fold?: ReactNode; route?: MapRoute; minutes?: Json
   actionButton?: ReactNode
   row: QueryRow; fields: Fields; photo?: PreviewFile; base?: RelBase | null; singleDay?: boolean
@@ -54,12 +58,35 @@ export function CardContent({ row, fields, photo, base, singleDay, actionButton,
   const period = text(fields.period)
   const bilingual = fields.period?.type === 'select' && /^(\p{Script=Han}+) · (\p{Script=Latin}+)$/u.exec(period)
   const time = text(fields.time) || (bilingual && bilingual[2].toLowerCase() === get(fields.period) ? bilingual[locale.startsWith('zh') ? 1 : 2] : period)
-  const date = !singleDay && fields.mode === 'summary' && text(fields.date)
+  const start = text(fields.date)
+  const end = text(fields.end_date)
+  const range = end && end !== start ? [start, end].filter(Boolean).join(' – ') : start
+  const date = !singleDay && fields.mode === 'summary' && (range || (fields.date && !fields.time && t('aiworkspace.table.card.unspecified')))
   const duration = typeof minutes === 'number' && minutes > 0 && t('aiworkspace.map.minutes', { n: minutes })
   const timing = [date, time || (!duration && (fields.time || fields.period) && t('aiworkspace.table.card.unspecified')), duration].filter(Boolean).join(' · ')
   const place = empty(get(fields.place)) ? fields.location : fields.place
   const address = place?.type === 'text' && text(place)
-  const showStatus = !empty(get(fields.status))
+  const kind = fields.kind?.options?.find(o => o.option_id === get(fields.kind))
+  const writable = (field: FieldDef) => !field.submitter && !computed?.has(field.field_id)
+  const edit = (field: FieldDef, value: ReactNode, role: string) => onField && writable(field)
+    ? <button type="button" className="aiws-card-field" data-testid={'aiws-card-' + role} data-field-id={field.field_id}
+        title={field.name} onPointerDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); onField(field, anchorOf(e.currentTarget)) }}>{value}</button>
+    : <span data-field-id={field.field_id}>{value}</span>
+  const status = fields.status && (!empty(get(fields.status)) || (onField && writable(fields.status))) &&
+    edit(fields.status, <CardValue row={row} field={fields.status} fallback={t('aiworkspace.data.value.notSet')} />, 'status')
+  const people = fields.assignee && (!empty(get(fields.assignee)) || (onField && writable(fields.assignee))) &&
+    edit(fields.assignee, empty(get(fields.assignee)) ? <><UserPlus size={14} />{t('aiworkspace.table.card.assign')}</> :
+      <CardValue row={row} field={fields.assignee} />, 'assignee')
+  const amount = !empty(get(fields.paid)) ? fields.paid : !empty(get(fields.quote)) ? fields.quote : undefined
+  const money = moneyParts(get(amount))
+  const currency = money?.currency ?? get(fields.currency)
+  const digits = money?.amount ?? text(amount)
+  const price = typeof currency === 'string' && /^[a-z]{3}$/i.test(currency) && /^-?\d+(?:\.\d+)?$/.test(digits)
+    ? formatMoney(digits, currency.toUpperCase(), digits.split('.')[1]?.length ?? 0) : [text(fields.currency), digits].filter(Boolean).join(' ')
+  const payment = amount && edit(amount, <span className="aiws-card-price">
+    <small>{t(amount === fields.paid ? 'aiworkspace.table.card.paid' : 'aiworkspace.table.card.quote')}</small> {price}
+  </span>, 'amount')
+  const pairAmount = fields.amount_position === 'status' && status && payment
   const picture = get(fields.thumbnail)
   const action = actionButton || fields.action && <span className="aiws-card-action" title={t('aiworkspace.blocks.note.details')}>
     <span>{t('aiworkspace.blocks.note.details')}</span><ArrowUpRight size={15} aria-hidden="true" />
@@ -68,10 +95,14 @@ export function CardContent({ row, fields, photo, base, singleDay, actionButton,
   return <div className="aiws-card-body" data-mode={fields.mode} data-style={fields.style}>
     {fields.style === 'compact' ? null : fields.thumbnail && picture ? <CardPicture value={picture} /> :
       photo && <Thumb kind="file" name={photo.name} member={photo.member} />}
+    {fields.mode === 'summary' && fields.style === 'media' && <span className="aiws-card-placeholder" title={kind?.label} aria-hidden="true">
+      {kind?.icon && <OptionIcon option={kind} size={28} />}<ImageIcon size={24} />
+    </span>}
     <div className="aiws-card-main">
-      {timing && <div className="aiws-card-start"><time>{timing}</time>{action}</div>}
+      {timing && <div className="aiws-card-start"><time>{fields.mode === 'summary' ?
+        timing.split(/( [·–] )/).map((part, i) => i % 2 ? part : <span key={i}>{part}</span>) : timing}</time>{action}</div>}
       <div className="aiws-card-start">
-        {fold}<strong><CardValue row={row} field={fields.title} base={base} fallback={t('aiworkspace.table.record.untitled')} /></strong>
+        {fold}{kind && <span className="aiws-card-kind" title={kind.label}>{kind.icon ? <OptionIcon option={kind} size={17} /> : kind.label}</span>}<strong><CardValue row={row} field={fields.title} base={base} fallback={t('aiworkspace.table.record.untitled')} /></strong>
         {!timing && action}
       </div>
       {route ? <>
@@ -91,7 +122,9 @@ export function CardContent({ row, fields, photo, base, singleDay, actionButton,
       </span>}
       {!empty(get(fields.summary)) && <span className="aiws-card-summary"><CardValue row={row} field={fields.summary} base={base} /></span>}
     </div>
-    {showStatus && <span className="aiws-card-tail"><CardValue row={row} field={fields.status} /></span>}
+    {(status || people || payment) && <span className="aiws-card-tail">
+      {pairAmount ? <><span className="aiws-card-cost">{status}{payment}</span>{people}</> : <>{status}{people}{payment}</>}
+    </span>}
   </div>
 }
 
@@ -99,7 +132,8 @@ const roleLabels: Record<CardRole, string> = {
   title: 'aiworkspace.data.tree.titleField', date: 'aiworkspace.label.fmt.date', time: 'aiworkspace.label.fmt.time',
   period: 'aiworkspace.table.card.period', place: 'aiworkspace.map.detail', location: 'aiworkspace.calendar.field.location',
   summary: 'aiworkspace.table.card.summary', group: 'aiworkspace.table.card.group', status: 'aiworkspace.todo.field.status',
-  thumbnail: 'aiworkspace.table.card.thumbnail',
+  thumbnail: 'aiworkspace.table.card.thumbnail', end_date: 'aiworkspace.table.card.endDate', kind: 'aiworkspace.table.card.kind',
+  assignee: 'aiworkspace.table.card.assignee', paid: 'aiworkspace.table.card.paid', quote: 'aiworkspace.table.card.quote', currency: 'aiworkspace.table.card.currency',
 }
 
 export type CardScope = 'block' | 'personal' | 'table'
@@ -113,7 +147,8 @@ const FAMILIES: Record<CardFamily, string> = {
  * its look and where its picture comes from — tried on real rows of the view, which are never written. `scopes`: where
  * the definition may be saved — this Block (or, at the table itself, this person), the table's default. `own`: this
  * Block has a card of its own (clearing it shows the table's default again). */
-export function CardSetup({ current, own, fields, rows, base, scopes, save }: {
+export function CardSetup({ current, own, fields, rows, base, scopes, save, tree }: {
+  tree?: boolean
   current?: Json; own?: boolean; fields: FieldDef[]; rows: readonly QueryRow[]; base?: RelBase | null
   scopes: CardScope[]
   save: (change: CardConfig | null, scope: CardScope) => Promise<void>
@@ -122,8 +157,16 @@ export function CardSetup({ current, own, fields, rows, base, scopes, save }: {
   const [initial] = useState(current)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [draft, setDraft] = useState<CardConfig>(() => current && typeof current === 'object' && !Array.isArray(current) ?
-    current as CardConfig : { mode: 'timeline', title: fields.find(f => acceptsCardRole('title', f))?.field_id })
+  const [draft, setDraft] = useState<CardConfig>(() => {
+    const next: CardConfig = current && typeof current === 'object' && !Array.isArray(current) ?
+      { ...current as CardConfig } : { mode: 'timeline', title: fields.find(f => acceptsCardRole('title', f))?.field_id }
+    if (tree) {
+      if (next.mode === 'grouped') next.mode = 'timeline'
+      delete next.group
+      delete next.common
+    }
+    return next
+  })
   const [scope, setScope] = useState<CardScope>(scopes[0])
   const [sample, setSample] = useState(0)
   const row = rows[Math.min(sample, rows.length - 1)]
@@ -141,6 +184,14 @@ export function CardSetup({ current, own, fields, rows, base, scopes, save }: {
   const colourFields = fields.filter(field => field.type === 'select')
   const mapped = cardFields(draft, fields)
   const grouped = draft.mode === 'grouped'
+  const summary = draft.mode === 'summary'
+  const menu = tree && summary && draft.actions === 'menu'
+  const toggle = <K extends 'action' | 'actions' | 'amount_position'>(key: K, value: CardConfig[K]) => {
+    const next = { ...draft }
+    if (value) next[key] = value
+    else delete next[key]
+    setDraft(next)
+  }
   const invalid = !mapped || (grouped && !mapped.group) || cardRoles.some(role => !!draft[role] && !mapped[role])
   const group = mapped?.group
   const submit = async (card: CardConfig | null) => {
@@ -155,10 +206,11 @@ export function CardSetup({ current, own, fields, rows, base, scopes, save }: {
       <select data-testid="aiws-card-mode" value={draft.mode} onChange={e => {
         const next = { ...draft, mode: e.target.value as CardConfig['mode'] }
         if (next.mode !== 'grouped') { delete next.group; delete next.common }
+        if (next.mode !== 'summary') { delete next.actions; delete next.amount_position }
         setDraft(next)
       }}>
         <option value="timeline">{t('aiworkspace.table.item.footprint.timeline')}</option>
-        <option value="grouped">{t('aiworkspace.table.card.parallel')}</option>
+        {!tree && <option value="grouped">{t('aiworkspace.table.card.parallel')}</option>}
         <option value="summary">{t('aiworkspace.table.card.summary')}</option>
       </select>
     </label>
@@ -174,7 +226,7 @@ export function CardSetup({ current, own, fields, rows, base, scopes, save }: {
       </select>
     </label>
     {cardRoles.filter(role => role !== 'group' || grouped).map(role => {
-      const missing = draft[role] && !mapped?.[role]
+      const missing = draft[role] && !fields.some(field => field.field_id === draft[role] && acceptsCardRole(role, field))
       return <label key={role}>{t(roleLabels[role])}
         <select data-testid={'aiws-card-field-' + role} value={draft[role] ?? ''} aria-invalid={!!missing}
           required={role === 'title' || role === 'group'} onChange={e => {
@@ -185,7 +237,7 @@ export function CardSetup({ current, own, fields, rows, base, scopes, save }: {
             setDraft(next)
           }}>
           <option value="">—</option>
-          {missing && <option disabled value={draft[role]}>{t('aiworkspace.table.ref.unavailable')}</option>}
+          {missing && <option disabled value={draft[role]}>{draft[role]} · {t('aiworkspace.table.ref.unavailable')}</option>}
           {fields.filter(field => acceptsCardRole(role, field)).map(field => <option key={field.field_id} value={field.field_id}>{field.name}</option>)}
         </select>
       </label>
@@ -196,12 +248,14 @@ export function CardSetup({ current, own, fields, rows, base, scopes, save }: {
         {group.options?.map(o => <option key={o.option_id} value={o.option_id}>{o.label}</option>)}
       </select> : <input value={draft.common ?? ''} onChange={e => setDraft({ ...draft, common: e.target.value })} />}
     </label>}
-    <label>{t('aiworkspace.blocks.note.details')}<input type="checkbox" checked={draft.action === 'open'} onChange={e => {
-      const next = { ...draft }
-      if (e.target.checked) next.action = 'open'
-      else delete next.action
-      setDraft(next)
-    }} /></label>
+    <label>{t('aiworkspace.blocks.note.details')}<input type="checkbox" disabled={menu} checked={!menu && draft.action === 'open'}
+      onChange={e => toggle('action', e.target.checked ? 'open' : undefined)} /></label>
+    {tree && summary && <label>{t('aiworkspace.table.card.actionsMenu')}
+      <input data-testid="aiws-card-actions-menu" type="checkbox" checked={menu}
+        onChange={e => toggle('actions', e.target.checked ? 'menu' : undefined)} /></label>}
+    {summary && <label>{t('aiworkspace.table.card.amountByStatus')}
+      <input data-testid="aiws-card-amount-status" type="checkbox" checked={draft.amount_position === 'status'}
+        onChange={e => toggle('amount_position', e.target.checked ? 'status' : undefined)} /></label>}
     <fieldset className="aiws-card-look">
       <legend>{t('aiworkspace.table.card.look')}</legend>
       <label>{t('aiworkspace.table.card.look.accent')}
@@ -231,7 +285,9 @@ export function CardSetup({ current, own, fields, rows, base, scopes, save }: {
           {titles.map((item, index) => <option key={item.record_id} value={index}>{String(item.values[mapped.title.field_id] ?? '') || t('aiworkspace.table.record.untitled')}</option>)}
         </select>}
       </span>
-      <div className="aiws-card-sample" style={lookStyle(cardLook(mapped.appearance, row, fields))}><CardContent row={row} fields={mapped} base={base} /></div>
+      <div className="aiws-card-sample" style={lookStyle(cardLook(mapped.appearance, row, fields))}>
+        <CardContent row={row} fields={mapped} base={base} actionButton={menu && <span className="aiws-card-menu" aria-hidden="true"><MoreHorizontal size={17} /></span>} />
+      </div>
     </div>}
     {error && <span className="aiws-error" role="alert">{error}</span>}
     <div className="aiws-table-pop-actions">

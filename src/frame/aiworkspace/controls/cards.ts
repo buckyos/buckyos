@@ -1,6 +1,7 @@
 export const CARD_FIELDS = {
   title: ['text', 'select', 'person', 'object_ref'],
   date: ['date', 'datetime'],
+  end_date: ['date', 'datetime'],
   time: ['text', 'datetime'],
   period: ['text', 'select'],
   place: ['text', 'object_ref'],
@@ -9,6 +10,11 @@ export const CARD_FIELDS = {
   group: ['text', 'number', 'date', 'boolean', 'select', 'multi_select', 'person', 'object_ref'],
   status: ['text', 'boolean', 'select', 'multi_select'],
   thumbnail: ['object_ref'],
+  kind: ['select'],
+  assignee: ['person'],
+  paid: ['number', 'decimal', 'currency'],
+  quote: ['number', 'decimal', 'currency'],
+  currency: ['text', 'select'],
 } as const
 
 export type CardRole = keyof typeof CARD_FIELDS
@@ -36,10 +42,14 @@ export const CARD_NUMBERS = { size: [12, 28], radius: [0, 32], spacing: [4, 32],
 /** One record's look: colours as the option or the configuration gives them (a theme colour name or `#rrggbb`). */
 export type CardLook = Partial<Record<(typeof CARD_COLORS)[number], string>> & Partial<Record<(typeof CARD_FAMILIES)[number], CardFamily>>
   & Partial<Record<keyof typeof CARD_NUMBERS, number>>
-export type CardConfig = Partial<Record<CardRole, string>> & { mode: CardMode; common?: string; action?: 'open'; style?: CardStyle; appearance?: CardAppearance }
+type CardOptions = {
+  mode: CardMode; common?: string; action?: 'open'; style?: CardStyle; appearance?: CardAppearance
+  actions?: 'menu'; amount_position?: 'status'
+}
+export type CardConfig = Partial<Record<CardRole, string>> & CardOptions
 type Field = { field_id: string; type: string; ref_purpose?: string; options?: readonly { option_id: string; color?: string }[] }
-export type CardFields<F extends Field> = Partial<Record<CardRole, F>> & { title: F; mode: CardMode; common?: string; action?: 'open'; style?: CardStyle; appearance?: CardAppearance }
-type Row = { record_id: string; values: Record<string, unknown> }
+export type CardFields<F extends Field> = Partial<Record<CardRole, F>> & CardOptions & { title: F }
+type Row = { record_id: string; values: Record<string, unknown>; tree?: unknown }
 export const cardRoles = Object.keys(CARD_FIELDS) as CardRole[]
 
 export function acceptsCardRole(role: CardRole, field: Field) {
@@ -63,6 +73,8 @@ export function cardFields<F extends Field>(config: unknown, visible: readonly F
   const common = card.common ?? (fields.group?.field_id === group?.field ? group?.common : undefined)
   const appearance = card.appearance && typeof card.appearance === 'object' && !Array.isArray(card.appearance) ? card.appearance : undefined
   return { ...fields, title: fields.title, mode, ...(typeof common === 'string' && common ? { common } : {}), ...(card.action === 'open' ? { action: card.action } : {}),
+    ...(mode === 'summary' && card.actions === 'menu' ? { actions: card.actions } : {}),
+    ...(mode === 'summary' && card.amount_position === 'status' ? { amount_position: card.amount_position } : {}),
     ...((CARD_STYLES as readonly unknown[]).includes(card.style) ? { style: card.style } : {}), ...(appearance ? { appearance } : {}) }
 }
 
@@ -145,7 +157,9 @@ export type CardBand<R extends Row> = {
 
 export function cardBands<R extends Row>(rows: readonly R[], fields: CardFields<Field>, singleDay: boolean, columns: 1 | 2): CardBand<R>[] {
   const bands: CardBand<R>[] = []
-  const grouped = fields.mode === 'grouped' && fields.group
+  const tree = !!rows[0]?.tree
+  if (tree) columns = 1
+  const grouped = !tree && fields.mode === 'grouped' && fields.group
   const dateId = !singleDay && fields.mode !== 'summary' && fields.date?.field_id
   let index = 0
   let lastDate: string | undefined

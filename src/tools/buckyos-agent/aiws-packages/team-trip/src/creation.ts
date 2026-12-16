@@ -52,6 +52,6 @@ export const creation = {
 };
 
 export const setup = [
-  { when: "/accounting", equals: "off", omit_cells: ["expenses-1"], omit_fields: { bookings: ["currency", "quote", "paid"] } },
+  { when: "/accounting", equals: "off", omit_cells: ["expenses-1"], omit_fields: { bookings: ["billing", "currency", "quote", "paid"] } },
   { when: "/accounting", equals: "on", defaults: { bookings: { currency: "/currency" }, expenses: { currency: "/currency" } } },
 ];

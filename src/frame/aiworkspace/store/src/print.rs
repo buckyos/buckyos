@@ -205,10 +205,10 @@ fn is_free(surface: &EntityRow) -> bool {
     surface.payload.get("layout").and_then(|l| l["mode"].as_str()) == Some("free")
 }
 
-/// A comment or a highlight (Q7: not printed): an anchored annotation, and a Block showing one. A sticky note is an
-/// annotation without a target and is canvas content.
+/// A displayed sticky note can link to a table record. Other anchored comments and highlights stay off paper.
 fn is_comment(ctx: &SqlCtx, e: &EntityRow) -> WsResult<bool> {
-    let anchored = |a: &EntityRow| a.type_id == TYPE_ANNOTATION && a.payload.get("target").is_some_and(|t| !t.is_null());
+    let anchored = |a: &EntityRow| a.type_id == TYPE_ANNOTATION && a.payload.get("target").is_some_and(|t| !t.is_null()
+        && !(a.payload.get("kind").and_then(Value::as_str) == Some("note") && t["selector"]["kind"] == "table_record"));
     Ok(match e.type_id.as_str() {
         TYPE_ANNOTATION => anchored(e),
         TYPE_CELL => match e.payload.get("source_ref").filter(|r| reference_is_local(r)).and_then(reference_entity_id) {
@@ -364,7 +364,7 @@ fn strip_fields(row: &mut Value, dead: &[String]) {
 impl Workspace {
     /// What one print of `req.surface_id` holds (README “Printing”), at the current head: nothing is written.
     pub fn print_contents(&self, caller: &Caller, req: &PrintRequest) -> WsResult<PrintContents> {
-        let access = self.require_ws_any(caller)?;
+        let access = self.require_ws_any(caller)?.without_private();
         let now = self.now();
         let ctx = self.ctx(&now);
         let surface = readable(&ctx, &access, &req.surface_id)?.ok_or_else(|| WsError::not_found(format!("{} not found", req.surface_id)))?;
@@ -570,24 +570,41 @@ impl Workspace {
                     }
                 }
                 if row["type_id"] == TYPE_ANNOTATION {
-                    if let Some(note) = ctx.entity(id)?.filter(|e| e.payload.contains_key("poll")) {
+                    if let Some(note) = ctx.entity(id)?.filter(|e| e.payload.get("kind").and_then(Value::as_str) == Some("note")) {
                         let mut payload = Value::Object(note.payload);
                         let mut votes = BTreeMap::new();
+                        let mut likes = BTreeSet::new();
+                        let mut checked = BTreeSet::new();
+                        let mut messages = 0;
                         for reply in aiworkspace_core::read::list_annotations(ctx, access, std::slice::from_ref(id), None)? {
                             if reply["scope"] != SCOPE_SHARED { continue; }
                             let p = &reply["content"]["payload"];
+                            if p["kind"] != "note" || p["target"].get("selector").is_some_and(|s| s["kind"] != "entity") { continue; }
+                            if p["body"].as_str().is_some_and(|text| !text.trim().is_empty()) { messages += 1; }
+                            if let (Some(who), Some(like)) = (p["author"].as_str(), p["like"].as_bool()) {
+                                if like { likes.insert(who.to_string()); } else { likes.remove(who); }
+                            }
+                            if let (Some(id), Some(done)) = (p["check"]["id"].as_str(), p["check"]["checked"].as_bool()) {
+                                if done { checked.insert(id.to_string()); } else { checked.remove(id); }
+                            }
                             if let (Some(who), Some(ids)) = (p["author"].as_str(), p["vote"].as_array()) {
                                 votes.insert(who.to_string(), ids.clone());
                             }
                         }
-                        let mut counts = json!({});
-                        for option in payload["poll"]["options"].as_array().into_iter().flatten() {
-                            if let Some(key) = option["id"].as_str() {
-                                counts[key] = json!(votes.values().filter(|ids| ids.contains(&option["id"])).count());
+                        payload["print_likes"] = json!(likes.len());
+                        payload["print_messages"] = json!(messages);
+                        payload["print_checked"] = payload["checklist"].as_array().into_iter().flatten()
+                            .filter_map(|item| item["id"].as_str().filter(|id| checked.contains(*id))).collect::<Vec<_>>().into();
+                        if payload.get("poll").is_some() {
+                            let mut counts = json!({});
+                            for option in payload["poll"]["options"].as_array().into_iter().flatten() {
+                                if let Some(key) = option["id"].as_str() {
+                                    counts[key] = json!(votes.values().filter(|ids| ids.contains(&option["id"])).count());
+                                }
                             }
+                            payload["print_counts"] = counts;
+                            payload["print_voters"] = json!(votes.values().filter(|ids| ids.iter().any(|id| payload["print_counts"].get(id.as_str().unwrap_or("")).is_some())).count());
                         }
-                        payload["print_counts"] = counts;
-                        payload["print_voters"] = json!(votes.values().filter(|ids| ids.iter().any(|id| payload["print_counts"].get(id.as_str().unwrap_or("")).is_some())).count());
                         row["payload_json"] = json!(payload.to_string());
                     }
                 }

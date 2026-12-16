@@ -79,12 +79,12 @@ async function save() {
     const due = data('todos').filter(r => String(r.values.due).startsWith('D'))
     if (!await aiws.confirm([t('shift'), t('affectedOrders') + ' · ' + [...affected.values()].map(r => r.values.title).join(', '),
       'Day · ' + pages.map(p => p.title).join(', '), t('deadlines') + ' · ' + due.length].join('\n'))) return
+    const fields = affected.size ? (await read(source('todos').entity_id)).fields : []
+    const linked = fields.some(f => f.field_id === 'booking' && f.ref_table === source('bookings').entity_id) &&
+      fields.some(f => f.field_id === 'category' && f.type === 'text')
     for (const [id, order] of affected) {
-      const record_id = 'review-' + id
-      const existing = data('todos').find(r => r.record_id === record_id)
-      const values = { title: t('reviewOrder') + ' · ' + order.values.title, status: 'todo', assignee: order.values.assignee ?? [] }
-      if (!existing) ops.push({ op: 'table.insert_records', source_id: source('todos').entity_id, records: [{ record_id, values }] })
-      else if (['done', 'skipped'].includes(existing.values.status)) ops.push(change('todos', existing, { ...values, done_at: null }))
+      const task = reviewTask(order, data('todos').find(r => r.record_id === 'review-' + id), linked)
+      if (task) ops.push(task)
     }
   }
   if (zone !== current.values.timezone) {

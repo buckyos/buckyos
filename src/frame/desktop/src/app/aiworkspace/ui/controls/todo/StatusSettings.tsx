@@ -19,7 +19,8 @@ import { newStatusOp } from './model'
 const ICON_LABEL: Record<(typeof STATUS_ICONS)[number], string> = {
   circle: 'aiworkspace.todo.icon.circle', half: 'aiworkspace.todo.icon.half', check: 'aiworkspace.todo.icon.check', dash: 'aiworkspace.todo.icon.dash',
   star: 'aiworkspace.todo.icon.star', flag: 'aiworkspace.todo.icon.flag', clock: 'aiworkspace.todo.icon.clock', pause: 'aiworkspace.todo.icon.pause',
-  question: 'aiworkspace.todo.icon.question',
+  question: 'aiworkspace.todo.icon.question', bed: 'aiworkspace.todo.icon.bed', plane: 'aiworkspace.todo.icon.plane',
+  ticket: 'aiworkspace.todo.icon.ticket', utensils: 'aiworkspace.todo.icon.utensils',
 }
 const COLOR_LABEL: Record<(typeof OPTION_COLORS)[number], string> = {
   accent: 'aiworkspace.todo.color.accent', green: 'aiworkspace.todo.color.green', amber: 'aiworkspace.todo.color.amber', red: 'aiworkspace.todo.color.red',

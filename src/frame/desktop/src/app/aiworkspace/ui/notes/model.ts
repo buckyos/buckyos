@@ -1,6 +1,6 @@
 import { randomId } from '../../api/ids'
 import { isGuestPrincipal } from '../../api/transport'
-import type { AnnotationRead, NotePoll, NoteRef, Operation } from '../../api/types'
+import type { AnnotationRead, NoteItem, NotePoll, NoteRef, Operation } from '../../api/types'
 import { guestLabel } from '../../state/guest'
 import type { AnnotationMark } from '../../state/hooks'
 import type { WorkspaceStore } from '../../state/store'
@@ -20,22 +20,28 @@ export const when = (a: AnnotationMark) => a.envelope.created_seq ?? a.envelope.
 export function atTarget(all: AnnotationMark[], id: string, record?: string) {
   return all.filter(({ payload: p }) => p.kind === 'note' && p.target?.entity_id === id &&
     (record ? p.target.selector?.kind === 'table_record' && p.target.selector.record_id === record : !p.target.selector || p.target.selector.kind === 'entity'))
-    .sort((a, b) => when(a) - when(b) || a.entityId.localeCompare(b.entityId))
+    .sort((a, b) => when(a) - when(b) || (a.payload.reaction_order ?? 0) - (b.payload.reaction_order ?? 0) ||
+      (a.entityId < b.entityId ? -1 : a.entityId > b.entityId ? 1 : 0))
 }
 
 export function tally(poll: NotePoll | undefined, replies: AnnotationMark[]) {
   const votes = new Map<string, string[]>()
   const people = new Map<string, AnnotationMark>()
+  const likes = new Set<string>()
+  const checks = new Map<string, boolean>()
   let messages = 0
   for (const reply of replies) {
     const id = who(reply)
-    const { body, vote } = reply.payload
+    const { body, vote, like, check } = reply.payload
+    if (like === true) likes.add(id)
+    if (like === false) likes.delete(id)
+    if (check) checks.set(check.id, check.checked)
     if (body?.trim()) messages++
     if (body?.trim() || vote) people.set(id, reply)
     if (vote) votes.set(id, vote.filter((v) => poll?.options.some((o) => o.id === v)))
   }
   const options = (poll?.options ?? []).map((o) => ({ ...o, voters: [...people.values()].filter((p) => votes.get(who(p))?.includes(o.id)) }))
-  return { votes, options, messages, people: [...people.values()], voters: [...votes.values()].filter((ids) => ids.length).length }
+  return { votes, options, messages, likes, checks, people: [...people.values()], voters: [...votes.values()].filter((ids) => ids.length).length }
 }
 
 export function recordTarget(table: string, record: string): NoteRef {
@@ -66,6 +72,9 @@ export function newPoll(): NotePoll {
   return { options: Array.from({ length: 2 }, () => ({ id: randomId('o'), text: '' })) }
 }
 
-export type StartNote = { surface?: string; mirrorId?: string; after?: string; at?: 'top' | 'bottom'; about?: NoteRef }
-export type NotePost = { body: string; poll?: NotePoll; look: string; target?: NoteRef }
+export type StartNote = { wall?: string; surface?: string; mirrorId?: string; after?: string; at?: 'top' | 'bottom'; about?: NoteRef }
+export type NotePost = {
+  body: string; poll?: NotePoll; look: string; target?: NoteRef; color?: string
+  image?: { object_id: string; file_name: string }; notify_all?: boolean; checklist?: NoteItem[]
+}
 

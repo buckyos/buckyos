@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { connect, mapRows, phonePhotoUpdate, phoneUpdates, upgrade, upgradeFilter } from "./upgrade.ts";
-import { phoneBar, phoneMap, photoDefaults, upgradeDefinitions } from "./make.ts";
+import { bookingRows, connect, mapRows, phonePhotoUpdate, phoneUpdates, planNotes, upgrade, upgradeFilter } from "./upgrade.ts";
+import { bookingConfig, notesDefaults, notesWall, phoneBar, phoneMap, photoDefaults, upgradeDefinitions } from "./make.ts";
 import { filter } from "./src/overview.ts";
 
 const row = (record_id: string, values: Record<string, unknown>) => ({ record_id, values, revs: {} });
@@ -100,6 +100,77 @@ Deno.test("mobile album defaults are confined to the two phone entries and never
   }
 });
 
+Deno.test("Team Trip keeps its Notes page, independent preference table and surface shortcuts", () => {
+  const creates = new Map(upgradeDefinitions().filter(op => op.op === "entity.create").map(op => [op.entity_id, op]));
+  const payload = (id: string) => creates.get(id)!.payload as Record<string, unknown>;
+  assert.deepEqual(creates.get("notes-wall"), notesWall);
+  assert.equal(notesWall.placement.viewport.fill, "primary");
+  assert.equal(notesWall.payload.layout.mode, "free");
+  assert.equal(payload("page-tips").content_folder_id, "page-tips-content");
+  assert.deepEqual(payload("page-tips").layout, { mode: "flow" });
+  const config = payload("page-tips").config as Record<string, unknown>;
+  assert.deepEqual(config.default_note_wall, { entity_id: "notes-wall" });
+  assert.deepEqual(config.extend_to_edges, config.default_note_wall);
+  assert(config.context_actions);
+  assert.deepEqual(payload("tips-1").source_ref, { entity_id: "tips" });
+  for (const wish of ["places-wish-w", "itinerary-wish-w"]) {
+    assert((payload(wish).inputs as { entity_id: string }[]).some(e => e.entity_id === "tips"));
+  }
+  const overview = payload("page-itinerary").config as { toolbar: { zones: { quick: { items: { action: string; target: unknown }[] } } } };
+  assert.deepEqual(overview.toolbar.zones.quick.items.find(i => i.action === "note")?.target, { entity_id: "page-tips" });
+  const template = JSON.parse(Deno.readTextFileSync(new URL("./aiws-manifest.json", import.meta.url))).workspace_templates[0];
+  assert(!template.meta.migration.surfaces.includes("page-tips"));
+  assert(!template.meta.migration.defaults["page-tips"].includes("default_note_wall"));
+});
+
+Deno.test("0.1.24 only migrates direct note views in outline order and skips modified pages", () => {
+  const page = { entity_id: "page-tips", kind: "surface", parent_id: "surfaces", layout: { mode: "flow" }, content_folder_id: "page-tips-content" };
+  const tips = { entity_id: "tips-1", parent_id: page.entity_id, view_type: "table", source_id: "tips", order_key: "b" };
+  const cell = (entity_id: string, source_id: string) => ({ entity_id, source_id, parent_id: page.entity_id, view_type: "note" });
+  const rest = [
+    { entity_id: page.content_folder_id, parent_id: "canvas-content", system: "surface_content", surface_id: page.entity_id },
+    { entity_id: "tips", parent_id: page.content_folder_id, type_id: "buckyos.table-source" },
+    ...["first", "second", "unplaced"].map(entity_id => ({
+      entity_id, type_id: "buckyos.annotation", annotation_kind: "note", parent_id: page.content_folder_id,
+    })),
+    { entity_id: "reply", annotation_kind: "note", target_id: "first" },
+    cell("z", "first"), cell("a", "second"), { ...cell("day", "first"), parent_id: "trip-day-1" },
+  ];
+  const stock = [page, tips, ...rest];
+  const warnings: string[] = [];
+  const details = new Map<string, object>();
+  for (const e of rest) {
+    if ("source_id" in e) details.set(e.entity_id, { content: { key_revs: { source_ref: 1 },
+      payload: { source_ref: { entity_id: e.source_id, version: { mode: "live_head" } } } }, life_rev: 1 });
+    if ("annotation_kind" in e) details.set(e.entity_id, { type_id: "buckyos.annotation", scope: "shared",
+      content: { payload: { kind: "note", ...("target_id" in e ? { target: { entity_id: e.target_id } } : {}) } } });
+  }
+  const plan = (rows: object[], config = {}) => planNotes(rows, config, { layout: "cards" }, warnings, details);
+  const result = plan(stock)!;
+  assert.deepEqual(result.move.map(m => [m.entity_id, m.source_id, m.slot]), [["z", "first", "s0"], ["a", "second", "s1"]]);
+  for (const id of ["first", "reply", "unplaced", "day", "tips-1"]) assert(result.preserve.includes(id));
+  assert.equal(plan([...stock, { ...notesWall, kind: notesWall.payload.kind }], notesDefaults), undefined);
+  assert.deepEqual(warnings, []);
+  for (const rows of [
+    [...stock, { entity_id: "notes-wall", kind: "group" }],
+    [page, { ...tips, source_id: "places" }, ...rest],
+    [page, { ...tips, parent_id: "page-prep" }, ...rest],
+    [{ ...page, layout: { mode: "free" } }, tips, ...rest],
+    [...stock, { ...cell("custom", "first"), placement: { x: 30 } }],
+  ]) {
+    assert.equal(plan(rows), undefined);
+    assert(warnings.pop());
+  }
+  assert.equal(plan(stock, { extend_to_edges: { entity_id: "tips-1" } }), undefined);
+  assert(warnings.pop());
+  details.set("action", { content: { key_revs: { source_ref: 1 },
+    payload: { source_ref: { entity_id: "reply", version: { mode: "live_head" } } } }, life_rev: 1 });
+  details.set("custom", { content: { key_revs: { source_ref: 2 },
+    payload: { source_ref: { entity_id: "unplaced", version: { mode: "live_head" } } } }, life_rev: 1 });
+  assert.equal(plan([...stock, cell("alias", "first"), cell("action", "reply"), cell("custom", "unplaced")])?.move.length, 2);
+  assert.deepEqual(warnings, ["alias: duplicate source", "action: not a discussion root", "custom: unreadable or changed source retained"]);
+});
+
 // Run only against start-backend.mjs with the preserved 0.1.12 package.
 // AIWS_UPGRADE_TEST_PORT=… AIWS_UPGRADE_NFS_PORT=… deno test --allow-env --allow-net upgrade_test.ts
 const port = Deno.permissions.querySync({ name: "env", variable: "AIWS_UPGRADE_TEST_PORT" }).state === "granted" &&
@@ -162,8 +233,19 @@ Deno.test({
     ]);
     const groups = await call("acl.groups", ws);
     const start = await info();
+    for (const failure of [
+      { detail: "container kind must be folder, surface, group or a control" },
+      { errors: [{ sub_code: "CHILD_NOT_ALLOWED", detail: "buckyos.container cannot be a child of page-tips", op_index: 0 }] },
+    ]) {
+      await assert.rejects(upgrade((method, params) => method === "doc.prepare"
+        ? Promise.resolve({ status: "rejected", ...failure })
+        : call(method, params), workspace_id), /Update AI Workspace.*Annotations/);
+    }
     const first = await upgrade(call, workspace_id);
     assert.equal(first.status, "preview");
+    assert(first.add.includes("notes-wall"));
+    assert(first.add.includes("booking-notes-1"));
+    assert.deepEqual(first.bookings.roots, ["ticket"]);
     assert.equal((await info()).head_seq, start.head_seq);
     assert.deepEqual((await read("overview-table")).content.payload.filter, oldFilter);
     await commit([{ op: "table.set_values", source_id: "plan", values: [
@@ -210,6 +292,10 @@ Deno.test({
     assert.equal(navigation.bindings.routes.entity_id, "trip_routes");
     async function verify({ workspace_id }: Awaited<ReturnType<typeof call>>) {
       const target = { workspace_id };
+      assert.deepEqual((await read("page-tips", target)).content.payload.config.default_note_wall, { entity_id: "notes-wall" });
+      assert.equal((await read("notes-wall", target)).parent_id, "page-tips");
+      assert.equal((await read("page-bookings", target)).content.payload.layout.mode, "flow");
+      assert.equal((await read("bookings", target)).content.payload.tree.parent_field, "parent");
       const activities = await rows("plan", target);
       assert.equal(activities.length, 2);
       const walk = activities.find((r: {record_id: string}) => r.record_id === "walk").values;
@@ -243,4 +329,41 @@ Deno.test({
     assert.equal(redo.status, "accepted", JSON.stringify(redo.conflicts || redo.errors));
     await verify(ws);
   },
+});
+
+Deno.test("Bookings composes a shared note, a summary tree and a filtered view of the same todos", () => {
+  const creates = new Map(upgradeDefinitions().filter(op => op.op === "entity.create").map(op => [op.entity_id, op]));
+  const flow = [...creates.values()].filter(op => op.parent_id === "page-bookings" && !op.placement);
+  assert.deepEqual(flow.map(e => e.entity_id), ["booking-notes-1", "bookings-1", "bookings-todos"]);
+  assert.equal(creates.get("booking-notes")!.type_id, "buckyos.richtext");
+  assert.equal(creates.get("order-sources")!.schema_id, "buckyos.order@1");
+  assert.deepEqual((creates.get("private-files")!.payload as {meta: object}).meta, { private: true });
+  const block = creates.get("bookings-1")!.payload as { view: object; source_ref: object; config: Record<string, unknown> };
+  assert.deepEqual(block.view, { type: "table" });
+  assert.deepEqual(block.source_ref, { entity_id: "bookings" });
+  assert.equal(block.config.layout, "cards");
+  assert.equal(block.config.expand_depth, 1);
+  assert(!block.config.tree_date_field);
+  const table = creates.get("bookings")!.payload as { tree: object; config: object };
+  assert.deepEqual(table.tree, { parent_field: "parent", order_field: "order" });
+  assert.deepEqual(table.config, bookingConfig(true));
+  assert.doesNotMatch(JSON.stringify(bookingConfig(false)), /"(quote|paid|currency|billing)"/);
+  const todo = creates.get("bookings-todos")!.payload as { bindings: {items: {entity_id: string; selector: {filter: object}}}; config: {create_defaults: object} };
+  assert.equal(todo.bindings.items.entity_id, "todos");
+  assert.deepEqual(todo.config.create_defaults, { category: "booking" });
+  assert.deepEqual(todo.bindings.items.selector.filter, { op: "or", args: [
+    { op: "cmp", field_id: "booking", operator: "is_not_empty" },
+    { op: "cmp", field_id: "category", operator: "eq", value: "booking" },
+  ] });
+});
+
+Deno.test("upgrade preserves top-level order and links only verifiable review ids", () => {
+  const prior = [row("z", { title: "F" }), row("a-b", { title: "F" })];
+  const result = bookingRows(prior, [row("review-a-b", {}), row("review-missing", {}), row("review-F", {}),
+    row("tickets", {}), row("collect", {}), row("review-z", { booking: "manual", category: "manual" })]);
+  assert.deepEqual(result.order.map(r => r.record_id), ["z", "a-b"]);
+  assert(result.order[0].value < result.order[1].value);
+  assert.deepEqual(result.links, ["review-a-b"]);
+  assert.deepEqual(result.changes.map(r => r.record_id), ["review-a-b", "review-a-b", "tickets"]);
+  assert.deepEqual(result.changes[0].value.selector, { kind: "table_record", record_id: "a-b" });
 });

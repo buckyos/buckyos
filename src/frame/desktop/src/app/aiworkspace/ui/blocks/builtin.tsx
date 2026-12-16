@@ -138,7 +138,7 @@ function textStyle(context: RenderContext): { size: string; style: CSSProperties
   return { size: typeof config.text_size === 'string' ? config.text_size : 'm', style: typeof config.text_color === 'string' ? { color: config.text_color } : {} }
 }
 
-const sharedTextKeys = new Set(['look', 'tokens', 'tooltip', 'link', 'anchors', 'snapshot', 'doc'])
+const sharedTextKeys = new Set(['look', 'tokens', 'tooltip', 'link', 'anchors', 'snapshot', 'doc', 'placeholder'])
 
 function textNotice({ payload, definition, mode }: RenderContext) {
   if (mode === 'print' || !payload.config) return null
@@ -164,7 +164,8 @@ function RichTextEditorView(context: RenderContext) {
   return (
     <div className="aiws-block-static" data-text-size={size} style={style}>
       {textNotice(context)}
-      <RichTextCell key={context.source.entity_id} entity={context.source} entityId={context.source.entity_id} renderEmbed={renderEmbed} intentKey={context.cell.entity_id} />
+      <RichTextCell key={context.source.entity_id} entity={context.source} entityId={context.source.entity_id} renderEmbed={renderEmbed} intentKey={context.cell.entity_id}
+        placeholder={typeof context.payload.config?.placeholder === 'string' ? context.payload.config.placeholder : undefined} />
     </div>
   )
 }

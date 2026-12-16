@@ -1,15 +1,10 @@
 # Standard business tables
 
-The official to-do, calendar, map and footprint views (`notepads/aiworkspace-control-mechanism-todo.md` G8–G10,
-`notepads/site-group-trip-story-todo.md` T18–T20) read and write ordinary TableSources marked with a `schema_id`. The core
-checks the business rules below at admission only (schema class, like the other built-in business rules: replay and
-import never run them). The same definitions live in buckyos-websdk `src/aiws_schedule.ts` (`todoFields`,
-`calendarFields`, `placeFields`), which creates the tables; keep the two in step.
-
-A table is standard when its entity's `schema_id` is one of the four ids. Its **standard fields** keep their ids and types:
-creating such a table needs all of them (with these types; options of `status` may differ), `table.delete_field` refuses
-them, `table.update_field` / `table.migrate_field` cannot change their type. Other fields are free (the user may add
-columns). Rules on a standard field that a table lacks are skipped.
+The to-do, calendar, place, footprint and order schemas use ordinary TableSources with a `schema_id`.
+The WebSDK exports the matching field definitions in `src/aiws_schedule.ts` and `src/aiws_order_record.ts`.
+The core checks field ids and types when a standard table is created. Standard fields retain their id and type
+through later schema changes. Most tables allow extra columns. The order source below keeps an immutable history.
+The store verifies CYFS orders on admission and package import.
 
 ## `buckyos.todo@1`
 
@@ -25,7 +20,7 @@ columns). Rules on a standard field that a table lacks are skipped.
 `status`: a to-do is **closed** when its status is `done` or `skipped` (“not applicable”: an option a table may add; it
 is no completion — `done_at` stays empty — but the item no longer counts as open, is not overdue and is not reminded).
 An option may carry a `color` (`#rrggbb` or `accent`, `green`, `amber`, `red`, `blue`, `purple`, `gray`) and an `icon`
-(`circle`, `half`, `check`, `dash`, `star`, `flag`, `clock`, `pause`, `question`, or `{ entity_id }` of an image of the
+(`circle`, `half`, `check`, `dash`, `star`, `flag`, `clock`, `pause`, `question`, `bed`, `plane`, `ticket`, `utensils`, or `{ entity_id }` of an image of the
 Workspace): how the status is drawn where the check box is (`table.add_option` / `table.update_option`).
 
 `due` may be relative to the table's base date (`D-3`, see “Relative dates” below); it then counts as overdue by the
@@ -177,3 +172,42 @@ identity used to find available attachments. Sharing a new photo adds the upload
 and writes `dir.link` with the local activity and place selectors in the same commit as the footprint.
 
 The record key is the hex SHA-256 of the JCS array `["cyfoot",actor,visit_id,kind]`. Commit validation compares both endpoints in the final state. They must agree on the complete place snapshot and any two local place links. Departure may equal or follow arrival. Either endpoint may stand alone. A check-in occupies the visit alone. Time zones and itinerary schedule changes never shift an instant. The source schema and visible fields determine card eligibility. Use `config.layout = "cards"` with `item_style` set to `footprint.passport` or `footprint.timeline`.
+
+
+## `buckyos.order@1`
+
+Use an independent source table per authorized set of orders. Create it with
+`title_field_id` set to `title` and the six fields returned by WebSDK `orderSourceFields(targetTableId, locale)`.
+Only enable binding on a directly connected server reporting `ws.get_info.order_version === 1`.
+
+| field_id | type | rule |
+| --- | --- | --- |
+| `title` | text, required | Name of the first order item |
+| `identity` | text, required | Merchant order key from `ndn.recordKey(ndn.OBJ_TYPE_ORDER, order)` |
+| `object_id` | text, required | Verified `cyorder` content identifier |
+| `object` | text, required | Canonical JSON of the complete order, up to 65,536 UTF-8 bytes |
+| `previous` | text, nullable | Prior `object_id` for this identity, omitted for the first version |
+| `target` | object_ref, required | Live `table_record` selector, `ref_purpose` set to `record`, `ref_table` set to another table |
+
+Use `orderToSourceRecord` to preview a validated version against the complete history of its target.
+Skip a duplicate. Confirm any shared title or total with the user and commit those fields together with
+`table.insert_records` on the source. Preserve the target record id. Recheck the saved projection using
+`readOrderSource`. Order rows are immutable. Undo is subject to the version chain checks. Deleting a target
+leaves its order history and files in place.
+
+Both `doc.prepare` and `doc.commit` check source read and insert rights, target update rights, the
+`OrderObject::from_json_value_checked` result, projection and version chain. A source allows one target per
+merchant order and one order per target. A known old version or stale predecessor is refused. The CYFS
+object has no merchant revision counter, so review the differences for every previously unseen version.
+
+The owner and readers granted access directly on the source can read its orders. A `buckyos.dir` created with
+`payload.meta.private` set to `true` uses the same rule with independent grants. That flag is fixed at creation.
+Upload or authorize every referenced `cyfile` before binding. The order retains the child files while access
+to file bytes follows the readable directory or other independent file reference. An order reference alone
+does not grant a download. Share exports, offline replicas, presentation copies, Wishes, publications and
+Agents omit private content. An owner's personal backup can retain both orders and documents.
+
+For live updates, set `filter.detail` to `touched` or enable `filter.notify_private` in a regular
+`doc.get_changes` request. Each commit reports at most one notification per readable private entity. Only
+`entity_id`, `change` and `rev` are included in the notification. Refetch using current permissions. A regular
+request omits these notifications by default. The operations and row deltas always exclude private content.

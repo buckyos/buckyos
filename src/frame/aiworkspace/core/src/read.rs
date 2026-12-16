@@ -292,7 +292,7 @@ pub fn list_annotations(ctx: &dyn ReadCtx, access: &Access, targets: &[String], 
             }
         }
     }
-    rows.sort_by(|a, b| (a.created_seq, &a.entity_id).cmp(&(b.created_seq, &b.entity_id)));
+    rows.sort_by_key(|row| (row.created_seq, row.payload.get("reaction_order").and_then(Value::as_u64).unwrap_or(0)));
     rows.into_iter().map(|e| read_row(ctx, access, e, None)).collect()
 }
 

@@ -142,6 +142,7 @@ impl Service {
                 ws.add_usage("clones", bytes)?;
             }
             let doc = Connection::open(tmp.join("doc.sqlite")).map_err(db_err)?;
+            Workspace::strip_private_content(&doc)?;
             meta_set(&doc, "workspace_id", &id)?;
             meta_set(&doc, "purpose", PURPOSE_SHOW)?;
             meta_set(&doc, "show_source", source_id)?;

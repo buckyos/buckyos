@@ -20,7 +20,7 @@ use tokio::io::AsyncReadExt;
 const STREAM_TTL_MS: i64 = 6 * 3_600_000;
 
 enum Source {
-    Asset(String),
+    Asset { id: String, ws: String, caller: Caller },
     Mounted { caller: Caller, params: Value, file: directory::MountedFile },
 }
 
@@ -51,6 +51,7 @@ pub async fn stream_url(state: &Arc<AppState>, caller: &Caller, p: &Value) -> Ws
     }
     let object_id = s(p, "object_id")?.to_string();
     let (st, c, o) = (state.clone(), caller.clone(), object_id.clone());
+    let workspace = ws.clone();
     let (media_type, size) = blocking(move || {
         st.with_ws(&ws, |w| {
             if let Some(entity_id) = directory {
@@ -67,7 +68,7 @@ pub async fn stream_url(state: &Arc<AppState>, caller: &Caller, p: &Value) -> Ws
         })
     })
     .await?;
-    issue(state, Source::Asset(object_id), media_type, size)
+    issue(state, Source::Asset { id: object_id, ws: workspace, caller: caller.clone() }, media_type, size)
 }
 
 fn issue(state: &AppState, source: Source, media_type: String, size: u64) -> WsResult<Value> {
@@ -108,7 +109,7 @@ pub async fn grant_preview(state: &Arc<AppState>, caller: &Caller, p: &Value) ->
         let (readable, refused): (Vec<String>, Vec<String>) = st.with_ws(&ws, |w| {
             let mut split = (Vec::new(), Vec::new());
             for id in ids {
-                if ndn_lib::ObjId::new(&id).is_ok() && w.can_read_asset(&c, &id)? {
+                if ndn_lib::ObjId::new(&id).is_ok() && w.can_read_asset(&c, &id)? && !w.private_asset(&id)? {
                     split.0.push(id);
                 } else {
                     split.1.push(id);
@@ -150,14 +151,24 @@ pub async fn serve(State(state): State<Arc<AppState>>, Path(token): Path<String>
         map.get(&token).filter(|g| g.expires_ms > (state.svc.clock)()).cloned()
     };
     let Some(grant) = grant else { return StatusCode::NOT_FOUND.into_response() };
-    let object_id = match &grant.source {
+    let (object_id, private) = match &grant.source {
         Source::Mounted { caller, params, file } => return directory::download_mounted(&state, caller, params, file, &headers).await,
-        Source::Asset(id) => id,
+        Source::Asset { id, ws, caller } => {
+            let (st, c, workspace, object) = (state.clone(), caller.clone(), ws.clone(), id.clone());
+            let private = blocking(move || st.with_ws(&workspace, |w| {
+                if !w.can_read_asset(&c, &object)? {
+                    return Err(WsError::not_found("asset not found"));
+                }
+                w.private_asset(&object)
+            })).await;
+            let Ok(private) = private else { return StatusCode::NOT_FOUND.into_response() };
+            (id, private)
+        },
     };
     let media_type = grant.media_type.clone();
     let safe = media_type.starts_with("audio/") || media_type.starts_with("video/");
     let ctype = if safe && !media_type.contains(['+', ';']) { media_type } else { "application/octet-stream".to_string() };
-    ranged(&state, object_id, ctype, grant.size, &headers, "private, max-age=3600").await
+    ranged(&state, object_id, ctype, grant.size, &headers, if private { "private, no-store" } else { "private, max-age=3600" }).await
 }
 
 /// A stored file's bytes by `Range`, read forward from the store as they go out (never whole in memory).

@@ -201,13 +201,20 @@ async function readableNote(id) {
 const orderedNotices = list => [...list].sort((a, b) => (a.values.order || 0) - (b.values.order || 0) || a.record_id.localeCompare(b.record_id))
 async function noticeList(ticket) {
   const list = orderedNotices(data('notices'))
-  const notes = (await aiws.outline('root', 32)).filter(e => e.type_id === 'buckyos.annotation')
+  const outline = await aiws.outline('root', 32)
+  const notes = outline.filter(e => e.type_id === 'buckyos.annotation')
+  const threads = new Set(notes.map(e => e.entity_id))
+  const placed = new Set(outline.filter(e => e.view_type === 'note').map(e => e.source_id))
   const options = []
-  for (const { entity_id } of notes) {
+  for (const { entity_id, target_id } of notes) {
+    if (threads.has(target_id)) continue
     const note = await readableNote(entity_id)
-    if (note) options.push([entity_id, String(note.body || entity_id).slice(0, 70)])
+    if (note && note.range?.kind !== 'aiws/photo' && (note.body || note.image_ref)) {
+      options.push([entity_id, String(note.body || tr('图片便签', 'Photo note')).slice(0, 70)])
+    }
     if (ticket !== generation) return
   }
+  options.sort(([a], [b]) => Number(placed.has(b)) - Number(placed.has(a)))
   const note = picker('Notes', options, options[0]?.[0], 'notice-note')
   const input = el('input', null, 'notice-title')
   input.placeholder = tr('通知标题', 'Headline')

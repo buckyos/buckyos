@@ -122,7 +122,7 @@ Changing what is on the canvas — yours, the owner's, a friend's — is allowed
 
 ## Notes
 
-On a `notes:` reason: `buckyos aiws notes "$T" --workspace "$WS" --since <the last line of log.jsonl>`. Papers are flow canvases: people comment on a whole Block or on a passage they select (no drawing, no sticky notes there); `notes` lists those comments, with the Block each is on. They are what people want you to read: a question, "more of this", "not this", a correction.
+For a `notes:` reason, run `buckyos aiws notes "$T" --workspace "$WS" --since "$LAST_MS"` using the timestamp in milliseconds from the last entry of `log.jsonl`. Check comments on Blocks and selected passages, sticky notes and their text replies. Open a picture-only note through its authorized `image_ref`. A like, checklist change or ballot alone carries no request. Look for questions, preferences and corrections.
 
 - What changes what you choose (prefs, a kind of item, a source): into `TOPIC.md`. "Not this kind": narrow the rule you added, or for the owner's own rule ask them (`$HS rules.test` before any `rules.put`, as goal skill inbox_scan says).
 - A question: answered in the next issue; on a living canvas, in an update now when you have the answer.

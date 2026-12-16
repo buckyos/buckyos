@@ -395,14 +395,20 @@ impl ObjectStore {
 
     /// The retention set of one entity content object: the object, its record / document files, the
     /// DirObject of a directory and the asset it references (when stored).
-    pub(crate) fn footprint_members(&self, content: &serde_json::Value) -> WsResult<std::collections::BTreeSet<ObjId>> {
+    pub(crate) fn record_members(&self, content: &serde_json::Value) -> WsResult<std::collections::BTreeSet<ObjId>> {
         let mut ids = std::collections::BTreeSet::new();
-        if content["schema_id"] == aiworkspace_core::standard::FOOTPRINT_SCHEMA {
+        let order = content["schema_id"] == aiworkspace_core::standard::ORDER_SCHEMA;
+        if order || content["schema_id"] == aiworkspace_core::standard::FOOTPRINT_SCHEMA {
             if let Some(file) = content["content"]["records"]["file"].as_str() {
                 let bytes = self.get_file(file)?;
                 for line in std::str::from_utf8(&bytes).map_err(|e| WsError::invalid_schema(e.to_string()))?.lines() {
                     let row = parse_strict(line)?;
                     let values = &row["values"];
+                    if order {
+                        let text = values["object"].as_str().ok_or_else(|| WsError::invalid_schema("order object required"))?;
+                        ids.extend(aiworkspace_core::plan_table::order_files(text)?);
+                        continue;
+                    }
                     for k in ["footprint_id", "stamp"] { ids.extend(values[k].as_str().map(str::to_string)); }
                     ids.extend(values["attachments"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)));
                 }
@@ -416,7 +422,7 @@ impl ObjectStore {
             return Ok(());
         }
         let content = parse_strict(&self.get_object(object_id)?)?;
-        for id in self.footprint_members(&content)? { self.add_member(&id, out)?; }
+        for id in self.record_members(&content)? { self.add_member(&id, out)?; }
         let c = &content["content"];
         for f in [c["records"]["file"].as_str(), c["doc"]["file"].as_str(), c["dir_object"].as_str()].into_iter().flatten() {
             self.add_member(f, out)?;

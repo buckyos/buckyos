@@ -157,14 +157,15 @@ impl Workspace {
             let Some(e) = op["entity_id"].as_str().map(|id| ctx.entity(id)).transpose()?.flatten() else { continue };
             if e.type_id != TYPE_ANNOTATION || !e.alive() || e.scope != SCOPE_SHARED { continue; }
             let text = e.payload.get("body").and_then(Value::as_str).unwrap_or("").trim();
+            let notify_all = !resolved && !edited && e.payload.get("notify_all") == Some(&Value::Bool(true));
             let body = if resolved {
                 let Some(r) = e.payload.get("resolution") else { continue };
                 if e.key_rev("resolution") != seq || !resolved_ids.insert(e.entity_id.clone()) { continue; }
                 r["text"].as_str().unwrap_or("Resolution updated")
             } else {
                 if edited && (e.payload.contains_key("target") || e.key_rev("body") != seq) { continue; }
-                if text.is_empty() || (!e.payload.contains_key("target") && !text.contains('@')) || !spoken_ids.insert(e.entity_id.clone()) { continue; }
-                text
+                if !notify_all && (text.is_empty() || (!e.payload.contains_key("target") && !text.contains('@'))) || !spoken_ids.insert(e.entity_id.clone()) { continue; }
+                if text.is_empty() { "Image" } else { text }
             };
             let target_id = |row: &EntityRow| row.payload.get("target").and_then(|t| t["entity_id"].as_str()).map(str::to_owned);
             let target = match target_id(&e) {
@@ -217,7 +218,7 @@ impl Workspace {
                 annotation_id: e.entity_id.clone(),
                 thread_id: thread.entity_id.clone(),
                 resolved,
-                mentions: if resolved { format!("{text}\n{body}") } else { body.to_owned() },
+                mentions: if resolved { format!("{text}\n{body}") } else if notify_all { format!("{body}\n@all") } else { body.to_owned() },
                 author_name: if resolved { None } else { e.payload.get("author_name").and_then(Value::as_str).map(str::to_string) },
                 author,
                 body: body.to_owned(),

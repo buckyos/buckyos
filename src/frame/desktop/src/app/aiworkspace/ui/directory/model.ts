@@ -22,7 +22,7 @@ export type FolderMember = { kind: 'folder'; added_by?: string }
 export type DirRefMember = { kind: 'dir'; entity_id: string; added_by?: string }
 export type DirectoryMember = FileMember | FolderMember | DirRefMember
 /** `mount`: the folder of the owner's Files the directory is (`cyfs:///home/<owner>/…`, 目录控件 TODO §3.5). */
-export type DirectoryPayload = { meta?: { footprint_stamps?: boolean }; members: Record<string, DirectoryMember>; links?: Record<string, PhotoLink>; mount?: string }
+export type DirectoryPayload = { meta?: { footprint_stamps?: boolean; private?: boolean }; members: Record<string, DirectoryMember>; links?: Record<string, PhotoLink>; mount?: string }
 export type DirectoryContent = KeyedContent<DirectoryPayload>
 
 /** Where the list is: a directory entity and a name prefix inside it (`''`, or `a/b/`). */

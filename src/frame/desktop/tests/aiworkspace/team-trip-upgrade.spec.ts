@@ -1,9 +1,16 @@
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { devices } from '@playwright/test'
-import { test, expect, openWorkspacePage, phoneRow } from './fixtures'
+import { test, expect, openWorkspacePage, phoneRow, type Api } from './fixtures'
 
 const backup = process.env.AIWS_E2E_PREVIOUS_OVERVIEW
+const previousNotes = process.env.AIWS_E2E_PREVIOUS_NOTES
+const bookingAdd = ['booking-notes', 'booking-notes-1', 'booking-files', 'private-files', 'order-sources']
+const bookingUpdates = ['bookings', 'bookings-1', 'bookings-todos', 'page-bookings']
+const converter = (api: Api, workspaceId: string) => (...args: string[]) =>
+  JSON.parse(execFileSync('deno', ['run', '--allow-env=AIWS_TOKEN', '--allow-net',
+    '../../tools/buckyos-agent/aiws-packages/team-trip/upgrade.ts', '--endpoint', api.base, '--workspace', workspaceId, ...args],
+  { encoding: 'utf8', env: { ...process.env, AIWS_TOKEN: 'tok-alice' }, stdio: 'pipe' }))
 test.use({ isMobile: true, hasTouch: true, userAgent: devices['Pixel 7'].userAgent, viewport: { width: 390, height: 844 } })
 
 if (backup) test('Upgrade a copy of a 0.1.20 Overview and keep the itinerary, permissions and custom layout', async ({ api, page }) => {
@@ -16,9 +23,7 @@ if (backup) test('Upgrade a copy of a 0.1.20 Overview and keep the itinerary, pe
   const read = (id: string) => api.read(alice, workspace_id, id)
   const acl = () => api.rpc(alice, 'acl.groups', ws)
   const rows = async () => (await api.table(alice, workspace_id, { source_id: 'plan' })).rows
-  const run = (...args: string[]) => JSON.parse(execFileSync('deno', ['run', '--allow-env=AIWS_TOKEN', '--allow-net',
-    '../../tools/buckyos-agent/aiws-packages/team-trip/upgrade.ts', '--endpoint', api.base, '--workspace', workspace_id, ...args],
-  { encoding: 'utf8', env: { ...process.env, AIWS_TOKEN: alice } }))
+  const run = converter(api, workspace_id)
   const reading = { header: { title: 'My journey' }, regions: [{ items: [{ entity_id: 'overview-table' }] }] }
   const original = await read('places-map')
   const placement = { ...original.placement, x: 17, y: 31 }
@@ -41,7 +46,8 @@ if (backup) test('Upgrade a copy of a 0.1.20 Overview and keep the itinerary, pe
   const applied = await update(false)
   expect(applied.controls?.[0], JSON.stringify(applied)).toMatchObject({ action: 'upgraded', from: '0.1.20', to: process.env.AIWS_E2E_PACKAGE_VERSION })
   const preview = run()
-  expect(preview.update).toEqual(['page-photos', 'photos', 'all-photos', 'page-itinerary', 'places-map'])
+  expect(preview.add).toEqual(['notes-wall', ...bookingAdd])
+  expect(preview.update).toEqual(['page-tips', ...bookingUpdates, 'page-photos', 'photos', 'all-photos', 'page-itinerary', 'places-map'])
   expect(preview.warnings).toEqual([])
   expect(preview.placement['trip-bar'].viewport.phone.h).toEqual(44)
   expect((await info()).head_seq).toBe(before.head_seq + 1)
@@ -131,6 +137,7 @@ if (backup) for (const custom of [false, true]) {
     })
     const preview = await migrate({ dry_run: true })
     expect(preview.ok, JSON.stringify(preview)).toBeTruthy()
+    expect(preview.changes).not.toContainEqual(expect.stringMatching(/^page-tips\..*(default_note_wall|extend_to_edges)/))
     console.log('Album migration', JSON.stringify(preview))
     expect((await info()).head_seq).toBe(before.head_seq)
     const albumChanges = (changes: string[]) => changes.filter(entry => /^(photos|all-photos|page-photos)\./.test(entry))
@@ -149,6 +156,7 @@ if (backup) for (const custom of [false, true]) {
     expect(stale.error.code).toBe('REVISION_CONFLICT')
     const result = await migrate(apply)
     expect(result.ok, JSON.stringify(result)).toBeTruthy()
+    expect((await read('page-tips')).content.payload.config.default_note_wall).toBeUndefined()
     expect(result.changes).toEqual(preview.changes)
     const again = await migrate({ dry_run: true })
     console.log('Album verification', JSON.stringify({ applied: result, repeated: again }))
@@ -165,5 +173,197 @@ if (backup) for (const custom of [false, true]) {
       await expect(page.getByTestId('aiws-mobile-album')).toHaveAttribute('data-mode', 'wall')
       await expect(page.getByTestId('aiws-wall')).toContainText('旧题注')
     }
+  })
+}
+
+if (previousNotes) for (const custom of [false, true]) {
+  test(`0.1.24 Notes copy · ${custom ? 'keep a customized layout' : 'move only placed note cells and preserve sources, replies, ACL and Day mirrors'}`, async ({ api }) => {
+    const user = 'tok-alice'
+    const { workspace_id } = await api.importPackage(user, new Uint8Array(readFileSync(previousNotes)).buffer, 'new')
+    const ws = { workspace_id }
+    const info = () => api.rpc(user, 'ws.get_info', ws)
+    const { epoch } = await info()
+    const read = (id: string) => api.read(user, workspace_id, id)
+    const run = converter(api, workspace_id)
+    expect((await read('page-tips')).content.payload.config.default_note_wall).toBeUndefined()
+    const note = (entity_id: string, target?: object) => ({
+      op: 'entity.create', entity_id, type_id: 'buckyos.annotation', parent_id: 'page-tips-content', order_key: entity_id,
+      payload: { kind: 'note', body: entity_id, target },
+    })
+    const cell = (entity_id: string, source: string, order_key: string, parent_id = 'page-tips') => ({
+      op: 'entity.create', entity_id, type_id: 'buckyos.cell', parent_id, order_key,
+      payload: { view: { type: 'note', version: 2 }, source_ref: { entity_id: source } },
+    })
+    const result = await api.commit(user, { ...ws, epoch }, [
+      { op: 'table.insert_records', source_id: 'tips', records: [{ record_id: 'a', values: { who: 'A', kind: 'diet', text: '素食' } }] },
+      { op: 'table.insert_records', source_id: 'plan', records: [{ record_id: 'walk', values: { title: '散步', date: 'D1' } }] },
+      note('first', { entity_id: 'plan', selector: { kind: 'table_record', record_id: 'walk' } }),
+      note('reply', { entity_id: 'first' }), note('second'), note('unplaced'),
+      { op: 'entity.create', entity_id: 'trip-day-1-content', type_id: 'buckyos.container', parent_id: 'canvas-content', order_key: 'z',
+        payload: { kind: 'folder', system: 'surface_content', surface_id: 'trip-day-1' } },
+      { op: 'entity.create', entity_id: 'trip-day-1', type_id: 'buckyos.container', parent_id: 'surfaces', order_key: 'z',
+        payload: { kind: 'surface', title: 'Day 1', layout: { mode: 'flow' }, content_folder_id: 'trip-day-1-content' } },
+      cell('z-first', 'first', 'a'), cell('a-second', 'second', 'c'), cell('mirror', 'first', 'a', 'trip-day-1'),
+      ...(custom ? [{ op: 'tree.place', entity_id: 'tips-1', placement: { x: 17, y: 31, w: 500, h: 300 },
+        expect: { rev: (await read('tips-1')).struct_rev } }] : []),
+    ])
+    expect(result.status, JSON.stringify(result)).toBe('accepted')
+    const preview = run()
+    if (!custom) {
+      const grant = await api.rpc(user, 'acl.set', { ...ws, changes: [{ subject: 'bob', resource: 'first', allow: ['read', 'comment'] }] })
+      expect(grant.ok, JSON.stringify(grant)).toBeTruthy()
+      expect(() => run('--apply', preview.digest)).toThrow(/Preview changed/)
+    }
+    const snapshot = async () => ({
+      acl: (await api.rpc(user, 'acl.query', { ...ws, by: 'all' })).entries,
+      groups: await api.rpc(user, 'acl.groups', ws),
+      tip: (await api.table(user, workspace_id, { source_id: 'tips' })).rows,
+      source: await Promise.all(['first', 'second', 'reply', 'unplaced', 'mirror', 'tips-1'].map(async id => {
+        const { parent_id, placement, content, created_by } = await read(id)
+        return { parent_id, placement, content, created_by }
+      })),
+    })
+    const before = await info()
+    const prior = await snapshot()
+    const current = run()
+    expect((await info()).head_seq).toBe(before.head_seq)
+    if (custom) {
+      expect(current.status).toBe('preview')
+      expect(current.add).toEqual(bookingAdd)
+      expect(current.update).toEqual(bookingUpdates)
+      expect(current.warnings).toEqual(['page-tips: custom layout or placement retained'])
+      expect((await read('page-tips')).content.payload.config.default_note_wall).toBeUndefined()
+      expect((await read('tips-1')).placement.x).toBe(17)
+      expect((await read('z-first')).parent_id).toBe('page-tips')
+      console.log('Notes migration', JSON.stringify({ custom, preview: current }))
+      return
+    }
+    expect(current.add).toEqual(['notes-wall', ...bookingAdd])
+    expect(current.update).toEqual(['page-tips', ...bookingUpdates])
+    expect(current.move).toEqual([
+      expect.objectContaining({ entity_id: 'z-first', source_id: 'first', slot: 's0' }),
+      expect.objectContaining({ entity_id: 'a-second', source_id: 'second', slot: 's1' }),
+    ])
+    expect(current.preserve).toEqual(expect.arrayContaining(['first', 'reply', 'unplaced', 'mirror', 'tips', 'tips-1']))
+    const applied = run('--apply', current.digest)
+    expect(applied.status).toBe('accepted')
+    const repeated = run('--apply', current.digest)
+    expect(repeated.status).toBe('already_converted')
+    expect(repeated.warnings).toEqual([])
+    console.log('Notes migration', JSON.stringify({ custom, preview: current, applied, repeated }))
+    expect((await info()).head_seq).toBe(before.head_seq + 1)
+    expect((await info()).acl_rev).toBe(before.acl_rev)
+    expect(await snapshot()).toEqual(prior)
+    expect((await read('page-tips')).content.payload.config.default_note_wall).toEqual({ entity_id: 'notes-wall' })
+    expect((await api.outline(user, workspace_id)).filter(e => e.parent_id === 'notes-wall').map(e => [e.entity_id, e.source_id, e.slot]))
+      .toEqual([['z-first', 'first', 's0'], ['a-second', 'second', 's1']])
+    const undo = await api.rpc(user, 'doc.undo', { ...ws, epoch, commit_id: applied.commit_id, idempotency_key: 'undo-notes' })
+    expect(undo.status, JSON.stringify(undo)).toBe('accepted')
+    expect((await read('z-first')).parent_id).toBe('page-tips')
+    expect((await read('page-tips')).content.payload.config.default_note_wall).toBeUndefined()
+    expect(await snapshot()).toEqual(prior)
+  })
+}
+
+for (const [accounting, previous] of [[true, process.env.AIWS_E2E_PREVIOUS_BOOKINGS], [false, process.env.AIWS_E2E_PREVIOUS_BOOKINGS_OFF]] as const) {
+  if (!previous) continue
+  test(`0.1.25 Bookings copy · preserve references, reviews and permissions with accounting ${accounting ? 'on' : 'off'}`, async ({ api, page }) => {
+    const user = 'tok-alice'
+    const { workspace_id } = await api.importPackage(user, new Uint8Array(readFileSync(previous)).buffer, 'new')
+    const info = () => api.rpc(user, 'ws.get_info', { workspace_id })
+    const read = (id: string) => api.read(user, workspace_id, id)
+    const { epoch } = await info()
+    const ws = { workspace_id, epoch }
+    const run = converter(api, workspace_id)
+    const insert = (source_id: string, records: object[]) => ({ op: 'table.insert_records', source_id, records })
+    const ref = (entity_id: string, record_id: string) => ({ entity_id, version: { mode: 'live_head' }, selector: { kind: 'table_record', record_id } })
+    const flight = { title: '关西往返机票', date: '2027-04-12', status: 'partial', assignee: ['alice'], members: ['bob'], member_names: '甲',
+      ...(accounting ? { currency: 'CNY', paid: 8480, quote: 8500 } : {}) }
+    const details = { title: '确认出票', status: 'doing', due: 'D-1', assignee: ['bob'], parent: ref('todos', 'tickets') }
+    const seed = await api.commit(user, ws, [
+      insert('bookings', [{ record_id: 'flight', values: flight }, { record_id: 'coach', values: { title: '巴士' } }]),
+      insert('plan', [{ record_id: 'go', values: { title: '去程', date: 'D0', needs_booking: true } }]),
+      insert('booking-links', [{ record_id: 'seat', values: { title: '座位', booking: ref('bookings', 'flight'), item: ref('plan', 'go') } }]),
+      insert('todos', [{ record_id: 'review-flight', values: details }, { record_id: 'review-orphan', values: { title: '复核' } }]),
+    ])
+    expect(seed.status, JSON.stringify(seed)).toBe('accepted')
+    const def_entity_id = (await read('coverage')).content.payload.def_ref.entity_id
+    const upgraded = await api.rpc(user, 'ext.upgrade', { workspace_id, items: [{ def_entity_id }], dry_run: false })
+    expect(upgraded.controls?.[0], JSON.stringify(upgraded)).toMatchObject({ action: 'upgraded', from: '0.1.25', to: process.env.AIWS_E2E_PACKAGE_VERSION })
+    const rows = async (source_id: string) => (await api.table(user, workspace_id, { source_id, tree: false })).rows
+    const retained = async () => ({
+      acl: (await api.rpc(user, 'acl.query', { workspace_id, by: 'all' })).entries,
+      groups: await api.rpc(user, 'acl.groups', { workspace_id }),
+      coverage: await rows('booking-links'), plan: await rows('plan'),
+      actions: (await read('page-bookings')).content.payload.config.context_actions,
+    })
+    const before = await info()
+    const prior = await retained()
+    const roots = (await rows('bookings')).map(row => row.record_id)
+    expect((await read('page-bookings')).content.payload.layout.mode).toBe('free')
+    const preview = run()
+    expect(preview.add).toEqual(bookingAdd)
+    expect(preview.update).toEqual(bookingUpdates)
+    expect(preview.bookings).toMatchObject({ accounting, roots, linked_reviews: ['review-flight'] })
+    expect(preview.warnings).toEqual([])
+    expect((await info()).head_seq).toBe(before.head_seq)
+    const applied = run('--apply', preview.digest)
+    expect(applied.status).toBe('accepted')
+    const repeated = run()
+    expect(repeated.status).toBe('already_converted')
+    expect(repeated.warnings).toEqual([])
+    expect(repeated.head_seq).toBe(before.head_seq + 1)
+    expect(repeated.acl_rev).toBe(before.acl_rev)
+    expect(await retained()).toEqual(prior)
+    const config = (await read('bookings')).content.payload.config
+    expect(!!config.card.paid).toBe(accounting)
+    expect(!!config.order_source.paid).toBe(accounting)
+    const orders = (await api.table(user, workspace_id, { source_id: 'bookings' })).rows
+    expect(orders.map(row => row.record_id)).toEqual(roots)
+    expect(orders.every(row => !row.values.parent && row.values.order)).toBe(true)
+    expect(orders.find(row => row.record_id === 'flight')?.values).toMatchObject(flight)
+    const tasks = await rows('todos')
+    expect(tasks.find(row => row.record_id === 'review-flight')?.values).toMatchObject({ ...details, category: 'booking', booking: ref('bookings', 'flight') })
+    expect(tasks.find(row => row.record_id === 'review-orphan')?.values.booking).toBeUndefined()
+    expect(tasks.find(row => row.record_id === 'hotel')?.values.category).toBe('booking')
+    expect(tasks.find(row => row.record_id === 'collect')?.values.category).toBeUndefined()
+    await openWorkspacePage(page, user, workspace_id, 'page-bookings')
+    await expect(page.getByTestId('aiws-block-booking-notes-1')).toBeAttached()
+    await expect(page.getByTestId('aiws-block-bookings-1')).toContainText('关西往返机票')
+    await expect(page.getByTestId('aiws-flow-control-bookings-todos')).toBeAttached()
+    expect((await info()).head_seq).toBe(repeated.head_seq)
+    console.log('Booking migration', JSON.stringify({ preview, applied, repeated }))
+    const undo = await api.rpc(user, 'doc.undo', { ...ws, commit_id: applied.commit_id, idempotency_key: 'undo-bookings' })
+    expect(undo.status, JSON.stringify(undo)).toBe('accepted')
+    expect((await read('page-bookings')).content.payload.layout.mode).toBe('free')
+    expect((await read('bookings-1')).placement.viewport.fill).toBe('primary')
+    expect((await read('bookings')).content.payload.tree).toBeUndefined()
+    expect(await retained()).toEqual(prior)
+  })
+}
+
+const previousBookings = process.env.AIWS_E2E_PREVIOUS_BOOKINGS
+if (previousBookings) for (const change of ['placement', 'source', 'field']) {
+  test(`0.1.25 Bookings copy · retain custom ${change}`, async ({ api }) => {
+    const user = 'tok-alice'
+    const { workspace_id } = await api.importPackage(user, new Uint8Array(readFileSync(previousBookings)).buffer, 'new')
+    const info = () => api.rpc(user, 'ws.get_info', { workspace_id })
+    const { epoch } = await info()
+    const entity_id = 'bookings-1'
+    const read = () => api.read(user, workspace_id, entity_id)
+    const old = await read()
+    const seed = await api.rpc(user, 'doc.commit', { workspace_id, epoch, protocol_version: '1.3', idempotency_key: 'custom', operations: [change === 'placement'
+      ? { op: 'tree.place', entity_id, placement: { ...old.placement, x: 17 }, expect: { rev: old.struct_rev } }
+      : change === 'source'
+        ? { op: 'entity.set_keys', entity_id, keys: [{ key: 'source_ref', value: { entity_id: 'places' }, expect: { rev: old.content.key_revs.source_ref } }] }
+        : { op: 'table.add_field', source_id: 'bookings', field: { field_id: 'parent', name: 'Custom', type: 'text' } }] })
+    expect(seed.status, JSON.stringify(seed)).toBe('accepted')
+    const before = await info()
+    const prior = await read()
+    const preview = converter(api, workspace_id)()
+    expect(preview.status).toBe('already_converted')
+    expect(preview.warnings).toEqual([expect.stringMatching(/^page-bookings: .* retained$/)])
+    expect(await read()).toEqual(prior)
+    expect((await info()).head_seq).toBe(before.head_seq)
   })
 }

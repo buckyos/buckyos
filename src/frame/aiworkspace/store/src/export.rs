@@ -100,7 +100,7 @@ pub fn closure(store: &ObjectStore, content_root: &str, assets: bool) -> WsResul
         for f in [content["content"]["records"]["file"].as_str(), content["content"]["doc"]["file"].as_str()].into_iter().flatten() {
             add_file(f, &mut objects, &mut chunks)?;
         }
-        for id in store.footprint_members(&content)? {
+        for id in store.record_members(&content)? {
             if id.starts_with("cyfoot:") && store.has_object(&id) {
                 objects.insert(id);
             } else if !id.starts_with("cyfile:") || !assets || !add_file(&id, &mut objects, &mut chunks)? {
@@ -131,7 +131,8 @@ impl Workspace {
         let now = self.now();
         let ctx = self.ctx(&now);
         let mut sink = StoreSink::new(&self.objects);
-        let visible = |e: &EntityRow| Ok(access.can_read(&ctx, e)? && crate::template::can_export_art(&ctx, access, e)?);
+        let visible = |e: &EntityRow| Ok((access.is_owner() || !aiworkspace_core::access::direct_grants_only(e))
+            && access.can_read(&ctx, e)? && crate::template::can_export_art(&ctx, access, e)?);
         // (entity_id, content_rev) → object id is a pure, rebuildable cache
         let mut cached = |e: &EntityRow, fresh: Option<&ObjId>| -> Option<ObjId> {
             match fresh {
@@ -203,6 +204,7 @@ impl Workspace {
             "personal_backup" => true,
             _ => return Err(WsError::invalid_op("mode must be share or personal_backup")),
         };
+        let access = if personal { access } else { access.without_private() };
         let notes = notes.unwrap_or(personal);
         self.check_quota(0, false)?;
         let cp = self.materialize_notes(&access, "export", &caller.principal, notes)?;
@@ -317,10 +319,11 @@ impl Workspace {
     /// Register uploaded bytes as an available asset (step 1 of §3.6): the
     /// content exists and is verified *before* any Commit may reference it.
     pub fn stage_asset(&mut self, caller: &Caller, data: &[u8]) -> WsResult<Value> {
-        require_update(&self.require_ws_any(caller)?)?;
+        let media_type = sniff_media_type(data);
+        require_upload(&self.require_ws_any(caller)?, media_type)?;
         self.check_quota(data.len() as u64, false)?;
         let object_id = StoreSink::new(&self.objects).put_file(data)?;
-        self.stage_bound(caller, &object_id, sniff_media_type(data), data.len() as u64)
+        self.stage_bound(caller, &object_id, media_type, data.len() as u64)
     }
 
     /// `asset.import_object`: a FileObject already in the named store becomes a staged asset without copying a
@@ -332,7 +335,7 @@ impl Workspace {
 
     /// [`Self::stage_object`] of a user upload: audio and video may be up to `max_media_bytes`.
     pub fn stage_upload(&mut self, caller: &Caller, object_id: &str, max_bytes: u64, max_media_bytes: u64) -> WsResult<Value> {
-        require_update(&self.require_ws_any(caller)?)?;
+        let access = self.require_ws_any(caller)?;
         if !object_id.starts_with("cyfile:") {
             return Err(WsError::invalid_op("an asset must be a FileObject; import folders as workspace containers"));
         }
@@ -341,6 +344,7 @@ impl Workspace {
         }
         let size = self.objects.file_size(object_id)?;
         let media_type = sniff_prefix(&self.objects.file_head(object_id, 512)?);
+        require_upload(&access, media_type)?;
         // audio and video play by Range from the stream route (第四期规划 §7.3.2, §7.3.5; 控件机制 TODO Q16): their own limit
         let max_bytes = if media_type.starts_with("audio/") || media_type.starts_with("video/") { max_media_bytes } else { max_bytes };
         if size > max_bytes {
@@ -448,7 +452,7 @@ impl Workspace {
     /// allow-list inside one read transaction. Never "copy the file and delete":
     /// that leaves removed rows in free pages and the WAL.
     pub fn replica_bootstrap(&mut self, caller: &Caller) -> WsResult<Value> {
-        let access = self.require_ws_any(caller)?;
+        let access = self.require_ws_any(caller)?.without_private();
         if !access.ws_caps.has(Cap::Read) {
             return Err(WsError::denied("an offline replica needs workspace-level read"));
         }
@@ -737,7 +741,10 @@ pub fn load_workspace(
 
 /// Staging bytes reserves room for a later Commit, which is judged where it writes: any writer may stage — one with
 /// update or structure rights on a single canvas included (权限需求 R22, E1, E2).
-fn require_update(access: &Access) -> WsResult<()> {
+fn require_upload(access: &Access, media: &str) -> WsResult<()> {
+    if access.anywhere(Cap::Comment) && matches!(media, "image/jpeg" | "image/png" | "image/webp" | "image/gif") {
+        return Ok(());
+    }
     if !access.anywhere(Cap::Update) && !access.anywhere(Cap::Structure) && !access.anywhere(Cap::Append) {
         return Err(WsError::denied("update or structure capability required"));
     }

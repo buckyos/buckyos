@@ -44,7 +44,7 @@ them all and rewrites no record. While the base date is not decided a relative d
 reminder. SQL gives the computed day in \`due\` (NULL when unknown) and the text as written in \`"due@rel"\`.
 
 **How a status looks.** The status option's \`icon\` (\`circle\`, \`half\`, \`check\`, \`dash\`, \`star\`, \`flag\`, \`clock\`,
-\`pause\`, \`question\`, or \`{ "entity_id": <an image> }\`) and \`color\` (\`#rrggbb\`, or \`accent\` / \`green\` / \`amber\` /
+\`pause\`, \`question\`, \`bed\`, \`plane\`, \`ticket\`, \`utensils\`, or \`{ "entity_id": <an image> }\`) and \`color\` (\`#rrggbb\`, or \`accent\` / \`green\` / \`amber\` /
 \`red\` / \`blue\` / \`purple\` / \`gray\`) — \`table.add_option\` / \`table.update_option\` — are drawn where the check box is,
 in every view of the table. Whether a status's title is \`plain\`, \`dim\` or \`strike\` is this control's
 \`config.status_style\` (\`{ <option id>: … }\`).
@@ -56,6 +56,11 @@ numeric \`placement { x, y, w, h }\` (it holds no Blocks). \`config\` is the def
 \`hide_done\` (boolean), \`collapsed\` (status option ids of folded columns), \`folded\` (record ids of parents whose
 subtasks are not listed), and \`status_style\`. Each person's own view is their user state. The list shows subtasks
 indented under their parent; on the board a subtask is a card of its own with its parent's title.
+
+Set \`config.fit_content\` to \`true\` for a list that scrolls with its flow page. Scope the list with a \`table_query\`
+selector on \`bindings.items\`. Quick add and paste can set extra fields from \`config.create_defaults\`, keyed by
+field id. The control manages \`title\`, \`status\`, \`done_at\`, \`parent\` and \`order\`. To link a task to an entry in
+another table, add a record reference field for that table. The list links to the first such reference with a value.
 
 ## Place one
 
@@ -183,6 +188,10 @@ const SOLID = 'fill:var(--aiws-shape-stroke);stroke:var(--aiws-shape-stroke);str
 /** The built-in icons of a status (an option's `icon`; 待办与日历 TODO T2), drawn in the status colour where the check
  * box is. The names are the websdk's `STATUS_ICONS`. */
 export const STATUS_ICON_SVG: Record<string, { viewBox: string; body: string }> = {
+  bed: { viewBox: '0 0 20 20', body: `<path d="M2 4v12M18 16v-6a3 3 0 0 0-3-3H9v6m-7 0h16" style="${LINE};stroke-width:1.5"/><circle cx="5.5" cy="9" r="1.7" style="${SOLID}"/>` },
+  plane: { viewBox: '0 0 20 20', body: `<path d="m3 17 1.5-3-2-2 1-1 3.8.9L10 9 3 5l1.5-1.5 9 1.5 2-2c2.2-2.2 4-1 1.5 1.5l-2 2 1.5 9L15 17l-4-7-2.9 2.7.9 3.8-1 1-2-2z" style="${LINE};stroke-width:1.3"/>` },
+  ticket: { viewBox: '0 0 20 20', body: `<path d="M2 4h16v4a2 2 0 0 0 0 4v4H2v-4a2 2 0 0 0 0-4zm10 0v2m0 3v2m0 3v2" style="${LINE};stroke-width:1.5"/>` },
+  utensils: { viewBox: '0 0 20 20', body: `<path d="M3 2v5q3 5 6 0V2M6 2v16m10 0V2q-4 3-4 9h4" style="${LINE};stroke-width:1.5"/>` },
   circle: { viewBox: '0 0 20 20', body: RING },
   half: { viewBox: '0 0 20 20', body: `${RING}<path d="M10 3.6a6.4 6.4 0 0 0 0 12.8z" style="fill:var(--aiws-shape-stroke);stroke:none"/>` },
   check: { viewBox: '0 0 20 20', body: '<circle cx="10" cy="10" r="9.25" style="fill:var(--aiws-shape-stroke);stroke:none"/><path d="M6 10.4l2.6 2.6L14 7.6" style="fill:none;stroke:#ffffff;stroke-width:2;stroke-linecap:round;stroke-linejoin:round"/>' },

@@ -1,17 +1,42 @@
 import { useContext, useLayoutEffect, useRef, useState } from 'react'
 import { Send, StickyNote } from 'lucide-react'
+import { bubbleStyle } from '../../../../components/conversation/history/bubble'
+import { ObjectAvatar } from '../../../../presentation/ObjectIcon'
+import { senderInk, senderTone } from '../../../../presentation/senderTone'
 import { readGuestName } from '../../state/guest'
 import { useDirectReadOnly, useStore, useWorkspaceUi, type AnnotationMark } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { commentsIn } from '../annotationInfo'
 import { annotationOp } from '../creators'
-import { Participants } from '../notes/Card'
 import { MessageInput } from '../notes/Composer'
-import { Reply } from '../notes/Discussion'
-import { who } from '../notes/model'
+import { Reply, type ReplyBubbleProps } from '../notes/Discussion'
+import { authorName, who } from '../notes/model'
+import { usePeople } from '../people'
+import { usePopover } from '../shell/popover'
 import { ShellContext } from '../shell/shellContext'
 import { photoRange } from './photoComments'
 import './photoDiscussion.css'
+
+function PhotoBubble({ note, self, continued, tools, children }: ReplyBubbleProps) {
+  const { intl, dateTime } = useAiwsText()
+  const people = usePeople()
+  const author = who(note)
+  const name = authorName(people, note)
+  const at = note.envelope.created_at
+  const { open, toggle, bindAnchor, bindTrigger } = usePopover()
+  const content = <>
+    {!self && <span className="aiws-photo-author" style={{ color: senderInk(author) }}>{name}</span>}
+    {children}
+    {at != null && <time title={dateTime(at)}>{new Date(at).toLocaleTimeString(intl, { hour: '2-digit', minute: '2-digit' })}</time>}
+  </>
+  const bubble = { className: 'aiws-message-bubble', style: bubbleStyle(self, continued) }
+  return <div className="aiws-photo-row" ref={bindAnchor}>
+    {!self && <ObjectAvatar title={name} icons={[people.avatar(author)]} size={32} tone={senderTone(author)} decorative />}
+    {tools ? <button type="button" {...bubble} ref={bindTrigger} aria-expanded={open} onClick={toggle}>{content}</button>
+      : <div {...bubble}>{content}</div>}
+    {open && tools}
+  </div>
+}
 
 export function PhotoDiscussion({ directory, objectId, comments }: { directory: string; objectId: string; comments: AnnotationMark[] }) {
   const store = useStore()
@@ -57,7 +82,6 @@ export function PhotoDiscussion({ directory, objectId, comments }: { directory: 
       <StickyNote size={16} aria-hidden="true" />
       <strong>{t('aiworkspace.session.posts.title')}</strong>
       <span>{comments.length}</span>
-      <Participants notes={comments} />
     </div>
     <div className="aiws-thread-scroll" key={id} ref={scroll} role="log" data-photo={id} aria-label={t('aiworkspace.session.posts.title')}
       onScroll={({ currentTarget: el }) => {
@@ -65,7 +89,7 @@ export function PhotoDiscussion({ directory, objectId, comments }: { directory: 
         if (el.scrollHeight - el.scrollTop - el.clientHeight < 16) positions.current.delete(id)
         else positions.current.set(id, el.scrollTop)
       }}>
-      {comments.map((note, i) => <Reply key={note.entityId} reply={note} continued={i > 0 && who(comments[i - 1]) === who(note)} />)}
+      {comments.map((note, i) => <Reply key={note.entityId} reply={note} Bubble={PhotoBubble} continued={i > 0 && who(comments[i - 1]) === who(note)} />)}
       {!comments.length && <small>{t('aiworkspace.shell.annotations.empty')}</small>}
     </div>
     {canReply && <form className="aiws-reply" onSubmit={(e) => { e.preventDefault(); void submit() }}>

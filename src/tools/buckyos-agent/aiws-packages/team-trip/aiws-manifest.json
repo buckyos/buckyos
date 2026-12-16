@@ -6,7 +6,7 @@
   },
   "controls": [
     {
-      "digest": "sha256:cf38f69860cd6d915a68e934af079972df647fe0e1e10a15ea531020105af4e4",
+      "digest": "sha256:4ded4e48b239158b30375714683c5a5588c00c997d37a9ec89633f8ebae8b65b",
       "dir": "controls/journey/",
       "ident": "did:bns:buckyos#journey",
       "kind": "html",
@@ -97,8 +97,8 @@
           ]
         }
       },
-      "description": "Describe a destination, travel month, group and expense preferences. Let your Agent plan the shared itinerary and artwork, or start planning yourself.",
-      "digest": "sha256:9977b3d69b231ada10b56346fd251524ef8fff5f588bcc798bbe95929a4ffcc1",
+      "description": "Describe a destination, travel month, group and expense preferences. Let your Agent plan the shared itinerary and artwork, or start planning yourself. Update AI Workspace for the sticky note wall. Older clients can still read discussions in Annotations.",
+      "digest": "sha256:d8bae2aa880885ad2b05d4af3e4fbce465e1e07220472435ab54da5313185937",
       "id": "team-trip",
       "meta": {
         "migration": {
@@ -141,8 +141,17 @@
               "item_fields",
               "filter_presets"
             ],
+            "page-bookings": [
+              "context_actions",
+              "interactive"
+            ],
             "page-photos": [
               "extend_to_edges"
+            ],
+            "page-tips": [
+              "context_actions",
+              "interactive",
+              "theme"
             ],
             "photos": [
               "item_fields",
@@ -248,8 +257,6 @@
           "surfaces": [
             "page-prep",
             "page-itinerary",
-            "page-bookings",
-            "page-tips",
             "page-photos"
           ]
         },
@@ -261,6 +268,7 @@
             ],
             "omit_fields": {
               "bookings": [
+                "billing",
                 "currency",
                 "quote",
                 "paid"

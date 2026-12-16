@@ -25,10 +25,11 @@ import {
   ArrowDownToLine, ArrowUpToLine, Check, ChevronDown, ChevronRight, Columns3, CornerDownLeft, Ellipsis, Expand, FolderInput, IndentDecrease, IndentIncrease, Link2, List, ListPlus, ListTree,
   MessageSquarePlus, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Settings2, Trash2, Undo2, UserPlus, UserRound,
 } from 'lucide-react'
+import { taskDefaults } from '../../table/relations'
 import { columnDropAt, insertionAt, layoutColumns, layoutList, type LaidColumn } from '@controls/datalayout'
 import { instantiate, type ProjectedNode, type Rect } from '@controls/projection'
 import {
-  boundIds, canPlaceUnder, deleteRecordsOp, indentPlace, insertRecordOp, isOrderKey, liftChildrenOps, orderAt, orderKeysBetween, outdentPlace, recordRef, sortTodos, TODO_DONE, TODO_SKIPPED, TODO_TREE,
+  boundIds, canPlaceUnder, deleteRecordsOp, indentPlace, insertRecordOp, isOrderKey, liftChildrenOps, orderAt, orderKeysBetween, outdentPlace, recordRef, recordRefId, sortTodos, TODO_DONE, TODO_SKIPPED, TODO_TREE,
   todoAddOps, todoCompleteOps, todoMoveOps, todoSkipOps, todoUpdateOps, todoUpgradeOps, topmostOf, treeMoveOps, treePath, type TodoItem, type TreePlace,
 } from 'buckyos'
 import type { Json, Operation, OptionDef } from '../../../api/types'
@@ -38,7 +39,7 @@ import { useEntity, useReadOnlyReason, useStore, useWorkspaceUi } from '../../..
 import { useAiwsText } from '../../../useAiwsText'
 import { PeoplePicker, usePeople } from '../../people'
 import { optionColor, StatusIcon, statusScope, useOptionImages, type StatusScope } from '../../statusLook'
-import { RecordPicker } from '../../table/recordRefs'
+import { RecordPicker, RecordRefDisplay } from '../../table/recordRefs'
 import { ContextAction } from '../../extensions/ContextAction'
 import { ControlMenu, ControlPanel, anchorOf, type AnchorRect, type MenuItem } from '../data/ControlPopover'
 import { openBlockMenu } from '../../blockui/bus'
@@ -50,7 +51,7 @@ import { useControlView } from '../data/viewState'
 import { submitData, type DataWrite } from '../data/write'
 import { UnboundSource } from '../data/BindDialogs'
 import { registerControlKeys } from '../data/keys'
-import { annotatedRecords, copyRecordLink, openControlPage, recordAnchor, useRecordFocus } from '../data/focus'
+import { annotatedRecords, copyRecordLink, openControlPage, recordAnchor, requestRecordFocus, useRecordFocus } from '../data/focus'
 import { controlInputProps, type ControlBodyProps } from '../registry'
 import { StatusSettings } from './StatusSettings'
 import { TodoDetail } from './TodoDetail'
@@ -96,9 +97,24 @@ export function TodoBody({ containerId, mode, active, size, phone, host }: Contr
   const container = useEntity(containerId)
   const sourceId = boundIds(container?.bindings?.[ITEMS_BINDING])[0] ?? null
   const source = useEntity(sourceId ?? '')
-  const { set, snapshot } = useRecords(sourceId, container)
+  const { set, snapshot } = useRecords(sourceId)
+  const scoped = !!(sourceId && container?.binding_selectors?.[sourceId])
+  const { snapshot: projection } = useRecords(scoped ? sourceId : null, container)
+  const matches = useMemo(() => scoped ? new Set(projection.rows.filter(row => !row.tree?.context).map(row => row.record_id)) : null, [scoped, projection.rows])
+  const defaults = taskDefaults(snapshot.fields, container?.config?.create_defaults)
+  const relations = useMemo(() => snapshot.fields.filter(f => f.ref_purpose === 'record' && f.ref_table && f.ref_table !== sourceId), [snapshot.fields, sourceId])
+  const references = useMemo(() => {
+    const links = new Map<string, { field: typeof relations[number]; value: Json; id: string }>()
+    if (relations.length) for (const row of snapshot.rows) for (const field of relations) {
+      const value = row.values[field.field_id]
+      const id = recordRefId(value, field.ref_table)
+      if (id) { links.set(row.record_id, { field, value, id }); break }
+    }
+    return links
+  }, [snapshot.rows, relations])
   const ctl = useControlView<TodoView>(containerId, TODO_VIEW_DEFAULTS, TODO_VIEW_KEYS)
   const view = ctl.view
+  const fit = host === 'flow' && container?.config?.fit_content === true && view.mode === 'list'
   const people = usePeople()
   const readOnlyNow = useReadOnlyReason()
   const caps = source?.capabilities ?? []
@@ -128,7 +144,8 @@ export function TodoBody({ containerId, mode, active, size, phone, host }: Contr
   const mine = view.mine && viewer !== null
   // every to-do in tree order (moves are computed in it); `shown` is what the view lists
   const allNodes = useMemo(() => todoTree(items, tree, sourceId ?? ''), [items, tree, sourceId])
-  const shown = useMemo(() => (mine ? todoTree(items, tree, sourceId ?? '', (i) => i.assignee.includes(viewer ?? '')) : allNodes), [mine, items, tree, sourceId, viewer, allNodes])
+  const shown = useMemo(() => (mine || matches ? todoTree(items, tree, sourceId ?? '', (i) =>
+    (!matches || matches.has(i.record_id)) && (!mine || i.assignee.includes(viewer ?? ''))) : allNodes), [matches, mine, items, tree, sourceId, viewer, allNodes])
   useDiscussionRecords(containerId, () => sourceId ? shown.map((n) => [sourceId, n.row.record_id]) : [])
   const nodeOf = useMemo(() => new Map(allNodes.map((n) => [n.row.record_id, n])), [allNodes])
   const sections = useMemo(() => sectionsOf(shown), [shown])
@@ -157,6 +174,15 @@ export function TodoBody({ containerId, mode, active, size, phone, host }: Contr
   const rootRef = useRef<HTMLDivElement>(null)
   const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null)
   const ui = useWorkspaceUi()
+  const followRecord = (table: string, id: string) => {
+    const surface = store.outline.ancestors(containerId).find(key => ui.byId.get(key)?.kind === 'surface')
+    const cells = ui.entities.filter(e => e.source_id === table && e.view_type === 'table' && !e.deleted && e.capabilities.includes('read'))
+    const here = surface && cells.find(e => store.outline.ancestors(e.entity_id).includes(surface))
+    const cell = here || cells[0]
+    setPopover(null)
+    requestRecordFocus(store, cell?.entity_id ?? 'source:' + table, id, 'card')
+    if (!here || host === 'page') ui.openEntity(cell?.entity_id ?? table)
+  }
   const noted = useMemo(() => annotatedRecords(ui.annotations, sourceId), [ui.annotations, sourceId])
   const today = todayLocal()
   // a record that left (deleted elsewhere) leaves the selection
@@ -184,7 +210,7 @@ export function TodoBody({ containerId, mode, active, size, phone, host }: Contr
         if (n.row.record_id === addParent) under = n.depth
       }
       if (under !== null) entries.push({ key: ADD_ROW, depth: under + 1 })
-      const laid = layoutList(entries.map((e) => ({ key: e.key, h: LIST_ROW_H })), { y, width: contentW, gap: LIST_GAP })
+      const laid = layoutList(entries.map((e) => ({ key: e.key, h: LIST_ROW_H + (references.has(e.key) ? 26 : 0) })), { y, width: contentW, gap: LIST_GAP })
       for (const e of entries) {
         const r = laid.rects.get(e.key)
         const x = gutter + e.depth * LIST_INDENT
@@ -202,10 +228,10 @@ export function TodoBody({ containerId, mode, active, size, phone, host }: Contr
       rects, openRows, closedRows, doneY, width, height: doneY + (sections.closed.length ? DONE_HEADER_H : 0) + bottom.height + 16,
       keys: [...openRows, ...closedRows].map((n) => n.row.record_id),
     }
-  }, [sections, folded, addParent, view.hide_done, contentW, gutter])
+  }, [sections, folded, addParent, view.hide_done, contentW, gutter, references])
 
   // ---- layout (board): every to-do is a card in its status's column, a subtask too
-  const cards = useMemo(() => sortTodos(mine ? items.filter((i) => i.assignee.includes(viewer ?? '')) : items), [items, mine, viewer])
+  const cards = useMemo(() => sortTodos(shown.filter(n => !n.context).map(n => n.row)), [shown])
   const columnW = phone ? Math.max(200, size.w - 40) : COLUMN_W
   const board = useMemo(() => {
     const collapsed = new Set(view.collapsed)
@@ -241,7 +267,7 @@ export function TodoBody({ containerId, mode, active, size, phone, host }: Contr
         const id = n.row.record_id
         const rect = list.rects.get(id)
         if (!rect || !visible(rect)) continue
-        out.push(...instantiate(containerId, LIST_TEMPLATE, { key: id, scope: scopeOf(n.row, { selected: selected.has(id), noted: noted.has(id), hasChildren: n.hasChildren, folded: folded.has(id), context: n.context }) }, rect))
+        out.push(...instantiate(containerId, LIST_TEMPLATE, { key: id, scope: scopeOf(n.row, { selected: selected.has(id), noted: noted.has(id), hasChildren: n.hasChildren, folded: folded.has(id), context: n.context }) }, { ...rect, h: LIST_ROW_H }))
       }
       return out
     }
@@ -376,9 +402,10 @@ export function TodoBody({ containerId, mode, active, size, phone, host }: Contr
       const column = where.status ?? firstStatus
       const now = new Date().toISOString()
       const values = { title: title.trim(), status: column, ...(column === TODO_DONE ? { done_at: now } : {}) }
-      const { record_id, ops, order } = todoAddOps(sourceId, { ...values, ...(parent ? { parent } : {}) }, { after: lastKey(parent, parent ? undefined : where.status) })
+      const { record_id, order } = todoAddOps(sourceId, { ...values, ...(parent ? { parent } : {}) }, { after: lastKey(parent, parent ? undefined : where.status) })
       if (parent && folded.has(parent)) ctl.set({ folded: view.folded.filter((id) => id !== parent) })
-      await writeUpgrading(pre, want, t('aiworkspace.todo.addOne', { title: values.title }), ops as Operation[], { created: { [record_id]: { ...values, order, ...(parent ? { parent: recordRef(sourceId, parent) } : {}) } } })
+      const record = { ...defaults, ...values, order, ...(parent ? { parent: recordRef(sourceId, parent) } : {}) }
+      await writeUpgrading(pre, want, t('aiworkspace.todo.addOne', { title: values.title }), [insertRecordOp(sourceId, [{ record_id, values: record }]) as Operation], { created: { [record_id]: record } })
       // the new item scrolls into sight
       window.requestAnimationFrame(() => rootRef.current?.querySelector(`[data-item="${record_id}"]`)?.scrollIntoView({ block: 'nearest' }))
     })
@@ -398,7 +425,7 @@ export function TodoBody({ containerId, mode, active, size, phone, host }: Contr
       // without the table's structure the lines still become to-dos, one level
       const flat = pre === null
       setAddNote(flat ? t('aiworkspace.todo.pasteFlat') : lines.length > PASTE_MAX ? t('aiworkspace.todo.pasteTooMany', { max: PASTE_MAX }) : null)
-      const records = outlineRecords(sourceId, outline, { parent: flat ? null : parent, after: lastKey(flat ? null : parent), status: firstStatus, flat })
+      const records = outlineRecords(sourceId, outline, { parent: flat ? null : parent, after: lastKey(flat ? null : parent), status: firstStatus, flat }).map(r => ({ ...r, values: { ...defaults, ...r.values } }))
       if (parent && folded.has(parent)) ctl.set({ folded: view.folded.filter((id) => id !== parent) })
       await writeUpgrading(pre ?? [], want, t('aiworkspace.todo.addN', { count: outlineCount(outline) }), [insertRecordOp(sourceId, records) as Operation], { created: Object.fromEntries(records.map((r) => [r.record_id, r.values])) })
     })
@@ -747,10 +774,10 @@ export function TodoBody({ containerId, mode, active, size, phone, host }: Contr
   // a drag near the edge scrolls
   useEffect(() => {
     if (!drag) return
-    const onMove = (e: PointerEvent) => edgeScroll(scrollEl, e.clientX, e.clientY, view.mode === 'board' ? 'both' : 'y')
+    const onMove = (e: PointerEvent) => edgeScroll((fit && scrollEl?.closest<HTMLElement>('.aiws-flow-host, .aiws-reading')) || scrollEl, e.clientX, e.clientY, view.mode === 'board' ? 'both' : 'y')
     window.addEventListener('pointermove', onMove)
     return () => window.removeEventListener('pointermove', onMove)
-  }, [drag, scrollEl, view.mode])
+  }, [drag, scrollEl, view.mode, fit])
 
   const onHover = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.pointerType !== 'mouse' || !active) return
@@ -762,11 +789,26 @@ export function TodoBody({ containerId, mode, active, size, phone, host }: Contr
   // keep the visible window for the projection
   useLayoutEffect(() => {
     if (!scrollEl) return
-    const update = () => setScroll({ top: scrollEl.scrollTop, left: scrollEl.scrollLeft, h: scrollEl.clientHeight, w: scrollEl.clientWidth })
+    const outer = fit ? scrollEl.closest<HTMLElement>('.aiws-flow-host, .aiws-reading') : null
+    const update = () => {
+      const top = outer ? outer.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top : scrollEl.scrollTop
+      const left = scrollEl.scrollLeft, h = (outer ?? scrollEl).clientHeight, w = scrollEl.clientWidth
+      setScroll(old => old.top === top && old.left === left && old.h === h && old.w === w ? old : { top, left, h, w })
+    }
     update()
     scrollEl.addEventListener('scroll', update, { passive: true })
-    return () => scrollEl.removeEventListener('scroll', update)
-  }, [scrollEl, view.mode, size.w, size.h])
+    outer?.addEventListener('scroll', update, { passive: true })
+    const resize = new ResizeObserver(update)
+    if (outer) {
+      resize.observe(outer)
+      if (outer.firstElementChild) resize.observe(outer.firstElementChild)
+    }
+    return () => {
+      resize.disconnect()
+      outer?.removeEventListener('scroll', update)
+      scrollEl.removeEventListener('scroll', update)
+    }
+  }, [scrollEl, view.mode, size.w, size.h, fit, list.height])
 
   // the view menu (UI 框架 PRD §10.1): published to the Block's menu — the ⋯ of this title row on a canvas, of the Block's title row on a flow
   // page (§6.2), its toolbar's "more", the phone's context window, the control page's bar; "open as a page" is the Block menu's "expand",
@@ -869,7 +911,7 @@ export function TodoBody({ containerId, mode, active, size, phone, host }: Contr
 
   return (
     <div ref={rootRef} className={`aiws-dc aiws-todo is-${view.mode}${active ? ' is-active' : ''}${dragging ? ' is-dragging' : ''}${phone ? ' is-phone' : ''}`}
-      data-testid={`aiws-todo-${containerId}`} data-host={host} data-role={active ? 'editor' : undefined} tabIndex={active ? 0 : -1}
+      data-testid={`aiws-todo-${containerId}`} data-fit={fit || undefined} data-host={host} data-role={active ? 'editor' : undefined} tabIndex={active ? 0 : -1}
       onKeyDown={(event) => { if (event.target === rootRef.current && onKey(event)) { event.preventDefault(); event.stopPropagation() } }}
       onContextMenu={(event) => {
         const hit = projectedAt(event.target, scrollEl)
@@ -938,6 +980,15 @@ export function TodoBody({ containerId, mode, active, size, phone, host }: Contr
           {nodes.map((node) => (
             <ProjectedView key={node.id} node={node} className={drag && drag.all.includes(node.item) ? 'is-drag-source' : undefined} />
           ))}
+          {view.mode === 'list' && references.size > 0 && [...new Set(nodes.map(node => node.item))].map(key => {
+            const ref = references.get(key), rect = list.rects.get(key)
+            if (!ref || !rect) return null
+            return <button key={key} type="button" className="aiws-todo-relation aiws-link" {...controlInputProps(active)}
+              data-testid={'aiws-todo-link-' + key} style={{ left: rect.x + 28, top: rect.y + LIST_ROW_H, maxWidth: rect.w - 32 }}
+              onClick={() => followRecord(ref.field.ref_table!, ref.id)}>
+              <Link2 size={14} /><RecordRefDisplay field={ref.field} value={ref.value} variant="name" />
+            </button>
+          })}
           {drag?.kind === 'list' && drag.drop && (() => {
             const into = drag.drop.into ? list.rects.get(drag.drop.into) : undefined
             if (into) return <div className="aiws-todo-into" style={{ left: into.x, top: into.y, width: into.w, height: into.h }} data-testid="aiws-todo-into" />
@@ -1016,8 +1067,8 @@ export function TodoBody({ containerId, mode, active, size, phone, host }: Contr
                 }
               }} />
           )}
-          {snapshot.loading && items.length === 0 && <div className="aiws-dc-empty">{t('aiworkspace.blocks.loading')}</div>}
-          {!snapshot.loading && items.length === 0 && view.mode === 'list' && <div className="aiws-dc-empty is-hint">{t('aiworkspace.todo.empty')}</div>}
+          {(snapshot.loading || projection.loading) && shown.length === 0 && <div className="aiws-dc-empty">{t('aiworkspace.blocks.loading')}</div>}
+          {!snapshot.loading && !projection.loading && shown.length === 0 && view.mode === 'list' && <div className="aiws-dc-empty is-hint">{projection.error || t('aiworkspace.todo.empty')}</div>}
         </div>
       </div>
       {selection.length > 1 && (
@@ -1033,7 +1084,7 @@ export function TodoBody({ containerId, mode, active, size, phone, host }: Contr
         <ControlPanel anchor={popover.anchor} onClose={() => setPopover(null)} label={t('aiworkspace.todo.detail')} testId={`aiws-todo-detail-${containerId}`}>
           {detailSurface && <ContextAction kind="record" surface={detailSurface} source={sourceId} record={detail.record_id} />}
           <TodoDetail key={detail.record_id} sourceId={sourceId} item={detail} options={options} lookOf={lookOf} base={base} nodes={allNodes} people={people} canWrite={canWrite} noWrite={noWrite}
-            subtaskWhy={subtaskWhy} assignWhy={assignWhy} focusSubtask={popover.subtask}
+            relations={relations} onFollow={followRecord} subtaskWhy={subtaskWhy} assignWhy={assignWhy} focusSubtask={popover.subtask}
             onOpen={(id) => setPopover({ kind: 'detail', id, anchor: popover.anchor })}
             onToggle={(id) => toggleDone([id])}
             onAddSubtask={(title) => void addItem(title, { parent: detail.record_id })}

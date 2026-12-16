@@ -239,6 +239,7 @@ export interface OfflineControls {
 export type ReadOk<C> = EntityEnvelope & { content: C; head_seq: number }
 
 export interface WorkspaceSession {
+  onlineSession?(): WorkspaceSession | null
   readonly workspaceId: string
   /** Per-tab session id: undo stack ownership and write-lock holder identity. */
   readonly sessionId: string
@@ -637,7 +638,7 @@ export class OnlineWorkspaceSession implements WorkspaceSession {
   private async catchUpNow() {
     for (;;) {
       if (this.closed || this.isStopped()) return
-      const page = await this.client.getChanges(this.ws, this.epoch, this.applied)
+      const page = await this.client.getChanges(this.ws, this.epoch, this.applied, 200, this.wsInfo.order_version === 1)
       if (!page.ok) { this.handleStreamError(page.error.code, page.error.detail); return }
       for (const event of page.changes) {
         if (event.seq <= this.applied) continue // duplicate delivery

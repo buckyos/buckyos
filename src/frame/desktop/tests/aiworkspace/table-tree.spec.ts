@@ -885,6 +885,74 @@ test.describe('on a phone', () => {
     await fingers.drag(page, [{ x: hotel.x + 20, y: hotel.y + hotel.height / 2 }], [{ x: hotel.x + 120, y: hotel.y + hotel.height / 2 }])
     await expect(edge).toHaveCount(0)
   })
+
+  test('Summary cards can move actions to the top menu and place the amount next to status independently', async ({ page, api }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    const fields = [...FIELDS,
+      { field_id: 'lead', name: 'Lead', type: 'person', multiple: true, nullable: true },
+      { field_id: 'actual', name: 'Actual', type: 'number', nullable: true },
+      { field_id: 'estimate', name: 'Estimate', type: 'currency', currency: 'MXN', nullable: true }]
+    const card = { mode: 'summary', style: 'media', title: 'title', date: 'due', status: 'status', assignee: 'lead', paid: 'actual', quote: 'estimate', action: 'open' }
+    const ws = await treeWorkspace(api, 'summary card menu ' + Date.now(), { fields, base: null,
+      records: [
+        { record_id: 'stay', values: { title: 'Central Plaza Hotel', due: '2027-04-03', order: 'b', status: 'doing', lead: ['bob'], actual: 0, estimate: '1122' } },
+        { record_id: 'room', values: { title: 'Courtyard room', parent: under('stay'), order: 'b', status: 'todo', estimate: '2100' } },
+        { record_id: 'taxi', values: { title: 'Airport pickup', order: 'c', status: 'todo' } },
+      ],
+      view: { fields: fields.map(f => ({ field_id: f.field_id })), config: { layout: 'cards', card } },
+    })
+    const configure = async (options: Json) => {
+      const rev = (await api.read(ALICE, ws.workspace_id, 'view')).content.key_revs.config
+      const value = { layout: 'cards', card: { ...card, ...options } }
+      const result = await api.commit(ALICE, ws, [{ op: 'entity.set_keys', entity_id: 'view', keys: [{ key: 'config', value, expect: { rev } }] }])
+      expect(result.status, JSON.stringify(result)).toBe('accepted')
+    }
+    await openWorkspacePage(page, ALICE, ws.workspace_id, 'page')
+    const item = (id: string) => table(page).locator('.aiws-table-card-item').filter({ has: page.locator(`[data-record-id="${id}"]`) })
+    const stay = item('stay')
+    const footer = stay.locator('.aiws-card-actions')
+    const order = () => stay.locator('.aiws-card-tail .aiws-card-field').evaluateAll(els => els.map(el => el.getAttribute('data-field-id')))
+    await expect(footer.getByTestId('aiws-card-child')).toBeVisible()
+    await expect(footer.getByTestId('aiws-card-menu')).toBeVisible()
+    await expect.poll(order).toEqual(['status', 'lead', 'actual'])
+
+    await configure({ amount_position: 'status' })
+    await expect.poll(order).toEqual(['status', 'actual', 'lead'])
+    await expect(footer.getByTestId('aiws-card-child')).toBeVisible()
+    await configure({ actions: 'menu' })
+    await expect.poll(order).toEqual(['status', 'lead', 'actual'])
+    await expect(footer).toHaveCount(0)
+
+    await configure({ actions: 'menu', amount_position: 'status' })
+    await expect.poll(order).toEqual(['status', 'actual', 'lead'])
+    await expect(stay.getByTestId('aiws-card-amount')).toHaveText(/实付\s*0/)
+    await expect(item('room').getByTestId('aiws-card-amount')).toBeVisible()
+    await expect(item('room').getByTestId('aiws-card-amount')).toContainText(/报价.*2,100/)
+    await expect(item('taxi')).toBeVisible()
+    await expect(item('taxi').getByTestId('aiws-card-amount')).toHaveCount(0)
+    await expect(table(page).locator('.aiws-card-actions')).toHaveCount(0)
+    const more = stay.getByTestId('aiws-card-menu')
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 844 })
+      await expect(more).toBeInViewport()
+      await expect(stay.getByTestId('aiws-card-amount')).toBeInViewport()
+      const box = (await stay.boundingBox())!
+      const button = (await more.boundingBox())!
+      const time = (await stay.locator('time').boundingBox())!
+      const status = (await stay.getByTestId('aiws-card-status').boundingBox())!
+      const amount = (await stay.getByTestId('aiws-card-amount').boundingBox())!
+      expect(Math.abs(button.y + button.height / 2 - time.y - time.height / 2)).toBeLessThan(6)
+      expect(Math.abs(status.y + status.height / 2 - amount.y - amount.height / 2)).toBeLessThan(3)
+      expect(amount.x).toBeGreaterThanOrEqual(status.x + status.width)
+      expect(Math.abs(button.y - box.y)).toBeLessThan(24)
+      expect(Math.abs(box.x + box.width - button.x - button.width)).toBeLessThan(24)
+      expect(await stay.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThan(2)
+    }
+    await more.tap()
+    await expect(page.getByTestId('aiws-tree-row-menu')).toBeVisible()
+    await expect(menu(page, 'tree-add-child')).toBeEnabled()
+    await expect(page.getByTestId('aiws-table-record-panel')).toHaveCount(0)
+  })
 })
 
 test('B5 A picker can add a referenced record and that record lists its incoming references', async ({ page, api }) => {
@@ -978,4 +1046,100 @@ test('A1 a dated tree keeps manual order and moves a whole folded subtree across
   expect(child?.due).toBe('D2')
   expect(child?.order).toMatch(/^[a-z0-9]+$/)
   await expectAllCommitted(page)
+})
+
+test('A summary tree in a Flow table keeps dates and single-column cards, reveals filtered children and scrolls across pages', async ({ page, api }) => {
+  const fields = [...FIELDS,
+    { field_id: 'finish', name: 'Until', type: 'date', nullable: true },
+    { field_id: 'lead', name: 'Lead', type: 'person', multiple: true, nullable: true },
+    { field_id: 'description', name: 'Details', type: 'text', nullable: true },
+    { field_id: 'photo', name: 'Icon', type: 'object_ref', ref_purpose: 'image', nullable: true },
+    { field_id: 'estimate', name: 'Estimate', type: 'number', nullable: true },
+    { field_id: 'actual', name: 'Actual', type: 'number', nullable: true },
+    { field_id: 'unit', name: 'Unit', type: 'text', nullable: true }]
+  const card = { mode: 'summary', style: 'media', title: 'title', date: 'due', end_date: 'finish', status: 'status',
+    thumbnail: 'photo', assignee: 'lead', paid: 'actual', quote: 'estimate', currency: 'unit', summary: 'description' }
+  const records = [
+    { record_id: 'opening', values: { title: 'Opening', order: 'b', due: '2027-04-03', finish: '2027-04-04', status: 'todo', actual: 0, estimate: 1122, unit: 'CNY' } },
+    { record_id: 'stage', values: { title: 'Prepare stage', order: 'c', parent: under('opening'), description: 'light check', status: 'doing', estimate: 60000, unit: 'JPY' } },
+    ...Array.from({ length: 207 }, (_, i) => ({ record_id: 'r' + i, values: { title: 'Session ' + i, order: 'd' + String(i).padStart(3, '0') + 'a' } })),
+  ]
+  const ws = await treeWorkspace(api, 'summary-tree ' + Date.now(), { fields, records, base: null, view: {
+    fields: fields.map(f => ({ field_id: f.field_id })), config: { layout: 'cards', card, expand_depth: 1 },
+  } })
+  const head = await api.headSeq(ALICE, ws.workspace_id)
+  await openWorkspacePage(page, ALICE, ws.workspace_id, 'page')
+  const list = table(page).getByTestId('aiws-table-scroll-view')
+  const cardAt = (id: string) => list.locator('[data-record-id="' + id + '"]')
+  const root = cardAt('opening')
+  const child = cardAt('stage')
+  const search = table(page).getByTestId('aiws-card-search')
+  await expect(list).toHaveAttribute('data-mode', 'summary')
+  await expect(table(page).getByTestId('aiws-card-count')).toContainText('208')
+  await expect(root).toContainText('2027-04-03 – 2027-04-04')
+  await expect(root.locator('.aiws-card-placeholder')).toBeVisible()
+  await expect(root.getByTestId('aiws-card-amount')).toContainText('实付')
+  await expect(root.getByTestId('aiws-card-amount')).not.toContainText('1,122')
+  await expect(child).toHaveCount(0)
+  await search.fill('light check')
+  await expect(child).toBeVisible()
+  await expect(root).toHaveAttribute('data-context', 'true')
+  await expect(table(page)).toHaveAttribute('data-matched', '1')
+  await search.clear()
+  await expect(child).toHaveCount(0)
+  await fold(page, 'opening').click()
+  await expect(child).toBeVisible()
+  expect((await child.boundingBox())!.y).toBeGreaterThan((await root.boundingBox())!.y)
+  await expect(child.getByTestId('aiws-card-amount')).toContainText('60,000')
+  await expect(child.getByTestId('aiws-card-amount')).toContainText('报价')
+  expect(await api.headSeq(ALICE, ws.workspace_id)).toBe(head)
+  await root.getByTestId('aiws-card-status').click()
+  await expect(page.getByTestId('aiws-table-record-panel')).toHaveCount(0)
+  await page.getByTestId('aiws-card-quick').getByRole('option', { name: 'Done' }).click()
+  await expect(root.getByTestId('aiws-card-status')).toContainText('Done')
+  await expectAllCommitted(page)
+  await child.getByTestId('aiws-card-assignee').click()
+  const bob = page.getByTestId('aiws-people-picker').locator('[data-principal="bob"]')
+  await bob.click()
+  await page.getByTestId('aiws-card-quick').getByRole('button', { name: '保存' }).click()
+  await expect(child.getByTestId('aiws-card-assignee')).toContainText('bob')
+  await expectAllCommitted(page)
+  await fold(page, 'opening').click()
+  await table(page).getByTestId('aiws-filter-open-view').click()
+  const filter = page.getByTestId('aiws-filter-panel')
+  await filter.getByTestId('aiws-filter-row').locator('select').first().selectOption('lead')
+  await filter.getByTestId('aiws-field-people').click()
+  await bob.click()
+  await page.keyboard.press('Escape')
+  await filter.getByTestId('aiws-filter-apply').click()
+  await expect(table(page)).toHaveAttribute('data-matched', '1')
+  await expect(child).toBeVisible()
+  await filter.getByTestId('aiws-filter-clear').click()
+  await expect(child).toHaveCount(0)
+  await table(page).getByTestId('aiws-filter-open-view').click()
+  await fold(page, 'opening').click()
+  await child.getByTestId('aiws-card-amount').click()
+  await expect(page.getByTestId('aiws-record-field-estimate').locator('input')).toBeFocused()
+  await page.getByTestId('aiws-table-record-close').click()
+  const host = page.getByTestId('aiws-flow-host')
+  expect(await list.evaluate(el => getComputedStyle(el).overflowY)).toBe('visible')
+  await expect.poll(async () => {
+    await host.evaluate(el => { el.scrollTop = el.scrollHeight })
+    return cardAt('r206').count()
+  }).toEqual(1)
+  await expect(cardAt('r206')).toBeInViewport()
+  await host.evaluate(el => { el.scrollTop = 0 })
+  await expect(root).toBeInViewport()
+  await page.getByTestId('aiws-table-properties').click()
+  await page.getByTestId('aiws-setup-cards').click()
+  await expect(page.getByTestId('aiws-card-mode').locator('[value="grouped"]')).toHaveCount(0)
+  await expect(page.getByTestId('aiws-card-field-assignee')).toHaveValue('lead')
+  await page.getByTestId('aiws-card-field-assignee').selectOption('')
+  await page.getByTestId('aiws-card-save').click()
+  await expect(page.getByTestId('aiws-card-setup-panel')).toHaveCount(0)
+  await expectAllCommitted(page)
+  const saved = (await cellPayload(api, ws)).config as { card: Json; item_style?: string }
+  expect(saved.card.mode).toBe('summary')
+  expect(saved.card.assignee).toBeUndefined()
+  expect(saved.item_style).toBeUndefined()
 })

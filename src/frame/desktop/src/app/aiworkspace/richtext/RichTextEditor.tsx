@@ -53,6 +53,7 @@ export interface RichTextEditorProps {
   /** Called with the collab once it is open (the host uses it to resume after a lock was re-acquired). */
   onCollab?: (collab: RichTextCollab | null) => void
   /** A canvas Block's id: where the canvas sends "type this" / "put the caret here" when it opens the editor. */
+  placeholder?: string
   intentKey?: string
 }
 
@@ -170,6 +171,7 @@ interface ViewExtras {
   onEscape: () => boolean
   /** Ctrl+Alt+M: annotate the selection, or the block around the caret. */
   onAnnotate: () => boolean
+  placeholder?: string
   page: boolean
 }
 
@@ -229,7 +231,7 @@ function buildView(
         blockIdPlugin(),
         slashPlugin((key) => extras.slashKeys(key)),
         inputRulesPlugin(schema),
-        placeholderPlugin(),
+        placeholderPlugin(extras.placeholder),
         annotationsPlugin({ entityId: collab.entityId, loro: () => working, ...annotations }),
         // the format tools show what applies at the caret: they follow every state change
         new Plugin({ view: () => ({ update: onUpdate }) }),
@@ -488,6 +490,7 @@ function EditorSurface(props: RichTextEditorProps & { collab: RichTextCollab }) 
       follow()
       docEvents.emit()
     }, {
+      placeholder: props.placeholder,
       slashKeys: (key) => slashKeys.get('h')?.(key) ?? false,
       toggleSource: () => toggleSourceRef.current(),
       codec: () => codec,
@@ -502,7 +505,7 @@ function EditorSurface(props: RichTextEditorProps & { collab: RichTextCollab }) 
       setBuilt(null)
       result.dispose()
     }
-  }, [store, collab, slashKeys, docEvents, codec, escapeHolder, page])
+  }, [store, collab, slashKeys, docEvents, codec, escapeHolder, page, props.placeholder])
 
   useEffect(() => {
     if (!built || built.view.isDestroyed || !intent || !intentKey) return

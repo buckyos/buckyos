@@ -1,3 +1,4 @@
+import { STICKY_NOTE_WALL } from '@controls/stickyNoteWall'
 import { useWorkspaceEvent } from '../window'
 import { Activity, useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent, type ReactNode } from 'react'
 import { Ellipsis, GripHorizontal, Maximize2 } from 'lucide-react'
@@ -122,6 +123,7 @@ function FloatingContent({ root, mode, rect, selected, editing, onEdit }: {
 }
 
 interface LayerProps {
+  secondary?: readonly Root[]
   floating: Floating
   mode: CanvasMode
   design: boolean
@@ -291,7 +293,8 @@ export function FloatingBlocks(props: LayerProps) {
         if ((root.placement.viewport.role ?? 'block') !== role) return null
         const box = f.boxes.get(root.entity_id)
         if (f.fullscreen && root.placement.viewport.fill) {
-          if (!box && fullDirectory && root.view_type === 'directory') return null
+          if (!box && props.secondary?.includes(root)) return null
+          if (!box && (root.kind === STICKY_NOTE_WALL || (fullDirectory && root.view_type === 'directory'))) return null
           const active = f.boxes.get(f.fullscreen)
           return active && <Activity key={root.entity_id} mode={box ? 'visible' : 'hidden'}>
             <EditorToolbarContext.Provider value={null}>
@@ -304,9 +307,9 @@ export function FloatingBlocks(props: LayerProps) {
         return box && <FloatingFrame key={root.entity_id} {...props} root={root} box={box} />
       })}
     </div>)}
-    {f.fullscreen && f.device === 'desktop' && <button type="button" className="aiws-floating-restore aiws-panel" data-testid="aiws-viewport-exit" onClick={f.back}>{t('aiworkspace.float.exit')}</button>}
+    {f.fullscreen && f.device === 'desktop' && !props.secondary?.some(item => item.entity_id === f.fullscreen) && <button type="button" className="aiws-floating-restore aiws-panel" data-testid="aiws-viewport-exit" onClick={f.back}>{t('aiworkspace.float.exit')}</button>}
     {design && selectedBox && props.near(selectedBox)}
-    {app && f.roots.some((r) => !f.boxes.has(r.entity_id) && (!f.fullscreen || !r.placement.viewport.fill)) && <button type="button" className="aiws-floating-restore aiws-panel" onClick={() => f.setList(true)}>{t('aiworkspace.float.list')}</button>}
+    {app && f.roots.some((r) => !props.secondary?.includes(r) && !f.boxes.has(r.entity_id) && (!f.fullscreen || !r.placement.viewport.fill)) && <button type="button" className="aiws-floating-restore aiws-panel" onClick={() => f.setList(true)}>{t('aiworkspace.float.list')}</button>}
     {f.list && <ObjectList {...props} />}
   </>
 }

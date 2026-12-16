@@ -43,17 +43,17 @@
 .aiws-album-video, .aiws-album-hearted { position: absolute; right: 5px; bottom: 5px; color: white; filter: drop-shadow(0 1px 2px #0007) }
 .aiws-album-video { display: flex; align-items: center; gap: 3px; font-size: 12px; padding: 3px 5px; background: #0006; border-radius: 10px }
 .aiws-album-hearted { top: 6px; bottom: auto }
-.aiws-album-scroll.is-wall {
+.aiws-wall-scroll.is-wall, .aiws-album-scroll.is-wall {
   color: #4b311f; background-color: #e9c59d;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='grain'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.43' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .25 0 0 0 0 .12 0 0 0 0 .03 1.7 0 0 0 -.98'/%3E%3C/filter%3E%3Cpath fill='%23733923' filter='url(%23grain)' d='M0 0h160v160H0z'/%3E%3C/svg%3E"),
     radial-gradient(#fffbd977 .75px, transparent 1px), linear-gradient(125deg, #ffedcd55, #97531c0e);
   background-size: 160px 160px, 7px 8px, cover;
 }
-.aiws-album-scroll.is-linen {
+.aiws-wall-scroll.is-linen, .aiws-album-scroll.is-linen {
   background-color: #ede7d7; background-image: repeating-linear-gradient(90deg,#92715312 0 1px, transparent 1px 3px),
     repeating-linear-gradient(0deg,#765c4612 0 1px, transparent 1px 4px); background-size: auto;
 }
-.aiws-album-scroll.is-slate { background: #303b41; color: #fffaf2 }
+.aiws-wall-scroll.is-slate, .aiws-album-scroll.is-slate { background: #303b41; color: #fffaf2 }
 .aiws-album-scroll.is-wall section { padding: 14px var(--album-right) 9px var(--album-left); max-width: 660px; margin: auto }
 .aiws-album-scroll.is-wall h3 { padding: 0 4.5%; font-size: clamp(16px,4.6cqw,21px); margin-bottom: 10px }
 .aiws-album-scroll.is-wall h3 strong { padding: 4px 10px; background: #fff3ccf5; color: #4b311f; rotate: -2deg; box-shadow: 0 1px 3px #62371332 }
@@ -112,23 +112,38 @@
 .aiws-root .aiws-album .aiws-album-pill > button:nth-child(2) { padding: 0 12px; font-size: 14px; white-space: nowrap }
 .aiws-root .aiws-album .aiws-album-pill[data-narrow=true] > button:nth-child(2) { padding: 0 }
 .aiws-album-pill[data-narrow=true] button:nth-child(2) span { display: none }
-.aiws-root .aiws-album .aiws-album-pill > button.aiws-album-upload { color: white; background: #376dea; box-shadow: inset 0 0 0 4px #fff }
+.aiws-root .aiws-album > button.aiws-album-upload {
+  position: absolute; z-index: 3; display: grid; place-items: center; width: 44px; height: 44px; padding: 0;
+  border: none; border-radius: 50%; color: white; background: #376dea; box-shadow: 0 3px 10px #0003;
+}
+.aiws-canvas-main:has(> .aiws-note-start) .aiws-album-upload { margin-right: 52px }
+.aiws-root .aiws-workspace[data-phone=true] .aiws-canvas-main[data-edge-to-edge]:has(.aiws-album) > .aiws-status-dock:not(.is-bar) {
+  right: calc(10px + env(safe-area-inset-right)); bottom: calc(12px + var(--aiws-inset-bottom));
+}
+.aiws-workspace[data-phone=true] .aiws-canvas-main[data-edge-to-edge]:has(.aiws-album) > .aiws-status-dock > .aiws-status-row {
+  --aiws-status-height: 44px;
+}
 .aiws-album-modal {
-  position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; z-index: 80;
-  background: #161c1a90; backdrop-filter: blur(5px); box-sizing: border-box; overscroll-behavior: contain;
-  padding: calc(max(var(--aiws-view-top,0px), env(safe-area-inset-top)) + 2.8dvh) calc(env(safe-area-inset-right) + 3.5vw)
-    calc(max(var(--aiws-view-bottom,0px), env(safe-area-inset-bottom)) + 2.8dvh) calc(env(safe-area-inset-left) + 3.5vw);
+  position: fixed; inset: 0; display: flex; align-items: flex-end; z-index: 80;
+  background: #161c1a90; backdrop-filter: blur(5px); box-sizing: border-box; overscroll-behavior: contain; overflow: hidden;
+  padding-top: calc(var(--aiws-inset-top) + var(--aiws-view-top, 0px));
+  padding-bottom: var(--aiws-view-bottom, 0px);
 }
 .aiws-album-card {
-  display: flex; flex-direction: column; width: 100%; height: 100%; max-width: 510px; overflow: hidden;
-  position: relative; border-radius: 21px; background: var(--cp-surface-2); box-shadow: 0 6px 24px #0003;
+  display: flex; flex-direction: column; width: 100%; height: 100%; max-height: min(70dvh, 100%); overflow: hidden; box-sizing: border-box;
+  padding: 0 env(safe-area-inset-right) max(0px, var(--aiws-inset-bottom) - var(--aiws-view-bottom, 0px)) env(safe-area-inset-left);
+  position: relative; border-radius: 14px 14px 0 0; background: var(--cp-surface-2); box-shadow: var(--cp-shadow);
   color: var(--cp-text); container-type: size;
 }
+@media (prefers-reduced-motion: no-preference) {
+  .aiws-album-card { animation: aiws-album-in 200ms ease-out }
+}
+@keyframes aiws-album-in { from { transform: translateY(100%) } }
 .aiws-album-card header {
-  display: flex; padding: 7px 4px 7px 13px; gap: 2px; align-items: center;
+  display: flex; flex: none; padding: 7px 4px 7px 13px; gap: 2px; align-items: center;
   background: var(--cp-surface-opaque); border-bottom: 1px solid var(--cp-border); font-size: 15px;
 }
-.aiws-album-card:not(:has(.aiws-photo-discussion)) { height: auto; max-height: 100%; container-type: inline-size; grid-template-columns: 1fr }
+.aiws-album-card:not(:has(.aiws-photo-discussion)) { height: auto; container-type: inline-size }
 .aiws-album-card header i { width: 33px; height: 33px; flex: none; margin-right: 5px; font-size: 15px }
 .aiws-album-card header > div { display: grid; min-width: 0; flex: 1; gap: 2px }
 .aiws-album-card header :is(time,span) { font-size: 12px; color: var(--cp-muted) }
@@ -145,12 +160,22 @@
 }
 .aiws-album-print footer { display: flex; align-items: center; gap: 8px; padding-inline-start: 6px }
 .aiws-album-print strong { flex: 1; font: 700 20px/1.25 var(--aiws-font-serif,serif) }
-.aiws-root :is(.aiws-album-print, .aiws-album-fullbar) button[aria-pressed=true] { color: #e2524d }
+.aiws-root :is(.aiws-album-print footer, .aiws-album-fullbar) > button[aria-pressed=true] { color: #e2524d }
+.aiws-album-print:has(.aiws-dir-stars) { z-index: 1 }
+.aiws-album-rating { position: relative; flex: none }
+.aiws-root .aiws-album-rating > button { font-size: 14px; font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums }
+.aiws-album-rating > button svg { color: #c8800b }
+.aiws-album-rating .aiws-dir-stars {
+  position: absolute; inset-inline-end: -48px; bottom: calc(100% + 4px); z-index: 1;
+  background: #fffefb; border-radius: 26px; padding: 3px 6px; box-shadow: 0 2px 14px #37271938;
+}
+.aiws-root .aiws-album-rating button.aiws-dir-star { color: #876b48; border-radius: 50% }
+.aiws-root .aiws-album-rating button.aiws-dir-star.is-on { color: #d98b0b }
+.aiws-album-rating .aiws-dir-star svg { width: 23px; height: 23px }
 .aiws-album-tools {
   display: grid; position: absolute; inset: 56px 8px auto auto; max-height: calc(100% - 68px); overflow-y: auto;
   padding: 8px; gap: 3px; background: var(--cp-surface-opaque); border-radius: 16px; box-shadow: 0 4px 22px #0003; z-index: 1;
 }
-.aiws-album-tools > div { display: flex; align-items: center; gap: 4px; font-size: 13px }
 .aiws-root .aiws-album-tools > button { min-height: 44px; border: none; text-align: start }
 .aiws-album-card [role=alert] { padding: 0 12px; font-size: 13px; color: var(--cp-danger) }
 .aiws-root .aiws-dir-preview.is-album, .aiws-root .aiws-dir-preview.is-album .aiws-dir-preview-body {
@@ -168,18 +193,35 @@
   .aiws-album-print footer { flex: 1; min-width: 0 }
   .aiws-album-print strong { font-size: 16px }
 }
+@container (max-height: 450px) and (max-width: 510px) {
+  .aiws-album-print footer { flex-wrap: wrap; justify-content: flex-end; row-gap: 0 }
+  .aiws-album-print strong { flex-basis: 100% }
+}
 @container (max-height: 260px) {
   .aiws-album-print, .aiws-album-card .aiws-photo-discussion-head { display: none }
 }
 @media (orientation: landscape) and (max-height: 510px) {
-  .aiws-album-card { display: grid; grid-template-columns: 44% 56%; grid-template-rows: auto 1fr; max-width: 820px }
+  .aiws-album-card { display: grid; grid-template-columns: 44% 56%; grid-template-rows: auto minmax(0, 1fr) }
+  .aiws-album-card:not(:has(.aiws-photo-discussion)) { height: 100%; container-type: size; grid-template-columns: 1fr }
   .aiws-album-card > header { grid-column: 1 / -1 }
-  .aiws-album-print { flex-direction: column; width: calc(100% - 16px); margin: 8px auto }
+  .aiws-album-print { display: flex; flex-direction: column; width: calc(100% - 16px); margin: 8px auto }
   .aiws-album-print > div { width: 100%; height: 100% }
   .aiws-album-card .aiws-photo-discussion { grid-column: 2; grid-row: 2 }
-  @container (max-height: 260px) {
+  @container (max-width: 590px) {
+    .aiws-album-print footer { position: relative }
+    .aiws-album-rating { position: static }
+    .aiws-album-rating .aiws-dir-stars { inset-inline: 0 auto }
+  }
+  @container (max-height: 180px) {
+    .aiws-album-print { display: none }
     .aiws-album-card .aiws-photo-discussion { grid-column: 1 / -1 }
   }
+}
+@container (max-height: 144px) {
+  .aiws-album-card header { padding-block: 0 }
+  .aiws-album-card .aiws-thread-scroll:has(+ .aiws-reply):not(:has(.aiws-message-edit)) { display: none }
+  .aiws-album-card .aiws-reply { margin-block: auto }
+  .aiws-root .aiws-album-card .aiws-reply textarea { max-height: 40px }
 }
 .aiws-root .aiws-album .aiws-album-pill > button:nth-child(2) { flex: 0 1 auto; min-width: 44px }
 .aiws-album-pill button:nth-child(2) span { min-width: 0; overflow: hidden; text-overflow: ellipsis }

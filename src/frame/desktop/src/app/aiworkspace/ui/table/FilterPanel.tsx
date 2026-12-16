@@ -10,6 +10,7 @@ import { useAiwsText } from '../../useAiwsText'
 import { RelDateEditor } from '../RelDateEditor'
 import type { RelBase } from '../reldates'
 import { UNSET, editText, operatorsFor, parseInput, SORTABLE } from '../values'
+import { PersonControl } from './RecordForm'
 import { conditionsOf, type Condition, type SessionView } from './model'
 
 interface Row { key: number; fieldId: string; operator: string; text: string }
@@ -96,6 +97,9 @@ export function FilterSortPanel({ fields, session, base, sourceId, hasSavedFilte
                   ? [<option key="t" value="true">{t('aiworkspace.common.yes')}</option>, <option key="f" value="false">{t('aiworkspace.common.no')}</option>]
                   : (field.options ?? []).map((option) => <option key={option.option_id} value={option.option_id}>{option.label}</option>)}
               </select>
+            ) : field?.type === 'person' ? (
+              <PersonControl key={field.field_id} def={{ ...field, multiple: true }} raw={row.text} ariaLabel={t('aiworkspace.data.filter.value')}
+                onPick={text => update(row.key, { text })} />
             ) : base && sourceId && (field?.type === 'date' || field?.type === 'datetime') ? (
               <RelDateEditor key={field.field_id} type={field.type} value={row.text || null} base={base} sourceId={sourceId} ariaLabel={t('aiworkspace.data.filter.value')}
                 onCommit={(value) => update(row.key, { text: value ?? '' })} />

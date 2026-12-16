@@ -28,7 +28,8 @@ export function AnnotationsPanel({ parentId, draft, onDraftDone, noteDraft, exis
   const target = parentId ?? 'data'
   if (existing) return <ExistingNotes {...existing} />
   if (noteDraft) return <Composer post={noteDraft.save} cancel={noteDraft.cancel} about={noteDraft.start?.about} start={!!noteDraft.start} />
-  const annotations = all.filter((n) => store.outline.get(n.payload.target?.entity_id ?? '')?.type_id !== 'buckyos.annotation')
+  const annotations = all.filter((n) => n.payload.like === undefined && !n.payload.check && !n.payload.vote &&
+    store.outline.get(n.payload.target?.entity_id ?? '')?.type_id !== 'buckyos.annotation')
   return (
     <div className="aiws-annotations" data-testid="aiws-annotations">
       <div className="aiws-panel-title">{t('aiworkspace.shell.side.annotations')} <span className="aiws-muted">{annotations.length}</span></div>
@@ -56,7 +57,7 @@ export function AnnotationsPanel({ parentId, draft, onDraftDone, noteDraft, exis
             onClick={() => { setActiveAnnotation(mark.entityId); revealAnnotation(mark.entityId) }}
           >
             <Signature note={mark} />
-            <div className="aiws-annotation-body">{mark.payload.body}</div>
+            <div className="aiws-annotation-body">{mark.payload.body || (mark.payload.image_ref && t('aiworkspace.blocks.note.image'))}</div>
             {quote && mark.payload.range && mark.anchor?.level !== 'range' && <div className="aiws-annotation-quote" title={t('aiworkspace.shell.annotations.quote')}>{quote}</div>}
             <div className="aiws-annotation-meta">
               <span>{free ? t('aiworkspace.shell.annotations.freeNote') : annotationLabel(mark)}</span>

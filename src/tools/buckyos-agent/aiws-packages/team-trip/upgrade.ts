@@ -1,5 +1,5 @@
 import { isDeepStrictEqual as equal } from "node:util";
-import { phoneBar, phoneMap, photoDefaults, setDefinition, upgradeDefinitions } from "./make.ts";
+import { bookingConfig, bookingSecondary, tasks, notesDefaults, notesWall, phoneBar, phoneMap, photoDefaults, setDefinition, upgradeDefinitions } from "./make.ts";
 import { active, filter, stopFields as defaults } from "./src/overview.ts";
 import { stopFields, stopOrder, strings, textOf } from "../../../../frame/aiworkspace/controls/stops.ts";
 
@@ -179,7 +179,7 @@ function blockUpdates(id: string, old: Wire, target: Wire) {
 const newTables = ["trip_routes", "current_activities", "notices"];
 const newBlocks = ["planning", "prepare-map"];
 const existing = ["organizer", "trip-bar", "finish-trip", "prep-orders", "coverage", "overview-table", "places-map",
-  "plan-1", "itinerary-1", "page-itinerary", "page-prep", "page-bookings", "page-tips", "page-photos",
+  "plan-1", "itinerary-1", "page-itinerary", "page-prep", "page-bookings", "page-photos",
   "prep-photos", "photos", "all-photos"];
 
 export function phoneUpdates(table: Wire, page: Wire, map: Wire, bar: Wire) {
@@ -218,12 +218,230 @@ export function phonePhotoUpdate(id: keyof typeof photoDefaults, parent: string 
   return { ...defaults, ...config };
 }
 
+async function noteDetails(rpc: RPC, outline: Wire[]) {
+  const targets = [...new Set(outline.filter(e => e.parent_id === notesWall.parent_id && e.view_type === "note")
+    .flatMap(e => [e.entity_id, e.source_id]).filter(Boolean))].map(entity_id => ({ entity_id }));
+  const details = new Map<string, Wire>();
+  for (let i = 0; i < targets.length; i += 100) {
+    const { results } = await rpc("doc.read", { targets: targets.slice(i, i + 100) });
+    for (const row of results) if (row.content) details.set(row.entity_id, row);
+  }
+  return details;
+}
+
+export function planNotes(outline: Wire[], config: Wire, preferences: Wire, warnings: string[], details: Map<string, Wire>) {
+  const byId = new Map(outline.map(e => [e.entity_id, e]));
+  const page = byId.get(notesWall.parent_id);
+  const folder = byId.get("page-tips-content");
+  const tips = byId.get("tips-1");
+  const table = byId.get("tips");
+  const wall = byId.get(notesWall.entity_id);
+  const children = outline.filter(e => e.parent_id === notesWall.parent_id);
+  const skip = (why: string) => { warnings.push(why); };
+  if (page?.parent_id !== "surfaces" || page.kind !== "surface" || page.content_folder_id !== "page-tips-content" ||
+    folder?.parent_id !== "canvas-content" || folder.system !== "surface_content" || folder.surface_id !== page.entity_id) {
+    return skip("page-tips: missing, moved or modified surface or content folder");
+  }
+  if (!tips || tips.parent_id !== page.entity_id || tips.view_type !== "table" || tips.source_id !== "tips" ||
+    !table || table.parent_id !== folder.entity_id || table.type_id !== "buckyos.table-source") {
+    return skip("tips-1: missing, moved or changed source");
+  }
+  if (wall) {
+    if (wall.parent_id !== page.entity_id || wall.kind !== notesWall.payload.kind ||
+      !equal(config.default_note_wall, notesDefaults.default_note_wall) || !equal(config.extend_to_edges, notesDefaults.extend_to_edges)) {
+      skip("notes-wall: conflicting id, placement or custom references retained");
+    }
+    return;
+  }
+  if (!equal(page.layout, { mode: "flow" }) || config.reading || config.layout || Object.hasOwn(config, "default_note_wall") ||
+    Object.hasOwn(config, "extend_to_edges") || tips.placement || tips.order_key !== "b" || preferences.layout !== "cards" ||
+    children.some(e => e !== tips && (e.view_type !== "note" || e.placement || e.slot))) {
+    return skip("page-tips: custom layout or placement retained");
+  }
+  const seen = new Set<string>();
+  const move: Wire[] = [];
+  for (const cell of children) {
+    if (cell === tips) continue;
+    const read = details.get(cell.entity_id);
+    const ref = read?.content.payload.source_ref;
+    const source = details.get(cell.source_id);
+    const note = source?.content.payload;
+    if (cell.locked || seen.has(cell.source_id)) {
+      skip(cell.entity_id + (cell.locked ? ": locked" : ": duplicate source"));
+      continue;
+    }
+    if (!read || !source || source.scope !== "shared" || source.type_id !== "buckyos.annotation" ||
+      read.content.key_revs.source_ref > read.life_rev || ref?.entity_id !== cell.source_id ||
+      ref.selector || ref.workspace_id || (ref.version && ref.version.mode !== "live_head")) {
+      skip(cell.entity_id + ": unreadable or changed source retained");
+      continue;
+    }
+    if (note.kind !== "note" || note.range?.kind === "aiws/photo" || "vote" in note || "like" in note || "check" in note ||
+      byId.get(note.target?.entity_id)?.type_id === "buckyos.annotation") {
+      skip(cell.entity_id + ": not a discussion root");
+      continue;
+    }
+    seen.add(cell.source_id);
+    move.push({ entity_id: cell.entity_id, source_id: cell.source_id, order_key: cell.order_key,
+      slot: "s" + move.length, rev: cell.struct_rev });
+  }
+  const moved = new Set(move.map(e => e.entity_id));
+  const preserve = outline.filter(e => !moved.has(e.entity_id) && (e === page || e === folder || e.parent_id === page.entity_id || seen.has(e.entity_id) ||
+    e.parent_id === folder.entity_id || seen.has(e.target_id) || seen.has(e.source_id))).map(e => e.entity_id);
+  return { move, preserve };
+}
+
+const legacyPlacement = (x: number, y: number, w: number, h: number, fill = "alternate") => ({
+  x, y, w, h, viewport: { anchor: "top-left", device: "phone", fill, w, h },
+});
+const oldBlocks = [
+  ["coverage", legacyPlacement(0, 0, 510, 760)], ["bookings-1", legacyPlacement(530, 0, 850, 370, "primary")],
+  ["coverage-1", legacyPlacement(530, 390, 850, 370)], ["expenses-1", legacyPlacement(530, 780, 850, 460)],
+  ["bookings-todos", legacyPlacement(0, 780, 510, 460)],
+] as const;
+
+export function bookingRows(orders: Row[], todos: Row[]) {
+  const ids = new Set(orders.map(row => row.record_id));
+  const seeded = new Set(tasks.filter(t => t.values.category === "booking").map(t => t.record_id));
+  const changes: Wire[] = [];
+  const links: string[] = [];
+  for (const { record_id, values, revs } of todos) {
+    const id = record_id.startsWith("review-") ? record_id.slice(7) : "";
+    const link = id && ids.has(id);
+    if (link && !values.booking) {
+      links.push(record_id);
+      changes.push({ record_id, field_id: "booking", expect: { rev: revs.booking ?? 0 },
+        value: { entity_id: "bookings", version: { mode: "live_head" }, selector: { kind: "table_record", record_id: id } } });
+    }
+    if ((link || seeded.has(record_id)) && !values.category) {
+      changes.push({ record_id, field_id: "category", value: "booking", expect: { rev: revs.category ?? 0 } });
+    }
+  }
+  return {
+    links, changes, order: orders.map(({ record_id, revs }, i) => ({
+      record_id, field_id: "order", value: (i + 1).toString(36).padStart(7, "0") + "h", expect: { rev: revs.order ?? 0 },
+    })),
+  };
+}
+
+async function planBookings(
+  outline: Wire[], warnings: string[], read: (id: string) => Promise<Wire>, rpc: RPC, head: number, operations: Wire[],
+  patch: (id: string, old: Wire, update: Wire) => void,
+) {
+  const byId = new Map(outline.map(e => [e.entity_id, e]));
+  const skip = (why: string) => { warnings.push("page-bookings: " + why + " retained"); };
+  const surface = byId.get("page-bookings");
+  const folder = byId.get("page-bookings-content");
+  const table = byId.get("bookings");
+  const tasks = byId.get("todos");
+  if (surface?.parent_id !== "surfaces" || surface.kind !== "surface" || surface.content_folder_id !== "page-bookings-content" ||
+      folder?.parent_id !== "canvas-content" || folder.surface_id !== surface.entity_id || folder.system !== "surface_content" ||
+      !table || table.parent_id !== folder.entity_id || table.type_id !== "buckyos.table-source" ||
+      tasks?.parent_id !== "page-prep-content" || tasks.schema_id !== "buckyos.todo@1") {
+    return skip("missing or moved sources");
+  }
+  const orders = await read("bookings");
+  if (orders.payload.tree && surface.layout?.mode === "flow" && byId.get("booking-notes-1")?.source_id === "booking-notes" &&
+      orders.payload.config?.order_source?.source?.entity_id === "order-sources") return;
+  const page = await read("page-bookings");
+  const config = page.payload.config ?? {};
+  const add = ["booking-notes", "booking-notes-1", "booking-files", "private-files", "order-sources"];
+  const accounting = orders.fields.some((f: Wire) => f.field_id === "currency");
+  const blocks = oldBlocks.filter(([id]) => accounting || id !== "expenses-1");
+  const existing = outline.filter(e => e.parent_id === surface.entity_id);
+  if (!equal(surface.layout, { mode: "free" }) || surface.locked || config.layout || config.reading || config.secondary || config.toolbar ||
+      existing.length !== blocks.length || blocks.some(([id, placement]) => {
+        const block = byId.get(id);
+        return !block || block.parent_id !== surface.entity_id || block.locked || block.order_key !== "abcde"[oldBlocks.findIndex(([key]) => key === id)] ||
+          !equal(block.placement, placement);
+      })) return skip("custom layout or placement");
+  if (add.some(id => byId.has(id))) return skip("conflicting ids");
+  const templates = new Map<string, Wire>();
+  for (const item of upgradeDefinitions()) if (item.op === "entity.create") templates.set(String(item.entity_id), item);
+  const create = (id: string) => templates.get(id)!;
+  const todos = await read("todos");
+  const taskBlock = await read("bookings-todos");
+  const list = await read("bookings-1");
+  const panel = await read("coverage");
+  if (panel.payload.config?.mode !== "orders" || panel.payload.bindings?.bookings?.entity_id !== "bookings" ||
+      panel.payload.bindings?.coverage?.entity_id !== "booking-links" || panel.payload.def_ref?.entity_id !== byId.get("organizer")?.def_id ||
+      taskBlock.payload.kind !== "todo" || !equal(taskBlock.payload.bindings, { items: { entity_id: "todos" } }) ||
+      Object.keys(taskBlock.payload.config ?? {}).length || Object.keys(list.payload).some(k => !["view", "source_ref", "title"].includes(k))) {
+    return skip("custom bindings or display");
+  }
+  for (const [id] of blocks) {
+    const expected = create(id).payload.source_ref;
+    if (!expected) continue;
+    const payload = id === "bookings-1" ? list.payload : (await read(id)).payload;
+    const source = payload.source_ref;
+    if (payload.view?.type !== "table" || source?.entity_id !== expected.entity_id || source.selector || source.workspace_id ||
+        source.version?.mode !== "live_head" || byId.get(source.entity_id)?.parent_id !== folder.entity_id) return skip(id + " changed source");
+  }
+  const oldConfig = {
+    form: "order", forms: [{ id: "order", title: "订单 · Order", fields: ["title", "kind", "date", "service_time", "status", "assignee", "members",
+      ...(accounting ? ["currency", "quote", "paid"] : [])] }],
+    card: { mode: "summary", style: "compact", title: "title", date: "date", time: "service_time", status: "status", action: "open" },
+  };
+  if (orders.payload.tree || orders.payload.source || orders.payload.view || !equal(orders.payload.config, oldConfig) ||
+      !equal(todos.payload.tree, create("todos").payload.tree) || todos.payload.source) return skip("custom table or display");
+  const changes: Wire[] = [];
+  for (const [source_id, current, extra] of [
+    ["bookings", orders, ["parent", "order", "end_date", "cover", "tips", "billing"]], ["todos", todos, ["booking", "category"]],
+  ] as const) {
+    for (const field of create(source_id).payload.fields) {
+      const { field_id } = field;
+      const prior = current.fields.find((f: Wire) => f.field_id === field_id);
+      if (!accounting && ["currency", "quote", "paid", "billing"].includes(field_id)) {
+        if (prior) return skip("inconsistent accounting fields");
+        continue;
+      }
+      if (extra.some(id => id === field_id)) {
+        if (prior) return skip("conflicting field " + source_id + "." + field_id);
+        changes.push({ op: "table.add_field", source_id, field });
+        continue;
+      }
+      if (!prior || field.type !== prior.type || field.ref_table !== prior.ref_table || !!field.multiple !== !!prior.multiple) {
+        return skip("incompatible field " + source_id + "." + field_id);
+      }
+      if (source_id !== "bookings" || !field.options) continue;
+      let rev = prior.def_rev;
+      for (const option of field.options) {
+        const old = prior.options.find((o: Wire) => o.option_id === option.option_id);
+        const id = option.option_id;
+        if (!old) return skip("missing option " + id);
+        if (old.color || old.icon || old.label !== id[0].toUpperCase() + id.slice(1).replace(/-/g, " ")) continue;
+        changes.push({ op: "table.update_option", source_id, field_id, ...option, expect: { rev } });
+        rev = head + 1;
+      }
+      if (field.default && !prior.default) changes.push({ op: "table.update_field", source_id, field_id,
+        changes: { default: field.default }, expect: { rev } });
+    }
+  }
+  const rows = bookingRows(await allRows(rpc, "bookings"), await allRows(rpc, "todos"));
+  operations.push(...changes, ...add.map(create));
+  if (rows.order.length) operations.push({ op: "table.set_values", source_id: "bookings", values: rows.order });
+  if (rows.changes.length) operations.push({ op: "table.set_values", source_id: "todos", values: rows.changes });
+  patch("bookings", orders, { tree: create("bookings").payload.tree, config: bookingConfig(accounting) });
+  patch("bookings-1", list, { config: create("bookings-1").payload.config });
+  const { bindings, config: taskConfig } = create("bookings-todos").payload;
+  patch("bookings-todos", taskBlock, { bindings, config: taskConfig });
+  patch("page-bookings", page, { layout: { mode: "flow" }, config: {
+    ...create("page-bookings").payload.config, ...config, secondary: bookingSecondary.filter(r => accounting || r.entity_id !== "expenses-1"),
+  } });
+  for (const [entity_id] of blocks) {
+    const { placement, order_key } = create(entity_id);
+    operations.push({ op: "tree.place", entity_id, placement: placement ?? null, order_key, expect: { rev: byId.get(entity_id)!.struct_rev } });
+  }
+  return { add, accounting, roots: rows.order.map(r => r.record_id), linked_reviews: rows.links, categories: rows.changes.length - rows.links.length };
+}
+
 export async function upgrade(call: RPC, workspace_id: string, confirm?: string): Promise<Wire> {
   const rpc: RPC = (method, params) => call(method, { workspace_id, ...params });
   const { epoch, head_seq, acl_rev, from_template } = await rpc("ws.get_info");
   const stamp = { workspace_id, epoch, head_seq, acl_rev };
   if (from_template && from_template.template_id !== "team-trip") throw Error("Expected a Team trip instance.");
-  const parents = new Map<string, string>((await rpc("doc.outline")).entities.map((e: Wire) => [e.entity_id, e.parent_id]));
+  const outline: Wire[] = (await rpc("doc.outline")).entities;
+  const parents = new Map<string, string>(outline.map(e => [e.entity_id, e.parent_id]));
   const ids = new Set(parents.keys());
   const warnings: string[] = [];
   const operations: Wire[] = [];
@@ -239,18 +457,52 @@ export async function upgrade(call: RPC, workspace_id: string, confirm?: string)
       .map(([key, value]) => ({ key, value, expect: { rev: old.key_revs[key] ?? 0 } }));
     if (keys.length) operations.push({ op: "entity.set_keys", entity_id, keys });
   }
+  const plan = await read("plan");
+  const added = [...newTables, ...newBlocks];
+  const modern = plan.payload.tree?.order_field === "sort_key" && added.every(id => ids.has(id));
+  const page = ids.has(notesWall.parent_id) ? await read(notesWall.parent_id) : null;
+  const prefs = ids.has("tips-1") ? await read("tips-1") : null;
+  const details = ids.has(notesWall.entity_id) ? new Map() : await noteDetails(rpc, outline);
+  const notes = planNotes(outline, page?.payload?.config ?? {}, prefs?.payload?.config ?? {}, warnings, details);
+  if (notes) {
+    operations.push(notesWall);
+    const revs = new Map(outline.map(e => [e.entity_id, e.content_rev]));
+    for (const { entity_id, source_id, order_key, slot, rev } of notes.move) {
+      for (const id of [entity_id, source_id]) {
+        preconditions.push({ target: { entity_id: id }, expect: { rev: revs.get(id) } });
+      }
+      operations.push({ op: "tree.move", entity_id, new_parent_id: notesWall.entity_id, order_key, slot,
+        placement: { x: "auto", y: "auto", w: 176, h: 192 }, expect: { rev } });
+    }
+    const config = modern ? page.payload.config : blockUpdates(notesWall.parent_id, page.payload,
+      upgradeDefinitions().find(op => op.entity_id === notesWall.parent_id)!.payload as Wire).config;
+    patch(notesWall.parent_id, page, { config: { ...config, ...notesDefaults } });
+  }
+  const bookings = await planBookings(outline, warnings, read, rpc, head_seq, operations, patch);
   async function submit(message: string, definition: string, preview: Wire) {
     if (!operations.length) return { ...stamp, status: "already_converted", definition, warnings };
     const request = { protocol_version: "1.3", epoch, idempotency_key: "team-trip-upgrade-" + head_seq + "-" + acl_rev,
-      message, operations, preconditions };
-    const prepared = await rpc("doc.prepare", request);
-    if (prepared.status !== "ok") throw Error("Conversion refused " + JSON.stringify(prepared));
+      message: message + (notes ? " · Notes wall" : "") + (bookings ? " · Bookings" : ""), operations, preconditions };
+    let prepared;
+    try {
+      prepared = await rpc("doc.prepare", request);
+      if (prepared.status !== "ok") throw Error("Conversion refused " + JSON.stringify(prepared));
+    } catch (error) {
+      const rejectedWall = prepared?.errors?.some((e: Wire) => e.sub_code === "CHILD_NOT_ALLOWED" &&
+        operations[e.op_index] === notesWall && e.detail === "buckyos.container cannot be a child of " + notesWall.parent_id);
+      if (notes && (rejectedWall || /container kind must be|unknown (?:control|container).*sticky-note-wall/i.test(String(error)))) {
+        throw Error("Update AI Workspace for the Notes wall. Existing discussions are still available in Annotations.", { cause: error });
+      }
+      throw error;
+    }
     const digest = prepared.request_digest;
     const latest = await rpc("ws.get_info");
     if (!digest || latest.epoch !== epoch || latest.head_seq !== head_seq || latest.acl_rev !== acl_rev ||
       confirm !== undefined && confirm !== digest) throw Error("Preview changed. Run again without --apply.");
     if (confirm === undefined) {
       return { ...stamp, status: "preview", digest, definition, warnings, ...preview,
+        ...notes, ...(bookings ? { bookings } : {}),
+        add: [...preview.add, ...(notes ? [notesWall.entity_id] : []), ...bookings?.add ?? []],
         update: operations.filter(o => o.op === "entity.set_keys").map(o => o.entity_id),
         fields: operations.filter(o => o.op === "table.add_field").map(o => o.source_id + "." + o.field.field_id) };
     }
@@ -258,9 +510,7 @@ export async function upgrade(call: RPC, workspace_id: string, confirm?: string)
     if (result.status !== "accepted") throw Error("Conversion refused " + JSON.stringify(result));
     return { ...stamp, status: "accepted", commit_id: result.commit_id, head_seq: result.seq, definition, warnings };
   }
-  const plan = await read("plan");
-  const added = [...newTables, ...newBlocks];
-  if (plan.payload.tree?.order_field === "sort_key" && added.every(id => ids.has(id))) {
+  if (modern) {
     const table = await read("overview-table");
     for (const id of Object.keys(photoDefaults) as (keyof typeof photoDefaults)[]) {
       if (!ids.has(id)) {
@@ -356,6 +606,7 @@ export async function upgrade(call: RPC, workspace_id: string, confirm?: string)
   operations.push(...newBlocks.map(create));
 
   for (const id of ids) {
+    if (id === "page-bookings" || id === "coverage" && !bookings) continue;
     let from = id;
     if (/^trip-day-\d+$/.test(id)) from = "page-itinerary";
     else if (id === "page-memory") from = "page-prep";

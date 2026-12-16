@@ -83,6 +83,7 @@ export interface UserPrefsRead { prefs: Record<string, Json>; revision: number; 
 export interface WorkspaceInfo extends WorkspaceSummary {
   did?: string | null
   footprint_version?: number
+  order_version?: number
   format_version: string
   protocol_version: string
   head_commit_id: string | null
@@ -178,7 +179,7 @@ export type { StoredPlacement, Axis } from '@controls/placement'
 
 /** Container kinds of phase two: `folder` (data tree), `surface`, `group` (BlockTree); `root` / `data` / `surfaces` are system nodes;
  * a Block-control's kind is its control id (`mindmap`, 脑图方案 §6.2). */
-export type ContainerKind = 'root' | 'data' | 'surfaces' | 'folder' | 'surface' | 'group' | 'mindmap'
+export type ContainerKind = 'root' | 'data' | 'surfaces' | 'folder' | 'surface' | 'group' | 'mindmap' | 'sticky-note-wall'
 
 /** Generation dependency record of a result entity (phase two §7.3). */
 export interface DerivedInput {
@@ -977,7 +978,14 @@ export type NoteRef = { entity_id: string; selector: { kind: 'table_record'; rec
 export type NoteResolution = { text?: string; ref?: NoteRef }
 export type NoteOption = { id: string; text: string; ref?: NoteRef }
 export type NotePoll = { options: NoteOption[]; multiple?: boolean; closed?: boolean }
+export type NoteItem = { id: string; text: string }
 export interface AnnotationPayload {
+  image_ref?: { entity_id: string }
+  notify_all?: boolean
+  checklist?: NoteItem[]
+  like?: boolean
+  reaction_order?: number
+  check?: { id: string; checked: boolean }
   resolution?: NoteResolution
   poll?: NotePoll
   vote?: string[]

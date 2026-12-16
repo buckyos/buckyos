@@ -16,6 +16,12 @@ pub const PLACE_SCHEMA: &str = "buckyos.place@1";
 
 type Fields = &'static [(&'static str, FieldType)];
 
+pub const ORDER_SCHEMA: &str = "buckyos.order@1";
+pub const ORDER_FIELDS: Fields = &[
+    ("title", FieldType::Text), ("identity", FieldType::Text), ("object_id", FieldType::Text),
+    ("object", FieldType::Text), ("previous", FieldType::Text), ("target", FieldType::ObjectRef),
+];
+
 pub const FOOTPRINT_SCHEMA: &str = "buckyos.footprint@1";
 pub const FOOTPRINT_FIELDS: Fields = &[
     ("footprint_id", FieldType::Text), ("added_by", FieldType::Text), ("actor", FieldType::Text),
@@ -68,7 +74,7 @@ const PLACE_FIELDS: Fields = &[
 
 /// A business schema the kernel knows the standard table of (a host can create one).
 pub fn is_standard_schema(id: &str) -> bool {
-    matches!(id, TODO_SCHEMA | CALENDAR_SCHEMA | PLACE_SCHEMA | FOOTPRINT_SCHEMA)
+    matches!(id, TODO_SCHEMA | CALENDAR_SCHEMA | PLACE_SCHEMA | FOOTPRINT_SCHEMA | ORDER_SCHEMA)
 }
 
 /// The field ids of a built-in schema.
@@ -78,6 +84,7 @@ pub fn schema_field_ids(id: &str) -> Vec<String> {
         CALENDAR_SCHEMA => CALENDAR_FIELDS,
         PLACE_SCHEMA => PLACE_FIELDS,
         FOOTPRINT_SCHEMA => FOOTPRINT_FIELDS,
+        ORDER_SCHEMA => ORDER_FIELDS,
         _ => &[],
     }
     .iter()
@@ -99,6 +106,7 @@ fn schema_fields(schema: Option<&str>) -> Option<Fields> {
         Some(CALENDAR_SCHEMA) => Some(CALENDAR_FIELDS),
         Some(PLACE_SCHEMA) => Some(PLACE_FIELDS),
         Some(FOOTPRINT_SCHEMA) => Some(FOOTPRINT_FIELDS),
+        Some(ORDER_SCHEMA) => Some(ORDER_FIELDS),
         _ => None,
     }
 }
@@ -188,7 +196,7 @@ fn check_user_table(p: &Planner, e: &EntityRow) -> WsResult<()> {
         return Err(bad(format!("schema_id {schema:?} must be <namespace>.<name>@<major>")));
     }
     if schema.starts_with("buckyos.") {
-        return Err(bad(format!("{schema} is not a built-in schema; the buckyos. namespace has {TODO_SCHEMA}, {CALENDAR_SCHEMA} and {PLACE_SCHEMA} only")));
+        return Err(bad(format!("{schema} is not a built-in schema; the buckyos. namespace has {TODO_SCHEMA}, {CALENDAR_SCHEMA}, {PLACE_SCHEMA}, {FOOTPRINT_SCHEMA} and {ORDER_SCHEMA} only")));
     }
     // the table being created is not in the tree yet: it defines the schema when nothing did before; a schema nobody
     // registered has no rules (a wish result must name a registered one)
@@ -228,6 +236,16 @@ pub fn check_table(p: &Planner, before: Option<&EntityRow>, e: &EntityRow, chang
         }
         for f in fields.iter().filter(|f| f.alive()) {
             check_optional(e, &f.def)?;
+            if schema == ORDER_SCHEMA {
+                let d = &f.def;
+                if d.field_id == "target" && (d.ref_purpose != Some(crate::value::ReferencePurpose::Record)
+                    || d.ref_table.as_ref().is_none_or(|sid| sid == &e.entity_id)) {
+                    return Err(bad("order target must reference a record of another table"));
+                }
+                if d.default.is_some() || d.submitter {
+                    return Err(bad("order source fields have no defaults or submitter"));
+                }
+            }
             if schema == FOOTPRINT_SCHEMA {
                 let d = &f.def;
                 if d.field_id == "added_by" && (!d.submitter || d.once != Some(false) || d.unique) {

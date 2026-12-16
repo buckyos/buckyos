@@ -76,7 +76,7 @@ impl Workspace {
     /// Open a stage snapshot for `caller`. The grants are evaluated now; the document view is fixed by
     /// the first read inside the transaction.
     pub fn wish_snapshot(&self, caller: &Caller) -> WsResult<WishSnapshot> {
-        let access = self.require_ws_any(caller)?;
+        let access = self.require_ws_any(caller)?.without_private();
         let conn = Connection::open_with_flags(self.dir.join("doc.sqlite"), OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
             .map_err(db_err)?;
         conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(db_err)?;

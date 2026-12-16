@@ -1,0 +1,1 @@
+{"content":{"config":{"add_label":"添加订单","expand_depth":1,"layout":"cards"},"source_ref":{"entity_id":"bookings","version":{"mode":"live_head"}},"title":"订单 · Bookings","view":{"type":"table"}},"schema_version":1,"ws_type":"buckyos.cell"}

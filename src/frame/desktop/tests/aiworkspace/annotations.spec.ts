@@ -232,3 +232,46 @@ test('an application range kind: captured and located by the application, kept v
   await expect(prose.locator('[data-block-id="n-intro"].aiws-anno-block')).toBeVisible()
   await expect(frame.getByTestId('aiws-anno-card').filter({ hasText: '应用自己定位' }).getByTestId('aiws-anno-card-hint')).toHaveText('精确位置已失效')
 })
+
+test('likes and concurrent checklist changes follow the shared note without creating reply bubbles', async ({ page, api }) => {
+  const ws = await api.freeCanvas(ALICE, 'Review list ' + Date.now())
+  const made = await api.commit(ALICE, ws, [
+    { op: 'entity.create', entity_id: 'items', type_id: 'buckyos.annotation', parent_id: 'free-content', order_key: 'a', payload: {
+      kind: 'note', body: '整理材料', checklist: [{ id: 'a', text: '打印' }, { id: 'b', text: '装订' }],
+    } },
+    { op: 'entity.create', entity_id: 'card', type_id: 'buckyos.cell', parent_id: 'free', order_key: 'a', placement: { x: 100, y: 100, w: 250, h: 220 },
+      payload: { view: { type: 'note', version: 2 }, source_ref: { entity_id: 'items' } } },
+  ])
+  expect(made.status, JSON.stringify(made)).toBe('accepted')
+  await api.rpc(ALICE, 'acl.set', { workspace_id: ws.workspace_id, changes: [{ subject: 'bob', allow: ['read', 'comment'] }] })
+  await openWorkspacePage(page, ALICE, ws.workspace_id)
+  const card = page.getByTestId('aiws-note-items')
+  await page.getByTestId('aiws-note-replies-items').click()
+  const dialog = page.getByTestId('aiws-discussion')
+  await expect(dialog.getByLabel('评论内容')).toBeFocused()
+  await dialog.getByRole('button', { name: '喜欢' }).click()
+  await expect(card.locator('.aiws-note-like')).toHaveText('1')
+  const action = (id: string, data: object) => ({ op: 'entity.create', entity_id: id, type_id: 'buckyos.annotation', parent_id: 'free-content', order_key: id,
+    payload: { kind: 'note', target: { entity_id: 'items' }, ...data } })
+  const [peer] = await Promise.all([
+    api.commit('tok-bob', ws, [action('checkb', { check: { id: 'b', checked: true } }), action('boblike', { like: true })]),
+    dialog.getByRole('checkbox', { name: '打印' }).click(),
+  ])
+  expect(peer.status, JSON.stringify(peer)).toBe('accepted')
+  await expect(dialog.getByRole('checkbox', { name: '打印' })).toBeChecked()
+  await expect(dialog.getByRole('checkbox', { name: '装订' })).toBeChecked()
+  await expect(dialog.locator('.aiws-note-like')).toHaveText('2')
+  await dialog.getByRole('button', { name: '取消喜欢' }).click()
+  await expect(card.locator('.aiws-note-like')).toHaveText('1')
+  await expect(dialog.getByTestId('aiws-annotation')).toHaveCount(0)
+  await dialog.getByLabel('评论内容').fill('已完成')
+  await dialog.getByTestId('aiws-annotation-save').click()
+  await expect(card.locator('.aiws-message-count')).toHaveText('1')
+  await expect(dialog.getByTestId('aiws-annotation')).toHaveCount(1)
+  await openWorkspacePage(page, 'tok-bob', ws.workspace_id)
+  await page.getByTestId('aiws-note-replies-items').click()
+  await expect(dialog.locator('.aiws-note-like')).toHaveAttribute('aria-pressed', 'true')
+  await expect(dialog.getByRole('button', { name: '编辑便签' })).toHaveCount(0)
+  await expect(dialog.getByRole('checkbox', { name: '打印' })).toBeChecked()
+  await expect(dialog.getByRole('checkbox', { name: '装订' })).toBeChecked()
+})

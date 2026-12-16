@@ -158,7 +158,7 @@ WebUI 在各自目录运行 `pnpm install`、`pnpm build`。Desktop 和 OpenDAN 
 - 自上一个正式版以来新增、还没发布过的数据和接口不需要兼容实现，可以直接改。
 - 开始时用具体文字说明任务理解和修改范围。
 - 优先使用任务需求中明确要求的skill,如果没指定，查找skills的路径要优先使用`harness/SKILLS`。
-- 组合优于发明，总是选择新增代码更少的实现方式：优先复用已有组件、类型、脚本、依赖和既有模式。
+- 组合优于发明，总是选择新增代码更少的实现方式：优先复用已有组件、类型、脚本、依赖和既有模式。写通用功能之前先查已有的：应用侧见[可复用的能力：开发应用](doc/zh_CN/reuse-for-apps.md)，系统服务和 Rust 库见[可复用的库：开发系统服务](doc/zh_CN/reuse-for-services.md)。
 - 引入新的依赖项或通用组件时，必须和用户确认。
 - BuckyOS 家族仓库统一遵循此规则：所有从 GitHub Git 仓库引入的源码或包依赖，必须显式使用分支名；当前统一使用 `main`。Cargo/uv 依赖写 `branch = "main"`，pip/uvx Git URL 写 `@main`，npm Git URL 写 `#main`，克隆依赖仓库时指定 `--branch main`。依赖声明禁止使用 `rev`、提交 SHA 或 `tag` 固定版本，也不要省略分支。
 - GitHub Actions 工作流里的第三方 action（`actions/*`、`github/*` 以外）不算上面说的依赖：一律钉到提交 SHA，行尾注释写原来的 ref，由 `.github/scripts/test_workflows.py` 检查。

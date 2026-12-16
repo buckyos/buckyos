@@ -79,3 +79,7 @@
   .aiws-flow-host.aiws-themed .aiws-flow:not(.is-dragging) > :not([data-view=note]) { grid-column: 1 / -1; }
 }
 .aiws-read-preview img { width: 100%; max-height: 200px; object-fit: contain; }
+
+.aiws-flow-secondary { display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; }
+.aiws-flow-secondary .aiws-link { display: inline-flex; align-items: center; gap: 3px; min-height: 36px; font-weight: 500; }
+.aiws-root .aiws-chrome-top .aiws-flow-return { min-height: 40px; padding-inline: 16px; }

@@ -76,6 +76,22 @@ fn prune_form(items: &mut Vec<Value>, omitted: &BTreeSet<String>) {
     });
 }
 
+fn prune_mappings(config: &mut Value, omitted: &BTreeSet<String>) {
+    for name in ["card", "order_source"] {
+        if let Some(mapping) = config.get_mut(name).and_then(Value::as_object_mut) {
+            mapping.retain(|key, value| {
+                matches!(key.as_str(), "mode" | "style" | "action" | "common" | "appearance")
+                    || value.as_str().is_none_or(|id| !omitted.contains(id))
+            });
+        }
+    }
+    for display in config.get_mut("displays").and_then(Value::as_array_mut).into_iter().flatten() {
+        if let Some(options) = display.get_mut("config") {
+            prune_mappings(options, omitted);
+        }
+    }
+}
+
 fn setup_ops(ctx: &dyn ReadCtx, setup: &Value, data: &Value, ops: &mut Vec<Value>) -> WsResult<()> {
     let rules: Vec<SetupRule> = serde_json::from_value(setup.clone()).map_err(|e| invalid(format!("meta.setup: {e}")))?;
     let mut omitted = BTreeMap::<String, BTreeSet<String>>::new();
@@ -116,6 +132,7 @@ fn setup_ops(ctx: &dyn ReadCtx, setup: &Value, data: &Value, ops: &mut Vec<Value
             ops.push(json!({"op":"table.delete_field", "source_id":table, "field_id":id, "expect":{"rev":field.def_rev}}));
         }
         let Some(mut config) = source.payload.get("config").cloned() else { continue };
+        prune_mappings(&mut config, &ids);
         for form in config.get_mut("forms").and_then(Value::as_array_mut).into_iter().flatten() {
             for usage in ["fields", "create", "edit", "detail"] {
                 if let Some(items) = form.get_mut(usage).and_then(Value::as_array_mut) {
@@ -1029,7 +1046,7 @@ pub(crate) fn can_export_art(ctx: &dyn ReadCtx, access: &Access, e: &EntityRow) 
     if e.type_id != TYPE_ASSET || access.can(ctx, &e.entity_id, Cap::Export)? {
         return Ok(true);
     }
-    Ok(!ctx.refs_to(&e.entity_id)?.iter().any(|r| r.src_selector == theme::SELECTOR))
+    Ok(!ctx.refs_to(&e.entity_id)?.iter().any(|r| r.src_selector == theme::SELECTOR || r.src_selector == "image_ref"))
 }
 
 fn theme_assets(t: &Value) -> impl Iterator<Item = &str> {

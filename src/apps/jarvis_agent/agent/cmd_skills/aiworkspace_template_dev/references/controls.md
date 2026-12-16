@@ -28,6 +28,28 @@ buckyos aiws template create "$TEMPLATE_PKG_ID#team-board" --title "Red team" --
 buckyos aiws template create "$TEMPLATE_PKG_ID#team-board" --workspace "$WS" --parent /surfaces --seed red-2611 --title "Red team" --param team_name=Red
 ```
 
+#### Place a sticky note wall
+
+On a regular canvas, create a blank sticky note and its `note` Cell together so the user can type after
+placing it. Supply text or a picture when posting to a wall or setting `notify_all: true`.
+
+Use `buckyos aiws controls describe sticky-note-wall` for the layout rules. Create a `buckyos.container` under
+the surface with `{"kind":"sticky-note-wall","layout":{"mode":"free"}}`. To make this the target of the general
+note shortcut, set the surface’s `config.default_note_wall` to the wall reference. Keep `action:"note"` targeted
+at the surface. For a phone wall set the same reference in `config.extend_to_edges` and include
+`"viewport":{"anchor":"top-left","device":"phone","fill":"primary","w":1000,"h":740}` in its placement.
+
+To post, create an annotation in the surface content folder and place its Cell in a single `doc.commit`.
+A child with payload `{"view":{"type":"note","version":2},"source_ref":{"entity_id":"note-id"},"slot":"s0"}`
+uses placement `{"x":"auto","y":"auto","w":176,"h":192}`. Choose a free slot, starting at s0.
+On `SLOT_CONFLICT`, reread the wall before retrying the whole commit. Preserve IDs when retrying.
+For an existing discussion add only the Cell. Keep one copy per wall. A linked record stays on the annotation.
+For a move use the Cell's `struct_rev` and leave the annotation alone. Reuse `slot_hint` on restore only if free.
+Check access to the wall, content folder and source. A user with comment rights may place and move their own notes.
+
+In Team Trip 0.1.25, post on `notes-wall` under `page-tips`. Keep preference records in `tips` and
+their view in `tips-1`. Existing instances need a separate upgrade preview on a copy (see `sharing.md`).
+
 #### Start a team trip with dates pending
 For a Desktop creation request, take `WS` from `obj://aiworkspace/<workspace_id>` in the message and proceed to `content.md`. To create a trip from scratch, inspect the installed scene in the owner’s library. If missing, identify the matching package and installation source. A new trip has five canvases and no Day pages.
 
@@ -84,6 +106,12 @@ For Desktop’s New workspace gallery, supply a clear title and description. Use
 A scene template (a `workspace` template with `data`, manifest 7) needs data of a JSON Schema: `template list` shows it as `data.schema` (a URL; `--schema <url>` filters, `…/v*` is a version family) and `template schema <pkg>#<id>` answers the whole contract — `schema.dereferenced` (one document, `title`/`description` say what each field is), `wizard.steps`, `bindings` and `params`. Build the JSON from the conversation (people as `{name, user_id?|did?}`, dates `YYYY-MM-DD`), ask the owner only for what is missing, then `template create <ref> --data <file|->`. The CLI checks it first and answers `TEMPLATE_DATA_INVALID` with `details.problems` (`{pointer, keyword, message}`) without creating anything; params of the wrong type or unknown names are `TEMPLATE_PARAMS_INVALID`. The create API and CLI start no wish and send no Agent message. The service substitutes `{{data:/pointer}}` in titles, configs and records, adds accounts to the declared group (`to: group`) and writes array items to table rows (`to: table`). At creation `meta.setup` rules can omit Cells or optional table fields and set field defaults from input pointers (`when`, `equals`, `omit_cells`, `omit_fields`, `defaults`). The data is kept as a named object (`info` → `template_data {schema, obj_id}`). To make one, export with `--scene '{"schema":…,"wizard":{"steps":[…]},"bindings":[…]}'` (or a file) and `--schema-docs a.json,b.json` for documents the system lacks (a final version, v1 on, also needs `schema_obj_id`). The service knows `https://ndn.buckyos.org/schemas/{party,date-range,place}/v0.json`. Business schemas come from the package. The Team Trip generator sends `team-trip`, `party`, `place` and `date-range` via `template.schemas`. Include the full reference closure for offline use.
 
 With `--workspace <ws> --parent <path or id>` (`ext.add_from_template`, structure on the parent) `template create` adds the template's canvases instead, under `/surfaces` or a canvas folder of a workspace you have, in one Commit: their Blocks, content folders, the data they show (copied under `data`) and the controls the workspace lacks; `--title` names the first canvas, `--param` fills `{{params.<k>}}`. Only a `canvas` or `paper` template (or one without a category) is added this way. Ids are remapped from `--seed`: a seed made from what the canvas is for (say topic, date and slot) makes a rerun write nothing and answer what the first run made, by the version it was made from (`created: false`). The answer names `root_id` (first canvas), `roots`, `ids` (template id → new id: fill the Blocks the template names, `ids.lead`, with `text replace <ids.lead> --all --file x.md` — the Block's id reaches its text — or `add --after`), `version`, `trusted_html` (`false`: its HTML controls run only after a manager trusts them, because the package is not low-risk and you do not manage them), `path` and, with a public origin, `url`.
+
+#### Flow page with related tasks
+
+Place a shared rich text Cell, a tree Table Block (`layout:"cards"`, `expand_depth:1`) and a Todo Block in order. Use `config.secondary` on the Surface for references to optional full-screen blocks with `viewport.fill:"alternate"`. In the table config put `related_todos:{source:{entity_id:"todos"},field:"booking",defaults:{category:"booking"}}`. Make the field a nullable record reference to the table. On the Todo Block bind `items` to that same todo source with a flat table query matching a nonempty reference or the chosen category. Set `fit_content:true` and `create_defaults:{category:"booking"}` on that Block.
+
+For files, the table config accepts `attachments:{shared:{entity_id:"booking-files"},private:{entity_id:"private-files"}}`. Create the latter directory with `payload.meta.private:true`. A checked order source uses `buckyos.order@1` and an `order_source` mapping on the shared table. Include `paid` and `currency` mappings only when the team tracks expenses. Ask the user to link the original through the record form. Keep the HTML panel limited to shared progress and coverage.
 
 #### Phone photo albums
 Use a native `directory` Block over a readable `buckyos.dir` with `placement.viewport` set to `{"anchor":"top-left","w":390,"h":844,"device":"phone","fill":"primary"}`. Point the surface’s `config.extend_to_edges` at this Block. A minimal Block config is `{"layout":"photos","accept":"media","wall":true,"mode":"wall","group":"day","target":3,"mobile_album":{}}`. The phone uses a single wall and grid with one outline. With no `mobile_album`, on desktop, in print, or for `curated` and `fixed_day` views, the regular renderer applies. Older hosts ignore the optional properties and retain their regular directory and wall. No HTML host API version change is required.

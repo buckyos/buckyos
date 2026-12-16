@@ -27,7 +27,7 @@ export interface CatalogEntry {
   defEntity?: EntityEnvelope
 }
 
-export const STANDARD_ORDER = ['richtext', 'shape:text', 'note', 'shape', 'connector', 'frame', 'mindmap', 'todo', 'calendar', 'map', 'table', 'asset', 'wish', 'label', 'pdf-frame']
+export const STANDARD_ORDER = ['richtext', 'shape:text', 'note', 'sticky-note-wall', 'shape', 'connector', 'frame', 'mindmap', 'todo', 'calendar', 'map', 'table', 'asset', 'wish', 'label', 'pdf-frame']
 
 /** A control as an insertable entry: its definition creates the container and the first Block (selected and edited). */
 const controlEntries = new Map<string, BlockDefinition>()

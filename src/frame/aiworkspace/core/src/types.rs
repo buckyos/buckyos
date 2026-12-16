@@ -58,7 +58,7 @@ fn check_keys(payload: &JsonMap, allowed: &[&str], what: &str) -> WsResult<()> {
 }
 
 /// `locked` on a Block or a group: a shared UI flag (the client stops moving, resizing and deleting it).
-/// The core only checks the value; it never refuses an operation because of it.
+/// The planner also enforces it for viewport and sticky note wall edits.
 fn check_locked(payload: &JsonMap) -> WsResult<()> {
     match payload.get("locked") {
         None | Some(Value::Bool(_)) => Ok(()),
@@ -267,7 +267,7 @@ pub(crate) fn check_open_targets(p: &Planner) -> WsResult<()> {
     Ok(())
 }
 
-/// The four built-in views bind one fixed data type each; any other Renderer id is accepted with a
+/// These built-in views bind one fixed data type each; any other Renderer id is accepted with a
 /// known data type as source, or without a source (D6: the registry decides what it supports).
 fn view_source_type(view_type: &str) -> Option<&'static str> {
     Some(match view_type {
@@ -275,6 +275,7 @@ fn view_source_type(view_type: &str) -> Option<&'static str> {
         "richtext" => TYPE_RICHTEXT,
         "record" => TYPE_RECORD,
         "asset" => TYPE_ASSET,
+        "note" => TYPE_ANNOTATION,
         _ => return None,
     })
 }
@@ -1196,6 +1197,7 @@ pub const COMPOSITE: &str = "composite";
 /// page. Its only children are its two bands, groups slotted `header` and `footer` (placed by the frame); its size is
 /// numeric (the clients derive the height from the width and the shape, `controls/pdfframe.ts`).
 pub const PDF_FRAME: &str = "pdf-frame";
+pub const NOTE_WALL: &str = "sticky-note-wall";
 const PDF_FRAME_BANDS: &[&str] = &["header", "footer"];
 
 /// The layout mode a control kind implies (stored in `layout`, never chosen by the writer). A composite's layout is
@@ -1207,6 +1209,119 @@ fn control_layout(kind: &str) -> &'static str {
         k if is_data_control(k) => "data",
         _ => "free",
     }
+}
+
+pub(crate) fn is_wall(e: &EntityRow) -> bool {
+    e.type_id == TYPE_CONTAINER && container_kind_of(e) == NOTE_WALL
+}
+
+fn wall_slot(value: &Value) -> bool {
+    value.as_str().and_then(|s| s.strip_prefix('s')).is_some_and(|s| {
+        (1..=5).contains(&s.len()) && (s == "0" || !s.starts_with('0')) && s.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+
+fn wall_source(p: &Planner, e: &EntityRow) -> WsResult<()> {
+    let source = e.payload.get("source_ref").ok_or_else(|| bad("a wall note needs a source"))?;
+    let r = normalize_reference(source)?;
+    if !reference_is_local(&r) || r.get("selector").is_some() || r["version"]["mode"] != "live_head" {
+        return Err(bad("a wall note needs a local, live source"));
+    }
+    let note = p.check_ref_target(&r, Some(&[TYPE_ANNOTATION]))?.ok_or_else(|| bad("wall note source missing"))?;
+    let target = note.payload.get("target").and_then(reference_entity_id);
+    if note.scope != SCOPE_SHARED || note.payload.get("kind").and_then(Value::as_str) != Some("note")
+        || ["vote", "like", "check"].iter().any(|k| note.payload.contains_key(*k))
+        || crate::anchor::photo_range(&note.payload).is_some()
+        || target.map(|id| p.ov.entity(id)).transpose()?.flatten().is_some_and(|t| t.type_id == TYPE_ANNOTATION) {
+        return Err(bad("a wall only displays shared discussion roots"));
+    }
+    Ok(())
+}
+
+fn has_note_content(fields: &JsonMap) -> bool {
+    fields.contains_key("image_ref") || fields.get("body").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
+}
+
+// The canvas creates the annotation before its Cell and opens the editor after the Commit.
+// Check the final bindings so that placing, clearing and undoing a blank note all work.
+fn check_blank_note(p: &Planner, note: &EntityRow) -> WsResult<()> {
+    let mut placed = false;
+    for r in p.ov.refs_to(&note.entity_id)?.into_iter().filter(|r| r.kind == "bind" && r.src_selector.is_empty()) {
+        let Some(cell) = p.ov.entity(&r.src_entity_id)?.filter(EntityRow::alive) else { continue };
+        if cell.type_id != TYPE_CELL || !cell.payload.get("view").is_some_and(|v| v["type"] == "note") { continue; }
+        let Some(edge) = p.ov.edge(&cell.entity_id)? else { continue };
+        if p.ov.entity(&edge.parent_id)?.as_ref().is_some_and(is_wall) {
+            return Err(bad("a wall post needs text or a picture"));
+        }
+        placed = true;
+    }
+    if !placed { return Err(bad("a sticky note needs text or a picture")); }
+    Ok(())
+}
+
+pub(crate) fn check_note_walls(p: &Planner) -> WsResult<()> {
+    if p.env.replay { return Ok(()); }
+    let mut parents = BTreeSet::new();
+    let mut changed = BTreeSet::new();
+    for (id, row) in &p.ov.entities {
+        if !row.alive() { continue; }
+        if row.type_id == TYPE_CELL {
+            changed.insert(id.clone());
+        } else if row.type_id == TYPE_ANNOTATION {
+            let created = row.created_seq == p.seq();
+            if !p.env.import && (created || row.key_rev("body") == p.seq() || row.key_rev("image_ref") == p.seq())
+                && row.payload.get("kind").is_some_and(|v| v == "note") && !row.payload.contains_key("target") && !has_note_content(&row.payload) {
+                check_blank_note(p, row)?;
+            }
+            if !created && ["kind", "target", "range"].iter().any(|k| row.key_rev(k) == p.seq()) {
+                changed.extend(p.ov.refs_to(id)?.into_iter().filter(|r| r.kind == "bind").map(|r| r.src_entity_id));
+            }
+        } else if row.type_id == TYPE_CONTAINER && container_kind_of(row) == "surface" && !p.env.import {
+            if let Some(r) = row.payload.get("config").and_then(|c| c.get("default_note_wall")) {
+                if p.ov.base.entity(id)?.as_ref().and_then(|e| e.payload.get("config")?.get("default_note_wall")) == Some(r) { continue; }
+                let target = local_id(r, "config.default_note_wall")?;
+                if !p.check_ref_target(r, Some(&[TYPE_CONTAINER]))?.as_ref().is_some_and(is_wall)
+                    || !crate::plan::surface_of(&p.ov, target)?.is_some_and(|s| &s.entity_id == id) {
+                    return Err(bad("default_note_wall must name a sticky-note-wall on this surface"));
+                }
+            }
+        }
+    }
+    for id in &changed {
+        if let Some(edge) = p.ov.edge(id)? { parents.insert(edge.parent_id); }
+    }
+    parents.extend(p.ov.edges.values().map(|e| e.parent_id.clone()));
+    for parent in parents {
+        if !p.ov.entity(&parent)?.as_ref().is_some_and(is_wall) { continue; }
+        let (mut slots, mut sources) = (BTreeSet::new(), BTreeSet::new());
+        for edge in p.ov.children(&parent)? {
+            let Some(cell) = p.ov.entity(&edge.child_id)?.filter(EntityRow::alive) else { continue };
+            if cell.type_id != TYPE_CELL || cell.payload.get("view").and_then(|v| v["type"].as_str()) != Some("note") {
+                return Err(WsError::sub(Code::InvalidOperation, "CHILD_NOT_ALLOWED", "a sticky-note-wall only accepts note Cells"));
+            }
+            if changed.contains(&edge.child_id) || p.ov.edges.contains_key(&edge.child_id) {
+                wall_source(p, &cell)?;
+            }
+            let source = cell.payload.get("source_ref").and_then(reference_entity_id).ok_or_else(|| bad("wall note source missing"))?;
+            if !sources.insert(source.to_string()) {
+                return Err(WsError::sub(Code::InvalidOperation, "DUPLICATE_NOTE", "this discussion is already on the wall"));
+            }
+            let pl = edge.placement.ok_or_else(|| bad("a wall note needs placement"))?;
+            if let Some(slot) = cell.payload.get("slot") {
+                if !wall_slot(slot) || pl["x"] != "auto" || pl["y"] != "auto" || pl.get("slot_hint").is_some() {
+                    return Err(bad("automatic wall notes need an s0..s99999 slot and automatic coordinates"));
+                }
+                if !slots.insert(slot.as_str().unwrap().to_string()) {
+                    return Err(WsError::sub(Code::InvalidOperation, "SLOT_CONFLICT", "wall slot is already occupied"));
+                }
+            } else if !pl["x"].as_f64().is_some_and(|x| (0.0..=1.0).contains(&x))
+                || !pl["y"].as_f64().is_some_and(|y| (0.0..=10000.0).contains(&y))
+                || pl.get("slot_hint").is_some_and(|s| !wall_slot(s)) {
+                return Err(bad("pinned wall notes need x in 0..1, y in 0..10000 and an optional s0..s99999 slot_hint"));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn check_reading(p: &Planner) -> WsResult<()> {
@@ -1438,7 +1553,9 @@ pub fn laid_out_by_control(ctx: &dyn ReadCtx, parent_id: &str) -> WsResult<bool>
 /// staged in this Commit included).
 fn check_slot(p: &Planner, e: &EntityRow) -> WsResult<()> {
     let Some(edge) = p.ov.edge(&e.entity_id)? else { return Ok(()) };
-    if let Some(host) = enclosing_container(&p.ov, &edge.parent_id)?.filter(|c| container_kind_of(c) == COMPOSITE) {
+    let host = enclosing_container(&p.ov, &edge.parent_id)?;
+    if host.as_ref().is_some_and(is_wall) { return Ok(()); }
+    if let Some(host) = host.filter(|c| container_kind_of(c) == COMPOSITE) {
         let slot = e.payload.get("slot").and_then(Value::as_str).ok_or_else(|| bad("a Block inside a composite needs slot (a slot of its definition)"))?;
         if let Some(slots) = composite_def(&p.ov, &host)?.and_then(|d| d.payload.get("composition")?.get("slots")?.as_object().cloned()) {
             if !slots.contains_key(slot) {
@@ -1485,6 +1602,10 @@ pub fn check_position(p: &Planner, e: &EntityRow) -> WsResult<()> {
 
 /// Pictures a poster may be: what every browser draws, never active content.
 const POSTER_MEDIA_TYPES: &[&str] = &["image/png", "image/jpeg", "image/webp", "image/gif"];
+
+pub(crate) fn is_note_image(asset: &EntityRow) -> bool {
+    asset.payload.get("media_type").and_then(Value::as_str).is_some_and(|s| POSTER_MEDIA_TYPES.contains(&s))
+}
 /// Keys describing the content of `object_id`: they go when the content is replaced without new ones.
 pub const ASSET_CONTENT_KEYS: &[&str] = &["image", "poster", "duration_ms", "page_count"];
 
@@ -1732,6 +1853,9 @@ pub fn validate_dir(p: &mut Planner, e: &mut EntityRow) -> WsResult<()> {
                 }
                 match p.ov.entity(child)? {
                     Some(c) if c.alive() && c.type_id == TYPE_DIR => {
+                        if crate::access::direct_grants_only(&c) {
+                            return Err(bad("a private directory cannot be nested in another directory"));
+                        }
                         if dir_reaches(&p.ov, child, &e.entity_id, 0)? {
                             return Err(WsError::sub(Code::InvalidOperation, "TREE_CYCLE", format!("{child} already contains {}", e.entity_id)));
                         }
@@ -1883,6 +2007,92 @@ fn check_note_ref(p: &Planner, v: &Value, old: Option<&Value>) -> WsResult<()> {
     Ok(())
 }
 
+fn local_id<'a>(r: &'a Value, field: &str) -> WsResult<&'a str> {
+    r.get("entity_id").and_then(Value::as_str)
+        .filter(|id| is_valid_id(id) && r.as_object().is_some_and(|o| o.len() == 1))
+        .ok_or_else(|| bad(format!("{field} must be a local {{ entity_id }}")))
+}
+
+fn check_note_fields(p: &Planner, e: &mut EntityRow, before: Option<&EntityRow>) -> WsResult<()> {
+    let fields = &e.payload;
+    let old = |k: &str| before.and_then(|b| b.payload.get(k));
+    if before.is_some() && ["like", "check", "notify_all", "reaction_order"].iter().any(|k| fields.get(*k) != old(k)) {
+        return Err(bad("note reactions and notify_all can only be set on creation"));
+    }
+    if before.is_none() && fields.contains_key("reaction_order") {
+        return Err(bad("reaction_order is set by the backend"));
+    }
+    if !["image_ref", "checklist", "like", "check", "notify_all"].iter().any(|k| fields.contains_key(*k)) {
+        return Ok(());
+    }
+    if fields.get("kind").and_then(Value::as_str) != Some("note") {
+        return Err(bad("discussion fields require a note"));
+    }
+    if fields.get("notify_all") == Some(&Value::Bool(true)) && !has_note_content(fields) {
+        return Err(bad("notify_all requires text or a picture"));
+    }
+    if fields.get("notify_all").is_some_and(|v| !v.is_boolean()) {
+        return Err(bad("notify_all must be a boolean"));
+    }
+    if let Some(image) = fields.get("image_ref").filter(|v| Some(*v) != old("image_ref")) {
+        local_id(image, "image_ref")?;
+        let asset = p.check_ref_target(image, Some(&[TYPE_ASSET]))?.ok_or_else(|| bad("image_ref needs an asset"))?;
+        if !is_note_image(&asset) || asset.scope != SCOPE_SHARED {
+            return Err(bad("image_ref must point to a PNG, JPEG, WebP or GIF image"));
+        }
+    }
+    if let Some(list) = fields.get("checklist") {
+        let items = list.as_array().filter(|a| (1..=50).contains(&a.len())).ok_or_else(|| bad("checklist needs 1 to 50 items"))?;
+        let mut ids = BTreeSet::new();
+        for item in items {
+            let o = item.as_object().ok_or_else(|| bad("a checklist item must be an object"))?;
+            check_keys(o, &["id", "text"], "checklist item")?;
+            opt_text(o, "text", 200)?;
+            if !item["id"].as_str().is_some_and(|id| is_valid_id(id) && ids.insert(id)) || item["text"].as_str().unwrap_or("").trim().is_empty() {
+                return Err(bad("checklist items require unique ids and non-empty text"));
+            }
+        }
+    }
+    let (like, check) = (fields.get("like"), fields.get("check"));
+    if like.is_none() && check.is_none() { return Ok(()); }
+    if like.is_some() && check.is_some() || like.is_some_and(|v| !v.is_boolean())
+        || fields.get("body").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
+        || ["range", "vote", "poll", "resolution", "image_ref", "checklist", "notify_all"].iter().any(|k| fields.contains_key(*k)) {
+        return Err(bad("a reaction is a standalone like or check"));
+    }
+    if before.is_some() {
+        if old("target") != fields.get("target") { return Err(bad("reaction target cannot change")); }
+        return Ok(());
+    }
+    let target = fields.get("target").ok_or_else(|| bad("reaction needs a target"))?;
+    let id = local_id(target, "reaction target")?;
+    let parent = p.check_ref_target(target, Some(&[TYPE_ANNOTATION]))?.ok_or_else(|| bad("reaction needs a note"))?;
+    if parent.payload.get("kind").and_then(Value::as_str) != Some("note")
+        || ["vote", "like", "check"].iter().any(|k| parent.payload.contains_key(*k))
+        || crate::anchor::photo_range(&parent.payload).is_some()
+        || parent.scope != SCOPE_SHARED || e.scope != SCOPE_SHARED
+        || p.ov.edge(id)?.map(|e| e.parent_id) != p.ov.edge(&e.entity_id)?.map(|e| e.parent_id) {
+        return Err(bad("reaction must share the note's folder and scope"));
+    }
+    p.require(id, Cap::Comment)?;
+    if let Some(item) = check {
+        let o = item.as_object().ok_or_else(|| bad("check must be an object"))?;
+        check_keys(o, &["id", "checked"], "check")?;
+        if !item["checked"].is_boolean() || !parent.payload.get("checklist").and_then(Value::as_array)
+            .is_some_and(|items| items.iter().any(|v| v["id"] == item["id"] && item["id"].is_string())) {
+            return Err(bad("check needs a checklist item id and a boolean checked"));
+        }
+    }
+    let mut order = p.seq();
+    for edge in p.ov.base.refs_to(id)?.into_iter().filter(|r| r.kind == "anchor") {
+        if let Some(prior) = p.ov.base.entity(&edge.src_entity_id)?.and_then(|r| r.payload.get("reaction_order")?.as_u64()) {
+            order = order.max(prior.saturating_add(1));
+        }
+    }
+    e.payload.insert("reaction_order".into(), json!(order));
+    Ok(())
+}
+
 fn check_discussion(p: &Planner, e: &EntityRow, before: Option<&EntityRow>) -> WsResult<()> {
     let old = |key: &str| before.and_then(|b| b.payload.get(key));
     if let Some(r) = e.payload.get("resolution") {
@@ -1952,10 +2162,11 @@ fn validate_annotation(p: &Planner, e: &mut EntityRow, before: Option<&EntityRow
     // replay keeps what a newer backend accepted
     let strict = !p.env.import;
     if strict {
-        check_keys(&e.payload, &["target", "range", "context", "kind", "body", "style", "author", "author_name", "resolution", "poll", "vote"], "annotation")?;
+        check_keys(&e.payload, &["target", "range", "context", "kind", "body", "style", "author", "author_name", "resolution", "poll", "vote", "image_ref", "checklist", "like", "check", "notify_all", "reaction_order"], "annotation")?;
         if before.is_some() && changed.is_some_and(|keys| keys.iter().any(|k| k == "vote")) {
             return Err(bad("vote can only be set on creation"));
         }
+        check_note_fields(p, e, before)?;
         check_discussion(p, e, before)?;
     }
     let anchor_changed = match before {
@@ -3145,14 +3356,17 @@ pub fn check_query_reference(v: &Value) -> WsResult<()> {
 /// definitions). Objects the clients read; the kernel keeps their size and shape only.
 fn check_table_config(c: &Value) -> WsResult<()> {
     let o = c.as_object().ok_or_else(|| bad("table config must be an object"))?;
-    check_keys(o, &["layout", "card", "form", "forms", "displays"], "table config")?;
+    check_keys(o, &["layout", "card", "form", "forms", "displays", "order_source", "attachments", "related_todos", "tree_notice"], "table config")?;
+    opt_text(o, "tree_notice", 1000)?;
     for k in ["layout", "form"] {
         if o.get(k).is_some_and(|l| !l.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 64)) {
             return Err(bad(format!("table config.{k} must be a name of 1-64 bytes")));
         }
     }
-    if o.get("card").is_some_and(|v| !v.is_object()) {
-        return Err(bad("table config.card must be an object"));
+    for k in ["card", "attachments", "order_source", "related_todos"] {
+        if o.get(k).is_some_and(|v| !v.is_object()) {
+            return Err(bad(format!("table config.{k} must be an object")));
+        }
     }
     for k in ["forms", "displays"] {
         if let Some(list) = o.get(k) {
@@ -3293,6 +3507,13 @@ pub fn validate_primitive(p: &mut Planner, before: Option<&EntityRow>, e: &mut E
                 }
             }
             if !p.env.import && has("slot") {
+                if before.is_some() && !p.env.replay {
+                    if let Some(edge) = p.ov.edge(&e.entity_id)? {
+                        if p.ov.entity(&edge.parent_id)?.as_ref().is_some_and(is_wall) {
+                            return Err(bad("use tree.move with the current struct_rev to change a wall slot"));
+                        }
+                    }
+                }
                 check_slot(p, e)?;
             }
             if let Some(on) = e.payload.get("on") {
@@ -3341,6 +3562,9 @@ pub fn validate_primitive(p: &mut Planner, before: Option<&EntityRow>, e: &mut E
             }
             if before.is_some() && has("links") && !p.env.internal && !p.env.import && !p.env.replay {
                 return Err(WsError::invalid_op("use dir.link to edit file metadata"));
+            }
+            if before.is_some_and(|old| crate::access::direct_grants_only(old) != crate::access::direct_grants_only(e)) {
+                return Err(bad("directory privacy is fixed at creation"));
             }
             check_dir_mount(p, e, before)?;
             validate_dir(p, e)
@@ -3485,7 +3709,7 @@ fn validate_session_entity(e: &EntityRow) -> WsResult<()> {
 /// Both classes, the second only at admission.
 fn validate_entity(p: &mut Planner, before: Option<&EntityRow>, e: &mut EntityRow, changed: Option<&[String]>) -> WsResult<()> {
     validate_primitive(p, before, e, changed)?;
-    if !p.env.schema_checks && e.schema_id.as_deref() == Some(crate::standard::FOOTPRINT_SCHEMA) {
+    if !p.env.schema_checks && matches!(e.schema_id.as_deref(), Some(crate::standard::FOOTPRINT_SCHEMA | crate::standard::ORDER_SCHEMA)) {
         crate::standard::check_table(p, before, e, changed)?;
     }
     if p.env.schema_checks {
@@ -3699,6 +3923,9 @@ pub fn entity_refs(e: &EntityRow) -> WsResult<BTreeSet<RefEdge>> {
         TYPE_ANNOTATION => {
             if let Some(t) = e.payload.get("target") {
                 out.insert(ref_edge(&e.entity_id, "", "anchor", t));
+            }
+            if let Some(v) = e.payload.get("image_ref") {
+                out.insert(ref_edge(&e.entity_id, "image_ref", "value_link", v));
             }
             if let Some(v) = e.payload.get("resolution").and_then(|r| r.get("ref")) {
                 out.insert(ref_edge(&e.entity_id, "resolution", "value_link", v));

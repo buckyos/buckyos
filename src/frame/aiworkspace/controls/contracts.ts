@@ -13,7 +13,7 @@ import { PARAMS_CONTROL } from './params.ts'
 
 /** Raised when a contract changes in a way a reader must know (a template's roles, a gesture's write, a property, what a
  * binding name means). */
-export const CONTRACT_VERSION = { todo: 2, calendar: 4, map: 8, params: 1 }
+export const CONTRACT_VERSION = { todo: 3, calendar: 4, map: 8, params: 1 }
 const AUTHOR = 'did:bns:buckyos'
 
 export function todoContract(): Record<string, unknown> {
@@ -33,6 +33,8 @@ export function todoContract(): Record<string, unknown> {
         collapsed: { type: 'array', items: { type: 'string' }, title: 'Folded columns (status options)' },
         folded: { type: 'array', maxItems: 2000, items: { type: 'string' }, title: 'Folded parent items (record ids): their subtasks are not listed' },
         mine: { type: 'boolean', default: false, title: 'Only the items assigned to the reader (their parents stay, dimmed)' },
+        create_defaults: { type: 'object', title: 'Field values for quick add and paste, by field id' },
+        fit_content: { type: 'boolean', default: false, title: 'Let the list scroll with its flow page' },
         status_style: {
           type: 'object', title: 'How the title of an item in a status is written, by status option id (absent: done is struck, skipped is dimmed, the others plain)',
           additionalProperties: { enum: ['plain', 'dim', 'strike'] },

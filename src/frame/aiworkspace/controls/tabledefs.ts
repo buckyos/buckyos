@@ -7,6 +7,8 @@
  * one writes the display's filter, order and configuration into the Block (`displayPatch`), which every reader — the
  * service, a replica, an Agent — then reads as any Block's. Nothing here reads or writes records. */
 
+import { acceptsCardRole, cardRoles, type CardRole } from './cards.ts'
+
 export type FieldLike = { field_id: string; type: string; name?: string; ref_purpose?: string; ref_table?: string; required?: boolean; options?: readonly { option_id: string }[] }
 /** One entry of a form: a field, a set of fields one editor fills together (`map-point`: a latitude and a longitude),
  * or a titled group of entries. */
@@ -210,7 +212,7 @@ export function bindDefinition<T extends FormDef | DisplayDef>(def: T, bound: Re
     const card: Record<string, unknown> = {}
     for (const [key, v] of Object.entries(config.card)) {
       if (key === 'appearance') card[key] = tree(v)
-      else if (key === 'mode' || key === 'style' || key === 'common' || key === 'action') card[key] = v
+      else if (!cardRoles.includes(key as CardRole)) card[key] = v
       else { const id = field(v); if (id) card[key] = id }
     }
     out.config = { ...config, card }
@@ -246,7 +248,12 @@ export function displayProblems(display: DisplayDef, fields: readonly FieldLike[
   for (const sort of display.sorts ?? []) field(sort.field_id)
   for (const [id, value] of Object.entries(display.create_defaults ?? {})) option(field(id), value)
   for (const [key, value] of Object.entries(display.config?.card ?? {})) {
-    if (!['mode', 'style', 'common', 'action', 'appearance'].includes(key)) field(value)
+    if (key === 'appearance' && value && typeof value === 'object') {
+      for (const spec of Object.values(value)) if (spec && typeof spec === 'object' && 'field_id' in spec) field(spec.field_id)
+    } else if (cardRoles.includes(key as CardRole)) {
+      const target = field(value)
+      if (target && !acceptsCardRole(key as CardRole, target)) problems.add(target.field_id)
+    }
   }
   return [...problems]
 }
