@@ -121,6 +121,11 @@ export function footprintOrigin(store: WorkspaceStore, sourceId: string, record:
   return { app_id: 'aiworkspace', workspace_id: session.workspaceId, source_id: sourceId, record_id: record, ...(url ? { url } : {}) }
 }
 
+export function isOwnFootprint(row: QueryRow, principal: string | null, actor: string) {
+  const v = row.values
+  return !!actor && v.actor === actor && (v.attribution === 'signed' || (v.attribution === 'self' && !!principal && v.added_by === principal))
+}
+
 export function matchingVisit(row: QueryRow, item: string, place: string, name: string) {
   const v = row.values
   return (recordRefId(v.item) ?? '') === item && (recordRefId(v.place) ?? '') === place &&

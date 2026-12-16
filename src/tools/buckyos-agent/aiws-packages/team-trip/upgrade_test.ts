@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { bookingRows, checkinBlock, connect, installedCheckin, mapRows, phonePhotoUpdate, phoneUpdates, planNotes, shareUpdate, upgrade, upgradeFilter } from "./upgrade.ts";
-import { bookingConfig, checkin, notesDefaults, notesWall, phoneBar, phoneMap, photoDefaults, shareTargets, upgradeDefinitions, visitBindings, visit_fields } from "./make.ts";
+import { bookingRows, checkinBlock, connect, installedCheckin, mapRows, phonePhotoUpdate, phoneUpdates, placeDetailUpdate, planNotes, shareUpdate, upgrade, upgradeFilter } from "./upgrade.ts";
+import { bookingConfig, checkin, notesDefaults, notesWall, phoneBar, phoneMap, photoDefaults, placeDetail, shareTargets, upgradeDefinitions, visitBindings, visit_fields } from "./make.ts";
 import { placeCheckin } from "../../../../frame/aiworkspace/controls/tabledefs.ts";
 import { filter } from "./src/overview.ts";
 
@@ -360,7 +360,10 @@ Deno.test({
       assert.equal((await rows("booking-links", target))[0].values.item.selector.record_id, "walk");
       assert.equal((await read("planning", target)).content.payload.bindings.routes.entity_id, "trip_routes");
       assert.equal((await read("trip-day-1-plan", target)).content.payload.source_ref.entity_id, "plan");
-      assert.equal((await read("places-map", target)).content.payload.bindings.stops.selector.cell_id, "overview-table");
+      const map = (await read("places-map", target)).content.payload;
+      assert.equal(map.bindings.stops.selector.cell_id, "overview-table");
+      assert.equal(map.bindings.photos.entity_id, "photos-d");
+      assert.deepEqual(map.config.place_detail, placeDetail);
       assert.equal((await read("places", target)).content.payload.config.checkin.media.entity_id, "place_media");
       assert.equal((await read("footprints-passport", target)).content.payload.config.visit_fields.end_timezone, "end_tz");
       assert.equal((await read("trip-day-1-plan", target)).content.payload.config.item_fields.timezone, "start_tz");
@@ -421,4 +424,33 @@ Deno.test("upgrade preserves top-level order and links only verifiable review id
   assert.deepEqual(result.links, ["review-a-b"]);
   assert.deepEqual(result.changes.map(r => r.record_id), ["review-a-b", "review-a-b", "tickets"]);
   assert.deepEqual(result.changes[0].value.selector, { kind: "table_record", record_id: "a-b" });
+});
+
+Deno.test("place details bind one local presenter and album once, preserving custom fields and sources", () => {
+  const blocks = new Map(upgradeDefinitions().filter(op => op.op === "entity.create").map(op => [op.entity_id, op.payload]));
+  const map = blocks.get("places-map") as { config: object; bindings: object };
+  const bar = blocks.get("trip-bar") as { config: object; bindings: object };
+  const warnings: string[] = [];
+  const upgraded = placeDetailUpdate(map, bar, true, warnings);
+  assert.deepEqual(upgraded, {
+    config: { ...map.config, place_detail: placeDetail },
+    bindings: { ...map.bindings, photos: { entity_id: "photos-d" } },
+  });
+  assert.deepEqual(placeDetailUpdate({ ...map, ...upgraded }, bar, true, warnings), upgraded);
+  const custom = { cover: "picture", actions: ["clear"], overview: { description: "history" } };
+  const own = { ...map, config: { ...map.config, place_detail: custom }, bindings: { ...map.bindings, photos: { entity_id: "private" } } };
+  const current = placeDetailUpdate(own, bar, true, warnings);
+  assert.deepEqual(current.bindings, own.bindings);
+  assert.deepEqual(current.config.place_detail, { ...custom, presenter: placeDetail.presenter });
+  assert.deepEqual(placeDetailUpdate({ ...map, ...current }, bar, true, warnings), current);
+  assert.equal(placeDetailUpdate(map, bar, false, warnings).config.place_detail.album, undefined);
+  assert.deepEqual(warnings, []);
+  for (const item of [
+    { ...map, config: { place_detail: { presenter: { entity_id: "other" } } } },
+    { ...map, config: { place_detail: false } },
+    { ...map, bindings: { ...map.bindings, places: [{ entity_id: "places", workspace_id: "remote" }] } },
+  ]) {
+    assert.deepEqual(placeDetailUpdate(item, bar, true, warnings), {});
+    assert.match(warnings.pop()!, /custom place detail or bindings retained/);
+  }
 });

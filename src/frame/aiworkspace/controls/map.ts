@@ -790,6 +790,26 @@ placement. \`config\`: \`day\` (positive day number, date-only group YYYY-MM-DD,
 raster tile address, \`https://…/{z}/{x}/{y}.png\`; absent: OpenStreetMap's), \`tile_attribution\` (its credit, shown next to
 "© OpenStreetMap contributors", which is always shown).
 
+## Place details
+
+Pins close together share one panel. A title selects a place by its table and record IDs. Overview uses
+\`note\` and \`url\` by default. Set \`config.place_detail.overview\` to e.g.
+\`{"description":"intro","attachments":["manual"],"links":["site","booking"]}\` with field IDs.
+Set \`config.place_detail.cover\` to a place image field and bind \`photos\` to a directory for linked photos.
+Neither a visits table nor an extension is required. Sharing a place sends a record link and grants no access.
+
+To add actions, title lines or tabs, name a trusted HTML instance on the same canvas, for example
+\`config.place_detail: {"presenter":{"entity_id":"inspector"},"actions":["report"],"images":["sign"]}\`.
+On a supporting API 8 host, register \`await aiws.placeDetail(mapId, render, onAction)\`, or pass null for
+render to unregister. Bind the same place tables and any visits, photos and footprints to the instance as
+whole entities. The host calls render with \`{mapId,place,records,routes,focus?,number?,canCommit}\` where references are
+\`{entity_id,selector:{kind:"table_record",record_id}}\`. \`canCommit\` tells whether this instance can currently
+submit changes. For actions that write data, also check write access to the target table. Return plain data, e.g.
+\`{titleLines:["Inspector: Li"],actions:[{id:"report",icon:"clipboard",label:"Report"}],tabs:[{id:"log",title:"Log",rows:[{title:"Checked",time:"09:00"}]}]}\`.
+Action targets are \`[{label,record}]\` from this place and its records. Only a user action triggers
+\`onAction({mapId,place,action,target?})\`. Verify current permissions and revisions there before writing.
+A missing or slow presenter leaves the built-in details available.
+
 ## Visits
 
 With optional \`bindings.stops\` map the visit fields explicitly, for example

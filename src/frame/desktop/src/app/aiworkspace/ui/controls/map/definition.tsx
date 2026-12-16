@@ -4,6 +4,8 @@
  * and credit (`config.tile_url`, `config.tile_attribution`; OpenStreetMap's by default) and the travel mode of its
  * navigation links. */
 
+import { CONTRACT_VERSION } from '@controls/contracts'
+import { MAP_PLACE_DETAIL_SCHEMA } from '@controls/placeDetail'
 import { Car, Globe, Map as MapIcon, Type } from 'lucide-react'
 import { isTileTemplate, MAP_CONTROL, MAP_KIND, MAP_PHONE_PROPERTIES, MAP_ROUTES_SCHEMA, OSM_TILE_URL, PLACES_BINDING, TRAVEL_MODES } from '@controls/map'
 import { ITEM_FIELDS_SCHEMA, MAP_STOP_FIELDS_SCHEMA } from '@controls/stops'
@@ -57,13 +59,14 @@ const fields: ConfigField[] = [
 ]
 
 export const mapControl: ContainerDefinition = {
-  kind: MAP_KIND, version: 7, get title() { return aiwsT('aiworkspace.map.title') }, icon: MapIcon,
+  kind: MAP_KIND, version: CONTRACT_VERSION.map, get title() { return aiwsT('aiworkspace.map.title') }, icon: MapIcon,
   configSchema: {
     type: 'object',
     properties: {
       day: { type: ['integer', 'string', 'object'] }, show_unreferenced: { type: 'boolean' }, lines: { type: 'boolean' }, routes: MAP_ROUTES_SCHEMA, stop_fields: MAP_STOP_FIELDS_SCHEMA, item_fields: ITEM_FIELDS_SCHEMA, travel_mode: { enum: [...TRAVEL_MODES] },
       list: { type: 'object', properties: { entity_id: { type: 'string' } }, required: ['entity_id'] },
       ...MAP_PHONE_PROPERTIES,
+      place_detail: MAP_PLACE_DETAIL_SCHEMA,
       tile_url: { type: 'string', maxLength: 512 }, tile_attribution: { type: 'string', maxLength: 256 }, colors: { type: 'object' },
     },
   },

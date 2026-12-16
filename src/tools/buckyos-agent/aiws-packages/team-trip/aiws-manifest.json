@@ -6,7 +6,7 @@
   },
   "controls": [
     {
-      "digest": "sha256:79e46eacd049f13fa8652b55aee274d58c74fa1bd9ec923751f1f09fb088b5e7",
+      "digest": "sha256:e49c88f64ceaa864267d649114e9f26f67081d321459a62c9d6ace4607a01b9a",
       "dir": "controls/journey/",
       "ident": "did:bns:buckyos#journey",
       "kind": "html",
@@ -98,7 +98,7 @@
         }
       },
       "description": "Describe a destination, travel month, group and expense preferences. Let your Agent plan the shared itinerary and artwork, or start planning yourself. Update AI Workspace for the sticky note wall. Older clients can still read discussions in Annotations.",
-      "digest": "sha256:5daba9a571c9de7a9619d780a1c0ba5ba22d819a1dfcc089b9113c1a4c135663",
+      "digest": "sha256:0e5b07a6bc727562ab8eac5f00a5651d3ca967a475d2445337a7f5aa20662ea1",
       "id": "team-trip",
       "meta": {
         "migration": {
@@ -162,7 +162,8 @@
               "item_fields",
               "phone_overview",
               "phone_presenter",
-              "phone_prepare_walks"
+              "phone_prepare_walks",
+              "place_detail"
             ],
             "plan-1": [
               "stop_fields"

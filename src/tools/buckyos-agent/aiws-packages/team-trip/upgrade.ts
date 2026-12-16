@@ -1,5 +1,5 @@
 import { isDeepStrictEqual as equal } from "node:util";
-import { bookingConfig, bookingSecondary, tasks, notesDefaults, notesWall, phoneBar, phoneMap, photoDefaults, setDefinition, shareTargets, upgradeDefinitions,
+import { bookingConfig, bookingSecondary, tasks, notesDefaults, notesWall, phoneBar, phoneMap, photoDefaults, placeDetail, setDefinition, shareTargets, upgradeDefinitions,
   checkin, visitBindings, visit_fields } from "./make.ts";
 import { stations } from "./art.ts";
 import { active, filter, stopFields as defaults } from "./src/overview.ts";
@@ -210,6 +210,29 @@ export function phoneUpdates(table: Wire, page: Wire, map: Wire, bar: Wire) {
   const original = { anchor: "bottom-left", dx: 8, dy: 8, w: 210, h: 52 };
   if (equal(placement?.viewport?.phone, original)) placement.viewport.phone = phoneBar;
   return { definition, config, placement, map: { ...phoneMap, ...map.payload.config } };
+}
+
+export function placeDetailUpdate(map: Wire, bar: Wire, album: boolean, warnings: string[]) {
+  const { config = {}, bindings = {} } = map;
+  const local = (ref: Wire | undefined, id: string) => ref?.entity_id === id &&
+    !ref.workspace_id && !ref.selector && (!ref.version || ref.version.mode === "live_head");
+  const prior = config.place_detail;
+  if (map.kind !== "map" || bindings.stops?.entity_id !== "plan" || !Array.isArray(bindings.places) ||
+    !bindings.places.some((r: Wire) => local(r, "places")) || !local(bar.config?.map, "places-map") ||
+    bar.config?.mode !== "bar" || !local(bar.bindings?.places, "places") || !local(bar.bindings?.stops, "plan") ||
+    (Object.hasOwn(config, "place_detail") && (!prior || typeof prior !== "object" || Array.isArray(prior) ||
+      Object.hasOwn(prior, "presenter") && !local(prior.presenter, "trip-bar")))) {
+    warnings.push("places-map: custom place detail or bindings retained");
+    return {};
+  }
+  const defaults: Wire = { ...placeDetail };
+  const photos = local(bar.bindings?.photos, "photos-d") &&
+    (!Object.hasOwn(bindings, "photos") || local(bindings.photos, "photos-d"));
+  if (!photos || !album) delete defaults.album;
+  return {
+    bindings: photos ? { photos: visitBindings.photos, ...bindings } : bindings,
+    config: { ...config, place_detail: { ...defaults, ...prior } },
+  };
 }
 
 export function phonePhotoUpdate(id: keyof typeof photoDefaults, parent: string | undefined, payload: Wire, warnings: string[]) {
@@ -517,6 +540,30 @@ export async function upgrade(call: RPC, workspace_id: string, confirm?: string)
       .map(([key, value]) => ({ key, value, expect: { rev: old.key_revs[key] ?? 0 } }));
     if (keys.length) operations.push({ op: "entity.set_keys", entity_id, keys });
   }
+  async function pendingPayload(id: string) {
+    const old = await read(id);
+    const pending = operations.find(o => o.op === "entity.set_keys" && o.entity_id === id);
+    const payload = { ...old.payload };
+    for (const { key, value } of pending?.keys ?? []) payload[key] = value;
+    return { old, pending, payload };
+  }
+  function amend(id: string, { old, pending, payload }: Awaited<ReturnType<typeof pendingPayload>>, update: Wire) {
+    if (Object.entries(update).every(([key, value]) => equal(payload[key], value))) return false;
+    if (pending) {
+      for (const { key, value } of pending.keys) if (!Object.hasOwn(update, key)) update[key] = value;
+      operations.splice(operations.indexOf(pending), 1);
+    }
+    patch(id, old, update);
+    return true;
+  }
+  async function enablePlaceDetail() {
+    if (parents.get("places-map") !== "page-itinerary" || parents.get("trip-bar") !== "page-itinerary") return false;
+    const map = await pendingPayload("places-map");
+    const bar = await pendingPayload("trip-bar");
+    const gallery = parents.get("all-photos") === "page-photos" && (await read("all-photos")).payload;
+    const album = gallery?.view?.type === "directory" && gallery.source_ref?.entity_id === "photos-d";
+    return amend("places-map", map, placeDetailUpdate(map.payload, bar.payload, album, warnings));
+  }
   async function enableCheckin() {
     const schema = (id: string) => outline.find(e => e.entity_id === id)?.schema_id;
     if (schema("places") !== "buckyos.place@1" || schema("footprints") !== "buckyos.footprint@1") return [];
@@ -525,20 +572,11 @@ export async function upgrade(call: RPC, workspace_id: string, confirm?: string)
       if (!["places", "footprints-passport", "footprints-timeline", "page-memory-passport", "overview-table", "page-itinerary",
         "plan-1", "organizer", "trip-bar", "planning", "finish-trip", "prep-orders", "coverage", "page-memory-nav"].includes(id)
         && !/^trip-day-\d+(-nav|-plan)?$/.test(id)) continue;
-      const old = await read(id);
-      const pending = operations.find(o => o.op === "entity.set_keys" && o.entity_id === id);
-      const payload = { ...old.payload };
-      for (const { key, value } of pending?.keys ?? []) payload[key] = value;
+      const block = await pendingPayload(id);
       const update = id === "places"
-        ? { config: { checkin: installedCheckin(outline), ...payload.config } }
-        : checkinBlock(payload);
-      if (Object.entries(update).every(([key, value]) => equal(payload[key], value))) continue;
-      updated.push(id);
-      if (pending) {
-        for (const { key, value } of pending.keys) if (!Object.hasOwn(update, key)) update[key] = value;
-        operations.splice(operations.indexOf(pending), 1);
-      }
-      patch(id, old, update);
+        ? { config: { checkin: installedCheckin(outline), ...block.payload.config } }
+        : checkinBlock(block.payload);
+      if (amend(id, block, update)) updated.push(id);
     }
     return updated;
   }
@@ -566,9 +604,10 @@ export async function upgrade(call: RPC, workspace_id: string, confirm?: string)
   const bookings = await planBookings(outline, warnings, read, rpc, head_seq, operations, patch);
   async function submit(message: string, definition: string, preview: Wire) {
     const checkins = await enableCheckin();
+    const details = await enablePlaceDetail();
     if (!operations.length) return { ...stamp, status: "already_converted", definition, warnings };
     const request = { protocol_version: "1.3", epoch, idempotency_key: "team-trip-upgrade-" + head_seq + "-" + acl_rev,
-      message: message + (notes ? " · Notes wall" : "") + (bookings ? " · Bookings" : "") + (checkins.length ? " · Check-in" : ""), operations, preconditions };
+      message: message + (notes ? " · Notes wall" : "") + (bookings ? " · Bookings" : "") + (checkins.length ? " · Check-in" : "") + (details ? " · Place details" : ""), operations, preconditions };
     let prepared;
     try {
       prepared = await rpc("doc.prepare", request);

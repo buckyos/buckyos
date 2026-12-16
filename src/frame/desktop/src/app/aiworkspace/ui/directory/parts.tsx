@@ -3,7 +3,7 @@
  * pictures, the upload list and the preview. */
 
 import { useWorkspaceEvent, useWorkspaceRoot } from '../window'
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type SyntheticEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type SyntheticEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { ObjectImage } from '../../../../presentation/ObjectIcon'
 import { Check, ChevronRight, File as FileIcon, FileText, Film, Folder, FolderOpen, FolderSymlink, Image as ImageIcon, Music, Star, X, type LucideIcon } from 'lucide-react'
@@ -406,7 +406,7 @@ export function Stars({ rating, name, onRate, compact }: { rating: Rating; name:
 
 /** The preview of the files at a place: beside or under the list on a wide screen, the whole screen on a phone; previous
  * / next go through the same files. `start` is the file opened from the list; `onShown` follows the preview's own paging. */
-export function PreviewPane({ album, immersive, files, start, allowExport, reader, onRate, onShown, onClose,actions,error,raters,displayName }: { album?:boolean; immersive:boolean; error:string|null; raters:number; displayName:(id?:string)=>string; actions:(file:PreviewFile)=>ReactNode; files: PreviewFile[]; start: string; allowExport: boolean; reader: AssetReader; onRate: ((key: string, value: number | null) => void) | null; onShown: (key: string) => void; onClose: () => void }) {
+export function PreviewPane({ className, autoFocus, album, immersive, files, start, allowExport, reader, onRate, onShown, onClose,actions,error,raters,displayName }: { className?:string; autoFocus?:boolean; album?:boolean; immersive:boolean; error:string|null; raters:number; displayName:(id?:string)=>string; actions:(file:PreviewFile)=>ReactNode; files: PreviewFile[]; start: string; allowExport: boolean; reader: AssetReader; onRate: ((key: string, value: number | null) => void) | null; onShown: (key: string) => void; onClose: () => void }) {
   const { t } = useAiwsText()
   const portal = useWorkspaceRoot()
   const store = useStore()
@@ -417,6 +417,11 @@ export function PreviewPane({ album, immersive, files, start, allowExport, reade
   const touch = useRef<{x:number; y:number} | null>(null)
   const viewer = useRef<ContentPreviewHandle>(null)
   const host = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (!autoFocus) return
+    const trigger = document.activeElement
+    return () => { if (trigger instanceof HTMLElement) trigger.focus({ preventScroll: true }) }
+  }, [autoFocus])
   useEffect(() => {
     const el = host.current
     if (!album || !el) return
@@ -438,7 +443,7 @@ export function PreviewPane({ album, immersive, files, start, allowExport, reade
   const m = file.member
   const rating = m.rating
   const body = (
-    <div ref={host} className={`aiws-dir-preview aiws-preview-host${full ? ' is-full' : ''}${album ? ' is-album' : ''}`} onTouchStartCapture={e => {
+    <div ref={host} className={`aiws-dir-preview aiws-preview-host${full ? ' is-full' : ''}${album ? ' is-album' : ''} ${className ?? ''}`} onTouchStartCapture={e => {
         touch.current = e.touches.length === 1 ? { x:e.touches[0].clientX, y:e.touches[0].clientY } : null
         if (album && e.target instanceof Element && (e.target.closest('button, [role=toolbar], [role=menu]')
           || (e.target instanceof HTMLVideoElement && e.touches[0].clientY > e.target.getBoundingClientRect().bottom - 50))) touch.current = null
@@ -464,7 +469,7 @@ export function PreviewPane({ album, immersive, files, start, allowExport, reade
       }} data-testid="aiws-directory-preview" data-name={file.name} role={full ? 'dialog' : 'region'} aria-modal={full ? true : undefined}
       aria-label={t('aiworkspace.directory.previewOf', { name: file.name })} onPointerDown={full ? stop : undefined} onKeyDown={full ? stop : undefined}>
       {/* the preview's own bar names the file, pages and closes (its exit) */}
-      <ContentPreview ref={viewer} source={session.items[session.currentIndex].source} session={session} uiMode="visible" allowExport={allowExport} prefetchAdjacent={false}
+      <ContentPreview ref={viewer} autoFocus={autoFocus} source={session.items[session.currentIndex].source} session={session} uiMode="visible" allowExport={allowExport} prefetchAdjacent={false}
         onItemChanged={(item) => { setShown(item.id); onShown(item.id) }} onRequestExit={onClose} className="aiws-dir-preview-body" />
       {album ? actions(file) : <div className="aiws-photo-detail">
         <div className="aiws-wall-tools"><button onClick={() => setInfo(!info)} aria-expanded={info}>ⓘ</button>{actions(file)}</div>

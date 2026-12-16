@@ -328,7 +328,7 @@ const migration = {
   surfaces: PAGES.map(p => p.id).filter(id => id !== NOTES && id !== ORDERS),
   defaults: {
     [NOTES]: ["context_actions", "interactive", "theme"], [ORDERS]: ["context_actions", "interactive"],
-    "overview-table": ["stop_fields", "item_fields", "filter_presets"], "places-map": ["stop_fields", "item_fields", "phone_overview", "phone_presenter", "phone_prepare_walks"],
+    "overview-table": ["stop_fields", "item_fields", "filter_presets"], "places-map": ["stop_fields", "item_fields", "phone_overview", "phone_presenter", "phone_prepare_walks", "place_detail"],
     "plan-1": ["stop_fields"], "itinerary-1": ["plan_fields"],
     "prep-photos": ["item_fields"], [PHOTOS]: ["extend_to_edges"],
     photos: ["item_fields", "mobile_album"], "all-photos": ["item_fields", "mobile_album"],
@@ -404,6 +404,10 @@ const media = { footprints: ref("footprints"), items: ref("plan"), places: ref("
 const album = { item_fields, layout: "photos", accept: "media", group: "day", sort: "captured", tz: TZ,
   base_date: { ...ref("trip"), record_id: "summary", field_id: "start_date" } };
 export const phoneMap = { phone_overview: true, phone_presenter: ref("trip-bar"), phone_prepare_walks: "准备步行路径" };
+export const placeDetail = {
+  presenter: ref("trip-bar"), actions: ["set", "clear"], cover: "cover",
+  album: { page: ref(PHOTOS), cell: ref("all-photos") },
+};
 export const phoneBar = { anchor: "bottom-left", dx: 10, dy: 4, w: 132, h: 44 };
 
 function itinerary() {
@@ -413,8 +417,8 @@ function itinerary() {
       config: { mode: "plan", ...tableConfig, item_fields: { ...visit_fields, mine: true } },
     }, "html"),
     control("places-map", OVERVIEW, "b", "map", "行程地图", box(0, 0, 828, 650), {
-      places: [ref("places")], stops: planQuery, palette: ref("trip_routes"), choices: ref("choices"), footprints: ref("footprints"),
-    }, { ...mapConfig, item_fields, list: ref("overview-table"), ...phoneMap }),
+      places: [ref("places")], photos: ref("photos-d"), stops: planQuery, palette: ref("trip_routes"), choices: ref("choices"), footprints: ref("footprints"),
+    }, { ...mapConfig, item_fields, list: ref("overview-table"), place_detail: placeDetail, ...phoneMap }),
   ] };
 }
 

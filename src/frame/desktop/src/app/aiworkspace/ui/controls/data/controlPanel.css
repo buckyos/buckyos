@@ -18,3 +18,23 @@
 .aiws-control-page-menu { margin-left: auto; }
 /* touch: the ✕ is a finger's size */
 @media (pointer: coarse) { .aiws-root .aiws-ctl-panel-head > button.aiws-tool-small { min-width: 44px; height: 44px; } }
+
+.aiws-ctl-panel[data-expanded] { max-width: calc(100vw - 16px); max-height: min(90dvh, 800px); border-radius: 18px; overflow: hidden; }
+.aiws-ctl-panel[data-expanded=true] { height: min(84dvh, 720px); }
+.aiws-ctl-panel[data-expanded] .aiws-ctl-panel-body { padding: 0 16px 16px; }
+.aiws-ctl-panel[data-suspended], .aiws-sheet-layer:has(> .is-suspended) { visibility: hidden; pointer-events: none; }
+.aiws-ctl-disclosure { display: flex; flex: none; align-items: center; padding: 0 6px; touch-action: none; }
+.aiws-root .aiws-ctl-disclosure button.aiws-tool { min-width: 44px; height: 44px; color: var(--cp-muted); }
+.aiws-root .aiws-ctl-disclosure .aiws-ctl-toggle { gap: 4px; margin-inline-end: auto; font-size: 13px; }
+.aiws-sheet-layer:has(> .has-disclosure) { background: transparent; }
+.aiws-root .aiws-sheet-layer > .has-disclosure { padding-top: 0; border-radius: 22px 22px 0 0; max-height: calc(100% - max(14px, var(--aiws-inset-top, 0px))); height: min(52dvh, 460px); box-shadow: 0 -4px 24px #15263a24; }
+.aiws-root .aiws-sheet-layer > .has-disclosure.is-expanded { height: 92dvh; }
+.aiws-sheet.has-disclosure > .aiws-sheet-grip { display: none; }
+.aiws-sheet.has-disclosure .aiws-sheet-body { padding-top: 0; }
+.aiws-sheet .aiws-ctl-disclosure { position: relative; justify-content: flex-end; }
+.aiws-sheet .aiws-ctl-disclosure > button:first-child:not(.aiws-ctl-toggle) { margin-inline-end: auto; }
+.aiws-root .aiws-sheet .aiws-ctl-disclosure .aiws-ctl-toggle { position: absolute; left: 50%; transform: translateX(-50%); width: calc(100% - 112px); cursor: ns-resize; background: transparent; }
+.aiws-ctl-toggle .aiws-sheet-grip { width: 40px; height: 5px; background: color-mix(in srgb, var(--cp-muted) 42%, transparent); }
+@media (max-height: 500px) {
+  .aiws-root .aiws-sheet-layer > .has-disclosure { height: 72dvh; }
+}

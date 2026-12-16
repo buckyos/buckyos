@@ -67,20 +67,28 @@ function fitArea(points: LatLon[], size: Size, insets: Insets) {
   return panCamera(fit, (left - right) / 2, (top - bottom) / 2)
 }
 
-export function visitLayout(places: Place[], cam: Camera, size: Size, insets: Insets, selected: string | null, arrows: SequenceArrow[], routes: MapRoute[], tools: StickerBox) {
-  const { left, top } = insets
-  const { extra, flank } = centralArea(size, insets)
-  const radius = size.w <= 350 || size.h <= 460 ? 14 : 17
-  const right = size.w - insets.right, bottom = size.h - insets.bottom
+const pinRadius = (size: Size) => size.w <= 350 || size.h <= 460 ? 14 : 17
+
+export function nearbyGroups(places: Place[], cam: Camera, size: Size) {
+  const radius = pinRadius(size)
   const groups: (Point & { places: Place[] })[] = []
   for (const place of places) {
-    if (!place.visit || place.lat == null || place.lon == null) continue
+    if (place.lat == null || place.lon == null) continue
     const at = screenPoint(cam, size, place.lat, place.lon)
     if (at.x < -22 || at.y < -22 || at.x > size.w + 22 || at.y > size.h + 22) continue
     const group = groups.find(p => Math.hypot(p.x - at.x, p.y - at.y) < 2 * radius - 3)
     if (group) group.places.push(place)
     else groups.push({ ...at, places: [place] })
   }
+  return groups
+}
+
+export function visitLayout(places: Place[], cam: Camera, size: Size, insets: Insets, selected: string | null, arrows: SequenceArrow[], routes: MapRoute[], tools: StickerBox) {
+  const { left, top } = insets
+  const { extra, flank } = centralArea(size, insets)
+  const radius = pinRadius(size)
+  const right = size.w - insets.right, bottom = size.h - insets.bottom
+  const groups = nearbyGroups(places.filter(p => p.visit), cam, size)
   const priority = (p: Place) => p.visit?.current ? 2 : p.key === selected ? 1 : 0
   const pins: Pin[] = []
   for (const { x, y, places: nearby } of groups) {

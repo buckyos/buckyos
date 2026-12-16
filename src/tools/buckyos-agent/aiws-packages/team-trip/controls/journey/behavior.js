@@ -1378,7 +1378,7 @@ function planProjection(rows, params, routes, groups, fields, locations, roster,
   return { all, visible, visits, numbers, colors }
 }
 
-function planPlacePhotos(rows, members) {
+function planPlacePhotos(rows, members, album) {
   const byItem = new Map()
   for (const { record_id: id, values: v } of rows) {
     const start = localId(v.origin || (v.kind !== 'transport' && v.place), 'places')
@@ -1393,11 +1393,15 @@ function planPlacePhotos(rows, members) {
     const media = file.media || file.media_type
     if (media ? !/^image(\/|$)/i.test(media) : !/\.(jpe?g|png|webp|gif|heic|heif|avif)$/i.test(name)) continue
     const link = file.link
-    const direct = link?.place ? localId(link.place, 'places') : file.place
     const item = link?.item ? localId(link.item, 'stops') : file.item
+    const direct = link?.place ? localId(link.place, 'places') : item ? undefined : file.place
     if (link?.place && !direct || link?.item && !item) continue
     const place = direct || byItem.get(item)
     if (!place) continue
+    if (album) {
+      if (!album.has(place)) album.set(place, [])
+      album.get(place).push(name)
+    }
     const common = /^image\/(jpe?g|png|webp)$/i.test(file.media_type) || /\.(jpe?g|png|webp)$/i.test(name)
     const score = Number(common) * 2 + Number(!!direct)
     if (score <= (scores.get(place) ?? -1)) continue
@@ -1407,15 +1411,97 @@ function planPlacePhotos(rows, members) {
   return photos
 }
 
-function planPlacesTab(places, chosen, days, colors, photos) {
-  const scheduled = new Map()
-  const add = (id, day) => {
-    if (!id) return
-    if (!scheduled.has(id)) scheduled.set(id, new Set())
-    scheduled.get(id).add(day)
+function planPlaceDetail(request, model, projection, { groups, writable, mine, album }) {
+  const id = localId(request.place, 'places')
+  const place = model.places.get(id)
+  if (!id || !place) return {}
+  const { days } = model
+  const { colors, visits, visible, numbers } = projection
+  const allowed = new Set(request.records.map(ref => localId(ref, 'stops')))
+  const routes = new Set(request.routes.map(ref => localId(ref, 'stops')))
+  const byId = new Map(visible.map(r => [r.record_id, r.values]))
+  const included = key => allowed.has(key) && byId.has(key)
+  const here = visits.filter(v => v.source === request.place.entity_id && v.place === id && v.records.some(included))
+  const requested = localId(request.focus, 'stops')
+  const focus = included(requested) ? requested : undefined
+  const selected = here.find(v => v.number === request.number && (!focus || v.records.includes(focus))) ||
+    here.find(v => v.records.includes(focus)) || here[0]
+  let ext = place.ext
+  if (typeof ext === 'string') {
+    try { ext = JSON.parse(ext) } catch { ext = null }
   }
-  const { visits } = mapVisits(chosen, cfg.stop_fields, days.key)
-  for (const { source, place, day } of visits) if (source === bindings.places.entity_id) add(place, day)
+  const name = strings([place.local_name, ext?.local_name]).map(s => s.trim()).find(s => s && s !== place.title)
+  const stamp = new Intl.DateTimeFormat(aiws.locale, { month: 'short', day: 'numeric', timeZone: 'UTC' })
+  const dayLabel = key => {
+    const date = days.date(days.number(key))
+    return key === 'none' ? tr('日期未定', 'Date TBD') : key + (date ? ' · ' + stamp.format(date) : '')
+  }
+  const titleLines = [name, [...new Set(here.map(v => dayLabel(v.day)))].join(' / ')].filter(Boolean)
+  const detail = { titleLines, photos: album?.get(id) || [], onMore: true }
+  if (context.did) detail.cornerImage = { stamp: true, angle: -12 }
+  if (!selected) return detail
+  detail.badge = { text: String(selected.dayNumber), color: colors[selected.day] }
+  const rows = []
+  const targets = new Map()
+  const canSet = writable && request.canCommit !== false
+  const periods = { morning: tr('上午', 'AM'), noon: tr('中午', 'Noon'), afternoon: tr('下午', 'PM'), evening: tr('傍晚', 'Eve'), night: tr('夜间', 'Night') }
+  const method = { walking: tr('步行', 'Walk'), driving: tr('驾车', 'Drive'), transit: tr('公交', 'Transit'), bicycling: tr('骑行', 'Cycle') }
+  for (const visit of here) {
+    const station = dayLabel(visit.day) + ' · ' + tr('第 ' + visit.dayNumber + ' 站', 'Stop ' + visit.dayNumber)
+    rows.push({ title: station })
+    const records = visit.records.filter(included)
+    const activeKey = records.includes(focus) ? focus : records.includes(visit.record) ? visit.record : records[0]
+    for (const key of records) {
+      const v = byId.get(key)
+      const transfer = v.kind === 'transport'
+      const destination = localId(v.destination, 'places')
+      const arrival = transfer && destination === id
+      if (transfer && v.destination && !arrival && records.length > 1) continue
+      const from = model.places.get(localId(v.origin, 'places'))?.title
+      const to = model.places.get(destination)?.title
+      const title = v.title || (transfer ? method[v.method] || v.method || tr('交通', 'Transfer') : place.title || tr('活动', 'Activity'))
+      const subtitle = transfer ? [from, to].filter(Boolean).join(' → ') : v.note
+      const time = v.time || periods[v.period]
+      const record = localRef('stops', key)
+      const active = selected === visit && activeKey === key
+      if (arrival && ['walking', '步行'].includes(v.method)) {
+        const origin = visits[numbers.get(key)[0] - 1]
+        const previous = origin?.day === visit.day && origin.records.at(-1) === key && byId.get(origin.records.at(-2))
+        if (previous?.kind === 'transport' && localId(previous.destination, 'places') === origin.place && from) {
+          rows.push({ title: previous.title || previous.method || tr('交通', 'Transfer'), subtitle: from, time: previous.time || periods[previous.period] })
+        }
+      }
+      rows.push({ title, subtitle, time, record, active, ...(arrival && routes.has(key) ? { route: record } : {}) })
+      if (!canSet || transfer && v.destination && !arrival || !matchMember(v, context.did, groups)) continue
+      const label = here.length > 1 ? [station, time, title].filter(Boolean).join(' · ') : title
+      targets.set(key, { label, record })
+    }
+  }
+  detail.tabs = [{ id: 'itinerary', title: tr('行程', 'Itinerary'), rows }]
+  if (targets.size) {
+    const priority = new Set(selected.records)
+    const ordered = [...targets].sort(([a], [b]) => Number(priority.has(b)) - Number(priority.has(a))).map(([, item]) => item)
+    detail.actions = [{ id: 'set', icon: 'flag', order: -20, label: tr('设为我的当前活动', 'Set as my current activity'), targets: ordered }]
+    if (mine?.values.item) detail.actions.push({ id: 'clear', icon: 'flag-off', order: -10, label: tr('清除我的当前活动', 'Clear my current activity') })
+  }
+  return detail
+}
+
+function planPlacesTab(places, chosen, days, { all, visits, colors }, photos) {
+  const scheduled = new Map()
+  const add = (id, day, number) => {
+    if (!id) return
+    if (!scheduled.has(id)) scheduled.set(id, new Map())
+    const byDay = scheduled.get(id)
+    if (!byDay.has(day)) byDay.set(day, [])
+    if (number) byDay.get(day).push(number)
+  }
+  if (all.length !== chosen.length) {
+    for (const { source, place, day } of mapVisits(chosen, cfg.stop_fields, days.key).visits) {
+      if (source === bindings.places.entity_id) add(place, day)
+    }
+  }
+  for (const { source, place, day, dayNumber } of visits) if (source === bindings.places.entity_id) add(place, day, dayNumber)
   const outlined = new Set(scheduled.keys())
   for (const row of chosen) {
     if (!isSubactivity(row)) continue
@@ -1429,7 +1515,8 @@ function planPlacesTab(places, chosen, days, colors, photos) {
     ['transport', tr('交通', 'Transport')], ['shop', tr('购物', 'Shopping')], ['other', tr('其他', 'Other')],
     ['none', tr('未分类', 'Uncategorized')],
   ])
-  const kinds = new Set(), dates = new Set()
+  const kinds = new Set(), dates = new Set(), tagNames = new Set()
+  const candidate = tr('候选', 'Candidate')
   const order = new Map([...days.keys, 'none'].map((day, i) => [day, i]))
   const dayLabel = day => day === 'none' ? tr('日期未定', 'Date TBD') : day
   const clean = s => typeof s === 'string' ? s.replace(/\s+/g, ' ').trim() : ''
@@ -1440,28 +1527,41 @@ function planPlacesTab(places, chosen, days, colors, photos) {
     if (!categories.has(kind)) categories.set(kind, kind)
     kinds.add(kind)
     const planned = outlined.has(id)
-    const status = planned ? '' : scheduled.has(id) ? tr('子活动', 'Subactivity') :
-      v.candidate ? tr('候选', 'Candidate') : tr('未列入行程', 'Not in itinerary')
+    const badges = [{ label: categories.get(kind), icon: kind }]
+    if (!planned) badges.push(scheduled.has(id) ? { label: tr('子活动', 'Subactivity'), icon: 'branch' } :
+      { label: candidate, icon: 'bookmark' })
     const tags = [planned ? 'status-planned' : 'status-unplanned', 'category-' + kind]
-    const marks = [...(scheduled.get(id) || [])].sort((a, b) => order.get(a) - order.get(b)).map(day => {
+    const rawTags = typeof v.tags === 'string' ? v.tags.replaceAll('；', ';') : v.tags
+    const names = idsOf(placeTags(rawTags).map(tag => tag.trim().replace(/^#/, '')))
+    for (const name of names) {
+      tagNames.add(name)
+      tags.push('tag-' + name)
+    }
+    const marks = [...(scheduled.get(id) || [])].sort(([a], [b]) => order.get(a) - order.get(b)).flatMap(([day, numbers]) => {
       dates.add(day)
       tags.push('day-' + day)
-      return { label: dayLabel(day), color: colors[day] }
+      const label = dayLabel(day), color = colors[day]
+      return numbers.length ? numbers.map(n => ({ label: label + '-' + n, color })) : [{ label, color }]
     })
     const area = v.area || v.region || v.ext?.area || v.ext?.region || v.ext?.locality
-    const meta = [disabled && tr('暂无坐标', 'No coordinates'), status, categories.get(kind), area].map(clean)
+    const meta = [disabled && tr('暂无坐标', 'No coordinates'), area].map(clean)
     const lines = [...new Set(meta)].filter(s => s && s !== title).join(' · ')
-    const detail = [v.address, v.note, v.ext?.intro, v.ext?.tips, v.tags].flatMap(strings).map(clean).find(s => s && s !== title && !meta.includes(s))
+    const detail = [v.address, v.note, v.ext?.intro, v.ext?.tips].flatMap(strings).map(clean).find(s => s && s !== title && !meta.includes(s))
+    const subtitle = /^https?:\/\//i.test(v.url) && URL.canParse(v.url) ? new URL(v.url).hostname : ''
+    const labels = names.map(name => '#' + name)
     const member = !v.cover && photos?.get(id)
     const image = member ? { binding: 'photos', member } : { binding: 'places', record: id, field: 'cover' }
-    return { id: 'place-' + id, title, lines: [lines, detail].filter(Boolean), tags, marks, disabled, image }
+    return { id: 'place-' + id, title, layout: 'media', lines: [lines, detail].filter(Boolean), subtitle, labels, tags, marks, badges, disabled, image }
   })
   const filters = [
     { title: tr('全部', 'All'), options: [
-      { id: 'status-planned', title: tr('大纲内', 'In outline') },
-      { id: 'status-unplanned', title: tr('大纲外', 'Other') },
+      { id: 'status-planned', title: tr('行程中', 'In itinerary') },
+      { id: 'status-unplanned', title: candidate },
     ] },
-    { title: tr('全部分类', 'All categories'), options: [...categories].filter(([id]) => kinds.has(id)).map(([id, title]) => ({ id: 'category-' + id, title })) },
+    { title: tr('全部分类', 'All categories'), options: [
+      ...[...categories].filter(([id]) => kinds.has(id)).map(([id, title]) => ({ id: 'category-' + id, title })),
+      ...[...tagNames].map(name => ({ id: 'tag-' + name, title: '#' + name })),
+    ] },
     { title: tr('全部日期', 'All dates'), options: [...order.keys()].filter(day => dates.has(day)).map(day => {
       const date = days.date(days.number(day))
       return { id: 'day-' + day, title: date ? day + ' · ' + planStamp.format(date) : dayLabel(day) }
@@ -2082,7 +2182,6 @@ if (cfg.mode === "plan" && !context.action) PlanController(); else if (aiws.cont
   const stamp = new Intl.DateTimeFormat(aiws.locale, { month: 'short', day: 'numeric', timeZone: 'UTC' })
   const dayMs = 86400000
   const strings = raw => (Array.isArray(raw) ? raw : [raw]).filter(s => typeof s === 'string' && !!s)
-  const tags = raw => Array.isArray(raw) ? strings(raw) : strings(raw).flatMap(s => s.split(/[\s,;，、]+/))
   const ref = (value, name) => value?.entity_id === aiws.bindings[name]?.entity_id && value.selector?.kind === 'table_record' ? value.selector.record_id : undefined
   const local = (ms, zone) => {
     const parts = new Intl.DateTimeFormat('en-CA', {
@@ -2138,6 +2237,7 @@ if (cfg.mode === "plan" && !context.action) PlanController(); else if (aiws.cont
     return el
   }
   function failure(err) {
+    if (details) aiws.placeDetail(cfg.map.entity_id, null).catch(() => {})
     if (outline) {
       aiws.outline.clear().catch(error)
       aiws.mapPresentation?.(cfg.map.entity_id, null).catch(error)
@@ -2166,17 +2266,22 @@ if (cfg.mode === "plan" && !context.action) PlanController(); else if (aiws.cont
   }
   const toMap = fullscreen === aiws.context.config.table?.entity_id
   const compact = phone && !reading
-  let data, params, panel = '', publishMap, album
+  const details = !!cfg.map?.entity_id && typeof aiws.placeDetail === 'function' && context.interactive
+  let data, params, panel = '', publishMap, album, saving = false
   let outline = compact && !!aiws.outline?.set
   let generation = 0, paramRev = 0, noticeIndex = 0, paused = false
   async function placePhotos(active) {
-    if (!outline || !bindings.photos?.capabilities.includes('read') || !active.places.some(r => !r.values.cover)) return
+    if (!bindings.photos?.capabilities.includes('read') || !details && (!outline || !active.places.some(r => !r.values.cover))) return
     const task = album ??= aiws.input('photos').listing().catch(() => null)
     const listing = await task
-    if (!outline || data !== active || task !== album) return
+    if (data !== active || task !== album) return
     const previous = active.photos
-    active.photos = planPlacePhotos(active.rows, listing?.members || {})
-    if (previous?.size || active.photos.size) active.showOutline?.()
+    active.album = new Map()
+    active.photos = planPlacePhotos(active.rows, listing?.members || {}, active.album)
+    if (previous?.size || active.photos.size) {
+      if (outline) active.showOutline?.()
+      active.showDetails?.()
+    }
   }
   async function reload() {
     const current = ++generation
@@ -2237,7 +2342,8 @@ if (cfg.mode === "plan" && !context.action) PlanController(); else if (aiws.cont
   }
   function present(days, day, rows) {
     const { places, routes, roster, currentRows, summary } = data
-    const { visits, numbers, all, visible, colors } = planProjection(rows, params, routes, team.groups, planFields, places, roster, days)
+    const projection = planProjection(rows, params, routes, team.groups, planFields, places, roster, days)
+    const { visits, numbers, all, visible, colors } = projection
     const records = new Map(all.map(r => [r.record_id, r]))
     const model = { days, summary, byDay: Map.groupBy(rows, r => days.key(r.values.date)), places: new Map(places.map(r => [r.record_id, r.values])) }
     const pointers = scopedCurrent(currentRows, team.groups, context.did)
@@ -2251,6 +2357,35 @@ if (cfg.mode === "plan" && !context.action) PlanController(); else if (aiws.cont
     const writable = context.did && can('current')
     const active = data
     const selection = params
+    const live = () => data === active && params === selection
+    const apply = async (action, record) => {
+      if (!live() || !writable || saving || !['set', 'clear'].includes(action)) return
+      if (action === 'set' ? !records.has(record) || ref(mine?.values.item, 'stops') === record : !mine?.values.item) return
+      saving = true
+      try {
+        await setCurrent(mine, 'member', context.did, context.did, action === 'set' ? localRef('stops', record) : null)
+        await reload()
+      } catch (e) { error(e) } finally { saving = false }
+    }
+    if (details) {
+      active.showDetails = () => {
+        const offered = new Map()
+        aiws.placeDetail(cfg.map.entity_id, request => {
+          if (!live() || request.mapId !== cfg.map.entity_id) return {}
+          const view = planPlaceDetail(request, model, projection, { groups: team.groups, writable, mine, album: active.album })
+          offered.set(localId(request.place, 'places'), view.actions)
+          return view
+        }, ({ place, action, target }) => {
+          if (!live()) return
+          const item = offered.get(localId(place, 'places'))?.find(a => a.id === action)
+          const id = localId(target, 'stops')
+          if (!item || (item.targets ? !item.targets.some(t => localId(t.record, 'stops') === id) : !!target)) return
+          return apply(action, id)
+        }).catch(() => {})
+      }
+      active.showDetails()
+    }
+    if (!outline) return
     const targets = new Map()
     const children = new Map()
     const add = (key, item, target) => {
@@ -2285,13 +2420,7 @@ if (cfg.mode === "plan" && !context.action) PlanController(); else if (aiws.cont
       current, travel, colors, currentLabel, focus, records: visible.map(r => r.record_id),
       setLabel: writable ? text('设为我的当前活动', 'Set as my current activity') : undefined,
       clearLabel: writable && mine?.values.item ? text('清除', 'Clear') : undefined,
-    }, async (record, action) => {
-      if (data !== active || params !== selection || !writable || !records.has(record)) return
-      try {
-        await setCurrent(mine, 'member', context.did, context.did, action === 'set' ? localRef('stops', record) : null)
-        await reload()
-      } catch (e) { error(e) }
-    })
+    }, (record, action) => records.has(record) && apply(action, record))
     publishMap = publish
     publish()?.catch(() => { if (publishMap === publish) publishMap = null })
     let tab
@@ -2314,7 +2443,7 @@ if (cfg.mode === "plan" && !context.action) PlanController(); else if (aiws.cont
       } catch (e) { error(e) }
     }
     active.showOutline = () => {
-      tab = planPlacesTab(places, rows, days, colors, active.photos)
+      tab = planPlacesTab(places, rows, days, projection, active.photos)
       aiws.outline.set({ title: text('行程大纲', 'Itinerary'), nodes, tabs: [tab] }, activate).catch(() => {
         if (data !== active || params !== selection) return
         outline = false
@@ -2342,7 +2471,7 @@ if (cfg.mode === "plan" && !context.action) PlanController(); else if (aiws.cont
     const dayLabel = text('显示日期', 'Day')
     const travellers = text('同行者的当前活动', 'Travellers’ activities')
     const chosen = chosenRows(rows, groups)
-    if (outline && data.presented !== params) {
+    if ((outline || details) && data.presented !== params) {
       data.presented = params
       present(days, day, chosen)
     }
@@ -2375,7 +2504,7 @@ if (cfg.mode === "plan" && !context.action) PlanController(); else if (aiws.cont
       ['route', text('旅游路线', 'Route'), routes.filter(r => r.record_id !== 'all').map(r => [r.record_id, r.values.title])],
       ['kind', text('活动类型', 'Activity type'), opt('kind')],
       ['activity', text('活动标签', 'Activity tag'), opt('activity_tags')],
-      ['tag', text('地点标签', 'Place tag'), idsOf(places.flatMap(r => tags(r.values.tags))).map(v => [v, v])],
+      ['tag', text('地点标签', 'Place tag'), idsOf(places.flatMap(r => placeTags(r.values.tags))).map(v => [v, v])],
     ]
     const active = filters.flatMap(([key, , options]) => params[key] ? [options.find(([id]) => id === params[key])?.[1] || params[key] + ' ?'] : [])
     if (invalid) active.unshift(text('请重选路线', 'Reselect route'))
@@ -2503,7 +2632,7 @@ if (cfg.mode === "plan" && !context.action) PlanController(); else if (aiws.cont
     if ((!compact || toMap) && !panel && !paused && data?.notices.length > 1 && !document.hidden) { noticeIndex++; render() }
   }, 6000)
   aiws.params.watch(refresh)
-  if (outline) aiws.watch('photos', () => {
+  if (outline || details) aiws.watch('photos', () => {
     album = undefined
     if (data) placePhotos(data)
   })

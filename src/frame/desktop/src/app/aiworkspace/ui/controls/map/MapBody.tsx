@@ -23,8 +23,9 @@ import { instantiate, type ProjectedNode } from '@controls/projection'
 import {
   dayGroups, mapDayFilter, projectStops, unreferencedPlaces, fitCamera, MAX_ZOOM, MIN_ZOOM, navigateHere, navigationLegs, navigationProvider, OSM_ATTRIBUTION, OSM_COPYRIGHT_URL, panCamera, PIN_SIZE, PIN_TEMPLATE,
   isSubactivity, located, mapRoutes, placeItem, PLACES_BINDING, pointAt, routeGeometry, screenPoint, segmentPoints, tileTemplate, tileUrl, TRAVEL_MODES, visibleTiles, walkingTotal, withDayWalks, zoomCamera,
-  type Camera, type DayGroup, type LatLon, type NavPlatform, type NavStop, type TravelMode,
+  type Camera, type DayGroup, type LatLon, type MapRoute, type NavPlatform, type NavStop, type TravelMode,
 } from '@controls/map'
+import { placeDetailConfig } from '@controls/placeDetail'
 import { selectedStops, stopFields, textOf } from '@controls/stops'
 import { boundIds, relativeDayNumber, resolveRelDate, newRecordId, orderKeyBetween, setValuesOps, type Json as SdkJson } from 'buckyos'
 import type { Json, Operation } from '../../../api/types'
@@ -34,12 +35,11 @@ import { useAiwsText } from '../../../useAiwsText'
 import { openBlockMenu } from '../../blockui/bus'
 import { PublishActions } from '../../blockui/PublishActions'
 import { UnboundSource } from '../data/BindDialogs'
-import { LinkedFootprints } from '../data/LinkedFootprints'
 import { bindControl } from '../data/binding'
 import { DATA_COLORS } from '../data/colors'
 import { anchorOf, ControlMenu, ControlPanel, type AnchorRect, type MenuItem } from '../data/ControlPopover'
 import { bindDialogs } from '../data/dialogBus'
-import { copyRecordLink, openControlPage, recordAnchor, requestRecordFocus, useRecordFocus } from '../data/focus'
+import { openControlPage, requestRecordFocus, useRecordFocus, type RecordFocus } from '../data/focus'
 import { localPoint, LONG_PRESS_MS, type Point } from '../data/gestures'
 import { registerControlKeys } from '../data/keys'
 import { paint, projectedAt, ProjectedView } from '../data/ProjectedView'
@@ -54,8 +54,8 @@ import { useRecordSets, useProjectedRecords, useRecords } from '../data/records'
 import { useControlView } from '../data/viewState'
 import { submitData } from '../data/write'
 import { controlInputProps, type ControlBodyProps } from '../registry'
-import { groupLabel, optionLabel, PlaceDetail, PlaceEdit, PlaceRows, placeTitle, VisitPins, type Place } from './PlaceDetail'
-import { fitVisits, underTools, visitLayout, visitTools } from './visitLayout'
+import { groupLabel, optionLabel, PlaceDetail, PlaceRows, placeTitle, VisitPins, type Place } from './PlaceDetail'
+import { fitVisits, nearbyGroups, underTools, visitLayout, visitTools } from './visitLayout'
 import { RouteLines } from './RouteLines'
 import { RoutePanel, RouteRows } from './RoutePanel'
 import { LocationPanel, LocationPins, type LocationPanelState } from './SharedLocations'
@@ -84,7 +84,6 @@ const MAP_CONTROLS = 'button, a, input, .aiws-map-credit, .aiws-map-tools, .aiws
 type Popover =
   | LocationPanelState
   | { kind: 'detail'; key: string; record?: string; anchor: AnchorRect }
-  | { kind: 'edit'; key: string; anchor: AnchorRect }
   | { kind: 'menu' | 'new'; at: LatLon; anchor: AnchorRect }
   | { kind: 'legs'; group: string; anchor: AnchorRect }
   | { kind: 'routes'; anchor: AnchorRect }
@@ -110,6 +109,8 @@ function navPlatform(phone: boolean, pointerType: 'mouse' | 'touch'): NavPlatfor
   return 'desktop'
 }
 
+const refOf = (entity_id: string, record_id: string) => ({ entity_id, selector: { kind: 'table_record' as const, record_id } })
+const samePlace = (a: Pick<Place, 'id' | 'sourceId'>, b: Place) => a.sourceId === b.sourceId && a.id === b.id
 const stopOf = (p: Place): NavStop => ({ lat: p.lat, lon: p.lon, address: p.address, title: p.title })
 
 export function MapBody({ containerId, mode, active, size, host, pointerType, phone }: ControlBodyProps) {
@@ -249,7 +250,9 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
   // ---- session state
   const [selected, setSelected] = useState<string | null>(null)
   const [popover, setPopover] = useState<Popover | null>(null)
-  const editor = ordered && fieldMap.walk && fieldMap.prepare_walks && writable(stopsId) && !printing
+  const presenter = placeDetailConfig(config.place_detail).presenter
+  const prepareLabel = fieldMap.prepare_walks || (presenter && textOf(config.phone_prepare_walks))
+  const editor = ordered && fieldMap.walk && prepareLabel && writable(stopsId) && !printing
     ? { source: stopsId, fields: fieldMap, rows: visits.rows, places: available } : undefined
   const { planned: shownRoutes, retry, prepare, prepareOne, usesPublicRouting } = useWalkingRoutes(visibleRoutes, !printing && (showLines || popover?.kind === 'routes'), editor)
   const walks = useMemo(() => walkingTotal(shownRoutes.flatMap((r) => r.segments)), [shownRoutes])
@@ -295,7 +298,7 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
     if (overview) { setMoved(null); setPendingDetail(null) }
     setSelected(null)
     setPicking(null)
-    if (popover?.kind !== 'edit') setPopover(null)
+    setPopover(null)
   }
   if (requestedStop && requestedStop !== locatedStop && requestedPlace) {
     setLocatedStop(requestedStop)
@@ -547,9 +550,17 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
       }
     }
   }
-  useRecordFocus(containerId, (focus) => {
-    const p = places.find(x => x.id === focus.record) ?? (overview ? byKey.get(mainSource + '/' + focus.record) : undefined)
-    if (p) focusPlace(p)
+  const [link, setLink] = useState<RecordFocus>()
+  useRecordFocus(containerId, setLink)
+  useEffect(() => {
+    if (!link || !sourceIds.length || schedule.loading || visits.loading || choices.loading || sourceIds.some(id => snapshots.get(id)?.loading)) return
+    const source = link.occurrence?.startsWith('place:') ? link.occurrence.slice(6) : undefined
+    const p = places.find(x => x.id === link.record && (!source || x.sourceId === source)) ?? (overview ? byKey.get((source ?? mainSource) + '/' + link.record) : undefined)
+    const timer = window.setTimeout(() => {
+      setLink(undefined)
+      if (p) focusPlace(p)
+    }, 0)
+    return () => window.clearTimeout(timer)
   })
   useEffect(() => {
     if (!pendingDetail) return
@@ -557,7 +568,7 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
     if (!p) return
     const timer = window.setTimeout(() => {
       setPendingDetail(null)
-      openDetail(p, viewEl?.querySelector(`[data-item="${CSS.escape(p.key)}"][data-node="pin"]`))
+      openDetail(p, viewEl?.querySelector(`[data-item="${CSS.escape(p.key)}"][data-node="pin"]`), requestedPlace?.key === p.key ? requestedStop?.record : undefined)
     }, 60)
     return () => window.clearTimeout(timer)
   })
@@ -676,7 +687,7 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
   }
   const dayShown = !overview && (filter !== null || (projection && shownGroups.length === 1)) ? shownGroups[0] : undefined
   const dayLegs = dayShown && !shownRoutes.some((r) => r.index >= 0) ? legsOf(dayShown) : []
-  const walkAction = prepare ? (
+  const walkAction = prepare && fieldMap.prepare_walks ? (
     <button type="button" className="aiws-dc-ghostbtn" {...controlInputProps(active, walks.pending === 0)} data-testid={'aiws-prepare-walks-' + containerId}
       title={usesPublicRouting ? t('aiworkspace.map.walkSend') : undefined} onClick={prepare}>
       {walks.failed ? t('aiworkspace.map.walkRetry') : fieldMap.prepare_walks}
@@ -687,18 +698,53 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
     </button>
   ) : null
   const pickingTitle = picking?.kind === 'locate' ? placeTitle(t, byKey.get(picking.key) ?? { title: '' } as Place) : ''
-  const detail = popover && (popover.kind === 'detail' || popover.kind === 'edit') ? byKey.get(popover.key) : undefined
-  const nearby = layout?.pins.find(pin => pin.place === detail)?.nearby ?? []
+  const requestedDetail = popover?.kind === 'detail' ? byKey.get(popover.key) : undefined
+  const readable = (p: Place) => capsOf(p.sourceId).includes('read') && !snapshots.get(p.sourceId)?.error
+  const detail = requestedDetail && readable(requestedDetail) ? requestedDetail : undefined
+  const group = detail && nearbyGroups([...shownLocated, ...otherPins], cam, viewSize).find(g => g.places.includes(detail))
+  const nearby = new Map<string, Place>()
+  if (detail) for (const p of group?.places ?? [detail]) {
+    const key = JSON.stringify([p.sourceId, p.id])
+    if (readable(p) && !nearby.has(key)) nearby.set(key, samePlace(p, detail) ? detail : p)
+  }
   const visit = detail?.visit
-  const arrival = visit ? shownRoutes.find(route => route.arrival === visit.number) : undefined
-  const record = popover?.kind === 'detail' && popover.record && popover.record === arrival?.record ? popover.record : visit?.record
-  const related = visit && detail && projection ? [...new Set((nearby.length ? nearby : [detail]).flatMap(p => projection.visits.get(p.key) ?? []))]
-    .sort((a, b) => Number(b.record_id === record) - Number(a.record_id === record)) : []
+  const same = detail ? shownPlaces.filter(p => samePlace(p, detail)) : []
+  const readStops = projection && !visits.error && capsOf(stopsId).includes('read')
+  const arrivals = detail && readStops ? shownRoutes.filter(r => r.record && (r.arrival != null
+    ? same.some(p => p.visit?.number === r.arrival) : r.to && samePlace(r.to, detail))) : []
+  const arrival = visit ? arrivals.find(route => route.arrival === visit.number) : undefined
+  const related = readStops
+    ? [...new Map(same.flatMap(p => projection.visits.get(p.key) ?? []).map(row => [row.record_id, row])).values()] : []
+  const selectedRecord = popover?.kind === 'detail' && popover.record
+  const record = selectedRecord && related.some(row => row.record_id === selectedRecord) ? selectedRecord : visit?.record
   const activity = related.find(r => r.record_id === record)?.values
   const time = textOf(activity?.[fieldMap.time]) || optionLabel(visits.fields, fieldMap.period, textOf(activity?.[fieldMap.period]))
-  const walk = arrival?.segments[0]?.walk
+  const routeDetail = (route?: MapRoute, compact = false) => {
+    if (!route) return null
+    const walk = route.segments[0]?.walk
+    return <div key={route.index} className="aiws-map-place-route">
+      {compact && route.mode === 'walking'
+        ? <span>{walkingSummary(text, walkingTotal(route.segments))}</span>
+        : <RouteRows routes={[route]} colors={colors} />}
+      {route.mode === 'walking' && <>
+        {prepareOne && route.input && (walk === 'idle' || walk === 'failed') &&
+          <button type="button" data-testid={'aiws-prepare-walks-' + containerId} onClick={() => prepareOne(route.input!)}>
+            {walk === 'failed' ? t('aiworkspace.map.walkRetry') : prepareLabel}
+          </button>}
+        {usesPublicRouting && <span className="aiws-map-walk-credit">
+          {typeof walk !== 'object' && t('aiworkspace.map.walkSend') + ' '}
+          <a href="https://routing.openstreetmap.de/about.html" target="_blank" rel="noopener noreferrer">OSRM · FOSSGIS</a>
+          {' · '}<a href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noopener noreferrer">{t('aiworkspace.map.fixMap')}</a>
+        </span>}
+      </>}
+    </div>
+  }
   const legsGroup = popover?.kind === 'legs' ? groups.find((g) => g.key === popover.group) : undefined
   const attribution = ownTiles && typeof config.tile_attribution === 'string' && config.tile_attribution.trim() ? config.tile_attribution.trim().slice(0, 256) : null
+  const credit = <div className="aiws-map-credit" data-testid={`aiws-map-credit-${containerId}`} title={t('aiworkspace.map.attributionTitle')}>
+    {attribution && <>{attribution} · </>}
+    <a href={OSM_COPYRIGHT_URL} target="_blank" rel="noopener noreferrer">{OSM_ATTRIBUTION}</a>
+  </div>
 
   return (
     <div ref={rootRef} className={`aiws-dc aiws-map${active ? ' is-active' : ''}${phone ? ' is-phone' : ''}${overview ? ' is-overview' : ''}`} data-testid={`aiws-map-${containerId}`} data-host={host}
@@ -758,7 +804,13 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
         </span>}
         {projection && schedule.enabled && !picking && <MapStickers schedule={schedule} pins={anchors} visits={projection.visits} size={viewSize} />}
         {layout && <VisitPins pins={layout.pins} selected={selected} current={presentation?.currentLabel || t('aiworkspace.map.now')} containerId={containerId} onOpen={openDetail} />}
-        {pinNodes.map((n) => <ProjectedView key={n.id} node={n} className={selected === n.item ? 'is-selected' : undefined} />)}
+        {pinNodes.map(n => {
+          const p = n.node === 'pin' && active && !picking ? byKey.get(n.item) : undefined
+          return <ProjectedView key={n.id} node={n} className={selected === n.item ? 'is-selected' : undefined}>
+            {p && <button type="button" className="aiws-map-pin-focus" aria-label={placeTitle(t, p)}
+              onClick={e => { if (!e.detail) openDetail(p, e.currentTarget) }} />}
+          </ProjectedView>
+        })}
         {!picking && <LocationPins cam={cam} size={viewSize} locations={locations} active={active} open={setPopover} />}
         {here && here.x >= 0 && here.x <= viewSize.w && here.y >= 0 && here.y <= viewSize.h && (
           <span className="aiws-map-location" role="img" aria-label={t('aiworkspace.map.currentLocation')} data-testid={`aiws-map-location-${containerId}`}
@@ -800,10 +852,7 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
             <Navigation size={15} aria-hidden="true" />{t('aiworkspace.map.navigateDay')}
           </button>
         )}
-        <div className="aiws-map-credit" data-testid={`aiws-map-credit-${containerId}`} title={t('aiworkspace.map.attributionTitle')}>
-          {attribution && <>{attribution} · </>}
-          <a href={OSM_COPYRIGHT_URL} target="_blank" rel="noopener noreferrer">{OSM_ATTRIBUTION}</a>
-        </div>
+        {(!phone || !detail) && credit}
       </div>
       {!overview && (showLines || popover?.kind === 'routes') && walks.total > 0 && (
         <div className="aiws-map-walking-total" data-testid="aiws-map-walk-total" role="status">
@@ -828,65 +877,43 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
           focus={({ lat, lon }) => moveTo({ lat, lon, zoom: Math.max(cam.zoom, 15) })} />
       )}
       {popover?.kind === 'detail' && detail && (
-        <ControlPanel anchor={popover.anchor} onClose={() => setPopover(null)} label={t('aiworkspace.map.detail')} testId={`aiws-map-popover-${containerId}`}>
-          {nearby.length > 1 && <div className="aiws-map-visit-switch">
-            {nearby.map(p => <button type="button" key={p.key} aria-pressed={p === detail} data-testid={'aiws-map-visit-' + p.visit!.number}
-              onClick={() => openDetail(p)}>
-              <span className="aiws-map-num" style={{ background: colorOf(p) }}>{numberOf(p)}</span>
-              {p.visit!.day !== visit?.day && (p.date || p.visit!.day)}
-              {placeTitle(t, p)}
-            </button>)}
+        <PlaceDetail place={detail} credit={credit} places={[...nearby.values()]} fields={snapshots.get(detail.sourceId)?.fields} dateFmt={dateFmt} tagsField={fieldMap.tags}
+          anchor={popover.anchor} onClose={() => setPopover(null)} onSwitch={p => {
+            setSelected(p.key)
+            setPopover({ kind: 'detail', key: p.key, anchor: popover.anchor })
+          }}
+          context={{
+            mapId: containerId, place: refOf(detail.sourceId, detail.id), number: visit?.number,
+            records: related.map(row => refOf(stopsId, row.record_id)),
+            routes: arrivals.flatMap(r => r.record ? [refOf(stopsId, r.record)] : []),
+            focus: record && stopsId ? refOf(stopsId, record) : undefined,
+          }}
+          canWrite={writable(detail.sourceId)} noWrite={noWrite} navigateUrl={navigateHere(stopOf(detail), { mode: travelMode })}
+          onLocate={() => { setPopover(null); setPicking({ kind: 'locate', key: detail.key }) }}
+          onDelete={() => { setPopover(null); remove(detail) }}
+          select={selectVisit} route={id => routeDetail(arrivals.find(route => route.record === id), true)}
+          walking={id => arrivals.some(route => route.record === id && route.mode === 'walking')}
+          progress={!presenter && record && presentation?.setLabel && !readOnlyNow && mode !== 'presentation_edit' && <div className="aiws-map-progress">
+            {arrival?.record && arrival.record !== visit?.record && <select aria-label={t('aiworkspace.map.stops')} value={record}
+              onChange={e => setPopover({ ...popover, record: e.target.value })}>
+              {related.filter(row => row.record_id === visit?.record || row.record_id === arrival.record).map(row =>
+                <option key={row.record_id} value={row.record_id}>{textOf(row.values[fieldMap.title]) || row.record_id}</option>)}
+            </select>}
+            <button type="button" className="aiws-primary" data-testid="aiws-map-set-current"
+              disabled={!!presentation.clearLabel && record === presentation.current} onClick={e => { if (e.isTrusted) presentation.onAction(record, 'set') }}>
+              {presentation.setLabel}
+            </button>
+            {presentation.clearLabel && <button type="button" data-testid="aiws-map-clear-current" onClick={e => { if (e.isTrusted) presentation.onAction(record, 'clear') }}>
+              {presentation.clearLabel}
+            </button>}
           </div>}
-          {projection && !overview && <div className="aiws-schedule-current">
-            {listVisits(projection.visits.get(detail.key) ?? [])}
-          </div>}
-          <PlaceDetail place={detail} color={colorOf(detail)} number={numberOf(detail)} fields={snapshots.get(detail.sourceId)?.fields} dateFmt={dateFmt} tagsField={fieldMap.tags}
-            canWrite={writable(detail.sourceId)} noWrite={noWrite} navigateUrl={navigateHere(stopOf(detail), { mode: travelMode })}
-            onEdit={() => setPopover({ kind: 'edit', key: detail.key, anchor: popover.anchor })}
-            onLocate={() => { setPopover(null); setPicking({ kind: 'locate', key: detail.key }) }}
-            onDelete={() => { setPopover(null); remove(detail) }}
-            onCopyLink={() => copyRecordLink(store, containerId, detail.id, null, t('aiworkspace.datactl.linkCopied'))}
-            onAnnotate={ui.annotate ? () => { setPopover(null); ui.annotate?.(recordAnchor(detail.sourceId, detail.id, placeTitle(t, detail))) } : null}>
-            {visit && <>
-              <span data-testid="aiws-map-detail-when">
-                {[detail.date || (visit.day === 'none' ? t('aiworkspace.map.unplanned') : visit.day), time, visit.current && presentation?.currentLabel].filter(Boolean).join(' · ')}
-              </span>
-              {arrival && <RouteRows routes={[arrival]} colors={colors} />}
-              {arrival?.mode === 'walking' && <>
-                {prepareOne && arrival.input && (walk === 'idle' || walk === 'failed') &&
-                  <button type="button" data-testid={'aiws-prepare-walks-' + containerId} onClick={() => prepareOne(arrival.input!)}>
-                    {walk === 'failed' ? t('aiworkspace.map.walkRetry') : fieldMap.prepare_walks}
-                  </button>}
-                {usesPublicRouting && <span className="aiws-map-walk-credit">
-                  {typeof walk !== 'object' && t('aiworkspace.map.walkSend') + ' '}
-                  <a href="https://routing.openstreetmap.de/about.html" target="_blank" rel="noopener noreferrer">OSRM · FOSSGIS</a>
-                  {' · '}<a href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noopener noreferrer">{t('aiworkspace.map.fixMap')}</a>
-                </span>}
-              </>}
-              {record && presentation?.setLabel && !readOnlyNow && mode !== 'presentation_edit' && <div className="aiws-map-progress">
-                {arrival?.record && arrival.record !== visit.record && <select aria-label={t('aiworkspace.map.stops')} value={record}
-                  onChange={e => openDetail(detail, null, e.target.value)}>
-                  {related.filter(row => row.record_id === visit.record || row.record_id === arrival.record).map(row =>
-                    <option key={row.record_id} value={row.record_id}>{textOf(row.values[fieldMap.title]) || row.record_id}</option>)}
-                </select>}
-                <button type="button" className="aiws-primary" data-testid="aiws-map-set-current"
-                  disabled={!!presentation.clearLabel && record === presentation.current} onClick={e => { if (e.isTrusted) presentation.onAction(record, 'set') }}>
-                  {presentation.setLabel}
-                </button>
-                {presentation.clearLabel && <button type="button" data-testid="aiws-map-clear-current" onClick={e => { if (e.isTrusted) presentation.onAction(record, 'clear') }}>
-                  {presentation.clearLabel}
-                </button>}
-              </div>}
-              <div className="aiws-schedule-current">{listVisits(related)}</div>
-            </>}
-          </PlaceDetail>
-          <LinkedFootprints source={boundIds(bindings.footprints)[0]} field="place" target={detail.sourceId} id={detail.id} />
-        </ControlPanel>
-      )}
-      {popover?.kind === 'edit' && detail && (
-        <ControlPanel anchor={popover.anchor} onClose={() => setPopover(null)} label={t('aiworkspace.map.editPlace')} width={380} testId={`aiws-map-popover-${containerId}`}>
-          <PlaceEdit place={detail} fields={snapshots.get(detail.sourceId)?.fields ?? []} canWrite={writable(detail.sourceId)} noWrite={noWrite} />
-        </ControlPanel>
+          legacy={readStops && <>
+            {visit && <span data-testid="aiws-map-detail-when">
+              {[detail.date || (visit.day === 'none' ? t('aiworkspace.map.unplanned') : visit.day), time, visit.current && presentation?.currentLabel].filter(Boolean).join(' · ')}
+            </span>}
+            {arrivals.map(route => routeDetail(route))}
+            {related.length > 0 && <div className="aiws-schedule-current">{listVisits(related)}</div>}
+          </>} />
       )}
       {popover?.kind === 'menu' && canAddHere && (
         <ControlPanel anchor={popover.anchor} onClose={() => setPopover(null)} label={`${round6(popover.at.lat)}, ${round6(popover.at.lon)}`} width={220} testId={`aiws-map-popover-${containerId}`}>
@@ -919,7 +946,7 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
               {legsOf(g).map((leg, i) => <a className="aiws-link" key={i} href={leg.url} target="_blank" rel="noopener">{legLabel(g, leg, i)}</a>)}
             </div>
           )) : <RoutePanel containerId={containerId} routes={shownRoutes} colors={colors} places={places} filter={filter} groups={shownGroups} dateFmt={dateFmt}
-            configured={config.routes} canEdit={canBind && !projection} walkAction={walkAction} defaultMode={travelMode} onShow={(points) => {
+            configured={config.routes} canEdit={canBind && !projection && !loading} walkAction={walkAction} defaultMode={travelMode} onShow={(points) => {
               if (!showLines) ctl.set({ lines: true })
               moveTo(fitCamera(points, viewSize, { padding: phone ? 40 : 56, maxZoom: 17 }))
               setPopover(null)

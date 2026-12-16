@@ -12,7 +12,7 @@ const noop = () => {}
 export function usePhotoDirectory(items?: string, photos?: string, places?: string, footprints?: string, itemFields?: Json) {
   const store = useStore()
   const directory = useEntity(photos ?? '')
-  const source = items && directory?.type_id === 'buckyos.dir' && !directory.deleted && directory.capabilities.includes('read') ? directory.entity_id : ''
+  const source = (items || places) && directory?.type_id === 'buckyos.dir' && !directory.deleted && directory.capabilities.includes('read') ? directory.entity_id : ''
   const { base } = useTableBase(source ? items : undefined)
   const options = {
     ...(itemFields && { item_fields: itemFields }), ...(places && { places }), ...(items && { items }), ...(footprints && { footprints }),

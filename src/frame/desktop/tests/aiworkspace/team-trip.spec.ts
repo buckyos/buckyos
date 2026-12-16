@@ -1,3 +1,4 @@
+import { addFootprint, ndn } from 'buckyos'
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { renderPackage } from './print-package'
@@ -24,10 +25,10 @@ const plan = [
   item(8, '远足', 'D2', { period: 'morning', duration_min: 180, choice: ref('choices', 'g2') }),
   item(9, '参观庭园', 'D2', { period: 'morning', duration_min: 180, choice: ref('choices', 'g2') }),
 ]
-async function create(api: Api, empty = false, dates?: { start_date: string; end_date: string }) {
+async function create(api: Api, empty = false, dates?: { start_date: string; end_date: string }, roster = members) {
   const trip = await api.rpc(alice, 'ext.create_from_template', {
     pkg_id: 'team-trip.buckyos.bns.did', template_id: 'team-trip', title: 'T1 ' + Date.now(),
-    data: { destination: { name: dates ? 'México' : 'Kyoto' }, members, ...(dates ? { dates } : empty ? {} : { dates: { start_date: '2027-03-24', end_date: '2027-03-26' } }) },
+    data: { destination: { name: dates ? 'México' : 'Kyoto' }, members: roster, ...(dates ? { dates } : empty ? {} : { dates: { start_date: '2027-03-24', end_date: '2027-03-26' } }) },
   })
   expect(trip.workspace_id, JSON.stringify(trip)).toBeTruthy()
   const info = await api.rpc(alice, 'ws.get_info', { workspace_id: trip.workspace_id })
@@ -504,6 +505,8 @@ test.describe('M01–02', () => {
       await expect.poll(zoom).toBe(fitted)
       await picture(page, 'phone-' + width)
       await page.locator('[data-proj="places-map~num~places/p1"]').tap()
+      await page.getByTestId('aiws-panel-expand').tap()
+      await page.getByTestId('aiws-map-tab-itinerary').tap()
       await expect(page.getByTestId('aiws-stop-i2')).toBeVisible()
       const visible = await api.table(bob, ws.workspace_id, { source_id: 'places' })
       expect(visible.rows.map((row: { record_id: string }) => row.record_id).sort()).toEqual(places.map(row => row.record_id))
@@ -583,22 +586,25 @@ test.describe('M01–02', () => {
   test('the places tab filters photo cards and centers the map without changing the daily route or fit', async ({ api, page }) => {
     const ws = await create(api, true)
     const place = (id: string) => ref('places', id)
-    const photo = await api.uploadAsset(alice, ws.workspace_id, PNG)
+    const photo = await api.read(alice, ws.workspace_id, 'art-arashiyama-cover')
     const rows = [
-      { record_id: 'station', values: { title: '中央车站', lat: 35.006, lon: 135.752 } },
-      { record_id: 'park', values: { title: '河畔公园', lat: 35, lon: 135.74 } },
-      { record_id: 'gallery', values: { title: '画廊', lat: 35.013, lon: 135.748 } },
-      { record_id: 'temple', values: { title: '古寺', lat: 35.02, lon: 135.77 } },
-      { record_id: 'cafe', values: { title: '茶馆', category: 'food', address: '河街 3 号', note: '周一休息', lat: 35.003, lon: 135.764 } },
-      { record_id: 'far', values: { title: '远郊小镇', lat: 34, lon: 133 } },
+      { record_id: 'station', values: { title: '中央车站', category: 'transport', address: '站前广场北口', tags: '换乘，餐饮', lat: 35.006, lon: 135.752 } },
+      { record_id: 'park', values: { title: '河畔公园', category: 'sight', address: '滨河路 12 号', tags: '赏樱、散步', lat: 35, lon: 135.74 } },
+      { record_id: 'gallery', values: { title: '画廊', category: 'sight', address: '河街 8 号', tags: '散步,艺术', lat: 35.013, lon: 135.748 } },
+      { record_id: 'temple', values: { title: '古寺', category: 'sight', address: '东山路 6 号', tags: '祈福 摄影', lat: 35.02, lon: 135.77 } },
+      { record_id: 'cafe', values: { title: '茶馆', category: 'food', address: '河街 3 号', tags: '抹茶;河景，抹茶', note: '周一休息', lat: 35.003, lon: 135.764 } },
+      { record_id: 'far', values: { title: '远郊小镇', category: 'sight', lat: 34, lon: 133,
+        address: '奈良县东大寺参道南侧的游客服务中心', url: 'https://maps.app.goo.gl/trip', tags: '赏樱、摄影、艺术、河景、祈福' } },
       { record_id: 'unknown', values: { title: '待定民宿' } },
     ]
     const inserted = await api.commit(alice, ws, [
       { op: 'table.insert_records', source_id: 'places', records: rows },
       { op: 'table.insert_records', source_id: 'place_media', records: [
         { record_id: 'cover', values: { title: '车站封面', role: 'cover', place: place('station'), image: { entity_id: 'art-kyoto-hero' } } },
+        { record_id: 'nara', values: { title: '小镇封面', role: 'cover', place: place('far'), image: { entity_id: 'art-nara-cover' } } },
+        { record_id: 'inari', values: { title: '古寺封面', role: 'cover', place: place('temple'), image: { entity_id: 'art-inari-cover' } } },
       ] },
-      { op: 'dir.set_member', entity_id: 'photos-d', name: 'tea.png', member: { kind: 'file', object_id: photo.object_id }, expect: { rev: 0 } },
+      { op: 'dir.set_member', entity_id: 'photos-d', name: 'tea.webp', member: { kind: 'file', object_id: photo.content.payload.object_id }, expect: { rev: 0 } },
       { op: 'table.insert_records', source_id: 'plan', records: [
         item(0, '抵达', 'D0', { place: place('station') }),
         item(1, '散步', 'D1', { place: place('park') }),
@@ -608,8 +614,8 @@ test.describe('M01–02', () => {
     ])
     expect(inserted.status, JSON.stringify(inserted)).toBe('accepted')
     const { members } = await api.rpc(alice, 'dir.list', { workspace_id: ws.workspace_id, entity_id: 'photos-d' })
-    const linked = await api.commit(alice, ws, [{ op: 'dir.link', entity_id: 'photos-d', name: 'tea.png',
-      expect: { rev: members['tea.png'].rev }, link: { place: photoTarget('places', 'cafe') } }])
+    const linked = await api.commit(alice, ws, [{ op: 'dir.link', entity_id: 'photos-d', name: 'tea.webp',
+      expect: { rev: members['tea.webp'].rev }, link: { place: photoTarget('places', 'cafe') } }])
     expect(linked.status, JSON.stringify(linked)).toBe('accepted')
     const head = await api.headSeq(alice, ws.workspace_id)
     await openWorkspacePage(page, alice, ws.workspace_id)
@@ -629,28 +635,60 @@ test.describe('M01–02', () => {
     const gallery = outlineItem(page, 'place-gallery')
     const park = outlineItem(page, 'place-park')
     const station = outlineItem(page, 'place-station')
-    const outside = tree.getByRole('button', { name: '大纲外' })
+    const candidates = tree.getByRole('button', { name: '候选', exact: true })
     const category = tree.getByRole('combobox', { name: '全部分类' })
     const date = tree.getByRole('combobox', { name: '全部日期' })
     await expect(photos).toHaveCount(rows.length)
     await expect(cafe.locator('strong')).toHaveText('茶馆')
-    await expect(cafe.locator('small')).toHaveText('未列入行程 · 餐饮')
+    await expect(cafe.locator('.aiws-phone-card-caption')).not.toContainText(/候选|餐饮/)
+    await expect(cafe.locator('.aiws-phone-card-badges [title="候选"]')).toBeVisible()
+    await expect(cafe.locator('.aiws-phone-card-badges [title="餐饮"] svg')).toBeVisible()
+    await expect(cafe).toHaveAccessibleName(/候选/)
+    await expect(cafe).toHaveAccessibleName(/餐饮/)
+    await expect(cafe.getByText('河街 3 号')).toBeVisible()
     await expect(cafe).toHaveAccessibleName(/河街 3 号/)
-    await expect(gallery).toContainText('子活动')
-    await expect(park.locator('.aiws-phone-card-mark')).toHaveText('D1')
+    await expect(cafe.getByText('#抹茶')).toBeVisible()
+    await expect(cafe.getByText('#河景')).toBeVisible()
+    expect((await category.locator('option[value^="tag-"]').allTextContents()).sort()).toEqual(
+      ['#换乘', '#餐饮', '#赏樱', '#散步', '#艺术', '#祈福', '#摄影', '#抹茶', '#河景'].sort())
+    await expect(gallery.locator('.aiws-phone-card-caption')).not.toContainText(/子活动|景点/)
+    await expect(gallery.locator('.aiws-phone-card-badges [title="子活动"]')).toBeVisible()
+    await expect(gallery).toHaveAccessibleName(/子活动/)
+    await expect(gallery.locator('.aiws-phone-card-mark')).toHaveText('D1')
     await expect(gallery.locator('.aiws-phone-card-mark')).toHaveCSS('background-color', 'rgb(235, 138, 57)')
-    await expect(station.locator('.aiws-phone-card-mark')).toHaveText('D0')
+    await expect(station.locator('.aiws-phone-card-mark')).toHaveText('D0-1')
+    const d1Stops = ['park', 'temple']
+    for (const [i, id] of d1Stops.entries()) {
+      await expect(outlineItem(page, 'place-' + id).locator('.aiws-phone-card-mark')).toHaveText('D1-' + (i + 1))
+    }
     await expect(cafe.locator('.aiws-phone-card-mark')).toHaveCount(0)
-    for (const card of [station, cafe]) {
+    const far = outlineItem(page, 'place-far')
+    for (const card of [station, cafe, far]) {
       await expect.poll(() => card.locator('img').evaluateAll(images => (images[0] as HTMLImageElement)?.naturalWidth ?? 0)).toBeGreaterThan(0)
     }
+    await expect(far.getByText('maps.app.goo.gl')).toBeVisible()
+    await expect(far.locator('.aiws-phone-card-labels > *')).toHaveText(['#赏樱', '#摄影', '#艺术', '#河景', '#祈福'])
+    await expect(far).toHaveAccessibleName(/#祈福/)
+    const box = (await far.boundingBox())!
+    expect(box.y + box.height).toBeLessThan((await gallery.boundingBox())!.y)
     await expect(park.locator('.aiws-phone-card-photo > svg')).toBeVisible()
     await picture(page, 'map-place-list')
-    await tree.getByRole('button', { name: '大纲内' }).tap()
+    await category.selectOption('tag-餐饮')
+    await expect(photos).toHaveCount(1)
+    await expect(station).toBeVisible()
+    await category.selectOption('category-food')
+    await expect(photos).toHaveCount(1)
+    await expect(cafe).toBeVisible()
+    await category.selectOption('')
+    await tree.getByRole('button', { name: '行程中', exact: true }).tap()
     await expect(photos).toHaveCount(3)
+    await picture(page, 'map-place-planned')
     await date.selectOption('day-D1')
     await expect(photos).toHaveCount(2)
-    await outside.tap()
+    await category.selectOption('tag-散步')
+    await expect(photos).toHaveCount(1)
+    await expect(park).toBeVisible()
+    await candidates.tap()
     await expect(photos).toHaveCount(1)
     await expect(gallery).toBeVisible()
     await category.selectOption('category-food')
@@ -669,12 +707,14 @@ test.describe('M01–02', () => {
     await expect(mapTool(page, 'fit')).toHaveAccessibleName('适配当前行程')
     await expect(map).toHaveAttribute('data-center', '35.00300,135.76400')
     await expect(detail).toHaveCount(0)
-    await expect(page.getByTestId('aiws-map-set-current')).toHaveCount(0)
+    await expect(page.getByTestId('aiws-map-action-set')).toHaveCount(0)
     await expect(schedule(page, 'switch')).toHaveAccessibleName('行程路线')
     await expect(page.getByTestId('aiws-quick')).toBeInViewport()
     await mapTool(page, 'fit').tap()
     await expect(map).not.toHaveAttribute('data-center', '35.00300,135.76400')
-    await expect(page.locator('.aiws-map-visit-number')).toHaveText(['1', '2'])
+    for (const [i, id] of d1Stops.entries()) {
+      await expect(pin(page, id).locator('.aiws-map-visit-number')).toHaveText(String(i + 1))
+    }
     await expect(page.locator('g[data-arrival]')).toHaveCount(1)
     const center = (await map.getAttribute('data-center'))!
     const zoom = (await map.getAttribute('data-zoom'))!
@@ -688,10 +728,10 @@ test.describe('M01–02', () => {
     await expect(detail).toContainText('茶馆')
     await page.keyboard.press('Escape')
     await cards()
-    await expect(outside).toHaveAttribute('aria-pressed', 'true')
+    await expect(candidates).toHaveAttribute('aria-pressed', 'true')
     await expect(category).toHaveValue('category-food')
     await category.selectOption('')
-    await outlineItem(page, 'place-far').tap()
+    await far.tap()
     await expect(map).toHaveAttribute('data-center', '34.00000,133.00000')
     await expect(map).toHaveAttribute('data-zoom', zoom)
     await expect(candidate('far')).toBeInViewport()
@@ -701,7 +741,8 @@ test.describe('M01–02', () => {
     await expect(map).toHaveAttribute('data-zoom', zoom)
     await cards()
     await expect(outlineItem(page, 'place-unknown')).toBeDisabled()
-    await expect(outlineItem(page, 'place-unknown')).toContainText('暂无坐标')
+    await expect(outlineItem(page, 'place-unknown')).toHaveAccessibleName(/暂无坐标/)
+    await expect(outlineItem(page, 'place-unknown').locator('.aiws-phone-card-badges [title="未分类"]')).toHaveText('未分类')
     await expect(map).toHaveAttribute('data-center', center)
     await tree.getByRole('button', { name: '全部', exact: true }).tap()
     await station.tap()
@@ -746,6 +787,25 @@ test.describe('M01–02', () => {
     await category.selectOption('category-sight')
     const card = outlineItem(page, 'place-p1')
     await expect(card.locator('img')).toBeVisible()
+    const photoBox = (await card.locator('.aiws-phone-card-photo').boundingBox())!
+    const captionBox = (await card.locator('.aiws-phone-card-caption').boundingBox())!
+    const cardBox = (await card.boundingBox())!
+    expect(photoBox.x + photoBox.width).toBeLessThanOrEqual(captionBox.x + 1)
+    expect(captionBox.x + captionBox.width).toBeLessThanOrEqual(cardBox.x + cardBox.width + 1)
+    const sight = card.locator('.aiws-phone-card-badges [title="景点"]')
+    await expect(sight.locator('svg')).toBeVisible()
+    await expect(card).toHaveAccessibleName(/景点/)
+    const numbers = card.locator('.aiws-phone-card-mark')
+    await expect(numbers).toHaveText(['D1-1', 'D1-3'])
+    const lastNumber = (await numbers.last().boundingBox())!
+    const badge = (await sight.boundingBox())!
+    expect(lastNumber.y + lastNumber.height).toBeLessThan(badge.y)
+    expect(lastNumber.x + lastNumber.width).toBeLessThanOrEqual(photoBox.x + photoBox.width)
+    expect(badge.x).toBeGreaterThanOrEqual(photoBox.x)
+    expect(badge.x + badge.width / 2).toBeLessThan(photoBox.x + photoBox.width / 2)
+    expect(badge.y).toBeGreaterThan(photoBox.y + photoBox.height / 2)
+    expect(badge.y + badge.height).toBeLessThanOrEqual(photoBox.y + photoBox.height + 1)
+    await expect(card.getByText('#河畔')).toBeInViewport()
     await picture(page, 'map-place-narrow')
     await page.setViewportSize({ width: 844, height: 390 })
     await expect(category).toHaveValue('category-sight')
@@ -765,10 +825,163 @@ test.describe('M01–02', () => {
     await expect(page.getByTestId('aiws-map-detail')).toHaveCount(0)
   })
 
+  test('station 4 and hotel 5 share a pin but keep their own stamp, photos, topics, visits and flag targets', async ({ api, page }) => {
+    const ws = await create(api, true, { start_date: '2027-12-19', end_date: '2027-12-20' }, [...members, { name: '同行者', user_id: 'hiker' }])
+    const { workspace_id } = ws
+    const viewer = 'tok-foot'
+    const place = (i: number) => ref('places', 'p' + i)
+    const points = [[34.985, 135.758], [34.99, 135.773], [34.998, 135.762], [34.995, 135.785], [34.9951, 135.7851]]
+    const titles = ['京都站', '三十三间堂', '鸭川', '清水寺', '东山酒店']
+    const photos = ['kiyomizu', 'arashiyama', 'inari', 'nara']
+    const files = await Promise.all(photos.map(async name => {
+      const asset = await api.read(alice, workspace_id, 'art-' + name + '-cover')
+      return { name: name + '.webp', id: asset.content.payload.object_id }
+    }))
+    const summary = (await api.table(alice, workspace_id, { source_id: 'trip' })).rows.find(row => row.record_id === 'summary')!
+    const added = await api.commit(alice, ws, [
+      { op: 'table.set_values', source_id: 'trip', values: [{ record_id: 'summary', field_id: 'status', value: 'travel', expect: { rev: summary.revs.status ?? 0 } }] },
+      { op: 'table.insert_records', source_id: 'places', records: titles.map((title, i) => ({
+        record_id: 'p' + (i + 1), values: { title, category: i === 4 ? 'lodging' : 'sight', lat: points[i][0], lon: points[i][1],
+          ...(i >= 3 && { ext: { local_name: i === 3 ? 'Kiyomizu-dera' : 'Higashiyama Hotel' } }) },
+      })) },
+      { op: 'table.insert_records', source_id: 'place_media', records: [
+        { record_id: 'cover', values: { title: '清水寺', place: place(4), role: 'cover', image: { entity_id: 'art-kiyomizu-cover' } } },
+      ] },
+      { op: 'table.insert_records', source_id: 'plan', records: [
+        ...titles.slice(0, 4).map((title, i) => item(i + 1, i === 3 ? '参观清水寺' : title, 'D0', { place: place(i + 1), time: (10 + i) + ':00' })),
+        item(5, '步行至酒店', 'D0', { kind: 'transport', origin: place(4), destination: place(5), method: 'walking', time: '16:15', walk: {
+          input: JSON.stringify(['i5', 'walking', 'places', 'p4', 'places', 'p5', points.slice(3)]), metres: 82, seconds: 65,
+          points: [points[3], [34.9953, 135.785], points[4]].map(([lat, lon]) => ({ lat, lon })),
+        } }),
+        item(6, '酒店入住', 'D0', { place: place(5), time: '16:30' }),
+        item(7, '退房', 'D1', { place: place(5), time: '09:00' }),
+      ] },
+      ...files.map(({ name, id }) => ({ op: 'dir.set_member', entity_id: 'photos-d', name, member: { kind: 'file', object_id: id }, expect: { rev: 0 } })),
+    ])
+    expect(added.status, JSON.stringify(added)).toBe('accepted')
+    const listing = await api.rpc(alice, 'dir.list', { workspace_id, entity_id: 'photos-d' })
+    const links = await api.commit(alice, ws, files.map(({ name }, i) => ({
+      op: 'dir.link', entity_id: 'photos-d', name, expect: { rev: listing.members[name].rev },
+      link: i === 0 ? { place: photoTarget('places', 'p4') } : { item: photoTarget('plan', ['','i6','i5','i4'][i]) },
+    })))
+    expect(links.status, JSON.stringify(links)).toBe('accepted')
+    const peer = await api.commit('tok-hiker', ws, [addFootprint('footprints', ndn.buildFootprint({
+      actor: 'did:bns:hiker', kind: 'checkin', stamp: (await api.uploadAsset('tok-hiker', workspace_id, PNG)).object_id, place: { name: titles[4] },
+    }), { place: place(5) })])
+    expect(peer.status, JSON.stringify(peer)).toBe('accepted')
+    await openWorkspacePage(page, viewer, workspace_id)
+    const visit = stations(page).filter({ hasText: '参观清水寺' })
+    await visit.locator('.main-button').tap()
+    await visit.getByTestId('trip-checkin').tap()
+    await page.getByTestId('footprint-save').tap()
+    await expect(page.getByTestId('footprint-original')).toBeVisible()
+    await page.locator('.aiws-checkin-close').tap()
+    await schedule(page, 'switch').tap()
+    await selectRange(page, 'D0', 'all')
+    await page.locator('[data-visit="i4"]').tap()
+    const map = page.getByTestId('aiws-map-places-map')
+    const detail = page.getByTestId('aiws-map-detail')
+    const stamp = detail.getByTestId('aiws-map-place-corner')
+    const flag = detail.getByTestId('aiws-map-action-set')
+    const photosOf = () => detail.getByTestId('aiws-map-place-photos').locator('button[data-name]').evaluateAll(els => els.map(e => e.getAttribute('data-name')))
+    await expect(detail).toContainText('Kiyomizu-dera')
+    await expect(detail).toContainText('D0 · 12月19日')
+    await expect(stamp).toBeVisible()
+    await expect.poll(photosOf).toContain('nara.webp')
+    await expect(detail.getByRole('tab')).toHaveCount(2)
+    await detail.getByTestId('aiws-map-discussion').tap()
+    await detail.locator('textarea').fill('傍晚的光线特别美！')
+    await detail.getByTestId('aiws-annotation-save').tap()
+    await expect(detail.locator('.aiws-record-discussions')).toContainText('傍晚的光线')
+    await page.getByTestId('aiws-panel-back').tap()
+    await expect(detail.getByTestId('aiws-map-discussion')).toContainText('1 条讨论')
+    await expect(stamp).toBeVisible()
+    await picture(page, 'place-station')
+    const head = await api.headSeq(alice, workspace_id)
+    const before = await map.getAttribute('data-center')
+    const zoom = await map.getAttribute('data-zoom')
+    await detail.getByTestId('aiws-map-place-places/p5').tap()
+    await expect(detail).toContainText('Higashiyama Hotel')
+    await expect(stamp).toHaveCount(0)
+    await expect(detail).not.toContainText('傍晚的光线')
+    await expect.poll(photosOf).toEqual(['arashiyama.webp'])
+    await expect(detail.getByTestId('aiws-map-place-photo').locator('img')).toBeVisible()
+    await picture(page, 'place-switch')
+    await detail.getByTestId('aiws-map-place-more').tap()
+    const album = page.getByTestId('aiws-map-place-album')
+    await expect(album).toHaveAttribute('data-page-id', 'page-photos')
+    await expect(album).toHaveAttribute('data-cell-id', 'all-photos')
+    await expect(album.getByTestId('aiws-directory-member')).toHaveCount(1)
+    await page.keyboard.press('Escape')
+    await expect(album).toHaveCount(0)
+    await expect(detail).toHaveAttribute('data-record-id', 'p5')
+    await page.getByTestId('aiws-panel-expand').tap()
+    await detail.getByTestId('aiws-map-tab-itinerary').tap()
+    await expect(detail.getByRole('tabpanel')).toContainText('82 米')
+    await expect(detail.getByRole('tabpanel')).not.toContainText('参观清水寺')
+    await expect(detail.getByRole('tabpanel')).not.toContainText('退房')
+    await picture(page, 'place-itinerary')
+    await flag.tap()
+    await expect(detail.getByRole('menuitem')).toHaveText(['步行至酒店', '酒店入住'])
+    await page.keyboard.press('Escape')
+    await expect(detail.getByTestId('aiws-map-tab-itinerary')).toHaveAttribute('aria-selected', 'true')
+    await expect(map).toHaveAttribute('data-center', before!)
+    await expect(map).toHaveAttribute('data-zoom', zoom!)
+    expect(await api.headSeq(alice, workspace_id)).toBe(head)
+    await flag.tap()
+    await detail.getByTestId('aiws-map-target-i6').tap()
+    const mine = async () => (await api.table(viewer, workspace_id, { source_id: 'current_activities' })).rows.filter(row => row.values.scope_id === 'did:bns:foot')
+    await expect.poll(async () => (await mine()).map(r => r.values.item)).toMatchObject([{ selector: { record_id: 'i6' } }])
+    expect(await api.headSeq(alice, workspace_id)).toBe(head + 1)
+    await expect(map.locator('[data-visit="i6"]')).toHaveAttribute('data-current', 'true')
+    await page.getByTestId('aiws-sheet-close').tap()
+    await selectRange(page, 'all', 'D0')
+    await expect(map.locator('.aiws-map-visit > small')).toHaveText('+1')
+    await selectRange(page, 'visit-i7-start', 'all')
+    await expect(detail).toHaveAttribute('data-record-id', 'p5')
+    await expect(detail.getByTestId('aiws-map-place-places/p5')).toHaveCount(1)
+    await page.getByTestId('aiws-panel-expand').tap()
+    await detail.getByTestId('aiws-map-tab-itinerary').tap()
+    await expect(detail.getByRole('tabpanel')).toContainText('酒店入住')
+    await expect(detail.getByRole('tabpanel')).toContainText('退房')
+    await expect(detail.locator('li[aria-current=true]')).toContainText('退房')
+    await flag.tap()
+    await expect(detail.getByRole('menuitem').first()).toContainText('退房')
+    expect(await api.headSeq(alice, workspace_id)).toBe(head + 1)
+    await page.keyboard.press('Escape')
+    await page.getByTestId('aiws-sheet-close').tap()
+    await selectRange(page, 'D1')
+    await page.locator('[data-visit="i7"]').tap()
+    await expect(detail.getByRole('heading')).toContainText('东山酒店')
+    await expect(detail).toContainText('D1 · 12月20日')
+    await expect(detail.getByRole('tab')).toHaveCount(0)
+    await expect(stamp).toHaveCount(0)
+    await expect(detail.getByTestId('aiws-map-place-photo').locator('img')).toBeVisible()
+    await picture(page, 'place-single')
+    await expect(flag).toBeVisible()
+    const revoke = await api.rpc(alice, 'acl.set', { workspace_id, changes: [{
+      subject: '@companions', resource: 'trip-bar', deny: ['append', 'update', 'delete'],
+    }] })
+    expect(revoke.ok, JSON.stringify(revoke)).toBe(true)
+    await expect(flag).toHaveCount(0)
+    await expect(detail).toContainText('Higashiyama Hotel')
+    await page.getByTestId('aiws-sheet-close').tap()
+    await selectRange(page, 'D0', 'D1')
+    await page.locator('[data-visit="i4"]').tap()
+    await expect(stamp).toBeVisible()
+    const privacy = await api.rpc(alice, 'acl.set', { workspace_id, changes: [{
+      subject: '@companions', resource: 'footprints', deny: ['read', 'append', 'update', 'delete', 'export', 'structure', 'comment'],
+    }] })
+    expect(privacy.ok, JSON.stringify(privacy)).toBe(true)
+    await expect(stamp).toHaveCount(0)
+    await expect(detail).toContainText('清水寺')
+  })
+
   test('seven visits keep daily numbering, walking geometry and personal progress across days', async ({ api, page }) => {
     const ws = await create(api, true, { start_date: '2027-12-19', end_date: '2027-12-21' })
     const { workspace_id } = ws
     const viewer = 'tok-foot'
+    const legacy = process.env.AIWS_E2E_PACKAGE_VERSION === '0.1.30'
     const names = ['索玛亚博物馆', '林肯公园', '国家人类学博物馆', '查普尔特佩克城堡', '湖畔餐厅', '水园博物馆', '博拉故居']
     const points = [[19.441, -99.205], [19.431, -99.196], [19.426, -99.185], [19.42, -99.18],
       [19.418, -99.199], [19.411, -99.196], [19.404, -99.186]]
@@ -861,7 +1074,7 @@ test.describe('M01–02', () => {
     await page.locator('[data-visit="i4"]').tap()
     await expect(page.getByTestId('aiws-map-detail')).toContainText(names[4])
     expect(await api.headSeq(alice, workspace_id)).toBe(before)
-    await page.getByTestId('aiws-map-set-current').tap()
+    await page.getByTestId(legacy ? 'aiws-map-set-current' : 'aiws-map-action-set').tap()
     await progress(5)
     await page.keyboard.press('Escape')
     await page.emulateMedia({ colorScheme: 'dark' })
@@ -871,7 +1084,7 @@ test.describe('M01–02', () => {
     await expect(lines).toHaveAttribute('opacity', '0.23')
     await selectRange(page, 'all', 'D1')
     await page.locator('[data-visit="i4"]').tap()
-    await page.getByTestId('aiws-map-clear-current').tap()
+    await page.getByTestId(legacy ? 'aiws-map-clear-current' : 'aiws-map-action-clear').tap()
     await progress(2)
     await page.keyboard.press('Escape')
     await set('trip', 'summary', 'status', 'preparing')
@@ -882,7 +1095,10 @@ test.describe('M01–02', () => {
     await expect(lines).toHaveCount(5)
     await expect(page.locator('g[data-arrival="4"]')).toHaveCount(0)
     await page.locator('[data-visit="i3"]').tap()
+    await page.getByTestId('aiws-panel-expand').tap()
+    if (!legacy) await page.getByTestId('aiws-map-tab-itinerary').tap()
     await expect(page.getByTestId('aiws-prepare-walks-places-map')).toBeVisible()
+    await page.keyboard.press('Escape')
     await page.keyboard.press('Escape')
     expect((await api.rpc(alice, 'acl.set', { workspace_id, changes: [{
       subject: '@companions', resource: 'current_activities', deny: ['append', 'update', 'delete'],
@@ -891,7 +1107,7 @@ test.describe('M01–02', () => {
     await schedule(page, 'switch').tap()
     await page.locator('[data-visit="i4"]').tap()
     await expect(page.getByTestId('aiws-map-detail')).toBeVisible()
-    await expect(page.getByTestId('aiws-map-set-current')).toHaveCount(0)
+    await expect(page.getByTestId(legacy ? 'aiws-map-set-current' : 'aiws-map-action-set')).toHaveCount(0)
   })
 
   test('an undated empty trip opens on the itinerary, switches to the map and can start a memory from preparation', async ({ api, page }) => {
@@ -2969,9 +3185,11 @@ test('A6 · two places with the same name keep separate colors, guides and candi
   await open('p1')
   const popover = page.getByTestId('aiws-map-popover-places-map')
   const detail = popover.getByTestId('aiws-map-detail')
+  await popover.getByTestId('aiws-panel-expand').click()
+  await popover.getByTestId('aiws-map-tab-itinerary').click()
   await expect(popover.getByTestId('aiws-stop-i2')).toBeVisible()
   await expect(popover.getByTestId('aiws-stop-i7')).toBeVisible()
-  await detail.locator('.aiws-record-discussions > .aiws-link').click()
+  await detail.getByTestId('aiws-map-discussion').click()
   const draft = page.locator('.aiws-annotation-draft')
   await expect(draft.locator('select')).toHaveValue('placeGuide')
   await draft.locator('textarea').fill('在北门找出口。')
@@ -2984,6 +3202,8 @@ test('A6 · two places with the same name keep separate colors, guides and candi
   await page.keyboard.press('Escape')
   await expect(popover).toHaveCount(0)
   await open('p1')
+  await expect(detail.getByTestId('aiws-map-discussion')).toContainText('1 条讨论')
+  await detail.getByTestId('aiws-map-discussion').click()
   await expect(detail.locator('[data-look=placeGuide]')).toHaveCount(1)
 })
 

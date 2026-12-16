@@ -1,0 +1,158 @@
+import { devices, type Page } from '@playwright/test'
+import { placeFields } from 'buckyos'
+import { expect, openCanvas, openWorkspacePage, test, type Api } from './fixtures'
+
+const owner = 'tok-alice'
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABAAAAAJCAIAAAC0SDtlAAAAFElEQVR42mPQiDpBEmIY1TAoNAAAk1q5oVLxFXwAAAAASUVORK5CYII=', 'base64')
+
+async function workspace(api: Api, flow = false) {
+  const ws = await api.freeCanvas(owner, 'Place media ' + Date.now())
+  const upload = async (suffix: string) => (await api.uploadAsset(owner, ws.workspace_id, Buffer.concat([png, Buffer.from(suffix)]))).object_id
+  const cover = await upload('cover')
+  const guide = await api.uploadAsset(owner, ws.workspace_id, Buffer.from('Visitor guide'))
+  const venue = (entity_id: string, order_key: string) => ({
+    op: 'entity.create', entity_id, type_id: 'buckyos.table-source', schema_id: 'buckyos.place@1', parent_id: 'free-content',
+    order_key, name: entity_id, payload: { title_field_id: 'title', fields: [...placeFields(),
+      { field_id: 'picture', name: 'Picture', type: 'object_ref', ref_purpose: 'image', nullable: true },
+      { field_id: 'guide', name: 'Guide', type: 'object_ref', target_types: ['buckyos.asset-ref'], nullable: true },
+    ] },
+  })
+  const position = { lat: 35, lon: 135 }
+  const made = await api.commit(owner, ws, [
+    venue('venues', 'a'), venue('shops', 'b'),
+    { op: 'entity.create', entity_id: 'cover', type_id: 'buckyos.asset-ref', parent_id: 'free-content', order_key: 'c', payload: { object_id: cover, file_name: 'front.png' } },
+    { op: 'entity.create', entity_id: 'guide', type_id: 'buckyos.asset-ref', parent_id: 'free-content', order_key: 'd', payload: { object_id: guide.object_id, file_name: 'guide.txt' } },
+    { op: 'entity.create', entity_id: 'photos', type_id: 'buckyos.dir', parent_id: 'free-content', order_key: 'e', payload: { members: {
+      'also-front.png': { kind: 'file', object_id: cover },
+      'gallery.png': { kind: 'file', object_id: await upload('gallery') },
+      'shop.png': { kind: 'file', object_id: await upload('shop') },
+      'guide.txt': { kind: 'file', object_id: guide.object_id },
+    } } },
+    { op: 'table.insert_records', source_id: 'venues', records: [
+      { record_id: 'one', values: { title: '博物馆', ...position, picture: { entity_id: 'cover' }, guide: { entity_id: 'guide' } } },
+      { record_id: 'two', values: { title: '游客中心', ...position } },
+    ] },
+    { op: 'table.insert_records', source_id: 'shops', records: [{ record_id: 'one', values: { title: '书店', ...position } }] },
+    ...flow ? [
+      { op: 'entity.create', entity_id: 'page-content', type_id: 'buckyos.container', parent_id: 'canvas-content', order_key: 'b', payload: { kind: 'folder', system: 'surface_content', surface_id: 'page' } },
+      { op: 'entity.create', entity_id: 'page', type_id: 'buckyos.container', parent_id: 'surfaces', order_key: 'b', payload: { kind: 'surface', layout: { mode: 'flow' }, title: 'Map', content_folder_id: 'page-content' } },
+    ] : [],
+    { op: 'entity.create', entity_id: 'map', type_id: 'buckyos.container', parent_id: flow ? 'page' : 'free', order_key: 'b', placement: flow ? undefined : { x: 20, y: 20, w: 900, h: 620 },
+      payload: { kind: 'map', layout: { mode: 'data' }, title: 'Venues', config: { place_detail: { cover: 'picture', overview: { attachments: ['guide', 'title'] } } },
+        bindings: { places: [{ entity_id: 'venues' }, { entity_id: 'shops' }], photos: { entity_id: 'photos' } } } },
+  ])
+  expect(made.status, JSON.stringify(made)).toBe('accepted')
+  const { members } = await api.rpc(owner, 'dir.list', { workspace_id: ws.workspace_id, entity_id: 'photos' })
+  const linked = await api.commit(owner, ws, Object.keys(members).map(name => ({
+    op: 'dir.link', entity_id: 'photos', name, expect: { rev: members[name].rev },
+    link: { place: { entity_id: name === 'shop.png' ? 'shops' : 'venues', selector: { kind: 'table_record', record_id: 'one' } } },
+  })))
+  expect(linked.status, JSON.stringify(linked)).toBe('accepted')
+  return ws
+}
+
+async function openPin(page: Page, phone = false) {
+  const pins = page.locator('[data-proj^="map~num~"]')
+  await expect(pins).toHaveCount(3)
+  await pins.first().scrollIntoViewIfNeeded()
+  const pin = (await pins.first().boundingBox())!
+  const x = pin.x + pin.width / 2, y = pin.y + pin.height / 2
+  if (phone) await page.touchscreen.tap(x, y)
+  else await page.mouse.click(x, y)
+  const detail = page.getByTestId('aiws-map-detail')
+  await expect(detail).toBeVisible()
+  return detail
+}
+
+async function openMap(page: Page, token: string, workspaceId: string) {
+  await page.route('https://tile.openstreetmap.org/**', route => route.fulfill({ contentType: 'image/png', body: png }))
+  await openCanvas(page, token, workspaceId)
+  const view = page.getByTestId('aiws-map-view-map')
+  await expect(view).toBeVisible()
+  const box = (await view.boundingBox())!
+  await page.mouse.click(box.x + box.width / 2, box.y - 20)
+  return openPin(page)
+}
+
+test('Map place media needs no activity table, scopes duplicate IDs and returns through preview and album', async ({ page, api }) => {
+  const ws = await workspace(api)
+  const detail = await openMap(page, owner, ws.workspace_id)
+  const choose = (key: string) => detail.getByTestId('aiws-map-place-' + key).click()
+  await choose('venues/one')
+  const strip = detail.getByTestId('aiws-map-place-photos')
+  const preview = page.getByTestId('aiws-directory-preview')
+  const gallery = page.getByTestId('aiws-map-place-album')
+  await expect(strip.locator('img')).toHaveCount(2)
+  await expect(strip.getByTestId('aiws-map-place-photo')).toHaveAttribute('data-name', 'front.png')
+  await expect(strip.getByTestId('aiws-map-place-more')).toHaveAttribute('data-name', 'gallery.png')
+  await strip.getByTestId('aiws-map-place-photo').click()
+  await expect(preview).toHaveAttribute('data-name', 'front.png')
+  await page.keyboard.press('Escape')
+  await expect(preview).toHaveCount(0)
+  await expect(strip.getByTestId('aiws-map-place-photo')).toBeFocused()
+  await strip.getByTestId('aiws-map-place-more').click()
+  await expect(gallery.getByTestId('aiws-directory')).toHaveAttribute('data-place-table', 'venues')
+  await expect(gallery.getByTestId('aiws-directory-member')).toHaveCount(2)
+  await gallery.getByRole('button', { name: 'gallery.png' }).click()
+  await expect(preview).toHaveAttribute('data-name', 'gallery.png')
+  await page.keyboard.press('Escape')
+  await expect(preview).toHaveCount(0)
+  await expect(gallery).toBeVisible()
+  await expect(gallery.getByRole('button', { name: 'gallery.png' })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(gallery).toHaveCount(0)
+  await expect(strip.getByTestId('aiws-map-place-more')).toBeFocused()
+  await page.getByTestId('aiws-panel-expand').click()
+  const attachments = detail.getByTestId('aiws-map-place-attachments')
+  await attachments.getByRole('button', { name: /guide.txt/ }).click()
+  await expect(preview).toHaveAttribute('data-name', 'guide.txt')
+  await page.keyboard.press('Escape')
+  await expect(attachments.getByRole('button', { name: /guide.txt/ })).toBeFocused()
+  await choose('shops/one')
+  await expect(strip.locator('img')).toHaveCount(1)
+  await expect(strip.getByTestId('aiws-map-place-photo')).toHaveAttribute('data-name', 'shop.png')
+  await expect(attachments).toHaveCount(0)
+  await choose('venues/two')
+  await expect(detail.getByTestId('aiws-map-overview')).toBeVisible()
+  await expect(strip).toHaveCount(0)
+})
+
+test('Revoking place media removes the open preview, thumbnails and attachments for a read-only viewer', async ({ page, api }) => {
+  const ws = await workspace(api)
+  const acl = (changes: object[]) => api.rpc(owner, 'acl.set', { workspace_id: ws.workspace_id, changes: changes.map(c => ({ subject: 'bob', ...c })) })
+  await acl([{ resource: '/', allow: ['read'] }])
+  const detail = await openMap(page, 'tok-bob', ws.workspace_id)
+  await detail.getByTestId('aiws-map-place-venues/one').click()
+  await page.getByTestId('aiws-panel-expand').click()
+  const attachments = detail.getByTestId('aiws-map-place-attachments')
+  await expect(attachments).toContainText('guide.txt')
+  await expect(attachments.getByRole('button')).toHaveCount(1)
+  await expect(detail.getByTestId('aiws-map-manage')).toHaveCount(0)
+  await detail.getByTestId('aiws-map-place-photo').click()
+  const preview = page.getByTestId('aiws-directory-preview')
+  await expect(preview).toBeVisible()
+  await acl(['photos', 'cover', 'guide'].map(resource => ({ resource, deny: ['read'] })))
+  await expect(preview).toHaveCount(0)
+  await expect(attachments).toHaveCount(0)
+  await expect(detail.getByTestId('aiws-map-place-photos')).toHaveCount(0)
+})
+
+test.describe('Map media on a narrow phone', () => {
+  test.use({ userAgent: devices['Pixel 7'].userAgent, hasTouch: true, isMobile: true, viewport: { width: 320, height: 700 } })
+
+  test('A place album keeps the sheet and current place on return after rotation', async ({ page, api }) => {
+    const ws = await workspace(api, true)
+    await page.route('https://tile.openstreetmap.org/**', route => route.fulfill({ contentType: 'image/png', body: png }))
+    await openWorkspacePage(page, owner, ws.workspace_id, 'page')
+    const detail = await openPin(page, true)
+    await detail.getByTestId('aiws-map-place-venues/one').tap()
+    await detail.getByTestId('aiws-map-place-more').tap()
+    const album = page.getByTestId('aiws-map-place-album')
+    await expect(album.getByTestId('aiws-directory-member')).toHaveCount(2)
+    await page.setViewportSize({ width: 700, height: 320 })
+    await album.getByTestId('aiws-directory-close').tap()
+    await expect(album).toHaveCount(0)
+    await expect(detail.getByTestId('aiws-map-place-photo')).toHaveAttribute('data-name', 'front.png')
+    await expect(detail.getByTestId('aiws-map-place-venues/one')).toBeInViewport()
+  })
+})

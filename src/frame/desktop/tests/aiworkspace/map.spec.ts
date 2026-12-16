@@ -90,7 +90,7 @@ async function stubTiles(page: Page, failFirstWalk = false) {
 }
 
 /** A workspace with the place table and a map on a free canvas (`free`), or on a flow page (`page`). */
-async function mapWorkspace(api: Api, title: string, surface: 'free' | 'flow' = 'free', places = PLACES) {
+async function mapWorkspace(api: Api, title: string, surface: 'free' | 'flow' = 'free', places: { record_id: string; values: Json }[] = PLACES) {
   const ws = surface === 'free' ? await api.freeCanvas(ALICE, title) : await api.rpc(ALICE, 'ws.create', { title }) as { workspace_id: string; epoch: string }
   const folder = surface === 'free' ? 'free-content' : 'page-content'
   const ops: Json[] = surface === 'free' ? [] : [
@@ -201,11 +201,18 @@ test('MP01 pins by day, the credit, tiles only in view; a pin opens the place; a
   await num(page, 'kiyomizu').click()
   const popover = page.getByTestId('aiws-map-popover-map')
   await expect(popover.getByTestId('aiws-map-detail')).toContainText('Kiyomizu-dera')
+  await expect(popover.getByTestId('aiws-map-overview')).toHaveCount(0)
+  await expect(popover.getByTestId('aiws-map-open-place')).toHaveAttribute('href', /maps\/search\/.*query=34.9949%2C135.785/)
+  await popover.getByTestId('aiws-panel-expand').click()
   await expect(popover.getByTestId('aiws-map-detail')).toContainText('Sight')
+  await expect(popover.getByRole('tab')).toHaveCount(1)
+  await expect(popover.getByRole('link', { name: 'www.kiyomizudera.or.jp' })).toHaveAttribute('href', PLACES[1].values.url!)
   await expect(popover.getByTestId('aiws-map-detail-when')).toContainText('第 1 天')
   await expect(popover.getByTestId('aiws-map-navigate-here')).toHaveAttribute('href', 'https://www.google.com/maps/dir/?api=1&destination=34.9949%2C135.785')
   await expect(popover.getByTestId('aiws-map-navigate-here')).toHaveAttribute('target', '_blank')
   await expectCreditInCorner(page)
+  await page.keyboard.press('Escape')
+  await expect(popover.getByTestId('aiws-map-overview')).toHaveCount(0)
   await page.keyboard.press('Escape')
   await expect(popover).toHaveCount(0)
 
@@ -250,6 +257,8 @@ test('MP01 pins by day, the credit, tiles only in view; a pin opens the place; a
   await page.getByTestId('aiws-map-day-all').click()
   await expect(pin(page, 'hotel')).toBeVisible()
   await num(page, 'pontocho').click()
+  await popover.getByTestId('aiws-panel-expand').click()
+  await popover.getByTestId('aiws-map-manage').locator('summary').click()
   await page.getByTestId('aiws-map-detail-edit').click()
   const note = page.getByTestId('aiws-map-form-pontocho').getByLabel('Note', { exact: true })
   await note.fill('Dinner at 19:30')
@@ -730,8 +739,22 @@ test.describe('on a phone', () => {
     await expect(sheet).toBeVisible()
     await expect(sheet.getByTestId('aiws-map-detail')).toContainText('Yasaka Shrine')
     await expect(sheet.getByTestId('aiws-map-navigate-here')).toHaveAttribute('href', 'https://www.google.com/maps/dir/?api=1&destination=35.0037%2C135.7788')
+    const attribution = sheet.getByTestId('aiws-map-credit-map')
+    await expect(attribution).toBeInViewport()
+    expect((await attribution.boundingBox())!.y).toBeLessThan((await sheet.boundingBox())!.y)
     await page.screenshot({ path: `${SHOTS}/mp02-sheet.png` })
-    await page.getByTestId('aiws-sheet-close').tap()
+    const fingers = await Fingers.of(page)
+    const grip = sheet.getByTestId('aiws-panel-expand')
+    const slide = async (dy: number) => {
+      const box = (await grip.boundingBox())!
+      const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+      await fingers.drag(page, [point], [{ ...point, y: point.y + dy }])
+    }
+    await slide(-90)
+    await expect(sheet.getByTestId('aiws-map-overview')).toBeVisible()
+    await slide(90)
+    await expect(grip).toHaveAttribute('aria-expanded', 'false')
+    await slide(90)
     await expect(sheet).toHaveCount(0)
     await expectCreditInCorner(page)
 
@@ -748,7 +771,6 @@ test.describe('on a phone', () => {
     await page.getByTestId('aiws-sheet-close').tap()
 
     // two fingers pinch the map, one finger drags it; the page does not scroll
-    const fingers = await Fingers.of(page)
     const box = (await view.boundingBox())!
     const mid = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
     const scroll = await page.evaluate(() => document.scrollingElement?.scrollTop ?? 0)
@@ -989,4 +1011,89 @@ offlineTest('MP19 a visit walk prepares once, ignores stale responses and reload
   ] })
   expect((await row()).geometry).toBeUndefined()
   expect(requests).toHaveLength(4)
+})
+
+test('MP20 overlapping places use both IDs for keyboard selection, links, discussions and edits', async ({ page, api }) => {
+  await stubTiles(page)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'share', { configurable: true, value: async (data: ShareData) => { document.documentElement.dataset.shared = JSON.stringify(data) } })
+  })
+  const locations = PLACES.slice(0, 3).map((p, i) => ({ ...p, values: { ...p.values, title: '清水寺参道东侧入口与游客服务中心 ' + i, lat: 35, lon: i === 2 ? 135.00045 : 135 } }))
+  const ws = await mapWorkspace(api, '重叠地点', 'free', locations)
+  const added = await api.commit(ALICE, ws, [
+    { op: 'entity.create', entity_id: 'second', type_id: 'buckyos.table-source', schema_id: 'buckyos.place@1', parent_id: 'free-content', order_key: 'b', name: '第二张表',
+      payload: { title_field_id: 'title', fields: FIELDS } },
+    { op: 'table.insert_records', source_id: 'second', records: [{ record_id: 'hotel', values: { title: '另一个入口', note: '二号入口', lat: 35, lon: 135 } }] },
+    { op: 'entity.set_props', entity_id: 'map', key: 'bindings', props: { places: [{ entity_id: 'places' }, { entity_id: 'second' }] } },
+  ])
+  expect(added.status, JSON.stringify(added)).toBe('accepted')
+  await openCanvas(page, ALICE, ws.workspace_id)
+  const headBox = (await page.getByTestId('aiws-map-head-map').boundingBox())!
+  await page.mouse.click(headBox.x + headBox.width / 2, headBox.y + headBox.height / 2)
+  await pin(page, 'hotel').getByRole('button').press('Enter')
+  const panel = page.getByTestId('aiws-map-popover-map')
+  const detail = panel.getByTestId('aiws-map-detail')
+  const tabs = panel.getByRole('tablist', { name: '切换地点' })
+  await expect(tabs.getByRole('tab')).toHaveCount(4)
+  await expect(panel.getByTestId('aiws-panel-expand')).toBeFocused()
+  await expect(detail).toHaveAttribute('data-table-id', 'places')
+  await expect(panel.getByTestId('aiws-map-action-set')).toHaveCount(0)
+  await expect(detail.getByTestId('aiws-map-place-photos')).toHaveCount(0)
+  const zoom = await zoomOf(page)
+  const center = await centerOf(page)
+  const head = await api.headSeq(ALICE, ws.workspace_id)
+  await panel.getByTestId('aiws-panel-expand').click()
+  await tabs.getByTestId('aiws-map-place-places/hotel').press('End')
+  await expect(detail).toHaveAttribute('data-table-id', 'second')
+  await expect(detail).toHaveAttribute('data-record-id', 'hotel')
+  await expect(detail.getByRole('tabpanel')).toContainText('二号入口')
+  await detail.getByTestId('aiws-map-detail-link').click()
+  const shared = JSON.parse((await page.locator('html').getAttribute('data-shared'))!)
+  expect(shared.title).toBe('另一个入口')
+  expect(Object.fromEntries(new URL(shared.url).searchParams)).toMatchObject({ record: 'hotel', occ: 'place:second', block: 'map' })
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'share', { value: undefined })
+    Object.defineProperty(navigator, 'clipboard', { value: {
+      writeText: async (url: string) => { document.documentElement.dataset.copied = url },
+    } })
+  })
+  await detail.getByTestId('aiws-map-detail-link').click()
+  await expect(page.locator('html')).toHaveAttribute('data-copied', shared.url)
+  expect(await api.headSeq(ALICE, ws.workspace_id)).toBe(head)
+  await detail.getByTestId('aiws-map-discussion').click()
+  await detail.locator('textarea').fill('请到二号入口集合')
+  await detail.getByTestId('aiws-annotation-save').click()
+  await detail.locator('.aiws-record-discussions').getByText('请到二号入口集合').click()
+  const thread = page.getByTestId('aiws-discussion')
+  await thread.locator('textarea').fill('收到')
+  await thread.getByTestId('aiws-annotation-save').click()
+  await expect(thread.getByRole('log')).toContainText('收到')
+  await page.keyboard.press('Escape')
+  await expect(thread).toHaveCount(0)
+  await expect(detail.locator('.aiws-record-discussions')).toContainText('请到二号入口集合')
+  await page.keyboard.press('Escape')
+  await expect(detail.getByTestId('aiws-map-discussion')).toContainText('1 条讨论')
+  await tabs.getByTestId('aiws-map-place-places/hotel').click()
+  await expect(detail.getByTestId('aiws-map-discussion')).not.toContainText('二号入口')
+  await expect(panel.getByTestId('aiws-map-overview')).toBeVisible()
+  expect(await zoomOf(page)).toBe(zoom)
+  expect(await centerOf(page)).toBe(center)
+  await tabs.getByTestId('aiws-map-place-second/hotel').click()
+  await panel.getByTestId('aiws-map-manage').locator('summary').click()
+  await panel.getByTestId('aiws-map-detail-edit').click()
+  await expect(panel.getByLabel('Note', { exact: true })).toHaveValue('二号入口')
+  await page.keyboard.press('Escape')
+  await expect(panel.getByTestId('aiws-map-overview')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Escape')
+  await expect(panel).toHaveCount(0)
+  await page.getByTestId('aiws-map-zoomin-map').click()
+  await pin(page, 'hotel').getByRole('button').press('Enter')
+  await expect(tabs.getByRole('tab')).toHaveCount(3)
+  await expect(detail).toHaveAttribute('data-table-id', 'places')
+  await expect(tabs.getByTestId('aiws-map-place-places/ninenzaka')).toHaveCount(0)
+  await page.goto(shared.url)
+  await expect(detail).toHaveAttribute('data-table-id', 'second')
+  await expect(detail).toHaveAttribute('data-record-id', 'hotel')
 })

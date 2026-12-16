@@ -34,6 +34,7 @@
  * states. Errors, crashes and silence are localised: a call that does not answer in time rejects,
  * and the Block falls back to its static snapshot. */
 
+import type { PlaceContext, PlaceActionEvent } from '@controls/placeDetail'
 import { cardManifest } from '@controls/cardRenderer'
 import type { Json, Operation } from '../../api/types'
 import { aiwsT, currentAiwsLocale } from '../../i18n'
@@ -54,6 +55,7 @@ const CALL_TIMEOUT_MS = 20_000
 
 /** What the host does for the extension; every method runs with the host's checks. */
 export interface HostBridge {
+  placeDetail?: (mapId: string, render: (context: PlaceContext, signal: AbortSignal) => Promise<Json>, activate: (event: PlaceActionEvent) => void) => () => void
   present?: (mapId: string | null, spec: Json, activate: (id: string, action?: 'set' | 'clear') => void) => () => void
   params?: (action: 'get' | 'set' | 'reset', arg: Json) => Promise<Json>
   watchParams?: (notify: () => void) => () => void
@@ -90,7 +92,7 @@ export interface HtmlSource { html: string; css?: string; js?: string; api_versi
 type Pending = { resolve: (value: Json) => void; reject: (error: Error) => void; timer: number }
 
 /** The script that becomes `window.aiws` inside the iframe. Kept in a string so a definition ships as data. */
-function bootstrap(nonce: string, locale: string, version: number, canPresent: boolean): string {
+function bootstrap(nonce: string, locale: string, version: number, canPresent: boolean, canPlaceDetail: boolean): string {
   return `
 (function(){
   var seq = 0, waiting = {}, handlers = {}, watchers = {}, currentBatch = null, assets = {}, configWatchers = [], clockOffset = ${JSON.stringify(0)};
@@ -223,6 +225,20 @@ function bootstrap(nonce: string, locale: string, version: number, canPresent: b
       });
     }
   };
+  ${version >= 8 && canPlaceDetail ? `
+  window.aiws.placeDetail = function(mapId, render, cb) {
+    if (render !== null && typeof render !== 'function') return Promise.reject(new Error('Invalid place presenter'));
+    var kind = 'detail:' + mapId, token = render === null ? null : ++seq;
+    if (render) handlers['detail:' + token] = render;
+    return call('placeDetail', { mapId, token }).then(function(){
+      var previous = presentations[kind];
+      if (previous) delete handlers['detail:' + previous.token];
+      if (render) presentations[kind] = { token, cb }; else delete presentations[kind];
+    }, function(error){
+      delete handlers['detail:' + token];
+      throw error;
+    });
+  };` : ''}
   ${version >= 8 && canPresent ? `
   function present(kind, mapId, spec, cb) {
     var token = ++seq;
@@ -276,7 +292,7 @@ export class HtmlRuntime {
   private document(): string {
     const locale = currentAiwsLocale().replace(/[^\w-]/g, '')
     const context = JSON.stringify(this.bridge.context()).replace(/<\//g, '<\\/')
-    const boot = bootstrap(this.nonce, locale, this.version, !!this.bridge.present).replace(JSON.stringify('__CONTEXT__'), () => context)
+    const boot = bootstrap(this.nonce, locale, this.version, !!this.bridge.present, !!this.bridge.placeDetail).replace(JSON.stringify('__CONTEXT__'), () => context)
     const css = this.source.css ? `<style>${this.source.css}</style>` : ''
     const js = this.source.js ? `<script>${this.source.js.replace(/<\/script/gi, '<\\/script')}</script>` : ''
     const policy = this.version >= 8 ? `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src blob:; base-uri 'none'; form-action 'none'">` : ''
@@ -351,13 +367,29 @@ export class HtmlRuntime {
   }
 
   /** Ask the extension to handle `name` (e.g. `analyze`, `execute`, `render`). */
-  request(name: string, payload: Json, timeoutMs = CALL_TIMEOUT_MS): Promise<Json> {
+  request(name: string, payload: Json, timeoutMs = CALL_TIMEOUT_MS, signal?: AbortSignal): Promise<Json> {
     if (this.disposed) return Promise.reject(new Error(aiwsT('aiworkspace.extension.unloaded')))
     return this.readyPromise.then(() => new Promise<Json>((resolve, reject) => {
       if (this.disposed) { reject(new Error(aiwsT('aiworkspace.extension.unloaded'))); return }
+      if (signal?.aborted) { reject(signal.reason); return }
       const id = ++this.seq
-      const timer = window.setTimeout(() => this.failAll(new Error(aiwsT('aiworkspace.extension.requestTimeout', { name, seconds: Math.round(timeoutMs / 1000) }))), timeoutMs)
-      this.pending.set(id, { resolve, reject, timer })
+      const cancel = () => {
+        this.pending.delete(id)
+        window.clearTimeout(timer)
+        reject(signal?.reason)
+      }
+      const timer = window.setTimeout(() => {
+        const error = new Error(aiwsT('aiworkspace.extension.requestTimeout', { name, seconds: Math.round(timeoutMs / 1000) }))
+        if (!signal) return this.failAll(error)
+        this.pending.get(id)?.reject(error)
+        this.pending.delete(id)
+      }, timeoutMs)
+      signal?.addEventListener('abort', cancel, { once: true })
+      this.pending.set(id, {
+        timer,
+        resolve(value) { signal?.removeEventListener('abort', cancel); resolve(value) },
+        reject(error) { signal?.removeEventListener('abort', cancel); reject(error) },
+      })
       this.frame?.contentWindow?.postMessage({ aiws: this.nonce, type: 'request', id, name, payload }, '*')
     }))
   }
@@ -396,7 +428,7 @@ export class HtmlRuntime {
       case 'notify':
         this.bridge.notify(String((message.payload as { text?: string } | undefined)?.text ?? ''))
         return
-      case 'present': case 'params': case 'page': case 'expand': case 'command': case 'read': case 'query': case 'submit': case 'upload': case 'snapshot': case 'input': case 'outline': case 'write': case 'batch': case 'watch': case 'asset': case 'emit': case 'userState': case 'mediaUrl': {
+      case 'placeDetail': case 'present': case 'params': case 'page': case 'expand': case 'command': case 'read': case 'query': case 'submit': case 'upload': case 'snapshot': case 'input': case 'outline': case 'write': case 'batch': case 'watch': case 'asset': case 'emit': case 'userState': case 'mediaUrl': {
         const id = message.id ?? 0
         void this.handle(message.type, message.payload ?? null).then(
           (value) => this.post('result', id, value),
@@ -411,13 +443,34 @@ export class HtmlRuntime {
   private async handle(type: string, payload: Json): Promise<Json> {
     const p = (payload ?? {}) as Record<string, Json>
     const need = <T>(f: T | undefined): T => { if (!f) throw new Error(aiwsT('aiworkspace.extension.notProvided', { type })); return f }
-    const v8 = ['present', 'params', 'page', 'expand', 'command'].includes(type) || (type === 'input' && ['records', 'listing', 'groups', 'sibling', 'thumbnail'].includes(String(p.what)))
+    const v8 = ['placeDetail', 'present', 'params', 'page', 'expand', 'command'].includes(type) || (type === 'input' && ['records', 'listing', 'groups', 'sibling', 'thumbnail'].includes(String(p.what)))
     if (v8 && this.version < 8) throw new Error(aiwsT('aiworkspace.extension.unknownCall', { type }))
     if (this.version >= 8 && ['submit', 'write', 'command', 'page', 'snapshot', 'upload'].includes(type) &&
       (!this.gestured || !(this.bridge.context() as { interactive?: boolean } | null)?.interactive)) {
       throw new Error(aiwsT('aiworkspace.extension.emitBeforeGesture', { name: type }))
     }
     switch (type) {
+      case 'placeDetail': {
+        const { mapId, token } = p
+        if (typeof mapId !== 'string' || !mapId || (token !== null && (typeof token !== 'number' || !Number.isSafeInteger(token)))) {
+          throw new Error('Invalid place presenter')
+        }
+        const kind = 'detail:' + mapId
+        const previous = this.presentations.get(kind)
+        if (token === null) this.presentations.delete(kind)
+        else {
+          const off = need(this.bridge.placeDetail)(mapId,
+            (context, signal) => this.request('detail:' + token, context, 4000, signal),
+            event => {
+              if (this.disposed || this.presentations.get(kind) !== off || !navigator.userActivation?.isActive) return
+              this.gestured = true
+              this.post('activate', null, { kind, token, args: [event] })
+            })
+          this.presentations.set(kind, off)
+        }
+        previous?.()
+        return null
+      }
       case 'present': {
         const { kind, mapId, spec, token } = p
         if ((kind !== 'map' && kind !== 'outline') || (kind === 'map' ? typeof mapId !== 'string' || !mapId : mapId !== null)

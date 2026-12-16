@@ -22,6 +22,8 @@ import { listDirectory } from '../directory/listing'
 import { instantiatePage } from './pages'
 import { readable } from '../canvas/reading'
 import type { CanvasOutline } from '../canvas/canvasOutline'
+import { placeDetailConfig } from '@controls/placeDetail'
+import { registerPlaceDetail } from '../controls/schedule/placeDetail'
 import { canPresentMap, presentMap } from '../controls/schedule/state'
 import { extensionParams, watchParams, readOverrides, surfaceOf } from '../controls/schedule/params'
 import { numericPlacement } from '../canvas/layout'
@@ -47,6 +49,7 @@ export type HtmlPanel =
 
 export interface BridgeTarget {
   canvas?: CanvasOutline | null
+  placeDetails?: boolean
   showPanel?: (panel: HtmlPanel) => void
   pickPhotos?: () => Promise<File[]>
   alive?: () => boolean
@@ -421,6 +424,25 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
   }
   const { canvas } = target
   return {
+    placeDetail: target.placeDetails && interactive && !action ? (mapId, render, activate) => {
+      const cellId = target.cell.entity_id
+      const surface = surfaceOf(store, cellId)
+      const valid = () => {
+        const map = store.outline.get(mapId)
+        return !!surface && !!available(surface) && !!available(mapId) && map?.kind === 'map' &&
+          surfaceOf(store, mapId) === surface && surfaceOf(store, cellId) === surface &&
+          placeDetailConfig(map.config?.place_detail).presenter?.entity_id === cellId
+      }
+      if (!valid()) return limit()
+      const sources = new Set(Object.entries(bindings).flatMap(([name, b]) => {
+        const ref = name === 'source' ? target.payload.source_ref : b
+        return b?.entity_id && whole(ref, b.entity_id) ? [b.entity_id] : []
+      }))
+      const canCommit = () => writeAllowed(store, target.mode, interactive, cellId)
+      const remove = registerPlaceDetail(store, mapId, { valid, canCommit, sources, render, activate })
+      const unwatch = store.outline.subscribe(() => { if (!valid()) remove() })
+      return () => { unwatch(); remove() }
+    } : undefined,
     present: canvas && interactive && !action ? (mapId, spec, activate) => {
       const cellId = target.cell.entity_id
       const local = (id: string) => available(id) && surfaceOf(store, id) === canvas.surfaceId

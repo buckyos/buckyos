@@ -107,9 +107,15 @@ D0 是 `trip` 表中 `summary` 行的出发日，D1 是次日。日期未定也�
 
 手机地图、行程列表和大纲中的站号每天从 1 开始。子活动留在父活动下，不占站号。颜色表示日期，虚线表示已规划的步行路线。
 
-在左上角抽屉切到“地点列表”，可按大纲内外、分类和日期组合筛选全部地点。卡片优先显示地点封面，其次显示关联的相册照片，没有可用图片时显示插画。彩色日标与地图用色一致，同一地点可有多个日标。仅在子活动中出现的地点归入“大纲外”，保留日标并注明“子活动”。
+在左上角抽屉切到“地点列表”，可选“全部”“行程中”或“候选”，再按分类或标签、日期组合筛选。“全部分类”列出已有分类和所有地点的标签，重复标签只列一次。比如选“餐饮”按分类筛选，选“#餐饮”则查找带这个标签的地点。仅在子活动中出现的地点归入“候选”。
 
-点卡片让地图居中，保留缩放、当前日期和个人筛选。没有坐标的地点仍列出，暂时不能跳转。大纲外的地点有坐标时显示为淡色图钉，不参与连线。点地图标记可打开详情。点“适配当前行程”回到当前范围的行程，远处的备选地点不影响缩放。
+卡片左侧优先显示地点封面，其次显示关联的相册照片，缺图时显示插画。图片左上角的 `D1-1` 对应地图上第 1 天的第 1 站，颜色与地图一致。同一地点多次到访会列出多个站号。已知日期但在当前行程范围内没有站号时，只显示日期。
+
+图片左下角显示地点类型图标，没有对应图标时显示类型名称。分支图标表示地点仅出现在子活动中，书签图标表示尚未安排的候选地点。卡片右侧显示名称、地址或备注，以及已有的区域、链接域名和标签。
+
+点卡片让地图居中，保留缩放、当前日期和个人筛选。没有坐标的地点仍列出，暂时不能跳转。候选地点有坐标时显示为淡色图钉，不参与连线。点地图标记可打开详情。点“适配当前行程”回到当前范围的行程，远处的备选地点不影响缩放。
+
+打开地点后，横滑上方标题可以切换相邻地点。展开后，Overview 显示地点资料，“行程”按日和站号列出该地点的到访。旗帜只列这个地点当前筛选范围内本人可操作的活动。点旗帜后，只有一个选项时直接设置，有多个时先选活动。右上角的成品章取自本人已提交且可核验的足迹，切换成员筛选不会换成别人的章。照片优先采用明确的地点关联，起终点不同的交通照片需明确指定地点。
 
 点准星按钮后，浏览器才会请求定位，在地图上用蓝点显示当前位置。定位不会向同行者共享位置，也不会设置当前活动。只有在路上且当前活动明确时，地图才淡化已完成的路段。本人设置优先，其次为所属组，再次为全团。清除个人设置后重新计算，多个所属组指向不同活动时不推断进度。浏览、切换范围和打卡均不会推进行程。
 
@@ -123,6 +129,10 @@ buckyos aiws template migrate "$REF" --workspace "$WS"
 buckyos aiws template migrate "$REF" --workspace "$WS" \
   --expect-digest "$DIGEST" --expect-epoch "$EPOCH" --expect-head-seq "$HEAD_SEQ"
 ```
+
+### 为已有行程启用地点详情
+
+新建行程中，`places-map` 的 `config.place_detail.presenter` 指向同一画布的 `trip-bar`。地图和实例都绑定 `photos-d`。现有工作区先在副本上预览包内 `upgrade.ts` 的变化，命令见下节。核对 `places-map` 的照片绑定、`place_detail` 和 `journey` 定义的版本，留意自定义绑定或布局产生的警告。重复预览时，已生效的详情设置不会再次写入。旧宿主沿用原来的进度操作。
 
 ### 为已有行程启用预订树和关联待办
 
@@ -238,6 +248,8 @@ done.onclick = () => aiws.record('task').set({ status: 'done' })     // 写入�
 
 使用自定义筛选控件时，给相关参数的声明加 `expose:true`，`config.params.embedded:true` 可隐藏默认参数条。`host_api:8` 的 HTML 控件用 `aiws.params.get()` 读个人选择，用 `watch` 订阅后重新取值，点击时用 `set({session:2})` 或 `reset(["session"])`。给地图声明 `stop_fields`，自定义照片来源使用 `item_fields`。模板还可声明 `open` 的画布、目标和记录绑定，以及 `config.context_actions` 的记录、日历或讨论入口。
 
+地图只绑定 `buckyos.place@1` 也有地点面板。需要巡检等业务的负责人、上报按钮和历史记录时，按[地点详情示例](../../sdk/zh_CN/app-aiws-extension.md#扩展地图地点详情)绑定可信 HTML 实例，声明动作 ID，并用 `aiws.placeDetail` 注册展示函数和回调。
+
 地图跟随表格块时用 `table_view`。要联动自定义 HTML 行程，给地图的 `bindings.stops` 配置 `table_query`，将地图的 `config.list` 指向同画布、同来源的 HTML 实例。实例在 `aiws.ready()` 前用 `aiws.on("record", ({record}) => reveal(record))` 接收定位请求。查询和筛选示例见[控件开发指南](../../sdk/zh_CN/app-aiws-extension.md#在活动议程中切换场次)。
 
 在画布的 `config.params` 中声明 `{"definitions":[{"id":"session","type":"number","options":[1,2],"default":1}]}`。表格视图的条件 `{"op":"cmp","field_id":"session","operator":"eq","value":{"$param":"session"}}` 在查询和分页前生效。用 `doc.read` 的 `table_view` 选择器传 `params:{"session":2}` 即可读第二场。`table_query` 还要带所属 `surface_id`。链接的 `p.session=2` 只覆盖当前窗口。选择全部时显式传 `null`，错误类型和已删除的声明需要修复，不能忽略出错条件。本人条件用 `{"$viewer":true}`，读者身份取自实际会话。
@@ -330,7 +342,7 @@ export default async function main(aiws) {
 - `src/frame/aiworkspace/server/src/source.rs`：数据源刷新与同步任务
 - `src/frame/aiworkspace/server/src/wish/`、`src/frame/aiworkspace/store/src/wish/`：许愿格的编排与运行记录
 - `src/frame/desktop/src/app/aiworkspace/`：浏览器执行器（`executor/`）与控件宿主（`ui/extensions/`）
-- `src/tools/buckyos-agent/aiws-packages/team-trip/make.ts`、`src/creation.ts`、`src/bookings.js` 和 `upgrade.ts` 定义团队旅行的模板、数据绑定、向导任务、预订核对和旧版迁移
+- `src/tools/buckyos-agent/aiws-packages/team-trip/make.ts`、`src/creation.ts`、`src/bar.js`、`src/plan-model.js`、`src/bookings.js` 和 `upgrade.ts` 定义团队旅行的模板、数据绑定、向导任务、预订核对和旧版迁移
 - `src/tools/buckyos-agent/commands/import_table.ts`：Agent 的表格导入命令
 - `../buckyos-websdk/cli/modules/aiws.ts`、`aiws_place.ts`：`buckyos aiws` 命令行与放置流程
 - `../buckyos-websdk/src/aiws_bind.ts`：放置时的默认绑定规则

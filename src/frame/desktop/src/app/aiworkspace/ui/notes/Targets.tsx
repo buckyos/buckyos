@@ -1,4 +1,6 @@
-import { useCallback, useContext, useState } from 'react'
+import { ChevronRight, MessageCircle, MessageSquarePlus } from 'lucide-react'
+import { commentsIn } from '../annotationInfo'
+import { useCallback, useContext, useEffect, useState } from 'react'
 import type { CellPayload, EntityEnvelope } from '../../api/types'
 import { useLoad, useStore, useWorkspaceUi, type AnnotationMark } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
@@ -80,7 +82,51 @@ export function RecordNotes({ table, record, mode = 'detail' }: { table: string;
   return <RecordDiscussion key={JSON.stringify([table, record])} table={table} record={record} notes={notes} />
 }
 
-function RecordDiscussion({ table, record, notes }: { table: string; record: string; notes: AnnotationMark[] }) {
+export type DiscussionPage = 'topics' | 'newTopic'
+
+export function PlaceNotes({ table, record, page, open }: {
+  table: string; record: string; page?: DiscussionPage; open: (page?: DiscussionPage) => void
+}) {
+  const { t } = useAiwsText()
+  const ui = useWorkspaceUi()
+  const store = useStore()
+  const shell = useContext(ShellContext)
+  const suggestion = useNoteLook(table)
+  const notes = atTarget(ui.annotations, table, record).filter(note => {
+    const entity = ui.byId.get(note.entityId)
+    return entity && !entity.deleted && entity.capabilities.includes('read')
+  })
+  const parent = shell?.topMode === 'canvas' ? shell.activeSurface?.content_folder_id : ui.byId.get(table)?.parent_id
+  const canPost = !!ui.annotate && !!parent && commentsIn(store, parent)
+  const [index, setIndex] = useState(0)
+  useEffect(() => {
+    if (page || notes.length < 2) return
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
+    const timer = window.setInterval(() => {
+      if (!motion.matches && !document.hidden) setIndex(i => (i + 1) % notes.length)
+    }, 5500)
+    return () => window.clearInterval(timer)
+  }, [page, notes.length])
+  if (page) return <RecordDiscussion table={table} record={record} notes={notes} inline={{ page, open, canPost }} />
+  const note = notes.length ? notes.at(-1 - index % notes.length) : undefined
+  if (!note && !canPost) return null
+  const title = suggestion?.title ?? t('aiworkspace.blocks.note.discussion')
+  return <button type="button" className="aiws-map-discussion" data-testid="aiws-map-discussion"
+    onClick={() => open(note ? 'topics' : 'newTopic')}>
+    {note ? <>
+      <MessageCircle size={19} />
+      <span>{t('aiworkspace.map.topics', { count: notes.length })}</span>
+      <ChevronRight size={16} />
+      <Participants notes={[note]} />
+      <span>{note.payload.body?.trim().split('\n')[0] || (note.payload.image_ref ? t('aiworkspace.blocks.note.image') : title)}</span>
+    </> : <><MessageSquarePlus size={19} />{suggestion ? title : t('aiworkspace.blocks.note.start')}</>}
+  </button>
+}
+
+function RecordDiscussion({ table, record, notes, inline }: {
+  table: string; record: string; notes: AnnotationMark[]
+  inline?: { page: DiscussionPage; open: (page?: DiscussionPage) => void; canPost: boolean }
+}) {
   const ui = useWorkspaceUi()
   const { t } = useAiwsText()
   const shell = useContext(ShellContext)
@@ -88,6 +134,10 @@ function RecordDiscussion({ table, record, notes }: { table: string; record: str
   const parent = shell?.topMode === 'canvas' ? shell.activeSurface?.content_folder_id : ui.byId.get(table)?.parent_id
   const [draft, compose] = useState<ReturnType<typeof recordAnchor>>()
   const title = suggestion?.title ?? t('aiworkspace.blocks.note.discussion')
+  const [anchor] = useState(() => recordAnchor(table, record, title))
+  if (inline?.page === 'newTopic' && inline.canPost && parent) {
+    return <AnnotationDraft pending={anchor} target={parent} done={() => inline.open('topics')} />
+  }
   return <div className="aiws-note-fields aiws-record-discussions">
     <b>{title}</b>
     {notes.map(n => <button type="button" key={n.entityId} onClick={() => ui.showAnnotations(n.entityId)}>
@@ -95,12 +145,13 @@ function RecordDiscussion({ table, record, notes }: { table: string; record: str
         <Signature note={n} /><span>{n.payload.body || (n.payload.image_ref && t('aiworkspace.blocks.note.image'))}</span>{n.payload.resolution?.text}
       </Paper> : <><Signature note={n} /> {n.payload.body?.split('\n')[0] || (n.payload.image_ref && t('aiworkspace.blocks.note.image'))} {n.payload.resolution?.text}</>}
     </button>)}
-    {ui.annotate && (draft && parent ? <AnnotationDraft pending={draft} target={parent} done={() => compose(undefined)} /> :
+    {inline ? inline.canPost && <button type="button" className="aiws-link" onClick={() => inline.open('newTopic')}>+ {t('aiworkspace.blocks.note.start')}</button> :
+      ui.annotate && (draft && parent ? <AnnotationDraft pending={draft} target={parent} done={() => compose(undefined)} /> :
       <button type="button" className="aiws-link" onClick={() => {
         const target = recordAnchor(table, record, title)
         if (suggestion && parent) compose(target)
         else ui.annotate?.(target)
       }}>+ {t('aiworkspace.blocks.note.start')}</button>)}
-    <PlaceStamp table={table} record={record} />
+    {!inline && <PlaceStamp table={table} record={record} />}
   </div>
 }

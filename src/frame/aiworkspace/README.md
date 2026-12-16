@@ -657,7 +657,7 @@ views and the single-control page are the Desktop's (`ui/controls/data/`, `ui/co
 places over raster tiles itself (`controls/map.ts`: Web Mercator, the tiles in view, Google Maps navigation links cut
 into consecutive legs within the waypoint and URL-length limits); the tile address is the instance's `config.tile_url` (default
 OpenStreetMap's, whose credit is always shown), fetched by the browser straight from the tile server — no proxy, no
-prefetching, nothing cached by the service worker. A printed page lists places and routes. Map contract v5 supports
+prefetching, nothing cached by the service worker. A printed page lists places and routes. Map contract v9 supports
 `config.day` as a positive day number, an ISO date, `none` for unscheduled places, `all` or a Surface parameter.
 `show_unreferenced` adds places without visits to an unfiltered map. The map also accepts
 `config.routes`, an ordered list of `{from, to, mode}` trips between place records. Routes replace the automatic
@@ -665,6 +665,11 @@ connections for their departure day. Transit `segments` share transfer stops. Wa
 through any `path` waypoints. An optional `walk: {points, metres, seconds}` on each walk supplies the full
 geometry and estimates offline. The map draws dashed walks, totals walking distance and estimated time by day
 and flags omitted legs. Other modes use schematic arcs. See `aiws/contracts/map.json` for examples.
+
+A pin opens a place by table ID and record ID. Nearby pins share title tabs. Overview reads `note` and `url`
+unless `config.place_detail.overview` maps `description`, `attachments` and `links` to other field IDs.
+An optional `photos` directory supplies images linked directly to the place, including on maps without visits.
+The `cover` field in `config.place_detail` selects the first image. Sharing a place link leaves ACLs unchanged.
 
 For visible walks without a supplied result Desktop sends stop coordinates to the
 [public FOSSGIS foot router](https://routing.openstreetmap.de/about.html), which logs requests. Requests are
@@ -1180,6 +1185,15 @@ and service-side checks still apply. Request mutations, navigation and host prom
   optional `focus: {record,number}`, `travel`, `current` record ID and `currentLabel`, `setLabel`, `clearLabel`.
   Omit labels for unavailable actions. A tap calls `onAction(recordId, "set" | "clear")`. Pass null for the state
   to clear it. Both registrations are local to this instance and canvas and end on unload or loss of access.
+- On desktop and phone maps, `config.place_detail` may name a `presenter: {entity_id}` on the same canvas,
+  allowed `actions` (IDs), `images` (place field IDs) and an `album: {page:{entity_id},cell:{entity_id}}`.
+  The trusted interactive instance calls `await aiws.placeDetail?.(mapId, render, onAction)`. Pass null for
+  render to remove it. The host sends `{mapId,place,records,routes,focus?,number?,canCommit}`, limiting references to
+  records on this map in readable tables bound as whole entities to the instance. Check both `canCommit`
+  for the instance and the target table's permissions before offering writes. Return plain text and
+  structured data as specified by `PlacePresentation` in `controls/placeDetail.ts`. The host validates action
+  IDs, record targets and media sources. A user gesture can invoke `onAction({mapId,place,action,target?})`.
+  A render timeout of four seconds leaves the built-in panel and the rest of the instance operational.
 - `aiws.input(name).records()` preserves record IDs, revisions and values by field ID and follows the bound selector.
   `aiws.input("files").listing({places:"rooms", items:"sessions", item_fields, timezone})` resolves the table
   binding names for a directory listing. `aiws.context.surface_id`, `create`, `manage` and

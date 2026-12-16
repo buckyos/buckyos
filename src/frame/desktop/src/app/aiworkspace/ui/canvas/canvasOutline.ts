@@ -26,8 +26,11 @@ type OutlineRow = {
   subtitle?: string
   lines?: string[]
   image?: OutlineImageRef
+  mediaCard: boolean
+  labels?: string[]
   tags?: string[]
   marks?: { label: string, color: string }[]
+  badges?: { label: string, icon: string }[]
   disabled: boolean
   badge?: string
   color?: string
@@ -80,10 +83,16 @@ function parseOutline(spec: Json, controlled: boolean) {
         throw new Error('Each outline node needs a unique id and title')
       }
       ids.add(id)
+      const mediaCard = !controlled && !!node.image && node.layout === 'media'
       rows.push({
         id, title, depth, selected: selected === true, branch: Array.isArray(children) && children.length > 0,
         lines: Array.isArray(lines) ? lines.slice(0, 3).filter(line => typeof line === 'string') : undefined,
         image: parseImage(node.image),
+        mediaCard,
+        labels: mediaCard && Array.isArray(node.labels) ? node.labels.filter(isLabel) : undefined,
+        badges: mediaCard && Array.isArray(node.badges) ? node.badges.slice(0, 2).flatMap(badge =>
+          badge && typeof badge === 'object' && !Array.isArray(badge) && isLabel(badge.label)
+            ? [{ label: badge.label, icon: isLabel(badge.icon) ? badge.icon : '' }] : []) : undefined,
         tags: Array.isArray(node.tags) ? node.tags.filter(isLabel) : undefined,
         marks: Array.isArray(node.marks) ? node.marks.flatMap(mark =>
           mark && typeof mark === 'object' && !Array.isArray(mark) && isLabel(mark.label) && isColor(mark.color)

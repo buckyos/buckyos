@@ -1,5 +1,5 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
-import { ArrowLeft, CalendarClock, CalendarDays, Check, ChevronDown, ChevronRight, Group, Heading1, Heading2, Heading3, Heart, ListTree, MapPin, Route, Search, Square, UserRound, X } from 'lucide-react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { ArrowLeft, Bookmark, CalendarClock, CalendarDays, Check, ChevronDown, ChevronRight, GitBranch, Group, Heading1, Heading2, Heading3, Heart, ListTree, MapPin, Route, Search, Square, UserRound, X } from 'lucide-react'
 import type { EntityEnvelope } from '../../api/types'
 import { useOutlineVersion, useStore } from '../../state/hooks'
 import type { OutlineModel } from '../../state/outline'
@@ -8,6 +8,7 @@ import { blockRegistry } from '../blocks/registry'
 import { useCanvasOutline } from '../canvas/canvasOutline'
 import { ENTRY_ICONS } from '../canvas/catalog'
 import type { Laid } from '../canvas/layout'
+import { placeIcons } from '../controls/map/placeIcons'
 import { controlRegistry } from '../controls/registry'
 import { usePickerList } from '../surfaces/usePickerList'
 import { OutlineImage } from './OutlineImage'
@@ -83,6 +84,7 @@ function usePageItems(main: CanvasNavigation['main'], enabled: boolean, version:
 }
 
 const headingIcons = [Heading1, Heading2, Heading3]
+const badgeIcons = new Map([...placeIcons, ['branch', GitBranch], ['bookmark', Bookmark]])
 
 export function PhoneCanvasTree({ main, layout, hidden, floating, selected, locate, onClose }: CanvasNavigation & { onClose: () => void }) {
   const store = useStore()
@@ -148,14 +150,14 @@ export function PhoneCanvasTree({ main, layout, hidden, floating, selected, loca
       return !filtered || filters.every(id => !id || item.node?.tags?.includes(id))
     })
   }, [items, folded, term, filters, filtered])
+  const getItemKey = useCallback((i: number) => rows[i].key, [rows])
   const { listRef: scroller, virtualizer: list } = usePickerList(rows.length, i => {
     const node = rows[i].node
-    return controls ? 66 : node?.image || node?.lines ? 108 : custom ? 46 : 52
-  })
+    return controls ? 66 : node?.mediaCard ? 116 : node?.image || node?.lines ? 108 : custom ? 46 : 52
+  }, getItemKey)
   const [current, setCurrent] = useState<string>()
   const revealed = useRef<string | null | undefined>(undefined)
   const tabId = tab?.id ?? null
-  useLayoutEffect(() => { list.measure() }, [list, filters, folded])
   useEffect(() => {
     if (revealed.current === tabId || term || (!rows.length && !tabbed)) return
     const frame = requestAnimationFrame(() => {
@@ -313,11 +315,14 @@ export function PhoneCanvasTree({ main, layout, hidden, floating, selected, loca
             </>
             return (
               <div key={row.key} className="aiws-phone-tree-row" data-depth={row.depth} data-current={active || undefined}
-                style={{ top: item.start, height: item.size, paddingInlineStart: term ? 0 : Math.min(row.depth, 6) * 14 }}>
+                data-index={node?.mediaCard ? item.index : undefined} ref={node?.mediaCard ? list.measureElement : undefined}
+                style={{ top: item.start, height: node?.mediaCard ? undefined : item.size, paddingInlineStart: term ? 0 : Math.min(row.depth, 6) * 14 }}>
                 <button type="button" data-testid={(node ? 'aiws-phone-outline-' : 'aiws-phone-object-') + row.key} aria-current={active ? 'location' : undefined}
                   title={row.type} data-card={!controls && !!(node?.lines || node?.image) || undefined} data-photo={!controls && !!node?.image || undefined}
+                  data-media={node?.mediaCard || undefined}
                   data-strong={row.branch || !!row.heading || !!node && !row.depth || undefined} disabled={node?.disabled}
-                  aria-label={node?.image && !controls ? [node.title, node.subtitle, ...(node.lines ?? []), ...(node.marks ?? []).map(mark => mark.label)].filter(Boolean).join(' · ') : undefined}
+                  aria-label={node?.image && !controls ? [node.title, ...(node.badges ?? []).map(badge => badge.label), ...(node.lines ?? []), node.subtitle,
+                    ...(node.labels ?? []), ...(node.marks ?? []).map(mark => mark.label)].filter(Boolean).join(' · ') : undefined}
                   onClick={event => { if (!node || event.isTrusted) jump(row) }}>
                   {controls && node ? <>
                     {node.color && <i className="aiws-wall-swatch" aria-hidden="true" style={{ backgroundColor: node.color }} />}
@@ -332,9 +337,21 @@ export function PhoneCanvasTree({ main, layout, hidden, floating, selected, loca
                         style={{ backgroundColor: mark.color }}>{mark.label}</b>)}
                       {node.marks.length > 5 && <b className="aiws-phone-card-mark">+{num(node.marks.length - 5)}</b>}
                     </span>}
+                    {!!node.badges?.length && <span className="aiws-phone-card-badges" aria-hidden="true">
+                      {node.badges.map(({ label, icon }, i) => {
+                        const BadgeIcon = badgeIcons.get(icon)
+                        return <b key={i} title={label}>{BadgeIcon ? <BadgeIcon size={15} /> : label}</b>
+                      })}
+                    </span>}
                     <span className="aiws-phone-card-caption">
                       <strong>{node.title}</strong>
-                      {(node.lines?.[0] || node.subtitle) && <small>{node.lines?.[0] || node.subtitle}</small>}
+                      {node.mediaCard ? <>
+                        {node.lines?.map((line, i) => <small key={i}>{line}</small>)}
+                        {node.subtitle && <span>{node.subtitle}</span>}
+                        {!!node.labels?.length && <span className="aiws-phone-card-labels">
+                          {node.labels.map((label, i) => <bdi key={i}>{label}</bdi>)}
+                        </span>}
+                      </> : (node.lines?.[0] || node.subtitle) && <small>{node.lines?.[0] || node.subtitle}</small>}
                     </span>
                   </> : node?.lines ? <>
                     <span className="aiws-phone-card-head">{heading}</span>

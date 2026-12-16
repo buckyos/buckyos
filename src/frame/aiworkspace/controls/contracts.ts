@@ -8,12 +8,13 @@
 
 import { CALENDAR_CONTROL, AGENDA_TEMPLATE, BAR_TEMPLATE, BLOCK_TEMPLATE, CARD_TEMPLATE, FOLD_SVG, LIST_TEMPLATE, STATUS_ICON_SVG, TODO_CONTROL, TODO_ITEM_SCOPE } from './schedule.ts'
 import { ITEM_FIELDS_SCHEMA, MAP_STOP_FIELDS_SCHEMA, STOP_FIELDS_SCHEMA } from './stops.ts'
+import { MAP_PLACE_DETAIL_SCHEMA } from './placeDetail.ts'
 import { MAP_CONTROL, MAP_PHONE_PROPERTIES, MAP_ROUTES_SCHEMA, OSM_ATTRIBUTION, OSM_TILE_URL, PIN_TEMPLATE, PLACE_CATEGORIES, PLACE_SCHEMA_ID, TRAVEL_MODES } from './map.ts'
 import { PARAMS_CONTROL } from './params.ts'
 
 /** Raised when a contract changes in a way a reader must know (a template's roles, a gesture's write, a property, what a
  * binding name means). */
-export const CONTRACT_VERSION = { todo: 3, calendar: 4, map: 8, params: 1 }
+export const CONTRACT_VERSION = { todo: 3, calendar: 4, map: 9, params: 1 }
 const AUTHOR = 'did:bns:buckyos'
 
 export function todoContract(): Record<string, unknown> {
@@ -183,6 +184,7 @@ export function mapContract(): Record<string, unknown> {
         lines: { type: 'boolean', default: true, title: 'Show route lines' },
         routes: MAP_ROUTES_SCHEMA,
         ...MAP_PHONE_PROPERTIES,
+        place_detail: MAP_PLACE_DETAIL_SCHEMA,
         list: { type: 'object', properties: { entity_id: { type: 'string' } }, required: ['entity_id'] },
         stop_fields: MAP_STOP_FIELDS_SCHEMA, item_fields: ITEM_FIELDS_SCHEMA,
         travel_mode: { enum: [...TRAVEL_MODES], title: 'Travel mode of navigation links (absent: the maps app chooses)' },
@@ -194,6 +196,7 @@ export function mapContract(): Record<string, unknown> {
     user_state: ['day', 'lines', 'show_unreferenced'],
     bindings: {
       stops: { accepts: ['buckyos.table-source'], explicit: true, title: 'Visits' },
+      photos: { accepts: ['buckyos.dir'], explicit: true, title: 'Place photos' },
       palette: { accepts: ['buckyos.table-source'], explicit: true, title: 'Route colours' },
       choices: { accepts: ['buckyos.table-source'], explicit: true, title: 'Choices' },
       footprints: { accepts: ['buckyos.table-source'], explicit: true, schema_id: 'buckyos.footprint@1', title: 'Footprints' },
@@ -224,8 +227,10 @@ export function mapContract(): Record<string, unknown> {
       { id: 'prepare_walks', title: 'Prepare walking routes for visits', when: 'stop_fields.view_order, walk and prepare_walks are configured, with write access',
         writes: 'On request, save the routed walk and its input to the visit under read-set preconditions. Large paths use a workspace asset.' },
       { id: 'navigate_here', title: 'Navigate here', link: 'https://www.google.com/maps/dir/?api=1&destination=<lat,lon>' },
+      { id: 'open_place', title: 'Open in maps', writes: 'nothing' },
+      { id: 'share_place', title: 'Share a link to the place', writes: 'nothing' },
       { id: 'navigate_day', title: 'Navigate in order', link: 'Google Maps directions through the day\'s places in order: at most 3 waypoints a link on a phone, 9 otherwise, and 2,048 characters; a longer day is cut into consecutive links' },
-      { id: 'copy_link', title: 'Copy link', link: '?block=<control>&record=<record>' },
+      { id: 'copy_link', title: 'Copy link', link: '?id=<surface>&block=<control>&record=<record>&occ=place:<table>' },
       { id: 'annotate', title: 'Annotate', anchor: { kind: 'table_record' } },
       { id: 'delete', title: 'Delete', writes: 'table.delete_records' },
     ],

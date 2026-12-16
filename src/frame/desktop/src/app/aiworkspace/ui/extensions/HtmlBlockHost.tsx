@@ -215,6 +215,7 @@ function HtmlActive(context: RenderContext & { live?: boolean; action?: Json }) 
     const onEmit = (name: string, params: Record<string, Json>) => (runtime.alive ? raiseEvent({ store, instanceId: cellId, event: name, params, mode, interactive, openEntity, phone, reading, alive: () => runtime.alive }) : Promise.resolve({ handled: false, event_id: null }))
     const runtime: HtmlRuntime = new HtmlRuntime(src, makeBridge(store, { cell, payload: context.payload, keyRevs: context.keyRevs, source: context.source, mode, interactive, onEmit, openEntity, expand: (h, w) => { setHeight(h); setWidth(w) }, openNote: ui?.showAnnotations,
       showPanel, alive: () => runtime.alive, canvas: context.live && source?.trusted ? canvas : null,
+      placeDetails: !!(context.live && source?.trusted),
       pickPhotos: () => new Promise<File[]>(resolve => {
         const input = picker.current
         if (!input || input.disabled) throw new Error(t('aiworkspace.table.readOnly.noAppend'))

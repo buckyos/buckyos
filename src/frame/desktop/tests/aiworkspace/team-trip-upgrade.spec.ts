@@ -8,8 +8,12 @@ const backup = process.env.AIWS_E2E_PREVIOUS_OVERVIEW
 const previousNotes = process.env.AIWS_E2E_PREVIOUS_NOTES
 const bookingAdd = ['booking-notes', 'booking-notes-1', 'booking-files', 'private-files', 'order-sources']
 const bookingUpdates = ['bookings', 'bookings-1', 'bookings-todos', 'page-bookings']
-const checkinUpdates = ['places', 'footprints-passport', 'footprints-timeline', 'plan-1', 'overview-table', 'page-itinerary',
+const checkinAndMapUpdates = ['places-map', 'places', 'footprints-passport', 'footprints-timeline', 'plan-1', 'overview-table', 'page-itinerary',
   'organizer', 'trip-bar', 'planning', 'finish-trip', 'prep-orders', 'coverage']
+const placeDetail = {
+  actions: ['set', 'clear'], presenter: { entity_id: 'trip-bar' }, cover: 'cover',
+  album: { page: { entity_id: 'page-photos' }, cell: { entity_id: 'all-photos' } },
+}
 const converter = (api: Api, workspaceId: string, token = 'tok-alice') => (...args: string[]) =>
   JSON.parse(execFileSync('deno', ['run', '--allow-env=AIWS_TOKEN', '--allow-net',
     '../../tools/buckyos-agent/aiws-packages/team-trip/upgrade.ts', '--endpoint', api.base, '--workspace', workspaceId, ...args],
@@ -93,6 +97,68 @@ if (process.env.AIWS_E2E_PIKG) test('A modern itinerary upgrades its three check
   expect((await read('footprints-passport')).content.payload.bindings.places.entity_id).toBe('places')
 })
 
+if (process.env.AIWS_E2E_PIKG) for (const custom of [false, true]) {
+  test(`Place detail migration adds only missing declarations and preserves ${custom ? 'owner fields and media' : 'the original map'}`, async ({ api, page }) => {
+    const user = 'tok-foot'
+    const { workspace_id } = await api.rpc(user, 'ext.create_from_template', {
+      pkg_id: 'team-trip.buckyos.bns.did', template_id: 'team-trip',
+      data: { destination: { name: 'Kyoto' }, members: [{ name: '旅人', user_id: 'foot' }] },
+    })
+    const run = converter(api, workspace_id, user)
+    const info = () => api.rpc(user, 'ws.get_info', { workspace_id })
+    const readMap = () => api.read(user, workspace_id, 'places-map')
+    const original = await readMap()
+    const { config, bindings } = original.content.payload
+    expect(config.place_detail).toEqual(placeDetail)
+    expect(bindings.photos).toEqual({ entity_id: 'photos-d' })
+    expect(run().status).toBe('already_converted')
+    const oldConfig = { ...config }
+    const oldBindings = { ...bindings }
+    const overrides = { actions: [], overview: { description: 'address' } }
+    if (custom) {
+      oldConfig.place_detail = overrides
+      oldBindings.photos = { entity_id: 'stamps-d' }
+    } else {
+      delete oldConfig.place_detail
+      delete oldBindings.photos
+    }
+    const { epoch } = await info()
+    const change = await api.commit(user, { workspace_id, epoch }, [
+      { op: 'entity.set_keys', entity_id: 'places-map', keys: [
+        { key: 'config', value: oldConfig, expect: { rev: original.content.key_revs.config } },
+        { key: 'bindings', value: oldBindings, expect: { rev: original.content.key_revs.bindings } },
+      ] },
+      { op: 'table.insert_records', source_id: 'places', records: [
+        { record_id: 'park', values: { title: '公园', address: '保留地址', lat: 35, lon: 135 } },
+      ] },
+      { op: 'table.insert_records', source_id: 'plan', records: [
+        { record_id: 'morning', values: { title: '晨练', date: 'D0', place: { entity_id: 'places', selector: { kind: 'table_record', record_id: 'park' } } } },
+      ] },
+    ])
+    expect(change.status, JSON.stringify(change)).toBe('accepted')
+    const before = await info()
+    const preview = run()
+    expect(preview).toMatchObject({ status: 'preview', update: ['places-map'], add: [] })
+    expect((await info()).head_seq).toBe(before.head_seq)
+    expect(run('--apply', preview.digest).status).toBe('accepted')
+    expect(run('--apply', preview.digest).status).toBe('already_converted')
+    const current = await readMap()
+    expect(current.placement).toEqual(original.placement)
+    expect(current.content.payload.bindings).toEqual(custom ? oldBindings : bindings)
+    expect(current.content.payload.config).toEqual(custom ? {
+      ...config, place_detail: { ...overrides, cover: 'cover', presenter: placeDetail.presenter },
+    } : config)
+    await openWorkspacePage(page, user, workspace_id)
+    const bar = page.getByTestId('aiws-block-trip-bar').frameLocator('iframe.aiws-html-frame')
+    await bar.getByTestId('aiws-schedule-switch').tap()
+    await page.locator('[data-visit="morning"]').tap()
+    await expect(page.getByTestId('aiws-map-detail')).toContainText('D0')
+    await expect(page.getByTestId('aiws-map-action-set')).toHaveCount(custom ? 0 : 1)
+    expect((await info()).head_seq).toBe(before.head_seq + 1)
+    expect((await info()).acl_rev).toBe(before.acl_rev)
+  })
+}
+
 if (backup) test('Upgrade a copy of a 0.1.20 Overview and keep the itinerary, permissions and custom layout', async ({ api, page }) => {
   const alice = 'tok-alice'
   const { workspace_id } = await api.importPackage(alice, new Uint8Array(readFileSync(backup)).buffer, 'new')
@@ -127,7 +193,7 @@ if (backup) test('Upgrade a copy of a 0.1.20 Overview and keep the itinerary, pe
   expect(applied.controls?.[0], JSON.stringify(applied)).toMatchObject({ action: 'upgraded', from: '0.1.20', to: process.env.AIWS_E2E_PACKAGE_VERSION })
   const preview = run()
   expect(preview.add).toEqual(['notes-wall', ...bookingAdd])
-  expect(preview.update.sort()).toEqual(['page-tips', ...bookingUpdates, 'page-photos', 'photos', 'all-photos', 'places-map', ...checkinUpdates].sort())
+  expect(preview.update.sort()).toEqual(['page-tips', ...bookingUpdates, 'page-photos', 'photos', 'all-photos', ...checkinAndMapUpdates].sort())
   expect(preview.warnings).toEqual([])
   expect(preview.placement['trip-bar'].viewport.phone.h).toEqual(44)
   expect((await info()).head_seq).toBe(before.head_seq + 1)
@@ -139,7 +205,9 @@ if (backup) test('Upgrade a copy of a 0.1.20 Overview and keep the itinerary, pe
   expect(await acl()).toEqual(groups)
   expect(await rows()).toEqual(records)
   expect((await read('places-map')).placement).toEqual(placement)
-  expect((await read('places-map')).content.payload.bindings).toEqual(original.content.payload.bindings)
+  const updatedMap = (await read('places-map')).content.payload
+  expect(updatedMap.bindings).toEqual({ ...original.content.payload.bindings, photos: { entity_id: 'photos-d' } })
+  expect(updatedMap.config.place_detail).toEqual(placeDetail)
   expect((await read('page-itinerary')).content.payload.config.reading).toEqual(reading)
   expect((await read('trip-bar')).placement).toEqual(preview.placement['trip-bar'])
   expect((await read('page-photos')).content.payload.config.extend_to_edges).toEqual([{ entity_id: 'photos' }, { entity_id: 'all-photos' }])
@@ -346,7 +414,7 @@ if (previousNotes) for (const custom of [false, true]) {
     if (custom) {
       expect(current.status).toBe('preview')
       expect(current.add).toEqual(bookingAdd)
-      expect(current.update.sort()).toEqual([...bookingUpdates, ...checkinUpdates].sort())
+      expect(current.update.sort()).toEqual([...bookingUpdates, ...checkinAndMapUpdates].sort())
       expect(current.warnings).toEqual(['page-tips: custom layout or placement retained'])
       expect((await read('page-tips')).content.payload.config.default_note_wall).toBeUndefined()
       expect((await read('tips-1')).placement.x).toBe(17)
@@ -355,7 +423,7 @@ if (previousNotes) for (const custom of [false, true]) {
       return
     }
     expect(current.add).toEqual(['notes-wall', ...bookingAdd])
-    expect(current.update.sort()).toEqual(['page-tips', ...bookingUpdates, ...checkinUpdates].sort())
+    expect(current.update.sort()).toEqual(['page-tips', ...bookingUpdates, ...checkinAndMapUpdates].sort())
     expect(current.move).toEqual([
       expect.objectContaining({ entity_id: 'z-first', source_id: 'first', slot: 's0' }),
       expect.objectContaining({ entity_id: 'a-second', source_id: 'second', slot: 's1' }),
@@ -419,7 +487,7 @@ for (const [accounting, previous] of [[true, process.env.AIWS_E2E_PREVIOUS_BOOKI
     expect((await read('page-bookings')).content.payload.layout.mode).toBe('free')
     const preview = run()
     expect(preview.add).toEqual(bookingAdd)
-    expect(preview.update.sort()).toEqual([...bookingUpdates, ...checkinUpdates].sort())
+    expect(preview.update.sort()).toEqual([...bookingUpdates, ...checkinAndMapUpdates].sort())
     expect(preview.bookings).toMatchObject({ accounting, roots, linked_reviews: ['review-flight'] })
     expect(preview.warnings).toEqual([])
     expect((await info()).head_seq).toBe(before.head_seq)
@@ -478,7 +546,7 @@ if (previousBookings) for (const change of ['placement', 'source', 'field']) {
     const prior = await read()
     const preview = converter(api, workspace_id)()
     expect(preview.status).toBe('preview')
-    expect(preview.update.sort()).toEqual([...checkinUpdates].sort())
+    expect(preview.update.sort()).toEqual([...checkinAndMapUpdates].sort())
     expect(preview.warnings).toEqual([expect.stringMatching(/^page-bookings: .* retained$/)])
     expect(await read()).toEqual(prior)
     expect((await info()).head_seq).toBe(before.head_seq)

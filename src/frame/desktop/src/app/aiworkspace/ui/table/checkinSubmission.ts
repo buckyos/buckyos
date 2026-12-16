@@ -3,7 +3,7 @@ import type { WorkspaceStore } from '../../state/store'
 import type { Operation, QueryRow } from '../../api/types'
 import { loadImage } from './checkinArt'
 import { png, renderPostcard, renderStamp, type Postcard } from './postcardPrint'
-import { fetchPostcard, footprintOrigin, matchingVisit, postcardId, read, sharePhotos } from './footprints'
+import { fetchPostcard, footprintOrigin, isOwnFootprint, matchingVisit, postcardId, read, sharePhotos } from './footprints'
 import { outcomeReason } from './TableTree'
 
 type Asset = { file: File; id?: string }
@@ -34,8 +34,7 @@ export function arrivals(rows: readonly QueryRow[], principal: string | null, ac
   const used = new Set(rows.filter(r => r.values.actor === actor && r.values.kind !== 'arrive').map(r => r.values.visit_id))
   return rows.filter(row => {
     const v = row.values
-    const trusted = v.attribution === 'signed' || (v.attribution === 'self' && v.added_by === principal)
-    return v.kind === 'arrive' && v.actor === actor && trusted && !used.has(v.visit_id) && matchingVisit(row, item, place, name) && Date.parse(String(v.occurred_at)) <= at
+    return v.kind === 'arrive' && isOwnFootprint(row, principal, actor) && !used.has(v.visit_id) && matchingVisit(row, item, place, name) && Date.parse(String(v.occurred_at)) <= at
   }).sort((a, b) => Date.parse(String(b.values.occurred_at)) - Date.parse(String(a.values.occurred_at)))
 }
 

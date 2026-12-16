@@ -151,7 +151,7 @@ aiws.ready()                                                       // 告诉宿�
 | 5 | `aiws.on('bind')`、`aiws.on('init_control')`：放置控件时由脚本决定绑定 |
 | 6 | `aiws.query(sql, params)`：对工作区的表做一次 SQL 查询 |
 | 7 | `aiws.mediaUrl` 和 `input(name).bytes` 可以要缩略图或内嵌用的派生版本，而不是原始文件 |
-| 8 | `aiws.params`、`input(name).records(options?)` / `listing(options)` / `sibling` / `thumbnail`、`groups`、`openPermissions`、`openNote`、`on("record")`、`openVisit`、`addPhotos`、`previewFiles`、上下文动作、`page` / `openPage`、`expand`、`confirm`、`copy` 和 `chooseCover`，手机可选的 `outline.set` / `outline.clear` 和 `mapPresentation` |
+| 8 | `aiws.params`、`input(name).records(options?)` / `listing(options)` / `sibling` / `thumbnail`、`groups`、`openPermissions`、`openNote`、`on("record")`、`openVisit`、`addPhotos`、`previewFiles`、上下文动作、`page` / `openPage`、`expand`、`confirm`、`copy` 和 `chooseCover`，手机可选的 `outline.set` / `outline.clear` 和 `mapPresentation`，手机与桌面可选的 `placeDetail` |
 
 宿主比定义旧时（定义的 `host_api` 高于宿主支持的版本），控件显示为静态快照并提示“需要宿主 API n”，不会报错。使用可选成员时先判断它是否存在，例如 `typeof aiws.asset === 'function'`。
 
@@ -217,7 +217,11 @@ if (aiws.outline?.set) {
 
 标签页的 `filters` 可声明多组单选条件，每组的 `title` 是不限条件时的文字。第一组显示为按钮，后续组显示为下拉框。节点的 `tags` 需要包含每个已选项的 ID，各组应使用不同的前缀。筛选仅保留在当前画布的内存中，不修改个人参数。
 
-节点指定 `image` 时，卡片显示整幅缩略图、标题和一行说明。图片取自当前工作区可读的完整绑定，可用 `{binding, record, field}` 指向表中用途为 `image` 的引用字段，或用 `{binding, member}` 指向目录图片。不可直接传入网址。缺图显示插画。`marks` 可列出带颜色的短标签。`disabled: true` 可保留暂时无法跳转的条目。
+节点指定 `image` 时，卡片默认显示整幅缩略图、标题和一行说明。设置 `layout: "media"` 后，缩略图在左，右侧依次显示标题、`lines` 中的前三项、`subtitle` 和自动换行的标签。`labels` 是显示用的字符串数组，筛选仍使用 `tags` 中的选项 ID。
+
+图片取自当前工作区可读的完整绑定，可用 `{binding, record, field}` 指向表中用途为 `image` 的引用字段，或用 `{binding, member}` 指向目录图片。不可直接传入网址。缺图显示插画。`disabled: true` 可保留暂时无法跳转的条目。
+
+`marks` 在图片左上角显示带颜色的短标签。`media` 卡片还可用 `badges` 在图片左下角显示最多两个标识。每个标识都要提供 `label` 供读屏使用。`icon` 可选用 `sight`、`food`、`transport`、`lodging`、`shop`、`branch` 或 `bookmark`。省略或无法识别图标时显示 `label` 文字。
 
 ```js
 await aiws.outline.set({
@@ -225,11 +229,16 @@ await aiws.outline.set({
   nodes: [{ id: "all", title: "全程" }],
   tabs: [{
     id: "places", title: "地点列表", empty: "暂无地点",
-    filters: [{ title: "全部", options: [{ id: "kind-sight", title: "景点" }] }],
+    filters: [
+      { title: "全部", options: [{ id: "status-planned", title: "行程中" }, { id: "status-unplanned", title: "候选" }] },
+      { title: "全部分类", options: [{ id: "category-sight", title: "景点" }, { id: "tag-赏樱", title: "#赏樱" }] }
+    ],
     nodes: [{
-      id: "place-park", title: "公园", lines: ["景点 · 南门"], tags: ["kind-sight"],
+      id: "place-park", title: "公园", layout: "media", lines: ["滨河路南门"], labels: ["#赏樱"],
+      tags: ["status-planned", "category-sight", "tag-赏樱"],
       image: { binding: "places", record: "park", field: "cover" },
-      marks: [{ label: "D1", color: "#eb8a39" }]
+      marks: [{ label: "D1-1", color: "#eb8a39" }],
+      badges: [{ label: "景点", icon: "sight" }]
     }]
   }]
 }, onActivate)
@@ -271,6 +280,65 @@ Team Trip 的 [PlanController](../../src/tools/buckyos-agent/aiws-packages/team-
 - `aiws.openVisit(recordId)` 打开打卡面板，`aiws.openVisit()` 打开我的足迹。实例以活动表为 `source_ref`，将 `footprints` 绑定到 `buckyos.footprint@1` 表，并分别开启 `config.item_fields.checkin` 和 `mine`。足迹表的 `item` 字段应引用该活动表。打卡需要足迹表的 `append` 权限和本人确认。
 - `aiws.addPhotos(recordId)` 让用户选文件，加入 `photos` 目录的上传队列并关联该活动。需要目录的 `append` 权限。绑定 `places` 且能确定起点时也会关联地点。
 - `await aiws.input("photos").thumbnail(name, 140, 140)` 返回目录成员的缩略图数据 URL，无缩略图时返回 `null`。`aiws.previewFiles(dirId, names, start)` 在宿主中预览文件，`start` 是 `names` 中的一个文件名。目录需直接绑定，或由来源表的 `object_ref` 字段引用。
+
+### 扩展地图地点详情
+
+第 9 版 Map 契约中，`bindings.places` 绑定一张或多张 `buckyos.place@1` 表。点标记即可查看地点、导航、分享记录链接和讨论。附近多个地点按“表 ID、记录 ID”去重，标题页签切换地点。展开后 Overview 默认读取 `note` 和 `url`。照片目录绑定独立于活动表，`bindings.photos` 接受一个 `buckyos.dir` 引用。
+
+下面的巡检地图指定同一画布上的可信 HTML 实例 `inspector` 补充详情。实例通过 `bindings.sites` 直接绑定同一张 `stations` 表。地点表中 `ext` 是 JSON 字段，示例从中读取 `owner` 和 `job`。配置详情时，各项均可省略。
+
+```json
+{
+  "kind": "map",
+  "layout": { "mode": "data" },
+  "bindings": { "places": [{ "entity_id": "stations" }] },
+  "config": {
+    "place_detail": {
+      "presenter": { "entity_id": "inspector" },
+      "actions": ["report"],
+      "overview": { "description": "note", "links": ["url"] }
+    }
+  }
+}
+```
+
+在实例的 `behavior.js` 中检测可选接口。示例地图的实体 ID 为 `site-map`。用户点“上报”时，这个示例只显示目标 ID。实际提交要在回调中重新检查权限、目标记录和版本。
+
+```js
+async function describe({ place }) {
+  const rows = await aiws.input("sites").records()
+  const site = rows.find(r => r.record_id === place.selector.record_id)
+  if (!site) return {}
+  const { title, ext } = site.values
+  return {
+    titleLines: ext?.owner ? ["负责人 · " + ext.owner] : [],
+    actions: [{ id: "report", icon: "clipboard", label: "上报",
+      targets: [{ label: title, record: place }] }],
+    tabs: ext?.job ? [{ id: "log", title: "巡检记录", rows: [{ title: ext.job }] }] : []
+  }
+}
+if (aiws.placeDetail) {
+  aiws.placeDetail("site-map", describe, ({ action, target }) => {
+    if (action === "report") aiws.notify("上报地点 " + target.selector.record_id)
+  }).catch(error => aiws.notify(String(error)))
+}
+aiws.ready()
+```
+
+`await aiws.placeDetail(mapId, render, onAction)` 注册或替换展示函数和动作回调，`await aiws.placeDetail(mapId, null)` 取消。手机和桌面均支持交互运行中的可信实例，地图无需全屏。已有的 `aiws.mapPresentation` 仍可负责手机地图定位和进度。旧宿主或旧工作区可保留原有操作。
+
+宿主在打开、切换地点和绑定数据变化时请求 `render({mapId, place, records, routes, focus, number, canCommit})`。地点 `place`、可见到访 `records` 的每一项、到达路段 `routes` 的每一项及可选的聚焦记录 `focus` 都是 `{entity_id,selector:{kind:"table_record",record_id}}`。`number` 可区分多次到访。`canCommit` 表示当前模式和实例权限是否允许提交，扩展仍需检查目标表的写入权限与记录版本。实例要直接绑定可读的完整地点表，访问到访、目录和足迹时也要直接绑定对应实体。切换地点、关闭详情、撤权或卸载后，旧请求和回调失效。单次展示请求超时 4 秒后，内置详情仍可用。
+
+| 返回项 | 取值与约束 |
+| --- | --- |
+| `titleLines`、`badge` | 最多四行附加文字和 `{text,color}` 短编号，颜色为 `#RRGGBB` |
+| `cornerImage` | `{field,angle?}` 从 `place_detail.images` 允许的地点图片字段取图。`{stamp:true,angle?}` 由宿主从已绑定的标准足迹中核验并读取本人最近可读成品章。旋转范围为 −45 至 45 度 |
+| `actions` | 每项有 `id`、`label`、`icon`，可选 `order`、`disabled`、`targets`。ID 必须列在 `place_detail.actions`。图标支持 `flag`、`flag-off`、`clipboard`、`check`、`star`、`plus`、`send`。内置导航、打开地图、分享的顺序值分别为 0、10、20，扩展默认为 30 |
+| `targets` | 非空数组，每项为 `{label,record}`，记录限于当前地点或其可见到访。单目标直接执行，多目标先选择。用户操作后宿主调用 `onAction({mapId,place,action,target})`，无目标时省略 `target` |
+| `photos`、`onMore` | 补充同一照片目录里的成员名数组，明确的地点关联优先。设置 `onMore:true` 时，宿主用 `place_detail.album:{page:{entity_id},cell:{entity_id}}` 指向的可读目录块临时按地点筛选 |
+| `tabs` | 追加到 Overview 后，页签是 `{id,title,rows}`，保留 ID `overview`。行需提供 `title`，可含 `subtitle`、`time`、`active`、`record` 和 `route`。路线引用必须来自当前 `routes` |
+
+`place_detail.cover` 可指定封面字段，默认使用 `cover`。`overview.description` 是文本字段 ID，`overview.attachments` 是附件引用字段 ID 数组，`overview.links` 是 HTTP(S) 链接文本字段 ID 数组。宿主按访问权限读取文件、预览或提供下载。数据只作为文字或声明的媒体引用显示，不能传入 HTML。
 
 ### 由已导入的控件创建场次页
 
@@ -963,6 +1031,8 @@ buckyos aiws build ./booking-card --workspace "$WS"
 表格的 `config.layout` 可选 `grid`、`cards` 或 `board`。`item_style` 缺省或为 `default` 时使用普通卡片，`auto` 使用推荐样式。足迹表支持 `footprint.passport`、`footprint.timeline`，地点表支持 `place.compact`。这些内置样式依赖源表完整 schema 和可见列，使用时只需要配置。
 
 ## 对应实现
+
+- `src/frame/aiworkspace/controls/placeDetail.ts` 定义地点详情字段、动作和引用校验。Desktop 的 `ui/controls/schedule/placeDetail.ts` 管理实例，`ui/controls/map/PlaceDetail.tsx` 渲染面板
 
 - `src/frame/aiworkspace/README.md`：“Extension controls”一节，扩展控件的完整契约
 - `src/frame/aiworkspace/schemas/`：`component.schema.json`、`composition.schema.json`、`block-def.schema.json`、`aiws-manifest.schema.json`、`template.schema.json`、`migration.schema.json`

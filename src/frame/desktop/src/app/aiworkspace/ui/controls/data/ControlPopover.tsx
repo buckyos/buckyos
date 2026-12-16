@@ -12,10 +12,10 @@
 import { useWorkspaceEvent, useWorkspaceRoot } from '../../window'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
-import { X } from 'lucide-react'
+import { ChevronDown, ChevronLeft, ChevronUp, X } from 'lucide-react'
 import { useAiwsText } from '../../../useAiwsText'
 import { EditorToolbarContext } from '../../blocks/editorToolbar'
-import { Sheet, useOverlayMounted, usePhoneSheets } from '../../shell/popover'
+import { OverlayContext, WorkspaceOverlays, Sheet, useOverlayMounted, usePhoneSheets } from '../../shell/popover'
 import './controlPanel.css'
 
 export interface AnchorRect { left: number; top: number; width: number; height: number }
@@ -32,6 +32,15 @@ export function anchorOf(el: HTMLElement | null, local?: { x: number; y: number;
 
 export interface ControlPanelProps {
   anchor: AnchorRect
+  disclosure?: {
+    expanded: boolean
+    toggle: () => void
+    expandLabel: string
+    collapseLabel: string
+    back?: () => void
+    suspended?: boolean
+    aboveSheet?: ReactNode
+  }
   onClose: () => void
   /** The panel's title (on a phone the sheet's). */
   label: string
@@ -82,19 +91,20 @@ function useBeside(ref: RefObject<HTMLDivElement | null>, anchor: AnchorRect, si
 }
 
 /** Outside presses and Esc close it (the press that opened it is over before these listen). */
-function useDismiss(ref: RefObject<HTMLDivElement | null>, onClose: () => void) {
+function useDismiss(ref: RefObject<HTMLDivElement | null>, onClose: () => void, overlays?: WorkspaceOverlays, suspended = false) {
   // armed once per panel, Esc before the first paint: re-arming on every new `onClose` or a late arming loses an Esc
   const close = useRef(onClose)
   useLayoutEffect(() => { close.current = onClose })
   const ownsEvent = useWorkspaceEvent()
   useLayoutEffect(() => {
-    const onDown = (event: PointerEvent) => { if (ownsEvent(event) && !ref.current?.contains(event.target as Node)) close.current() }
-    const onKey = (event: KeyboardEvent) => { if (ownsEvent(event) && event.key === 'Escape') { event.stopPropagation(); close.current() } }
+    if (suspended) return
+    const onDown = (event: PointerEvent) => { if (!overlays?.count && ownsEvent(event) && !ref.current?.contains(event.target as Node)) close.current() }
+    const onKey = (event: KeyboardEvent) => { if (!overlays?.count && ownsEvent(event) && event.key === 'Escape') { event.stopPropagation(); close.current() } }
     window.addEventListener('keydown', onKey, true)
     // the press that opened it is over before this listens
     const timer = window.setTimeout(() => window.addEventListener('pointerdown', onDown, true), 0)
     return () => { window.clearTimeout(timer); window.removeEventListener('pointerdown', onDown, true); window.removeEventListener('keydown', onKey, true) }
-  }, [ownsEvent, ref])
+  }, [ownsEvent, ref, overlays, suspended])
 }
 
 /** A data control's or an editor's details, forms and menus in the framework's panel: beside the anchor on a computer, the
@@ -104,40 +114,98 @@ export function ControlPanel(props: ControlPanelProps) {
   return <EditorToolbarContext.Provider value={null}><Panel {...props} /></EditorToolbarContext.Provider>
 }
 
-function FloatingPanel({ anchor, onClose, label, children, width = 340, testId, side = 'right' }: ControlPanelProps) {
+function Disclosure({ disclosure, onClose, phone = false }: Pick<ControlPanelProps, 'disclosure' | 'onClose'> & { phone?: boolean }) {
+  const { t } = useAiwsText()
+  const drag = useRef<number | null>(null)
+  const moved = useRef(false)
+  if (!disclosure) return null
+  const { expanded, toggle, back, expandLabel, collapseLabel } = disclosure
+  const label = expanded ? collapseLabel : expandLabel
+  const Icon = expanded ? ChevronDown : ChevronUp
+  return <div className="aiws-ctl-disclosure"
+    onPointerDown={event => {
+      if (!phone || !event.isPrimary || event.button !== 0) return
+      moved.current = false
+      drag.current = event.clientY
+      ;(event.target as Element).setPointerCapture(event.pointerId)
+    }}
+    onPointerCancel={() => { drag.current = null }}
+    onPointerUp={event => {
+      if (drag.current === null || !event.isPrimary) return
+      const delta = event.clientY - drag.current
+      drag.current = null
+      if (Math.abs(delta) < 24) return
+      moved.current = true
+      if (delta > 0) (back ?? (expanded ? toggle : onClose))()
+      else if (!expanded && !back) toggle()
+    }}
+    onClickCapture={event => {
+      if (moved.current && event.detail) { event.stopPropagation(); event.preventDefault() }
+      moved.current = false
+    }}>
+    {back && <button type="button" className="aiws-tool" onClick={back} aria-label={t('aiworkspace.phone.back')} data-testid="aiws-panel-back"><ChevronLeft size={20} /></button>}
+    <button type="button" className="aiws-tool aiws-ctl-toggle" aria-label={label} title={label} aria-expanded={expanded}
+      data-testid="aiws-panel-expand" onClick={toggle} disabled={!!back}>
+      {phone ? <span className="aiws-sheet-grip" /> : <><Icon size={18} />{label}</>}
+    </button>
+    <button type="button" className="aiws-tool" aria-label={t('aiworkspace.common.close')} title={t('aiworkspace.common.close')}
+      data-testid={phone ? 'aiws-sheet-close' : 'aiws-ctl-panel-close'} onClick={onClose}><X size={18} /></button>
+  </div>
+}
+
+function dismiss(onClose: () => void, disclosure: ControlPanelProps['disclosure']) {
+  if (disclosure?.suspended) return
+  if (disclosure?.back) disclosure.back()
+  else if (disclosure?.expanded) disclosure.toggle()
+  else onClose()
+}
+
+function FloatingPanel({ anchor, onClose, disclosure, label, children, width = 340, testId, side = 'right' }: ControlPanelProps) {
   const { t } = useAiwsText()
   const ref = useRef<HTMLDivElement>(null)
   useOverlayMounted(true)
   const pos = useBeside(ref, anchor, side)
-  useDismiss(ref, onClose)
+  const withDisclosure = !!disclosure
+  useLayoutEffect(() => {
+    if (!withDisclosure) return
+    const trigger = document.activeElement
+    const panel = ref.current
+    panel?.querySelector<HTMLButtonElement>('.aiws-ctl-toggle')?.focus({ preventScroll: true })
+    return () => {
+      if (trigger instanceof HTMLElement && trigger.isConnected && panel?.contains(document.activeElement)) trigger.focus({ preventScroll: true })
+    }
+  }, [withDisclosure])
+  const [overlays] = useState(() => new WorkspaceOverlays())
+  useDismiss(ref, () => dismiss(onClose, disclosure), disclosure ? overlays : undefined, disclosure?.suspended)
   // placed before the first paint (a layout effect) and never hidden, so what it opens with can take the focus (autoFocus)
   return createPortal(
-    <div ref={ref} className="aiws-panel aiws-ctl-panel" role="dialog" aria-label={label} data-testid={testId}
+    <div ref={ref} className="aiws-panel aiws-ctl-panel" data-expanded={disclosure?.expanded} data-suspended={disclosure?.suspended || undefined} role="dialog" aria-label={label} data-testid={testId}
       style={{ width, left: pos?.left ?? anchor.left, top: pos?.top ?? anchor.top + anchor.height }}
       onPointerDown={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}>
-      <div className="aiws-ctl-panel-head">
+      {disclosure ? <Disclosure disclosure={disclosure} onClose={onClose} /> : <div className="aiws-ctl-panel-head">
         <b>{label}</b>
         <button type="button" className="aiws-tool aiws-tool-small" aria-label={t('aiworkspace.common.close')} title={t('aiworkspace.common.close')} data-testid="aiws-ctl-panel-close" onClick={onClose}><X size={16} aria-hidden="true" /></button>
-      </div>
-      <div className="aiws-ctl-panel-body">{children}</div>
+      </div>}
+      <div className="aiws-ctl-panel-body">{disclosure ? <OverlayContext.Provider value={overlays}>{children}</OverlayContext.Provider> : children}</div>
     </div>,
     useWorkspaceRoot(),
   )
 }
 
-function SheetPanel({ onClose, label, children, testId }: ControlPanelProps) {
+function SheetPanel({ onClose, disclosure, label, children, testId }: ControlPanelProps) {
   const { t } = useAiwsText()
   useOverlayMounted(true)
   const ownsEvent = useWorkspaceEvent()
+  const [overlays] = useState(() => new WorkspaceOverlays())
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => { if (ownsEvent(event) && event.key === 'Escape') { event.stopPropagation(); onClose() } }
+    const onKey = (event: KeyboardEvent) => { if (!overlays.count && !disclosure?.suspended && ownsEvent(event) && event.key === 'Escape') { event.stopPropagation(); dismiss(onClose, disclosure) } }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [ownsEvent, onClose])
+  }, [ownsEvent, onClose, overlays, disclosure])
   return (
-    <Sheet label={label} testId={testId} className="aiws-sheet-panel aiws-ctl-sheet" onClose={onClose}
-      title={(close) => <div className="aiws-sheet-head"><b>{label}</b><span className="aiws-grow" /><button type="button" className="aiws-tool" aria-label={t('aiworkspace.common.close')} title={t('aiworkspace.common.close')} data-testid="aiws-sheet-close" onClick={close}><X size={20} /></button></div>}>
-      <div className="aiws-sheet-body" onKeyDown={(event) => event.stopPropagation()}>{children}</div>
+    <Sheet label={label} testId={testId} className={'aiws-sheet-panel aiws-ctl-sheet' + (disclosure ? ' has-disclosure' + (disclosure.expanded ? ' is-expanded' : '') + (disclosure.suspended ? ' is-suspended' : '') : '')} onClose={() => dismiss(onClose, disclosure)}
+      title={disclosure ? <>{disclosure.aboveSheet}<Disclosure disclosure={disclosure} onClose={onClose} phone /></> : (close) => <div className="aiws-sheet-head"><b>{label}</b><span className="aiws-grow" /><button type="button" className="aiws-tool" aria-label={t('aiworkspace.common.close')} title={t('aiworkspace.common.close')} data-testid="aiws-sheet-close" onClick={close}><X size={20} /></button></div>}>
+      <div className="aiws-sheet-body" onKeyDown={(event) => event.stopPropagation()}>{disclosure ? <OverlayContext.Provider value={overlays}>{children}</OverlayContext.Provider> : children}</div>
     </Sheet>
   )
 }
