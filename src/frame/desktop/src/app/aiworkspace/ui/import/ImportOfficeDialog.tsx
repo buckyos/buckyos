@@ -10,13 +10,14 @@ import { EDITABLE_KINDS, isDocumentKind } from '@office/package'
 import { useStore } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { useOverlayMounted } from '../shell/popover'
-import { pdfImports } from '../canvas/pdfImportRequest'
+import { pdfImportsOf } from '../canvas/pdfImportRequest'
 import { defaultChoices, faithfulPdf, importOffice, libreOfficeAvailable, OfficeReader, readError, type OfficeImportChoices, type OfficeImportProgress, type OfficeInspection } from './officeImport'
-import { officeImports, type OfficeImportRequest } from './officeImportRequest'
+import { officeImportsOf, type OfficeImportRequest } from './officeImportRequest'
 
 export function OfficeImportHost() {
-  const request = useSyncExternalStore(officeImports.subscribe, officeImports.snapshot)
-  return request ? <ImportOfficeDialog key={request.source.name + request.source.bytes.length} request={request} onClose={() => officeImports.open(null)} /> : null
+  const store = useStore()
+  const request = useSyncExternalStore(officeImportsOf(store).subscribe, officeImportsOf(store).snapshot)
+  return request ? <ImportOfficeDialog key={request.source.name + request.source.bytes.length} request={request} onClose={() => officeImportsOf(store).open(null)} /> : null
 }
 
 const mm = (pt: number) => Math.round((pt * 25.4) / 72)
@@ -60,7 +61,7 @@ function ImportOfficeDialog({ request, onClose }: { request: OfficeImportRequest
 
   const running = progress !== null
   const set = (patch: Partial<OfficeImportChoices>) => setChoices((c) => ({ ...c, ...patch }))
-  const finish = request.finish ?? officeImports.finisher
+  const finish = request.finish ?? officeImportsOf(store).finisher
   const start = async (mode: OfficeImportChoices['mode']) => {
     const control = new AbortController()
     abort.current = control
@@ -69,7 +70,7 @@ function ImportOfficeDialog({ request, onClose }: { request: OfficeImportRequest
       try {
         const pdf = await faithfulPdf(store, source, setProgress, control.signal)
         onClose()
-        pdfImports.open({ source: { name: pdf.name, bytes: pdf.bytes, original: pdf.original }, step: 'options', ...(request.finish ? { finish: request.finish } : {}) })
+        pdfImportsOf(store).open({ source: { name: pdf.name, bytes: pdf.bytes, original: pdf.original }, step: 'options', ...(request.finish ? { finish: request.finish } : {}) })
       } catch (e) {
         abort.current = null
         setProgress(null)

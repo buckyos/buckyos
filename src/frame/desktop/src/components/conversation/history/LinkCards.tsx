@@ -10,7 +10,7 @@ import { useMemo, type MouseEvent } from 'react'
 import { appIcons } from '../../appIcons'
 import { useI18n } from '../../../i18n/provider'
 import { currentZoneHost } from '../../../presentation/zone'
-import { openAppRequest, openWorkspacePage } from '../backend'
+import { openAppAddress, openAppRequest, openWorkspacePage } from '../backend'
 import { messageLinks, openInAppShell } from './messageLinks'
 
 /** More than this many become plain links only: a list of links is not a wall of cards. */
@@ -43,9 +43,8 @@ function openLink(event: MouseEvent<HTMLAnchorElement>, link: BuckyosLink) {
   if (link.open.target === 'desktop' && link.open.app && openAppRequest(link.open.app).ok) {
     event.preventDefault()
   } else if (link.kind === 'workspace' && link.currentZone) {
-    // The Workspace is an origin of its own: the Desktop's session is handed over to it on the way.
     event.preventDefault()
-    void openWorkspacePage(link.open.url, { newTab: true })
+    if (!openAppAddress(link.open.url)) void openWorkspacePage(link.open.url, { newTab: true })
   } else {
     openInAppShell(event)
   }

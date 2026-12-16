@@ -9,11 +9,12 @@ import { useStore } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { useOverlayMounted } from '../shell/popover'
 import { defaultChoices, importPdf, inspectPdf, PATH_LIMIT, type PdfImportChoices, type PdfImportProgress, type PdfInspection } from './pdfImport'
-import { pdfImports, type PdfImportRequest } from './pdfImportRequest'
+import { pdfImportsOf, type PdfImportRequest } from './pdfImportRequest'
 
 export function PdfImportHost() {
-  const request = useSyncExternalStore(pdfImports.subscribe, pdfImports.snapshot)
-  return request ? <ImportPdfDialog key={request.source.name + request.source.bytes.length} request={request} onClose={() => pdfImports.open(null)} /> : null
+  const store = useStore()
+  const request = useSyncExternalStore(pdfImportsOf(store).subscribe, pdfImportsOf(store).snapshot)
+  return request ? <ImportPdfDialog key={request.source.name + request.source.bytes.length} request={request} onClose={() => pdfImportsOf(store).open(null)} /> : null
 }
 
 const mm = (pt: number) => Math.round((pt * 25.4) / 72)
@@ -54,7 +55,7 @@ function ImportPdfDialog({ request, onClose }: { request: PdfImportRequest; onCl
     const outcome = await importPdf(store, source, choices, inspection.preview, setProgress, control.signal)
     abort.current = null
     onClose()
-    ;(request.finish ?? pdfImports.finisher)?.(outcome)
+    ;(request.finish ?? pdfImportsOf(store).finisher)?.(outcome)
   }
   const set = (patch: Partial<PdfImportChoices>) => setChoices((c) => (c ? { ...c, ...patch } : c))
   const count = inspection?.pageCount ?? 0

@@ -7,7 +7,7 @@
  * (§8.1) — and the workspace shell answers them: it switches to the data mode and opens the editor here. */
 
 import type { Json } from '../../api/types'
-import { Emitter } from '../../state/emitter'
+import { Emitter, perWorkspace } from '../../state/emitter'
 import type { WorkspaceStore } from '../../state/store'
 
 /** The tab of the Workspace's permission editor (§5.2 "工作区权限"); entity ids never start with `@`. */
@@ -213,8 +213,7 @@ export function dataTabsOf(store: WorkspaceStore): DataTabs {
 
 export interface DataEditorRequest extends OpenOptions { entityId: string }
 
-const requests = new Emitter()
-let pending: DataEditorRequest | null = null
+const editorState = perWorkspace(() => ({ requests: new Emitter(), pending: null as DataEditorRequest | null }))
 
 /**
  * Open an object's standard editor in the data mode, from anywhere in the workspace window: the shell switches to the
@@ -222,15 +221,17 @@ let pending: DataEditorRequest | null = null
  * Workspace's permission editor. On a phone the editor is shown full screen; `returnTo: 'canvas'` makes its "back" go
  * straight back to the canvas (a free canvas's "展开", PRD §6.4). `page` opens a macro on its "code" page.
  */
-export function openDataEditor(entityId: string, options: OpenOptions = {}) {
-  pending = { entityId, ...options }
-  requests.emit()
+export function openDataEditor(store: WorkspaceStore, entityId: string, options: OpenOptions = {}) {
+  const state = editorState(store)
+  state.pending = { entityId, ...options }
+  state.requests.emit()
 }
 
 /** The shell's side: the request waiting, taken once. */
-export function onDataEditorRequest(listener: (request: DataEditorRequest) => void): () => void {
-  const take = () => { const r = pending; pending = null; if (r) listener(r) }
-  const off = requests.subscribe(take)
+export function onDataEditorRequest(store: WorkspaceStore, listener: (request: DataEditorRequest) => void): () => void {
+  const state = editorState(store)
+  const take = () => { const r = state.pending; state.pending = null; if (r) listener(r) }
+  const off = state.requests.subscribe(take)
   take()
   return off
 }

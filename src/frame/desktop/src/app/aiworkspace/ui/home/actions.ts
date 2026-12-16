@@ -2,7 +2,7 @@
 
 import { unwrap, type AiwsClient } from '../../api/client'
 import type { Transport } from '../../api/transport'
-import { openWorkspacePage, workspaceLaunchUrl } from '../../launch'
+import { openWorkspacePage, reserveWorkspaceTab, workspaceLaunchUrl } from '../../launch'
 import { workspacePageUrl } from '../../links'
 import { listOpenSessions } from '../../session/api'
 import type { OpenSession } from '../../session/types'
@@ -24,7 +24,7 @@ export function openSession(session: OpenSession): boolean {
 /** A workspace's page in a new tab. The tab is opened at once, in answer to the click (popup blockers), and sent to the
  * page once the service named it; a deployment without workspace pages (no `public_base`) has nothing to open. */
 export async function openWorkspaceInNewTab(client: AiwsClient, workspaceId: string, noPage: string): Promise<void> {
-  const tab = window.open('', '_blank')
+  const tab = reserveWorkspaceTab()
   try {
     const info = unwrap(await client.wsGetInfo({ workspace_id: workspaceId }))
     const url = workspacePageUrl(info.public_base, info.title)

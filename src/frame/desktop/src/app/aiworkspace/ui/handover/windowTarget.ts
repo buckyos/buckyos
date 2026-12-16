@@ -25,7 +25,7 @@ export const filesOf = (value: unknown): File[] | undefined => {
 
 const TARGET_ID = 'aiws-handover'
 
-function handoverTarget(): WindowTransferTarget {
+function handoverTarget(windowId: string): WindowTransferTarget {
   const delivered = new Map<string, TransferDeliveryResult>()
   return {
     probe: (probe) => {
@@ -50,7 +50,7 @@ function handoverTarget(): WindowTransferTarget {
         status.push({ itemKey: item.itemKey, status: refs?.length || local?.length ? 'accepted' : 'skipped' })
       }
       const taken = items.length > 0 || files.length > 0
-      if (taken) externalImports.offer({ name: items[0]?.hints.name ?? files[0]?.name ?? '', items, files, target: null })
+      if (taken) externalImports.offer({ name: items[0]?.hints.name ?? files[0]?.name ?? '', items, files, target: null }, windowId)
       const result: TransferDeliveryResult = { status: taken ? 'accepted' : 'failed', items: status }
       delivered.set(delivery.operationId, result)
       return Promise.resolve(result)
@@ -63,7 +63,7 @@ function handoverTarget(): WindowTransferTarget {
 export function useHandoverTransferTarget(windowId: string | undefined): void {
   useEffect(() => {
     if (!windowId) return
-    const target = handoverTarget()
+    const target = handoverTarget(windowId)
     let release: (() => void) | null = null
     const ensure = () => {
       if (windowTransferTarget(windowId)) return

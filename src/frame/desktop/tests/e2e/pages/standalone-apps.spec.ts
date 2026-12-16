@@ -240,7 +240,10 @@ test('iOS workspace home refreshes memberships on return and keeps New between t
   const remote = cards.filter({ hasText: 'Team notes' })
   await expect(remote).toHaveAttribute('data-role', 'viewer')
   await expect(remote.getByTestId('aiws-home-zone')).toHaveText('other.example')
-  await expect(remote.getByTestId('aiws-home-card-more')).toHaveCount(0)
+  await remote.getByTestId('aiws-home-card-more').click()
+  await expect(page.getByTestId('aiws-home-card-menu').getByRole('menuitem')).toHaveText(['Add to desktop'])
+  await page.getByTestId('aiws-home-add-desktop').click()
+  await expect(page.getByTestId('aiws-list-message')).toHaveText('On the desktop')
   await expect(cards.filter({ hasText: 'My notes' }).getByTestId('aiws-home-owner')).toHaveCount(0)
   await expect(remote.getByTestId('aiws-home-owner').locator('img')).toHaveAttribute('alt', 'alice')
   await expect(remote.getByTestId('aiws-home-cover-picture')).toBeVisible()
@@ -375,7 +378,9 @@ test('in a tab of the client MessageHub and HomeStation leave out their own navi
   await expect(page.getByTestId('floating-tab-bar')).toHaveCount(0)
   await expect(page.getByTestId('homestation').locator('header')).toHaveCount(0)
   await expect.poll(() => sent(page, 'header.set')).toContainEqual(expect.objectContaining({
-    title: 'HomeStation', back: false, second_row: expect.objectContaining({ kind: 'tabs' }),
+    title: 'HomeStation', back: false, second_row: null,
+    title_menu: expect.arrayContaining([expect.objectContaining({ id: 'standard', active: true })]),
+    list: { active: false }, search: expect.objectContaining({ value: '' }),
     menu: [expect.objectContaining({ id: 'publish' }), expect.objectContaining({ id: 'candidates' }), expect.objectContaining({ id: 'me' })],
   }))
   await tell(page, 'header.event', { kind: 'menu', id: 'me' })

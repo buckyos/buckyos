@@ -3,6 +3,8 @@
  * Each calls the logic it always called (the store, the shell, the open canvas's commands); none writes around a
  * Commit. Registered once, when the shell first loads this module. `phone` follows the phone's main menu (§6.1). */
 
+import { workspaceShortcut } from '../desktopShortcut'
+import { translateNow } from '../../../../i18n/translate'
 import { unwrap } from '../../api/client'
 import { describeError } from '../../api/session'
 import type { Json } from '../../api/types'
@@ -104,13 +106,19 @@ export const BUILTIN_ACTIONS: ActionDef[] = [
   { id: 'ws.new', label: () => aiwsT('aiworkspace.framework.ws.new'), phone: true, visible: (ctx) => member(ctx) && !ctx.shell.identity.restricted,
     menu: { group: 'workspace', order: 10, id: 'new' }, run: ({ shell }) => shell.openDialog({ kind: 'new', tab: 'template' }) },
   { id: 'ws.open', label: () => aiwsT('aiworkspace.shell.menu.openWorkspace'), phone: true, visible: member,
-    menu: { group: 'workspace', order: 20, id: 'open-workspace', hint: () => aiwsT('aiworkspace.shell.menu.openWorkspaceHint') }, run: ({ shell }) => shell.close() },
+    menu: { group: 'workspace', order: 20, id: 'open-workspace', hint: () => aiwsT('aiworkspace.shell.menu.openWorkspaceHint') }, run: ({ shell }) => shell.openWorkspaceList() },
   { id: 'ws.home', label: () => aiwsT('aiworkspace.shell.menu.home'), visible: (ctx) => member(ctx) && ctx.shell.home !== null,
     menu: { group: 'workspace', order: 30, id: 'home' }, run: ({ shell }) => shell.home?.() },
   // the workspace's own origin, signed in as this Desktop user (T4-8)
   { id: 'ws.new-tab', label: () => aiwsT('aiworkspace.shell.menu.newTab'), visible: (ctx) => member(ctx) && ctx.shell.home === null,
-    menu: { group: 'workspace', order: 30, id: 'new-tab' },
+    menu: { group: 'workspace', order: 30, id: 'new-tab' }, explain: true,
+    reason: ({ store }) => store.session.info().public_base ? null : aiwsT('aiworkspace.home.noPage'),
     run: ({ store, shell }) => { void openWorkspacePage(shareLink(store.session.info(), shell.topMode === 'canvas' ? shell.activeSurface : null), { newTab: true }) } },
+  { id: 'ws.add-desktop', label: () => translateNow('shell.addToDesktop'), phone: true, explain: true,
+    menu: { group: 'workspace', order: 35, id: 'add-desktop' },
+    visible: (ctx) => member(ctx) && !!workspaceShortcut(ctx.store.session.workspaceId),
+    reason: ({ store }) => workspaceShortcut(store.session.workspaceId)?.reason() ?? null,
+    run: ({ store }) => workspaceShortcut(store.session.workspaceId)?.run(store.session.info().title, (kind, text) => store.notify(kind, text)) },
   { id: 'ws.clone', label: () => aiwsT('aiworkspace.shell.menu.clone'), phone: true, visible: member,
     menu: { group: 'workspace', order: 40, id: 'clone', separator: true },
     reason: (ctx) => (!caps(ctx).includes('manage') ? aiwsT('aiworkspace.shell.menu.needsManage') : !live(ctx) ? aiwsT('aiworkspace.shell.needsOnline') : null),
@@ -129,12 +137,12 @@ export const BUILTIN_ACTIONS: ActionDef[] = [
   { id: 'ws.cover', label: () => aiwsT('aiworkspace.cover.menu'), phone: true, visible: member,
     menu: { group: 'workspace', order: 65, id: 'cover' },
     reason: (ctx) => (!caps(ctx).includes('manage') ? aiwsT('aiworkspace.cover.needManage') : !live(ctx) ? aiwsT('aiworkspace.shell.needsOnline') : null),
-    run: () => requestCoverDialog() },
+    run: ({ store }) => requestCoverDialog(store) },
   // the families a print uses for sans / serif / mono (打印 TODO T6, Q17): a Workspace setting, like the cover
   { id: 'ws.print-fonts', label: () => aiwsT('aiworkspace.print.fonts.menu'), phone: true, visible: member,
     menu: { group: 'workspace', order: 66, id: 'print-fonts' },
     reason: (ctx) => (!caps(ctx).includes('manage') ? aiwsT('aiworkspace.settings.needManage') : !live(ctx) ? aiwsT('aiworkspace.shell.needsOnline') : null),
-    run: () => requestPrintFonts() },
+    run: ({ store }) => requestPrintFonts(store) },
   { id: 'ws.offline', label: () => aiwsT('aiworkspace.shell.menu.offline'), visible: member,
     menu: { group: 'workspace', order: 70, id: 'offline', submenu: true },
     candidates: (ctx) => {
@@ -167,7 +175,7 @@ export const BUILTIN_ACTIONS: ActionDef[] = [
     menu: { group: 'surface', order: 30, id: 'page-settings' },
     // a phone views a free canvas, yet its page settings are an explicit way in, like "属性" (§6.4, Q12)
     reason: ({ store, shell, mode }) => (shell.topMode === 'canvas' && shell.activeSurface ? surfaceWriteReason(store, shell.activeSurface, !shell.phone && mode !== 'edit', null) : notOnCanvas()),
-    run: () => requestPageSettings() },
+    run: ({ store }) => requestPageSettings(store) },
   { id: 'surface.reading', label: () => aiwsT('aiworkspace.canvas.reading.style'), phone: true, visible: ({ canvas }) => Boolean(canvas?.readingStyle),
     menu: { group: 'surface', order: 32, id: 'reading-style', testId: 'aiws-menu-reading-style' }, phoneMenu: { order: 7 }, run: ({ canvas }) => canvas?.readingStyle?.() },
   { id: 'surface.original', label: () => aiwsT('aiworkspace.canvas.reading.canvas'), phone: true, visible: ({ canvas }) => Boolean(canvas?.canvasLayout),
@@ -271,7 +279,7 @@ export const BUILTIN_ACTIONS: ActionDef[] = [
   { id: 'view.customize', label: () => aiwsT('aiworkspace.customize.menu'), menu: { group: 'view', order: 70, id: 'customize-toolbar', separator: true },
     visible: (ctx) => !ctx.shell.phone && member(ctx),
     reason: ({ store, shell }) => (mayCustomize(store, shell.activeSurface?.entity_id ?? null) ? null : aiwsT('aiworkspace.customize.needRights')),
-    run: () => requestCustomize() },
+    run: ({ store }) => requestCustomize(store) },
   // App mode's zones shown for a while: hide them again
   { id: 'view.app-mode', label: () => aiwsT('aiworkspace.customize.backToApp'), menu: { group: 'view', order: 75, id: 'app-mode-back' },
     visible: ({ store }) => zonesRevealed(store), run: ({ store }) => setZonesRevealed(store, false) },

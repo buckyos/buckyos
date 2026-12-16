@@ -451,11 +451,11 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
       if (!interactive || !readable(store.outline.get(target.cell.entity_id))) throw new Error('Inactive control')
       if (name === 'confirm') return window.confirm(String(value))
       if (name === 'cover' && store.outline.get('root')?.capabilities.includes('manage')) {
-        requestCoverDialog()
+        requestCoverDialog(store)
         return null
       }
       if (!action && name === 'permissions') {
-        openPermissions({ kind: 'workspace' })
+        openPermissions(store, { kind: 'workspace' })
         return null
       }
       if (!action && name === 'note' && typeof value === 'string' && target.openNote) {
@@ -524,7 +524,7 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
       if (name === 'copy') {
         const data = value as { text: string; agent?: boolean }
         await navigator.clipboard.writeText(data.text)
-        if (data.agent && target.extra?.agent) openJarvis()
+        if (data.agent && target.extra?.agent) openJarvis(store)
         return null
       }
       throw new Error(aiwsT('aiworkspace.extension.unknownCall', { type: name }))

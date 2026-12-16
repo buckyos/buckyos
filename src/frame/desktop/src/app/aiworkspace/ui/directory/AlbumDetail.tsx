@@ -1,3 +1,4 @@
+import { useWorkspaceEvent, useWorkspaceRoot } from '../window'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Ellipsis, Heart, MapPin, Maximize, MessageCircle, Play, Star, X } from 'lucide-react'
@@ -48,9 +49,11 @@ export function AlbumDetail({ directory,file,files,reader,canExport,displayName,
   const date = m.captured_local?.slice(0,16).replace('T', ' · ') ?? m.captured_date ?? t(photoLabels.noDate)
   const name = displayName(m.added_by)
   useOverlayMounted()
+  const ownsEvent = useWorkspaceEvent()
   useEffect(() => {
     if (covered || expanded) return
     const escape = (e: KeyboardEvent) => {
+      if (!ownsEvent(e)) return
       if (e.key !== 'Escape') return
       e.stopPropagation()
       if (tools) setTools(false)
@@ -58,7 +61,7 @@ export function AlbumDetail({ directory,file,files,reader,canExport,displayName,
     }
     window.addEventListener('keydown', escape, true)
     return () => window.removeEventListener('keydown', escape, true)
-  }, [close, covered, expanded, tools])
+  }, [ownsEvent, close, covered, expanded, tools])
   const heart = <button type="button" data-testid="aiws-album-favorite" aria-label={t('aiworkspace.directory.album.favorite')}
     aria-pressed={favorite} onClick={toggle}><Heart size={20} fill={favorite ? 'currentColor' : 'none'}/></button>
   return createPortal(<>
@@ -101,5 +104,5 @@ export function AlbumDetail({ directory,file,files,reader,canExport,displayName,
         <span>{m.place_title ?? file.name} · {date}</span>{heart}
         {comments && <button onClick={close}><MessageCircle size={19}/>{messages.length}</button>}
       </footer>} />}
-  </>, document.querySelector('.aiws-root') ?? document.body)
+  </>, useWorkspaceRoot())
 }

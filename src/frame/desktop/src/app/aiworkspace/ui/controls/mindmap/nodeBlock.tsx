@@ -17,7 +17,7 @@ import { LabelArt } from '../../blocks/labelBlock'
 import { labelAppearanceFields } from '../../blocks/labelFields'
 import type { BlockDefinition, RenderContext } from '../../blocks/registry'
 import type { WorkspaceStore } from '../../../state/store'
-import { controlCommands } from '../commands'
+import { controlCommandsOf } from '../commands'
 import { foldBook } from '../folds'
 import { nodeMeasurer } from '../measure'
 import { blockChildren, nodeConfigOps, nodeInfo, NODE_VIEW, resetLayoutOps } from './ops'
@@ -109,7 +109,7 @@ function NodeEditor(context: RenderContext) {
     const selection = window.getSelection()
     selection?.removeAllRanges()
     selection?.addRange(range)
-    if (intent) consumeIntent(context.cell.entity_id, intent)
+    if (intent) consumeIntent(store, context.cell.entity_id, intent)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   const done = (save: boolean, then?: 'add-child' | 'add-sibling') => {
@@ -117,7 +117,7 @@ function NodeEditor(context: RenderContext) {
     closed.current = true
     if (save && ref.current) saveTitle(context, store, (ref.current.innerText ?? '').replace(/\n$/, ''))
     context.deactivateEditor()
-    if (then) controlCommands.send({ kind: then, nodeId: context.cell.entity_id })
+    if (then) controlCommandsOf(store).send({ kind: then, nodeId: context.cell.entity_id })
   }
   return (
     <NodeFrame context={context} ref={observeFrame}>
@@ -144,12 +144,12 @@ const configOps = (key: string) => (context: RenderContext, store: WorkspaceStor
  * view mode), back to the layout. Its branch colour and its side under a two-sided root are its properties. */
 const nodeActions: BlockDefinition['actions'] = [
   { id: 'mindmap-add-child', icon: CornerDownRight, primary: true, get label() { return aiwsT('aiworkspace.mindmap.addChild') }, modes: ['edit'], key: 'Tab', disabled: structureReason,
-    when: (context, store) => Boolean(info(context, store)), run: (context) => controlCommands.send({ kind: 'add-child', nodeId: context.cell.entity_id }) },
+    when: (context, store) => Boolean(info(context, store)), run: (context, store) => controlCommandsOf(store).send({ kind: 'add-child', nodeId: context.cell.entity_id }) },
   // Enter adds a sibling here (the control's keys): it is not the node's "edit content"
   { id: 'mindmap-add-sibling', icon: ListPlus, primary: true, get label() { return aiwsT('aiworkspace.mindmap.addSibling') }, modes: ['edit'], key: 'Enter', group: 'type', disabled: structureReason,
-    when: (context, store) => (info(context, store)?.depth ?? 0) > 0, run: (context) => controlCommands.send({ kind: 'add-sibling', nodeId: context.cell.entity_id }) },
+    when: (context, store) => (info(context, store)?.depth ?? 0) > 0, run: (context, store) => controlCommandsOf(store).send({ kind: 'add-sibling', nodeId: context.cell.entity_id }) },
   { id: 'mindmap-insert', icon: SquarePlus, primary: true, get label() { return aiwsT('aiworkspace.mindmap.insertObject') }, modes: ['edit'], disabled: structureReason,
-    when: (context, store) => Boolean(info(context, store)), run: (context) => controlCommands.send({ kind: 'insert', nodeId: context.cell.entity_id }) },
+    when: (context, store) => Boolean(info(context, store)), run: (context, store) => controlCommandsOf(store).send({ kind: 'insert', nodeId: context.cell.entity_id }) },
   { id: 'mindmap-fold', icon: ChevronsDownUp, primary: true, get label() { return aiwsT('aiworkspace.mindmap.fold') }, modes: ['edit', 'view'], key: 'Ctrl+/',
     when: (context, store) => Boolean(info(context, store)) && blockChildren(store.outline, context.cell.entity_id).length > 0,
     labelFor: (context, store) => aiwsT(foldBook(store).isFolded(info(context, store)!.control.entity_id, context.cell.entity_id) ? 'aiworkspace.mindmap.unfold' : 'aiworkspace.mindmap.fold'),

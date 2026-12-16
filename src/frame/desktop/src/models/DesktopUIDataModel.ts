@@ -60,6 +60,7 @@ import {
   fileNameStem,
   isDesktopObject,
   parseDesktopEntry,
+  resolveShortcutApp,
   sameDesktopEntries,
   SHORTCUT_EXTENSION,
   shortcutRefForApp,
@@ -72,6 +73,9 @@ import {
 import { clampWidgetSize, defaultWidgetSize, widgetDefinition } from '../desktop/widgets/catalog'
 import { fetchDesktopPayload } from '../mock/provider'
 import { isMockRuntime } from '../runtime'
+import { WorkspaceDirectory } from './workspaceDirectory'
+import { isWorkspaceTargetQuery, workspaceAppId, workspaceTarget } from '../shared/workspaceApps'
+import { workspaceLinkForLocale, workspaceOriginOn, workspacePageUrl } from '../app/aiworkspace/links'
 import { isLauncherApp } from './ui'
 import type {
   AppDefinition,
@@ -381,6 +385,10 @@ export class DesktopUIStore {
   // ---- internal mutable refs ----------------------------------------------
   private nextMinimizedOrder = 1
   private windowGeometryByApp: WindowGeometryMap = {}
+  private readonly workspaces = new WorkspaceDirectory(identityChanged => {
+    if (identityChanged && !this.standalone) void this.init(this.snapshot.formFactor, this.snapshot.scenario, true)
+    else this.publishApps()
+  })
   private defaultPayload: DesktopPayload | null = null
   private agentGuideAllowed = false
   private agentGuidePresentation: AgentGuidePresentation = {}
@@ -430,6 +438,8 @@ export class DesktopUIStore {
    * most recent call is allowed to commit its result.
    */
   private initSeq = 0
+  private accountVersion = 0
+  private accountZone = ''
   private inflightInit: { key: string; promise: Promise<void> } | null = null
 
   /** Windows hidden by the last "show desktop", bottom-to-top. */
@@ -632,15 +642,25 @@ export class DesktopUIStore {
    * - MockRuntime (`pnpm run dev`)  → 走 mock 数据
    * - 正式环境                       → 走真实 API（当前 stub）
    */
-  async init(formFactor: FormFactor, scenario: MockScenario = 'normal') {
+  async init(formFactor: FormFactor, scenario: MockScenario = 'normal', accountChanged = false) {
     this.standalone = null
+    const zone = currentZoneHost()
+    if (accountChanged || this.accountZone !== zone) {
+      this.accountZone = zone
+      this.accountVersion++
+      this.desktopFolderWriteFailed = false
+      this.desktopEntries = []
+      this.desktopFolderPath = ''
+      this.desktopFolderAvailable = false
+    }
     // Coalesce identical concurrent calls (StrictMode runs the mount effect
     // twice) so we neither double-fetch nor let a stale result win.
-    const key = `${formFactor}:${scenario}`
+    const key = `${this.accountVersion}:${formFactor}:${scenario}`
     if (this.inflightInit?.key === key) {
       await this.inflightInit.promise
       return
     }
+    this.workspaces.clear()
     const seq = ++this.initSeq
     const promise = isMockRuntime()
       ? this.initByMock(formFactor, scenario, seq)
@@ -648,6 +668,7 @@ export class DesktopUIStore {
     this.inflightInit = { key, promise }
     try {
       await promise
+      if (!this.isStaleInit(seq) && this.snapshot.status === 'success') void this.refreshWorkspaces()
     } finally {
       if (this.inflightInit?.promise === promise) this.inflightInit = null
     }
@@ -672,6 +693,7 @@ export class DesktopUIStore {
   private async initByMock(formFactor: FormFactor, scenario: MockScenario, seq: number) {
     this.update({
       status: 'loading',
+      apps: [],
       error: null,
       formFactor,
       scenario,
@@ -728,6 +750,7 @@ export class DesktopUIStore {
   private async initByReal(formFactor: FormFactor, seq: number) {
     this.update({
       status: 'loading',
+      apps: [],
       error: null,
       formFactor,
       scenario: 'normal',
@@ -755,7 +778,7 @@ export class DesktopUIStore {
         buildAuthorizedAppDefinitions(payload.apps, appsResult.data.apps, this.backendAppMapperOptions()),
         { agentGuide: agentGuideAllowed },
       )
-      this.defaultPayload = { ...payload, apps: authorizedDefinitions }
+      this.defaultPayload = payload
       const apps = this.resolveApps(authorizedDefinitions, formFactor)
       this.acceptFolder(folder)
       const stored = readJson<LayoutState>(layoutStorageKey(formFactor))
@@ -787,6 +810,7 @@ export class DesktopUIStore {
    * one window, which is the page. Returns that window's id.
    */
   startStandalone(page: StandalonePage, formFactor: FormFactor): string {
+    this.workspaces.clear()
     this.standalone = page
     this.initSeq += 1
     const id = appWindowId(currentZoneHost(), page.appId)
@@ -803,6 +827,7 @@ export class DesktopUIStore {
       formFactor,
       scenario: 'normal',
       apps,
+      appItemApps: definitions,
       layoutState,
       appearance: { wallpaper: payload.wallpaper, deadZone: layoutState.deadZone },
       runtime: {
@@ -926,11 +951,14 @@ export class DesktopUIStore {
    * left the folder is read again, so the desktop matches it.
    */
   private async writeFolder(write: () => Promise<void>): Promise<void> {
+    const account = this.accountVersion
     this.desktopFolderWrites += 1
     const run = this.desktopFolderWriteQueue.then(async () => {
+      if (account !== this.accountVersion) return
       try {
         await write()
       } catch (error) {
+        if (account !== this.accountVersion) return
         this.desktopFolderWriteFailed = true
         console.warn('desktop: Desktop folder write failed', error)
         this.update({ runtime: { failure: translateNow('desktop.folder.saveFailed', 'The Desktop folder could not be changed.') } })
@@ -942,7 +970,7 @@ export class DesktopUIStore {
     } finally {
       this.desktopFolderWrites -= 1
     }
-    if (this.desktopFolderWrites > 0 || !this.desktopFolderWriteFailed) return
+    if (account !== this.accountVersion || this.desktopFolderWrites > 0 || !this.desktopFolderWriteFailed) return
     this.desktopFolderWriteFailed = false
     await this.refreshDesktopFolder({ force: true })
   }
@@ -1008,7 +1036,8 @@ export class DesktopUIStore {
    */
   addAppToDesktop(appId: string, label: string, placement?: DesktopPlacement): string | null {
     const app = this.snapshot.apps.find((entry) => entry.id === appId)
-    if (!app || !this.canEditDesktop() || this.isAppOnDesktop(appId)) return null
+    if (!app || !isLauncherApp(app) || !this.canEditDesktop() || this.isAppOnDesktop(appId)) return null
+    if (!resolveShortcutApp(shortcutRefForApp(app), this.snapshot.apps)) return null
     const taken = new Set(this.desktopEntries.map((entry) => entry.name))
     const name = uniqueFileName(fileNameStem(label, appId), SHORTCUT_EXTENSION, taken)
     const ref = shortcutRefForApp(app)
@@ -1171,8 +1200,9 @@ export class DesktopUIStore {
 
   openAppWindow(appId: string, opts: OpenWindowRequest = {}): string | null {
     const app = findDesktopAppById(this.snapshot.apps, appId)
-    if (!app) return null
+    if (!app || (app.workspaceRevoked && !opts.windowId)) return null
     const { windows } = this.snapshot.runtime
+    if (opts.windowId && !windows.some(w => w.id === opts.windowId && w.appId === app.id)) return null
     const decision = opts.windowId ? null : this.openWindowDecision(app, opts)
     const target = decision?.action === 'create'
       ? undefined
@@ -1201,6 +1231,21 @@ export class DesktopUIStore {
 
     if (this.standalone) return this.standalone.openWindow(app, opts)
     if (this.windowOpener && (this.windowOpener.only?.(app) ?? true)) return this.windowOpener.open(app, opts)
+
+    if (app.workspace?.zoneHost) {
+      const { zoneHost, workspaceId } = app.workspace
+      const address = workspacePageUrl(workspaceOriginOn(zoneHost, workspaceId), app.workspace.title ?? '')
+      if (!address) return null
+      const url = new URL(address)
+      const payload = opts.launch?.payload as { action?: string; search?: string } | undefined
+      if (payload?.action === 'workspace_target' && typeof payload.search === 'string') {
+        const params = new URLSearchParams(payload.search)
+        if (!isWorkspaceTargetQuery(params)) return null
+        url.search = params.toString()
+      }
+      window.open(workspaceLinkForLocale(url.href, document.documentElement.lang || 'en'), '_blank', 'noopener,noreferrer')
+      return app.id
+    }
 
     const bounds = opts.viewportBounds ?? this.lastViewportBounds ?? this.fallbackViewportBounds()
     const preferredGeometry =
@@ -1238,16 +1283,56 @@ export class DesktopUIStore {
     })
   }
 
+  refreshWorkspaces(force = false): Promise<void> {
+    if (this.snapshot.status !== 'success' || this.snapshot.scenario !== 'normal') return Promise.resolve()
+    return this.workspaces.refresh(currentZoneHost(), force).catch(() => {})
+  }
+
+  async ensureWorkspaceApp(id: string): Promise<DesktopAppItem | undefined> {
+    const target = workspaceTarget(id)
+    if (!target) return undefined
+    const seq = this.initSeq
+    const lookup = () => this.snapshot.apps.find(app => app.id === id && !app.workspaceRevoked &&
+      app.workspace?.workspaceId === target.workspaceId && app.workspace.zoneHost === target.zoneHost)
+    const known = lookup()
+    if (known) return known
+    await this.refreshWorkspaces()
+    await this.workspaces.ready(!!target.zoneHost)
+    if (seq === this.initSeq) return lookup()
+  }
+
+  async openWorkspace(workspaceId: string, payload?: unknown): Promise<string | null> {
+    const id = workspaceAppId(workspaceId)
+    if (!id || !await this.ensureWorkspaceApp(id)) return null
+    return this.openAppWindow(id, payload === undefined ? {} : { launch: { requestId: crypto.randomUUID(), payload } })
+  }
+
+  private publishApps(definitions = this.snapshot.syncData.appItemConfig.apps) {
+    const { formFactor, apps: previous, runtime } = this.snapshot
+    const workspaces = this.workspaces.definitions(definitions)
+    const ids = new Set(workspaces.map(app => app.id))
+    const running = new Set(runtime.windows.map(w => w.appId))
+    const revoked = previous.filter(app => app.workspace && running.has(app.id) && !ids.has(app.id))
+    const base = revoked.length ? definitions.filter(app => !revoked.some(old => old.id === app.id)) : definitions
+    const apps = this.resolveApps([...base, ...workspaces], formFactor)
+    for (const app of revoked) {
+      apps.push({ ...app, workspace: { workspaceId: app.workspace!.workspaceId, zoneHost: app.workspace!.zoneHost }, text: undefined, iconUrl: undefined, workspaceRevoked: true, manifest: { ...app.manifest, showInLauncher: false } })
+    }
+    this.update({ apps, appItemApps: definitions })
+    if (!this.standalone) this.relayoutFromFolder()
+  }
+
   async refreshApps() {
+    const seq = this.initSeq
     const result = await fetchAppList()
+    if (seq !== this.initSeq) return
     if (!result.data) throw result.error ?? new Error('apps.list unavailable')
     const definitions = withAccountBuiltins(
       buildAuthorizedAppDefinitions(this.defaultPayload?.apps ?? [], result.data.apps, this.backendAppMapperOptions()),
       { agentGuide: this.agentGuideAllowed },
     )
-    this.update({ apps: this.resolveApps(definitions, this.snapshot.formFactor) })
-    // A shortcut to an app installed (or removed) since shows (or hides) now.
-    if (!this.standalone) this.relayoutFromFolder()
+    this.publishApps(definitions)
+    if (!this.standalone) void this.refreshWorkspaces()
   }
 
   /** Updates the Jarvis guide item's label, image and status mark (see app/agent-setup/guide.ts). */
@@ -1324,6 +1409,7 @@ export class DesktopUIStore {
         windows: this.snapshot.runtime.windows.filter((w) => w.id !== windowId),
       },
     })
+    if (closing && this.snapshot.apps.some(app => app.id === closing.appId && app.workspaceRevoked)) this.publishApps()
   }
 
   minimizeWindow(windowId: string) {

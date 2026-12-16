@@ -70,7 +70,7 @@ export function NewDialog({ client, store, initialTab, folderId, templatePackage
   folderId?: string
   onClose: () => void
   onCreatedSurface?: (surfaceId: string) => void
-  onOpenWorkspace: (workspaceId: string) => void
+  onOpenWorkspace: (workspaceId: string, conversation?: boolean) => void
 }) {
   const { t } = useAiwsText()
   const phone = usePhone()
@@ -99,7 +99,7 @@ export function NewDialog({ client, store, initialTab, folderId, templatePackage
       {tab !== 'template' && choices}
       {tab === 'canvas' && store && <NewCanvas store={store} folderId={folderId} onDone={(id) => { onClose(); onCreatedSurface?.(id) }} />}
       {tab === 'workspace' && <NewWorkspace client={client} onOpen={(id) => { onClose(); onOpenWorkspace(id) }} />}
-      {tab === 'template' && <NewFromTemplate tabs={choices} client={client} onlyPackage={templatePackage} onOpen={(id) => { onClose(); onOpenWorkspace(id) }} />}
+      {tab === 'template' && <NewFromTemplate tabs={choices} client={client} onlyPackage={templatePackage} onOpen={(id, conversation) => { onClose(); onOpenWorkspace(id, conversation) }} />}
     </>
   )
   if (phone) return <NewPage title={heading} onClose={onClose}>{content}</NewPage>

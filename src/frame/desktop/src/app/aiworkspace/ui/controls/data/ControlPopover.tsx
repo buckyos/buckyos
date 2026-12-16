@@ -9,6 +9,7 @@
  * (or below) its anchor with a title and ✕, as the properties panel; on a phone the window's bottom sheet, the one every
  * pop-over of the workspace becomes (`shell/popover.tsx`). */
 
+import { useWorkspaceEvent, useWorkspaceRoot } from '../../window'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
@@ -27,10 +28,6 @@ export function anchorOf(el: HTMLElement | null, local?: { x: number; y: number;
   const sx = el.offsetWidth ? r.width / el.offsetWidth : 1
   const sy = el.offsetHeight ? r.height / el.offsetHeight : 1
   return { left: r.left + (local.x - el.scrollLeft) * sx, top: r.top + (local.y - el.scrollTop) * sy, width: local.w * sx, height: local.h * sy }
-}
-
-function portalRoot(): HTMLElement {
-  return (document.querySelector('.aiws-root') as HTMLElement | null) ?? document.body
 }
 
 export interface ControlPanelProps {
@@ -53,7 +50,7 @@ function useBeside(ref: RefObject<HTMLDivElement | null>, anchor: AnchorRect, si
     if (!element) return
     const position = () => {
       const panel = element.getBoundingClientRect()
-      const bounds = portalRoot().getBoundingClientRect()
+      const bounds = (element.closest('.aiws-root') ?? document.body).getBoundingClientRect()
       const vw = Math.min(window.innerWidth, bounds.right), vh = window.innerHeight
       const margin = 8
       let left: number, top: number
@@ -89,14 +86,15 @@ function useDismiss(ref: RefObject<HTMLDivElement | null>, onClose: () => void) 
   // armed once per panel, Esc before the first paint: re-arming on every new `onClose` or a late arming loses an Esc
   const close = useRef(onClose)
   useLayoutEffect(() => { close.current = onClose })
+  const ownsEvent = useWorkspaceEvent()
   useLayoutEffect(() => {
-    const onDown = (event: PointerEvent) => { if (!ref.current?.contains(event.target as Node)) close.current() }
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.stopPropagation(); close.current() } }
+    const onDown = (event: PointerEvent) => { if (ownsEvent(event) && !ref.current?.contains(event.target as Node)) close.current() }
+    const onKey = (event: KeyboardEvent) => { if (ownsEvent(event) && event.key === 'Escape') { event.stopPropagation(); close.current() } }
     window.addEventListener('keydown', onKey, true)
     // the press that opened it is over before this listens
     const timer = window.setTimeout(() => window.addEventListener('pointerdown', onDown, true), 0)
     return () => { window.clearTimeout(timer); window.removeEventListener('pointerdown', onDown, true); window.removeEventListener('keydown', onKey, true) }
-  }, [ref])
+  }, [ownsEvent, ref])
 }
 
 /** A data control's or an editor's details, forms and menus in the framework's panel: beside the anchor on a computer, the
@@ -123,18 +121,19 @@ function FloatingPanel({ anchor, onClose, label, children, width = 340, testId, 
       </div>
       <div className="aiws-ctl-panel-body">{children}</div>
     </div>,
-    portalRoot(),
+    useWorkspaceRoot(),
   )
 }
 
 function SheetPanel({ onClose, label, children, testId }: ControlPanelProps) {
   const { t } = useAiwsText()
   useOverlayMounted(true)
+  const ownsEvent = useWorkspaceEvent()
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.stopPropagation(); onClose() } }
+    const onKey = (event: KeyboardEvent) => { if (ownsEvent(event) && event.key === 'Escape') { event.stopPropagation(); onClose() } }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [onClose])
+  }, [ownsEvent, onClose])
   return (
     <Sheet label={label} testId={testId} className="aiws-sheet-panel aiws-ctl-sheet" onClose={onClose}
       title={(close) => <div className="aiws-sheet-head"><b>{label}</b><span className="aiws-grow" /><button type="button" className="aiws-tool" aria-label={t('aiworkspace.common.close')} title={t('aiworkspace.common.close')} data-testid="aiws-sheet-close" onClick={close}><X size={20} /></button></div>}>

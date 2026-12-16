@@ -7,7 +7,7 @@ import { useEffect, useSyncExternalStore } from 'react'
 import type { ConversationBackend } from './backendTypes'
 
 export { openPreview } from '../../app/preview/launch'
-export { openAppRequest } from '../../app/openApp'
+export { openAppAddress, openAppRequest } from '../../app/openApp'
 export { openWorkspacePage } from '../../app/aiworkspace/launch'
 export { classifyFileKind } from '../../app/filebrowser/data/fileKinds'
 export { registerReaderProvider } from '../../app/filebrowser/data/readerRegistry'

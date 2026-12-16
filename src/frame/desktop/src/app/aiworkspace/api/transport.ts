@@ -28,9 +28,10 @@ import { bucketObjectUrl } from '../../../components/preview/bucketSource'
 import { isMockRuntime } from '../../../runtime'
 import { aiwsT } from '../i18n'
 import type { BucketDownload } from './types'
+import { DEV_OVERRIDE_KEY } from './events'
 
 export const SERVICE_NAME = 'aiworkspace'
-export const DEV_OVERRIDE_KEY = 'aiworkspace.dev'
+export { DEV_OVERRIDE_KEY }
 export const GUEST_TOKEN_KEY = 'aiworkspace.guest'
 export const GUEST_PREFIX = 'guest:'
 

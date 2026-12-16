@@ -2,6 +2,7 @@
  * placeholder of a control that has no data yet. `bindDialogs` opens them on the one `BindDialogHost` the workspace page
  * mounts; drawn over the whole workspace (also when asked from inside a Block), a sheet from the bottom on a phone. */
 
+import { useWorkspaceRoot } from '../../window'
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, Folder, Plus, Table2 } from 'lucide-react'
@@ -15,7 +16,8 @@ import { bindDialogs, registerDialogHost, type Ask } from './dialogBus'
 /** Mounted once by the workspace page. */
 export function BindDialogHost() {
   const [ask, setAsk] = useState<Ask | null>(null)
-  useEffect(() => registerDialogHost((next) => setAsk(next)), [])
+  const store = useStore()
+  useEffect(() => registerDialogHost(store, setAsk), [store])
   if (!ask) return null
   const done = () => setAsk(null)
   if (ask.kind === 'one') return <PickOne ask={ask} onDone={(v) => { done(); ask.resolve(v) }} />
@@ -26,7 +28,7 @@ export function BindDialogHost() {
 function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
   return createPortal(
     <Modal label={title} testId="aiws-source-chooser" className="aiws-bind-dialog" onClose={onClose}>{children}</Modal>,
-    (document.querySelector('.aiws-root') as HTMLElement | null) ?? document.body,
+    useWorkspaceRoot(),
   )
 }
 
@@ -114,7 +116,7 @@ export function UnboundSource({ containerId }: { containerId: string }) {
   if (!container) return null
   const canBind = !readOnly && container.capabilities.includes('update')
   const start = async () => {
-    const result = await bindControl(store, containerId, 'insert', bindDialogs, aiwsT('aiworkspace.datactl.source.bindLabel', { name: container.title ?? '' }))
+    const result = await bindControl(store, containerId, 'insert', bindDialogs(store), aiwsT('aiworkspace.datactl.source.bindLabel', { name: container.title ?? '' }))
     if (result !== 'done' && result !== 'cancelled') store.notify('error', aiwsT('aiworkspace.datactl.rejected', { reason: result }))
   }
   return (

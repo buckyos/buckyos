@@ -15,7 +15,7 @@ import { aiwsT } from '../../../i18n'
 import type { WorkspaceStore } from '../../../state/store'
 import type { BlockAction, ConfigField, RenderContext } from '../../blocks/registry'
 import { saveTextFile } from '../../canvas/drawioExport'
-import { controlCommands } from '../commands'
+import { controlCommandsOf } from '../commands'
 import { foldBook } from '../folds'
 import type { ContainerDefinition, ControlCommandContext } from '../registry'
 import { MindmapChrome } from './Chrome'
@@ -68,7 +68,7 @@ const fields: ConfigField[] = [
 
 const actions: BlockAction[] = [
   { id: 'mindmap-outline', icon: ListTree, primary: true, get label() { return aiwsT('aiworkspace.mindmap.toOutline') }, modes: ['edit'], needs: ['update'],
-    run: (context) => controlCommands.send({ kind: 'run', containerId: context.cell.entity_id, run: toRichtext }) },
+    run: (context, store) => controlCommandsOf(store).send({ kind: 'run', containerId: context.cell.entity_id, run: toRichtext }) },
   { id: 'mindmap-copy-markdown', icon: ClipboardCopy, get label() { return aiwsT('aiworkspace.mindmap.copyMarkdown') }, modes: ['edit', 'view'],
     run: (context, store) => { void navigator.clipboard?.writeText(mindmapMarkdown(store, context.cell.entity_id)).then(() => store.notify('info', aiwsT('aiworkspace.mindmap.copied'))) } },
   { id: 'mindmap-export-markdown', icon: FileDown, get label() { return aiwsT('aiworkspace.mindmap.exportMarkdown') }, modes: ['edit', 'view'],

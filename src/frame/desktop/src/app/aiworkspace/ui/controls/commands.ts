@@ -3,7 +3,7 @@
  * child). The canvas performs them (one commit) and selects and edits the new Block. A control's action that needs the
  * canvas (its layout, the selection) is run by the canvas with the control's command context (`run`). */
 
-import { Emitter } from '../../state/emitter'
+import { Emitter, perWorkspace } from '../../state/emitter'
 import type { ControlCommandContext } from './registry'
 
 export type ControlCommand = { kind: 'add-child' | 'add-sibling' | 'insert'; nodeId: string } | { kind: 'select'; ids: string[]; edit?: string }
@@ -27,4 +27,4 @@ class ControlCommands {
   }
 }
 
-export const controlCommands = new ControlCommands()
+export const controlCommandsOf = perWorkspace(() => new ControlCommands())

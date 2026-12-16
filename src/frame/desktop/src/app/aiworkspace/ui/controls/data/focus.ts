@@ -6,23 +6,30 @@
 import { useEffect, useRef } from 'react'
 import type { CapturedAnchor } from '../../../anchors/registry'
 import { targetQuery, workspacePageUrl } from '../../../links'
+import { perWorkspace } from '../../../state/emitter'
+import { useStore } from '../../../state/hooks'
 import type { WorkspaceStore } from '../../../state/store'
 
 export interface RecordFocus { record: string; occurrence?: string | null; nonce: number }
 
-const pending = new Map<string, RecordFocus>()
-const listeners = new Map<string, (focus: RecordFocus) => void>()
-let nonce = 0
+const focusState = perWorkspace(() => ({
+  pending: new Map<string, RecordFocus>(),
+  listeners: new Map<string, (focus: RecordFocus) => void>(),
+  nonce: 0,
+}))
 
 /** Ask the control to show a record (delivered now, or when its body mounts). */
-export function requestRecordFocus(containerId: string, record: string, occurrence?: string | null) {
-  const focus = { record, occurrence: occurrence ?? null, nonce: ++nonce }
+export function requestRecordFocus(store: WorkspaceStore, containerId: string, record: string, occurrence?: string | null) {
+  const state = focusState(store)
+  const { pending, listeners } = state
+  const focus = { record, occurrence: occurrence ?? null, nonce: ++state.nonce }
   const listener = listeners.get(containerId)
   if (listener) listener(focus)
   else pending.set(containerId, focus)
 }
 
-export function onRecordFocus(containerId: string, listener: (focus: RecordFocus) => void) {
+export function onRecordFocus(store: WorkspaceStore, containerId: string, listener: (focus: RecordFocus) => void) {
+  const { listeners, pending } = focusState(store)
   listeners.set(containerId, listener)
   const waiting = pending.get(containerId)
   if (waiting) { pending.delete(containerId); listener(waiting) }
@@ -31,9 +38,10 @@ export function onRecordFocus(containerId: string, listener: (focus: RecordFocus
 
 /** A body receives the requests for its control (the latest handler is called; a waiting request at once). */
 export function useRecordFocus(containerId: string, handler: (focus: RecordFocus) => void) {
+  const store = useStore()
   const ref = useRef(handler)
   useEffect(() => { ref.current = handler })
-  useEffect(() => onRecordFocus(containerId, focus => ref.current(focus)), [containerId])
+  useEffect(() => onRecordFocus(store, containerId, focus => ref.current(focus)), [store, containerId])
 }
 
 /** The address of a record in a control: the Workspace page when the service names one, else this page's address. */
@@ -73,14 +81,14 @@ export function annotatedRecords(annotations: readonly { payload: { target?: { e
 
 // ---- a control as a page of its own (G14): asked by a control's menu, served by the shell
 
-const pageListeners = new Set<(containerId: string | null) => void>()
+const pageListeners = new WeakMap<WorkspaceStore, (containerId: string | null) => void>()
 
 /** Show a data control as the whole page (null: back to the canvas). */
-export function openControlPage(containerId: string | null) {
-  for (const listener of [...pageListeners]) listener(containerId)
+export function openControlPage(store: WorkspaceStore, containerId: string | null) {
+  pageListeners.get(store)?.(containerId)
 }
 
-export function onControlPage(listener: (containerId: string | null) => void): () => void {
-  pageListeners.add(listener)
-  return () => { pageListeners.delete(listener) }
+export function onControlPage(store: WorkspaceStore, listener: (containerId: string | null) => void): () => void {
+  pageListeners.set(store, listener)
+  return () => { pageListeners.delete(store) }
 }

@@ -36,6 +36,7 @@ type Request = { agent: string; sessionId: string; tag: string }
 
 /** Only an image attached by the expected Agent in a reply marked for this particular request can be previewed. */
 function Reply({ request, preview }: { request: Request; preview: (objectId: string) => void }) {
+  const store = useStore()
   const backend = useConversationBackend()
   const { t } = useAiwsText()
   if (!backend) return null
@@ -46,7 +47,7 @@ function Reply({ request, preview }: { request: Request; preview: (objectId: str
     return <>
       {images.length ? images.map((id,i) => <button type="button" key={id} onClick={() => preview(id)}>{t('aiworkspace.foot.preview')} {i+1}</button>) :
         <span role="status">{t(message ? 'aiworkspace.foot.generationFailed' : 'aiworkspace.foot.waiting')}</span>}
-      <button type="button" onClick={() => openJarvis()}>{t('aiworkspace.jarvis.action')}</button>
+      <button type="button" onClick={() => openJarvis(store)}>{t('aiworkspace.jarvis.action')}</button>
     </>
   }}</backend.SessionSource>
 }

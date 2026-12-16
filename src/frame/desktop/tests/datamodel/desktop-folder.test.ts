@@ -7,6 +7,8 @@ import {
   parseDesktopEntry,
   resolveShortcutApp,
   sameDesktopEntries,
+  shortcutRefForApp,
+  shortcutText,
   uniqueFileName,
   type DesktopEntry,
 } from '../../src/models/desktopFolder.ts'
@@ -152,4 +154,55 @@ Deno.test('listings compare by content', () => {
   assertEquals(sameDesktopEntries(a, b), true, 'same')
   const edited = b.map((entry) => (entry.kind === 'widget' && entry.widget === 'notepad' ? { ...entry, raw: { ...entry.raw, text: 'x' } } : entry))
   assertEquals(sameDesktopEntries(a, edited), false, 'note text changed')
+})
+
+Deno.test('workspace shortcuts preserve one target, including its Zone, and never open a conflicting AppId', () => {
+  const ws = { workspaceId: 'ws_2612a0b3' }
+  const local = app('aiws-2612a0b3', { workspace: ws })
+  const joined = app('aiws-2612a0b3.example.test', { workspace: { ...ws, zoneHost: 'example.test' } })
+  const conflicting = app(local.id + '@alice', { logicalAppId: local.id })
+  const apps = [...builtins, local, joined]
+  for (const item of [local, joined]) {
+    assertEquals(resolveShortcutApp(item.id, apps), item.id, 'each target resolves to its own id')
+    assertEquals(JSON.parse(shortcutText(shortcutRefForApp(item))), { app: item.id }, 'no URL, launch path, canvas or session')
+  }
+  assertEquals(resolveShortcutApp('aiworkspace', apps), 'aiworkspace', 'the list retains its shortcut')
+  assertEquals(resolveShortcutApp(local.id, [joined, conflicting]), undefined, 'neither a joined workspace nor an installed app')
+  assertEquals(resolveShortcutApp(local.id, [app(local.id)]), undefined, 'a conflicting exact installed id')
+  assertEquals(shortcutRefForApp(conflicting), conflicting.id, 'a conflicting installed app keeps its instance')
+  assertEquals(resolveShortcutApp(local.id, [app(local.id, { workspace: joined.workspace })]), undefined, 'the target must match')
+  assertEquals(resolveShortcutApp(local.id, [{ ...local, workspaceRevoked: true }]), undefined, 'a revoked open window is not launchable')
+})
+
+Deno.test('workspace shortcut positions survive a late listing, rename and loss of access', () => {
+  const id = 'aiws-2612a0b3'
+  const entry = parseDesktopEntry({ name: 'Trip.lnk', kind: 'file', size: 1, mtime: 0, text: shortcutText(id) })
+  const positions: LayoutState = {
+    version: 1, formFactor: 'desktop', deadZone,
+    pages: [
+      { id: 'p1', items: [] },
+      { id: 'p2', items: [{ type: 'app', appId: id, id: entry.name, x: 6, y: 2, w: 1, h: 1 }] },
+    ],
+  }
+  const build = (positions: LayoutState, apps: AppDefinition[]) => buildDesktopLayout({
+    entries: [entry], folderPath: '/d', apps, formFactor: 'desktop', deadZone, positions, ...grid,
+  })
+  const pending = build(positions, builtins)
+  const ready = build(pending, [...builtins, app(id, { workspace: { workspaceId: 'ws_2612a0b3' }, text: { title: 'Renamed' } })])
+  for (const layout of [pending, ready, build(ready, builtins)]) {
+    assertEquals(positionsOf(layout)['Trip.lnk'], [1, 6, 2, 1, 1], 'position is keyed by the file name')
+  }
+})
+
+Deno.test('desktop object names reserve UTF-8 bytes for the extension and number', () => {
+  const stem = '旅'.repeat(80) + '🗺️行程'.repeat(50)
+  const names = new Set<string>()
+  for (let i = 1; i <= 102; i++) {
+    const name = uniqueFileName(stem, '.lnk', names)
+    const suffix = i === 1 ? '.lnk' : ` (${i}).lnk`
+    assertEquals(name.endsWith(suffix), true, 'retained the whole suffix')
+    assertEquals(new TextEncoder().encode(name).length <= 255, true, 'fits Control Panel')
+    assertEquals(new TextDecoder().decode(new TextEncoder().encode(name)), name, 'no broken code point')
+    names.add(name)
+  }
 })

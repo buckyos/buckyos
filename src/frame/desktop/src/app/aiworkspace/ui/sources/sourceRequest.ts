@@ -3,7 +3,8 @@
  * what the analysis wanted. */
 
 import { aiwsT } from '../../i18n'
-import { Emitter } from '../../state/emitter'
+import type { WorkspaceStore } from '../../state/store'
+import { Emitter, perWorkspace } from '../../state/emitter'
 import { actionRegistry } from '../framework/actions'
 
 /** What the asker (or a wish's analysis) already knows of the data source; every part can still be edited. */
@@ -21,10 +22,11 @@ export interface DataSourceRequest {
   wanted?: DataSourceWanted | null
 }
 
-export const sourceRequests = { current: null as DataSourceRequest | null, emitter: new Emitter() }
+export const sourceRequestsOf = perWorkspace(() => ({ current: null as DataSourceRequest | null, emitter: new Emitter() }))
 
 /** Open the data source request dialog of the open workspace (null closes it). */
-export function openDataSourceRequest(request: DataSourceRequest | null = {}) {
+export function openDataSourceRequest(store: WorkspaceStore, request: DataSourceRequest | null = {}) {
+  const sourceRequests = sourceRequestsOf(store)
   sourceRequests.current = request
   sourceRequests.emitter.emit()
 }
@@ -33,5 +35,5 @@ actionRegistry.register({
   id: 'collab.request-data', label: () => aiwsT('aiworkspace.sourcereq.action'), phone: true,
   menu: { group: 'collab', order: 80, id: 'request-data' },
   visible: ({ shell }) => !shell.identity.guest && !shell.identity.restricted,
-  run: () => openDataSourceRequest(),
+  run: ({ store }) => openDataSourceRequest(store),
 })

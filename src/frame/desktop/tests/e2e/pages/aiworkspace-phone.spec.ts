@@ -5,10 +5,11 @@
  * src/app/aiworkspace/api/transport.ts), with just what the home and an empty workspace read. */
 
 import { expect, test, type Page } from '@playwright/test'
+import { PROTOCOL_VERSION } from '../../../src/app/aiworkspace/api/types'
 
 const now = Date.now()
 const workspaces = ['Quarterly review', 'Course: Physics 101', 'Travel plans', 'Team handbook', 'Product roadmap', 'Reading notes', 'Design system'].map((title, i) => ({
-  workspace_id: `ws_phone${i}`, title, epoch: 'e1', head_seq: 3, capabilities: ['read', 'write', 'comment', 'structure', 'manage'], owner: true,
+  workspace_id: `ws_2612phn${i}`, title, epoch: 'e1', head_seq: 3, capabilities: ['read', 'write', 'comment', 'structure', 'manage'], owner: true,
   owner_principal: 'alice', updated_at: new Date(now - i * 3_600_000).toISOString(), opened_at: null, public: false, live_sessions: 0, cover: null,
 }))
 
@@ -25,9 +26,11 @@ async function fakeService(page: Page) {
     const result = method === 'ws.list' ? { ok: true, workspaces }
       : method === 'session.list_open' ? { ok: true, sessions: [] }
         : method === 'user.get_prefs' || method === 'user.set_prefs' ? { ok: true, prefs, revision }
-          : method === 'ws.get_info' ? { ok: true, ...workspaces[0], format_version: '1', protocol_version: '1.2', head_commit_id: null, cloned_from: null, principal: 'alice' }
+          : method === 'ws.get_info' ? { ok: true, ...workspaces[0], format_version: '1', protocol_version: PROTOCOL_VERSION, head_commit_id: null, cloned_from: null, principal: 'alice' }
             : method === 'doc.outline' ? { ok: true, entities: [] }
-              : { ok: true }
+              : method === 'doc.get_changes' ? { ok: true, changes: [], more: false, epoch: 'e1', head_seq: 3 }
+                : method === 'ws.get_user_state' ? { ok: true, entries: {}, updated_at: {}, revisions: {} }
+                  : { ok: true }
     await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ result }) }).catch(() => undefined)
   })
 }
@@ -92,9 +95,10 @@ test.describe('AI Workspace on a phone', () => {
     })
   }
 
-  test('a workspace’s own page has one title row: the workspace’s name, Back to the list, the canvas picker and the main menu', async ({ page }) => {
+  test('a workspace’s own page has one title row: the workspace’s name, Back to the list, the canvas picker and the main menu', async ({ page, baseURL }) => {
     await fakeService(page)
-    await page.goto('http://aiws-phone0.localhost:4173/quarterly-review')
+    const port = new URL(baseURL!).port
+    await page.goto(`http://aiws-2612phn0.localhost:${port}/quarterly-review`)
     await expect(page.getByTestId('aiws-workspace')).toHaveAttribute('data-phone', 'true', { timeout: 30_000 })
 
     const header = page.getByTestId('mobile-app-header')
@@ -102,24 +106,25 @@ test.describe('AI Workspace on a phone', () => {
     await expect(header.getByTestId('mobile-header-title')).toHaveText('Quarterly review')
     await expect(page.locator('header')).toHaveCount(1)
     await expect(page.getByTestId('aiws-main-toolbar')).toHaveCount(0)
-    // no bar of the workspace's own: the picker is the row's list button, the main menu its "more"
     for (const gone of ['aiws-phone-tools', 'aiws-main-menu', 'aiws-surface-switch']) await expect(page.getByTestId(gone), gone).toHaveCount(0)
-    await header.getByTestId('mobile-header-list').click()
+    await header.getByTestId('mobile-header-title-button').click()
     await expect(page.getByTestId('aiws-surface-list')).toBeVisible()
-    await expect(header.getByTestId('mobile-header-list')).toHaveAttribute('aria-pressed', 'true')
-    await header.getByTestId('mobile-header-list').click()
+    await expect(header.getByTestId('mobile-header-title-button')).toHaveAttribute('aria-expanded', 'true')
+    await header.getByTestId('mobile-header-title-button').click()
     await expect(page.getByTestId('aiws-surface-list')).toHaveCount(0)
     await header.getByTestId('mobile-header-more').click()
-    await expect(page.locator('[data-menu-source="app"][data-menu-id="workspace"]')).toBeVisible()
-    await page.keyboard.press('Escape')
-    await expect(page.locator('[data-menu-source]')).toHaveCount(0)
+    await page.locator('[data-menu-source="app"][data-menu-id="workspace"]').click()
+    await expect(page.getByTestId('aiws-main-menu-list')).toBeVisible()
+    await expect(page.getByTestId('aiws-menu-add-desktop')).toHaveCount(0)
+    await page.getByTestId('aiws-menu-close').click()
+    await expect(page.getByTestId('aiws-main-menu-list')).toHaveCount(0)
     // the status dock stays above the bottom edge
     const dock = (await page.getByTestId('aiws-status-row').boundingBox())!
     expect(dock.y + dock.height).toBeLessThanOrEqual(812)
 
     // Back leaves the workspace for the list on the Zone host
     await header.getByTestId('mobile-header-back').click()
-    await expect(page).toHaveURL('http://localhost:4173/workspace')
+    await expect(page).toHaveURL(`http://localhost:${port}/workspace`)
   })
 
   test('without a service the message stays below the title row', async ({ page }) => {

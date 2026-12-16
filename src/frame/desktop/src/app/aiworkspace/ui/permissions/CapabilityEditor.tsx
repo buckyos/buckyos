@@ -2,6 +2,7 @@
  * fill the allowed set, every capability can still be changed afterwards. What a subject may never be allowed (R18) is
  * offered disabled with the reason. Both sets empty means the entry goes. */
 
+import { useWorkspaceEvent, useWorkspaceRoot } from '../window'
 import { useEffect, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
@@ -85,12 +86,13 @@ export function Sheet({ label, testId, onClose, children, wide = false }: { labe
   const phone = usePhone()
   const { t } = useAiwsText()
   useOverlayMounted(phone)
+  const ownsEvent = useWorkspaceEvent()
   useEffect(() => {
     if (!phone) return
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.stopPropagation(); onClose() } }
+    const onKey = (event: KeyboardEvent) => { if (ownsEvent(event) && event.key === 'Escape') { event.stopPropagation(); onClose() } }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [phone, onClose])
+  }, [ownsEvent, phone, onClose])
   const head = (
     <div className="aiws-dialog-head aiws-perm-sheet-head">
       <b>{label}</b>
@@ -98,7 +100,7 @@ export function Sheet({ label, testId, onClose, children, wide = false }: { labe
       <button type="button" className="aiws-tool" aria-label={t('aiworkspace.common.close')} data-testid="aiws-perm-sheet-close" onClick={onClose}><X size={18} /></button>
     </div>
   )
-  const host = (document.querySelector('.aiws-root') as HTMLElement | null) ?? document.body
+  const host = useWorkspaceRoot()
   if (!phone) return createPortal(<Modal label={label} testId={testId} onClose={onClose} className={`aiws-perm-dialog${wide ? ' is-wide' : ''}`}>{head}{children}</Modal>, host)
   return createPortal(
     <div className="aiws-perm-sheet-backdrop" onPointerDown={(event) => { if (event.target === event.currentTarget) onClose() }}>

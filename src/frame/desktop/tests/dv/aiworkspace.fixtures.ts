@@ -5,18 +5,22 @@ import { resolve } from 'node:path'
 import { expect, test as base, type BrowserContext, type Page, type TestInfo } from '@playwright/test'
 import { ServiceFailure, unwrap } from '../../src/app/aiworkspace/api/client'
 import { queryBySql } from '../../src/app/aiworkspace/api/tableQuery'
-import type { QueryPage, QueryParams, SqlResult } from '../../src/app/aiworkspace/api/types'
-import { core } from '../aiworkspace/fixtures'
-import { PROTOCOL_VERSION, type CommitResult, type Operation, type Result, type RichTextContent, type WorkspaceInfo, type WorkspaceSummary } from '../../src/app/aiworkspace/api/types'
-import { chooseFromDevice, expectAllCommitted, openedPicker, zoneGoto, type PickedFile } from '../aiworkspace/fixtures'
+import { PROTOCOL_VERSION, type CommitResult, type Operation, type QueryPage, type QueryParams, type Result, type RichTextContent, type SqlResult, type WorkspaceInfo, type WorkspaceSummary } from '../../src/app/aiworkspace/api/types'
+import { workspaceAppId } from '../../src/shared/workspaceApps'
+import { backToList, chooseFromDevice, core, desktopLabel, expectAllCommitted, openedPicker, workspaceWindow, zoneGoto, type PickedFile } from '../aiworkspace/fixtures'
+import { openFromAllApps } from '../e2e/fixtures/desktop'
 import { selectRow } from '../e2e/fixtures/selectDialog'
 
 type Params = Record<string, unknown>
 type Workspace = Pick<WorkspaceInfo, 'workspace_id' | 'epoch'>
 type Cell = { value: unknown; rev: number; is_set: boolean }
 export type Actor = { page: Page; client: ZoneClient; userId: string }
+type Peer = Actor & { loginAgain: (page: Page) => Promise<Actor> }
 
 export class ZoneClient {
+  readonly page: Page
+  readonly token: string
+  private readonly renew: (() => Promise<string>) | null
   readonly owned = new Set<string>()
   readonly prefix = `dv-aiws-${randomUUID()}`
   private seq = 0
@@ -24,13 +28,17 @@ export class ZoneClient {
   private renewed: string | null = null
 
   /** `renew`: a fresh session of the same user (a password login), for a test that outlives its login token. */
-  constructor(readonly page: Page, readonly token: string, private readonly renew: (() => Promise<string>) | null = null) {}
+  constructor(page: Page, token: string, renew: (() => Promise<string>) | null = null) {
+    this.page = page
+    this.token = token
+    this.renew = renew
+  }
 
   /** The session this user has now: the newest of the login token, the browser's (refreshed) session cookies and a
    * renewed login. */
   async session(): Promise<string> {
     const exp = (jwt: string) => { try { return (JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url').toString('utf8')) as { exp?: number }).exp ?? 0 } catch { return 0 } }
-    const cookies = (await this.page.context().cookies()).filter((c) => c.name === 'buckyos_session_token').map((c) => c.value)
+    const cookies = (await this.page.context().cookies(this.page.url())).filter((c) => c.name === 'buckyos_session_token').map((c) => c.value)
     const best = [this.token, ...cookies, ...(this.renewed ? [this.renewed] : [])].reduce((a, t) => (exp(t) > exp(a) ? t : a))
     if (this.renew && exp(best) * 1000 < Date.now() + 60_000) this.renewed = await this.renew()
     return this.renewed && exp(this.renewed) >= exp(best) ? this.renewed : best
@@ -110,13 +118,13 @@ async function login(page: Page, userId: string, value: string): Promise<Actor> 
   await page.getByLabel('Username', { exact: true }).fill(userId)
   await page.getByLabel('Password', { exact: true }).fill(value)
   await page.getByRole('button', { name: 'Sign In', exact: true }).click()
-  await expect(page.getByTestId('desktop-app-aiworkspace')).toBeVisible({ timeout: 30_000 })
-  const cookie = (await page.context().cookies()).find((entry) => entry.name === 'buckyos_session_token')
+  await expect(page.getByTestId('desktop-taskbar').or(page.getByTestId('mobile-taskbar'))).toBeAttached({ timeout: 30_000 })
+  const cookie = (await page.context().cookies(page.url())).find((entry) => entry.name === 'buckyos_session_token')
   if (!cookie) throw new Error('Real login returned no BuckyOS session cookie')
   const claims = JSON.parse(Buffer.from(cookie.value.split('.')[1], 'base64url').toString('utf8')) as { sub: string }
   expect(claims.sub).toBe(userId)
   expect(await page.evaluate(() => localStorage.getItem('aiworkspace.dev'))).toBeNull()
-  const client = new ZoneClient(page, cookie.value, async () => {
+  const client: ZoneClient = new ZoneClient(page, cookie.value, async () => {
     const nonce = Date.now()
     const renewed = await client.service<{ session_token: string }>('verify-hub', 'login_by_password', {
       type: 'password', username: userId, password: hashPassword(userId, value, nonce), target: { kind: 'system', service_id: 'control-panel' }, login_nonce: nonce,
@@ -147,8 +155,10 @@ async function screenshot(page: Page, info: TestInfo, name: string) {
 /** A workspace's own origin on this Zone (T4-8): `https://aiws-<label>.<zone host>`. */
 export function workspaceOrigin(actor: Actor, ws: Workspace): string {
   // the Zone host, also when the page is already on a workspace's own origin (a reload there)
-  const zone = new URL(actor.page.url()).host.replace(/^aiws-[a-z0-9]+\./, '')
-  return `https://aiws-${ws.workspace_id.replace(/^ws_/, '')}.${zone}`
+  const zone = new URL(actor.page.url()).host.replace(/^(?:sys|aiws-[a-z0-9]+)\./, '')
+  const app = workspaceAppId(ws.workspace_id)
+  if (!app) throw new Error('Invalid workspace id')
+  return `https://${app}.${zone}`
 }
 
 /** Open the workspace's page on its own origin: a signed-in Desktop user is handed over by the Zone host's login
@@ -160,18 +170,29 @@ export async function openWorkspace(actor: Actor, ws: Workspace) {
   await expect(actor.page.getByTestId('aiws-principal')).toHaveAttribute('data-principal', actor.userId)
 }
 
+export async function openDesktopList(page: Page) {
+  await openFromAllApps(page, 'aiworkspace')
+  await backToList(page)
+  return page.getByTestId('window-aiworkspace')
+}
+
+export async function expectDesktopWorkspace(page: Page, workspaceId: string, options: { maximize?: boolean } = {}) {
+  const win = workspaceWindow(page, workspaceId)
+  await expect(win.getByTestId('aiws-workspace')).toHaveAttribute('data-workspace-id', workspaceId, { timeout: 30_000 })
+  await expect(win.getByTestId('aiws-conn')).toHaveAttribute('data-status', 'live')
+  if (options.maximize) await win.getByRole('button', { name: desktopLabel('common.maximize') }).click()
+  return win
+}
+
 export async function createTemplate(actor: Actor, template: 'sample' | 'quarterly', desktop = false): Promise<Workspace> {
   const page = actor.page
-  if (desktop) {
-    await page.getByTestId('desktop-app-aiworkspace').click()
-    await page.getByTestId('window-aiworkspace').getByRole('button', { name: 'Maximize', exact: true }).click()
-  } else await page.goto('/workspace')
-  await expect(page.getByTestId('aiws-transport')).toHaveText('Zone 服务', { timeout: 30_000 })
-  // the home starts on "Recent" when there is any; "New from template" is on the first card of "All workspaces"
-  await page.getByTestId('aiws-home-tab-all').click()
-  await page.getByTestId('aiws-new-template').click()
+  if (desktop) await openDesktopList(page)
+  else await page.goto('/workspace')
+  await expect(page.getByTestId('aiws-list')).toBeVisible({ timeout: 30_000 })
+  if (await page.getByTestId('aiws-transport').count()) await expect(page.getByTestId('aiws-transport')).toHaveText(/^Zone (service|服务)$/)
+  await page.getByTestId('aiws-new').click()
   await page.getByTestId(`aiws-template-${template}`).click()
-  await page.getByLabel('工作区标题', { exact: true }).fill(actor.client.prefix)
+  await page.getByLabel(/^(Workspace title|工作区标题)$/).fill(actor.client.prefix)
   const [created] = await Promise.all([page.waitForResponse((response) => {
     if (new URL(response.url()).pathname.replace(/\/+$/, '') !== '/kapi/aiworkspace' || response.request().method() !== 'POST') return false
     return response.request().postDataJSON()?.method === 'ws.create'
@@ -179,8 +200,11 @@ export async function createTemplate(actor: Actor, template: 'sample' | 'quarter
   const body = await created.json() as { result: Result<WorkspaceSummary> }
   const ws = unwrap(body.result)
   actor.client.owned.add(ws.workspace_id)
-  await expect(page.getByTestId('aiws-workspace')).toHaveAttribute('data-workspace-id', ws.workspace_id, { timeout: 30_000 })
-  await expect(page.getByTestId('aiws-conn')).toHaveAttribute('data-status', 'live')
+  if (desktop) await expectDesktopWorkspace(page, ws.workspace_id, { maximize: true })
+  else {
+    await expect(page.getByTestId('aiws-workspace')).toHaveAttribute('data-workspace-id', ws.workspace_id, { timeout: 30_000 })
+    await expect(page.getByTestId('aiws-conn')).toHaveAttribute('data-status', 'live')
+  }
   await expectAllCommitted(page)
   expect((await actor.client.info(ws)).title).toBe(actor.client.prefix)
   return { workspace_id: ws.workspace_id, epoch: ws.epoch }
@@ -190,7 +214,7 @@ export function createSample(actor: Actor, desktop = false) {
   return createTemplate(actor, 'sample', desktop)
 }
 
-export const test = base.extend<{ owner: Actor; peer: Actor }>({
+export const test = base.extend<{ owner: Actor; peer: Peer }>({
   owner: async ({ page }, use, info) => {
     const errors: string[] = []
     observe(page, errors)
@@ -247,7 +271,11 @@ export const test = base.extend<{ owner: Actor; peer: Actor }>({
       const page = await context.newPage()
       observe(page, errors)
       const actor = await login(page, userId, value)
-      try { await use(actor) } finally { await screenshot(page, info, 'peer-final').catch((error: unknown) => errors.push(String(error))) }
+      const loginAgain = (other: Page) => {
+        observe(other, errors)
+        return login(other, userId, value)
+      }
+      try { await use({ ...actor, loginAgain }) } finally { await screenshot(page, info, 'peer-final').catch((error: unknown) => errors.push(String(error))) }
     } finally {
       await context?.close().catch((error: unknown) => errors.push(String(error)))
       if (created) {

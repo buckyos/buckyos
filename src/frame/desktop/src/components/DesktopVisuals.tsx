@@ -40,9 +40,9 @@ export function AppIcon({
 }) {
   const Icon = appIcons[iconKey as keyof typeof appIcons] ?? LayoutGrid
   const workspaceIcon = iconKey === 'aiworkspace'
-  if (workspaceIcon && monochrome) {
+  if (iconKey === 'aiworkspace-item' || (workspaceIcon && monochrome)) {
     const size = fill ? '70%' : '100%'
-    return (
+    const mark = (
       <img
         src="/aiworkspace/icon-white.svg"
         alt=""
@@ -56,6 +56,9 @@ export function AppIcon({
         }}
       />
     )
+    if (!iconUrl) return mark
+    return <ObjectImage icons={[iconUrl]} fallback={mark} className={clsx('relative z-10 shrink-0 object-cover', className)}
+      style={{ width: '100%', height: '100%', ...style }} />
   }
 
   const size = fill ? 'var(--icon-size)' : 'calc(var(--icon-size) * 0.5)'

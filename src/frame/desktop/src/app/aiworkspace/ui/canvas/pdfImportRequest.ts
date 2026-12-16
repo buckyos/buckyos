@@ -2,7 +2,7 @@
  * "expand into pages") and what happens after. ImportPdfDialog.tsx shows it outside the canvas view; the canvas
  * being shown registers how an import ends (switch to the new canvas, fit it, notify). */
 
-import { Emitter } from '../../state/emitter'
+import { Emitter, perWorkspace } from '../../state/emitter'
 import type { ImportOutcome } from './drawioImport'
 
 export interface PdfImportSource {
@@ -33,4 +33,4 @@ class RequestSink {
   open(request: PdfImportRequest | null) { this.request = request; this.emitter.emit() }
   get busy() { return this.request !== null }
 }
-export const pdfImports = new RequestSink()
+export const pdfImportsOf = perWorkspace(() => new RequestSink())

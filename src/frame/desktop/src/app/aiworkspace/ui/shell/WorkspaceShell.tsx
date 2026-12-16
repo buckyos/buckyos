@@ -4,6 +4,7 @@
  * views live under one store. The canvas draws its own floating toolbars; the data-source view gets the
  * same main toolbar as a bar above it. */
 
+import { inFront, useWorkspaceWindow, windowBackground } from '../window'
 import { ExtensionsDialog } from '../extensions/ExtensionsDialog'
 import { controlDefinitions } from '../extensions/controls'
 import { outdatedDefinitions } from '../extensions/outdated'
@@ -46,6 +47,7 @@ import { useUserPrefs } from '../../state/prefs'
 import { isDataControl } from '@controls/contract'
 import { ControlPage } from '../controls/data/ControlPage'
 import { onControlPage, requestRecordFocus } from '../controls/data/focus'
+import { surfaceOf } from '../controls/schedule/params'
 import type { RecordTarget } from '../../links'
 
 export type { TopMode } from './shellContext'
@@ -101,7 +103,8 @@ function sizeOf(width: number): SizeClass {
 export interface ShellProps {
   client: AiwsClient
   onClose: () => void
-  onOpenWorkspace: (workspaceId: string) => void
+  onOpenWorkspaceList: () => void
+  onOpenWorkspace: (workspaceId: string, conversation?: boolean) => void
   offline: OfflineActions
   identity: { principal: string | null; dev: boolean; guest: boolean; restricted: boolean }
   onLogout: () => void
@@ -121,7 +124,7 @@ function PhoneShellRow({ title, onBack }: { title: string; onBack: () => void })
   return null
 }
 
-export function WorkspaceShell({ client, onClose, onOpenWorkspace, offline, identity, onLogout, onLogin, onHome, devTools, target }: ShellProps) {
+export function WorkspaceShell({ client, onClose, onOpenWorkspaceList, onOpenWorkspace, offline, identity, onLogout, onLogin, onHome, devTools, target }: ShellProps) {
   const store = useStore()
   const { t } = useAiwsText()
   const outlineVersion = useOutlineVersion()
@@ -183,10 +186,10 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspace, offline, iden
   // a link's target is the first focus request (the Surface becomes active below, once the outline says it exists)
   const [focus, setFocus] = useState<CanvasFocus | null>(() => (target?.surfaceId ? { surfaceId: target.surfaceId, blockId: target.blockId ?? null, nonce: 1 } : null))
   // a link to a record of a data control (G12): the control turns to it once it is drawn
-  useEffect(() => { if (target?.blockId && target.record) requestRecordFocus(target.blockId, target.record, target.occurrence) }, [target])
+  useEffect(() => { if (target?.blockId && target.record) requestRecordFocus(store, target.blockId, target.record, target.occurrence) }, [store, target])
   // a data control as its own page (G14): asked by the link (`page=control`), by a record link on a phone, or by its menu
   const [pageChoice, setPageChoice] = useState<string | null | undefined>(undefined)
-  useEffect(() => onControlPage((id) => setPageChoice(id)), [])
+  useEffect(() => onControlPage(store, (id) => setPageChoice(id)), [store])
   const linkPage = target?.blockId && (target.page === 'control' || (phone && target.record && isDataControl(store.outline.get(target.blockId)?.kind))) ? target.blockId : null
   const pageControl = pageChoice === undefined ? linkPage : pageChoice
   const [draft, setDraft] = useState<CapturedAnchor | null>(null)
@@ -196,6 +199,7 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspace, offline, iden
   const [opened, setOpened] = useState(target)
   if (target !== opened) {
     setOpened(target)
+    setPageChoice(undefined)
     if (target?.annotation && !target.surfaceId) setPhoneMode('sources')
     setDraft(null)
     setDiscussion({})
@@ -273,13 +277,12 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspace, offline, iden
   const targetHandled = useRef<LaunchTarget | null>(null)
   useEffect(() => {
     if (!loaded || !target || targetHandled.current === target) return
-    const first = targetHandled.current === null
     targetHandled.current = target
     const handover = target.handover
     const show = (surfaceId: string) => {
       store.userState.set('surface:active', surfaceId)
       setTopMode('canvas')
-      if (!first) setFocus({ surfaceId, blockId: target.blockId ?? null, nonce: Date.now() })
+      setFocus({ surfaceId, blockId: target.blockId ?? null, nonce: Date.now() })
     }
     if (handover?.newSurface) {
       // the canvas chosen in the panel as "New canvas": made now, then it takes the files
@@ -297,10 +300,11 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspace, offline, iden
       return
     }
     // a canvas just made for a handover may not be in `surfaces` of this render yet: the outline has it
-    const known = target.surfaceId ? surfaces.find((s) => s.entity_id === target.surfaceId) ?? store.outline.get(target.surfaceId) : undefined
+    const surfaceId = target.surfaceId || (target.blockId && surfaceOf(store, target.blockId))
+    const known = surfaceId ? surfaces.find((s) => s.entity_id === surfaceId) ?? store.outline.get(surfaceId) : undefined
     const surface = known && !known.deleted && !known.path_only && known.kind === 'surface' && known.capabilities.includes('read') ? known : undefined
     if (surface) show(surface.entity_id)
-    else if (target.surfaceId) {
+    else if (target.surfaceId || target.blockId) {
       const fallback = surfaces.find(s => s.entity_id === home)
       if (fallback) show(fallback.entity_id)
       if (handover) externalImports.retarget(handover.id, null, t('aiworkspace.handover.canvasGone'))
@@ -334,9 +338,8 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspace, offline, iden
   const openEntity = useCallback((entityId: string) => {
     const entity = store.outline.get(entityId)
     if (!entity) return
-    const surfaceOf = (id: string) => store.outline.ancestors(id).map((a) => store.outline.get(a)).find((e) => e?.kind === 'surface')?.entity_id
     const focusBlock = (blockId: string) => {
-      const surfaceId = surfaceOf(blockId)
+      const surfaceId = surfaceOf(store, blockId)
       if (!surfaceId) return
       setFocus({ surfaceId, blockId, nonce: Date.now() })
       store.userState.set('surface:active', surfaceId)
@@ -344,11 +347,11 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspace, offline, iden
     }
     if (entity.type_id === 'buckyos.cell' || isCanvasContainer(entity)) { focusBlock(entityId); return }
     if (entity.kind === 'surface') { setFocus({ surfaceId: entityId, blockId: null, nonce: Date.now() }); store.userState.set('surface:active', entityId); setTopMode('canvas'); return }
-    openDataEditor(entityId)
+    openDataEditor(store, entityId)
   }, [store, setTopMode])
   // "open this object's editor in the data mode" from anywhere (openDataEditor: the canvas's "查看数据", a phone's "展开",
   // "成员与权限…"): the data mode, with the object's tab current
-  useEffect(() => onDataEditorRequest(({ entityId, ...options }) => {
+  useEffect(() => onDataEditorRequest(store, ({ entityId, ...options }) => {
     dataTabsOf(store).open(entityId, options)
     setTopMode('sources')
   }), [store, setTopMode])
@@ -390,20 +393,18 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspace, offline, iden
   }, [offline])
 
   const shell: ShellApi = {
-    client, close: onClose, openWorkspace: onOpenWorkspace, offline, topMode: showSession ? 'show' : mode, setTopMode, surfaces, activeSurface, selectSurface,
-    side, setSide, openDialog: setDialog, openPermissions: () => openDataEditor(PERMISSIONS_TAB), prefs, setPref, resetLayout, size, phone, devTools, identity, logout: onLogout, login: onLogin, home: onHome,
+    client, close: onClose, openWorkspaceList: onOpenWorkspaceList, openWorkspace: onOpenWorkspace, offline, topMode: showSession ? 'show' : mode, setTopMode, surfaces, activeSurface, selectSurface,
+    side, setSide, openDialog: setDialog, openPermissions: () => openDataEditor(store, PERMISSIONS_TAB), prefs, setPref, resetLayout, size, phone, devTools, identity, logout: onLogout, login: onLogin, home: onHome,
     runOffline, offlineBusy, offlineError, clearOfflineError: () => setOfflineError(null),
     startShow: (request) => setStartRequest({ pathId: request?.pathId ?? null, stepId: request?.stepId ?? null }),
     guide, setGuide,
   }
 
+  const windowId = useWorkspaceWindow()
   // Ctrl/Cmd+Z goes to the UndoCoordinator: exactly one step per key press (design §2.7)
   useEffect(() => {
-    let active = true
-    // dialogs and sheets of this workspace are mounted beside it in the app's root: a pointer there keeps the keys here
-    const onPointer = (event: PointerEvent) => { const target = event.target as Node; active = Boolean(rootRef.current?.contains(target) || rootRef.current?.closest('.aiws-root')?.contains(target)) }
     const onKey = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.defaultPrevented || event.isComposing) return
+      if (!inFront(windowId) || !(event.ctrlKey || event.metaKey) || event.altKey || event.defaultPrevented || event.isComposing) return
       // the stage of a show never undoes the workspace's edits
       if (rootRef.current?.querySelector('[data-testid="aiws-show"]')) return
       const key = event.key.toLowerCase()
@@ -412,16 +413,15 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspace, offline, iden
       const keyTarget = event.target as HTMLElement | null
       if (!root || !keyTarget) return
       const inside = root.contains(keyTarget)
-      if (!inside && !(active && (keyTarget === document.body || keyTarget === document.documentElement))) return
+      if (!inside && !windowBackground(windowId, keyTarget)) return
       if (inside && keyTarget.closest('input, textarea, select')) return
       event.preventDefault()
       if (key === 'y' || event.shiftKey) void store.undo.redo()
       else void store.undo.undo()
     }
-    window.addEventListener('pointerdown', onPointer, true)
     window.addEventListener('keydown', onKey)
-    return () => { window.removeEventListener('pointerdown', onPointer, true); window.removeEventListener('keydown', onKey) }
-  }, [store])
+    return () => window.removeEventListener('keydown', onKey)
+  }, [store, windowId])
 
   const workspaceInfo = store.session.info()
   const controlPage = pageControl && store.outline.get(pageControl) ? pageControl : null

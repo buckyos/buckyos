@@ -4,6 +4,7 @@ import { extname, join, resolve } from 'node:path'
 import { crc32, deflateSync } from 'node:zlib'
 import { expect, test, type BrowserContext, type Locator, type Page } from '@playwright/test'
 import { previewPath } from '../../src/app/preview/path'
+import { workspaceWindow } from '../aiworkspace/fixtures'
 import { attachLocalFiles, createNamedSession } from '../e2e/fixtures/messagehub'
 import { openFromAllApps } from '../e2e/fixtures/desktop'
 
@@ -252,7 +253,7 @@ test('Files: two files of My Files into a new workspace, byte for byte', async (
 
   await expect.poll(() => workspaceTitled(page, title), { timeout: 60_000 }).not.toBeNull()
   workspaceId = await workspaceTitled(page, title)
-  await expect(page.getByTestId('aiws-workspace')).toHaveAttribute('data-workspace-id', workspaceId!, { timeout: 60_000 })
+  await expect(workspaceWindow(page, workspaceId!).getByTestId('aiws-workspace')).toHaveAttribute('data-workspace-id', workspaceId!, { timeout: 60_000 })
   expect(sha256(await assetBytes(page, workspaceId!, txtName)), txtName).toBe(sha256(ownTxt))
   expect(sha256(await assetBytes(page, workspaceId!, pngName)), pngName).toBe(sha256(ownPng))
   await page.screenshot({ path: test.info().outputPath('files-landed.png') })
@@ -296,7 +297,7 @@ test('chat: an attachment, read where it was received, into the workspace byte f
   await page.screenshot({ path: test.info().outputPath('chat-more.png') })
   await page.getByTestId('message-import-aiws').click()
   await chooseCanvas(page, workspaceId!)
-  await expect(page.getByTestId('aiws-workspace')).toHaveAttribute('data-workspace-id', workspaceId!, { timeout: 60_000 })
+  await expect(workspaceWindow(page, workspaceId!).getByTestId('aiws-workspace')).toHaveAttribute('data-workspace-id', workspaceId!, { timeout: 60_000 })
   expect(sha256(await assetBytes(page, workspaceId!, name)), name).toBe(sha256(picture))
 })
 
@@ -323,7 +324,7 @@ test('HomeStation: a posted file into the workspace byte for byte', async ({ pag
   await page.screenshot({ path: test.info().outputPath('homestation-menu.png') })
   await page.getByTestId('hs-menu-import-aiws').click()
   await chooseCanvas(page, workspaceId!)
-  await expect(page.getByTestId('aiws-workspace')).toHaveAttribute('data-workspace-id', workspaceId!, { timeout: 60_000 })
+  await expect(workspaceWindow(page, workspaceId!).getByTestId('aiws-workspace')).toHaveAttribute('data-workspace-id', workspaceId!, { timeout: 60_000 })
   expect(sha256(await assetBytes(page, workspaceId!, name)), name).toBe(sha256(picture))
 })
 

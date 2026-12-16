@@ -13,7 +13,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { EntityEnvelope, Operation, WorkspaceSummary } from '../../src/app/aiworkspace/api/types'
-import { cli, expect, screenshot, test, type Actor } from './aiworkspace.fixtures'
+import { cli, expect, expectDesktopWorkspace, openDesktopList, screenshot, test, type Actor } from './aiworkspace.fixtures'
 
 type Workspace = Pick<WorkspaceSummary, 'workspace_id' | 'epoch'>
 type Json = Record<string, unknown>
@@ -41,18 +41,13 @@ async function workspaceWithTasks(actor: Actor): Promise<Workspace> {
   return ws
 }
 
-/** Open a workspace inside the Desktop's AI Workspace window (its origin reaches the user's home over /nfs/v1). */
+/** Open the workspace's own Desktop window (its origin reaches the user's home over /nfs/v1). */
 async function openInDesktop(actor: Actor, ws: Workspace) {
   const page = actor.page
-  await page.getByTestId('desktop-app-aiworkspace').click()
-  await page.getByTestId('window-aiworkspace').getByRole('button', { name: /^(Maximize|最大化)$/ }).click()
-  const back = page.getByTestId('aiws-workspace')
-  if (await back.isVisible().catch(() => false)) { await page.getByTestId('aiws-main-menu').click(); await page.getByTestId('aiws-back').click() }
-  await page.getByTestId('aiws-home-tab-all').click()
-  await page.locator(`[data-testid="aiws-workspace-card"][data-workspace-id="${ws.workspace_id}"]`).getByTestId('aiws-open').click()
-  await expect(page.getByTestId('aiws-workspace')).toHaveAttribute('data-workspace-id', ws.workspace_id, { timeout: 30_000 })
-  await expect(page.getByTestId('aiws-conn')).toHaveAttribute('data-status', 'live')
-  if (await page.getByTestId('aiws-top-canvas').isVisible().catch(() => false)) await page.getByTestId('aiws-top-canvas').click()
+  const list = await openDesktopList(page)
+  await list.locator(`[data-testid="aiws-workspace-card"][data-workspace-id="${ws.workspace_id}"]`).getByTestId('aiws-open').click()
+  const win = await expectDesktopWorkspace(page, ws.workspace_id, { maximize: true })
+  if (await win.getByTestId('aiws-top-canvas').isVisible()) await win.getByTestId('aiws-top-canvas').click()
 }
 
 async function mainMenu(actor: Actor, ...ids: string[]) {
@@ -90,7 +85,10 @@ test('[ext] a control from home in the Desktop, an instance, a rebuild, the libr
   await expect(catalog).toBeHidden()
   // the insert commits after the catalog closes
   let cells: EntityEnvelope[] = []
-  await expect.poll(async () => (cells = (await outline(owner, ws)).filter((e) => e.type_id === 'buckyos.cell')).some((e) => e.def_id === defId), { message: () => `def ${defId}: ${JSON.stringify(cells)}` }).toBe(true)
+  await expect.poll(async () => {
+    cells = (await outline(owner, ws)).filter((e) => e.type_id === 'buckyos.cell')
+    return cells.map((e) => e.def_id)
+  }).toContain(defId)
   const cell = cells.find((e) => e.def_id === defId)!
   const rows = (await owner.client.table({ workspace_id: ws.workspace_id, epoch: '' }, { source_id: 'tasks', limit: 500 })).rows.length
   await expect(page.getByTestId(`aiws-decl-${cell.entity_id}`).getByTestId('aiws-decl-metric')).toContainText(String(rows))

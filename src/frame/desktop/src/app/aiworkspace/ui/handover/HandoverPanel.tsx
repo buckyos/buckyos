@@ -10,6 +10,7 @@
  * files over (SourceHandover.tsx); the AI Workspace window gives a handover that came without a target its target
  * (AIWorkspaceAppPanel). A failure stays in the panel. On a phone the panel is a bottom sheet. */
 
+import { useWorkspaceEvent } from '../window'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ChevronDown, ChevronLeft, ChevronRight, Folder, FolderLock, FolderOpen, Loader2, Plus, Search, X } from 'lucide-react'
 import type { AiwsClient } from '../../api/client'
@@ -80,11 +81,12 @@ export function HandoverPanel({ client, unavailable, names, notice, initialWorks
   // Esc cancels, as the panel's ×
   const cancelRef = useRef(onCancel)
   useEffect(() => { cancelRef.current = onCancel })
+  const ownsEvent = useWorkspaceEvent()
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.stopPropagation(); cancelRef.current() } }
+    const onKey = (event: KeyboardEvent) => { if (ownsEvent(event) && event.key === 'Escape') { event.stopPropagation(); cancelRef.current() } }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [])
+  }, [ownsEvent])
 
   const run = (choice: HandoverChoice) => {
     if (busy) return

@@ -130,7 +130,7 @@ export const directoryDefinition: BlockDefinition = {
     { id: 'edit', get label() { return aiwsT('aiworkspace.blocks.action.editContent') }, modes: ['edit'], needs: ['update'], onSource: true, run: (context) => context.activateEditor(), key: 'Enter' },
     // while editing, the editor's own head has the tools
     { id: 'directory-add', icon: Plus, primary: true, get label() { return aiwsT('aiworkspace.directory.add.title') }, modes: ['edit'], when: (context) => !context.editorActive && canAdd(context),
-      run: (context) => { requestIntent(context.cell.entity_id, 'add'); context.activateEditor() } },
+      run: (context, store) => { requestIntent(store, context.cell.entity_id, 'add'); context.activateEditor() } },
   ],
   hover: (context) => sourceLabel(context, FolderOpen),
   create: (args) => {

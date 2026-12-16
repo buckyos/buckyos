@@ -268,7 +268,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
   const interactiveStatic = Boolean(compact && block?.mode === 'edit' && block.depth === 0)
   const activeBlock = (action: TableIntent) => {
     if (!interactiveStatic || !block) return
-    requestIntent(block.cell.entity_id, action)
+    requestIntent(store, block.cell.entity_id, action)
     block.activateEditor()
   }
   const {
@@ -705,7 +705,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
   useEffect(() => {
     if (!readyIntent || consumed.current === readyIntent.seq) return
     consumed.current = readyIntent.seq
-    consumeIntent(intentKey, readyIntent)
+    consumeIntent(store, intentKey, readyIntent)
     const task = readyIntent.value === 'add' ? { action: 'insertRow' as const } : readyIntent.table
     if (task?.rowIndex !== undefined) pager.ensure(task.rowIndex)
     // eslint-disable-next-line react-hooks/set-state-in-effect -- deliver the pending canvas click once the editor holds its lock
@@ -791,9 +791,9 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
   const publishes = size === 'tab' && !compact
   useEffect(() => {
     if (!publishes) return
-    publishTableCurrent(sourceId, currentId ? { recordId: currentId, index: currentIndex + 1, total: rows.total, title: currentTitle } : null)
-  }, [publishes, sourceId, currentId, currentIndex, currentTitle, rows.total])
-  useEffect(() => (publishes ? () => publishTableCurrent(sourceId, null) : undefined), [publishes, sourceId])
+    publishTableCurrent(store, sourceId, currentId ? { recordId: currentId, index: currentIndex + 1, total: rows.total, title: currentTitle } : null)
+  }, [publishes, store, sourceId, currentId, currentIndex, currentTitle, rows.total])
+  useEffect(() => (publishes ? () => publishTableCurrent(store, sourceId, null) : undefined), [publishes, store, sourceId])
 
   if (source.error && !source.data) return <div className="aiws-error" role="alert">{t('aiworkspace.data.table.sourceReadError', { error: source.error })}</div>
   if (schedule.error) return <div className="aiws-error" role="alert">{schedule.error}</div>
@@ -950,7 +950,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
         const td = target.closest<HTMLElement>('[role="gridcell"], [role="columnheader"]')
         if (!td?.dataset.fieldId) return
         e.stopPropagation()
-        const dispatch = interactiveStatic ? activeBlock : (action: TableIntent) => requestIntent(intentKey, action)
+        const dispatch = interactiveStatic ? activeBlock : (action: TableIntent) => requestIntent(store, intentKey, action)
         const row = td.closest<HTMLElement>('[data-row-index]')
         dispatch({ action: td.getAttribute('role') === 'columnheader' ? 'rename' : 'edit', fieldId: td.dataset.fieldId,
           recordId: td.dataset.recordId ?? row?.dataset.recordId, rowIndex: row ? Number(row.dataset.rowIndex) : undefined })

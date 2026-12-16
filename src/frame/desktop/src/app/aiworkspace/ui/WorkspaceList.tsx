@@ -16,7 +16,7 @@ import { Import, Plus, RefreshCw } from 'lucide-react'
 import type { HeaderEvent } from 'buckyos/app-frame'
 import { useAppScrollContainer, useMobileHeader, useWindowMenu } from '../../../desktop/windows/MobileNavContext'
 import { standaloneFrame } from '../../standalone/frame'
-import { unwrap, type AiwsClient } from '../api/client'
+import { WORKSPACES_CHANGED, unwrap, type AiwsClient } from '../api/client'
 import { describeError } from '../api/session'
 import type { WorkspaceListItem } from '../api/types'
 import { workspaceLinkForLocale, workspaceOriginOn, workspacePageUrl } from '../links'
@@ -26,6 +26,9 @@ import type { OpenSession } from '../session/types'
 import { useLoad } from '../state/hooks'
 import { forgetOpened, noteOpened, readRecentList, type RecentEntry } from '../state/recent'
 import { useAiwsText } from '../useAiwsText'
+import { currentZoneHost } from '../../../presentation/zone'
+import { isWorkspaceId, normalizeZoneHost } from '../../../shared/workspaceApps'
+import { shortcutAccess, workspaceShortcut } from './desktopShortcut'
 import { writeCoverFromHome } from './cover/cover'
 import { CoverDialog } from './cover/CoverDialog'
 import { loadHomeSessions, openSession, openWorkspaceInNewTab } from './home/actions'
@@ -41,13 +44,13 @@ import './home/home.css'
 
 /** `restricted`: a Limited account or an External DID — it lists what was shared with it and creates, imports or
  * clones nothing (the service refuses those; hybrid SSO PRE-03). */
-interface Props { client: AiwsClient; onOpen: (workspaceId: string) => void; opening: string | null; restricted?: boolean }
+interface Props { client: AiwsClient; onOpen: (workspaceId: string, conversation?: boolean) => void; opening: string | null; restricted?: boolean }
 
 type CardAction = 'clone' | 'delete' | 'prepare'
 const ACTION_FAILED: Record<'clone' | 'delete', string> = { clone: 'aiworkspace.core.list.cloneFailed', delete: 'aiworkspace.core.list.deleteFailed' }
 const CATEGORY_KEY: Record<HomeCategory, string> = { recent: 'aiworkspace.home.tab.recent', all: 'aiworkspace.home.tab.all', mine: 'aiworkspace.home.tab.mine', sessions: 'aiworkspace.home.tab.sessions' }
 
-type Message = { kind: 'info' | 'error'; text: string }
+type Message = { kind: 'info' | 'error'; text: string; openClone?: string }
 
 export function WorkspaceList({ client, onOpen, opening, restricted = false }: Props) {
   const { t, compare } = useAiwsText()
@@ -57,12 +60,16 @@ export function WorkspaceList({ client, onOpen, opening, restricted = false }: P
   const [version, setVersion] = useState(0)
   const load = useCallback(async () => {
     const { workspaces, avatars } = unwrap(await client.wsList(phone))
-    return workspaces.map((ws) => ws.owner_principal && avatars ? { ...ws, owner_avatar: avatars[ws.owner_principal] } : ws)
+    return workspaces.filter((ws) => isWorkspaceId(ws.workspace_id) && ws.zone_host == null).map((ws) => ws.owner_principal && avatars ? { ...ws, owner_avatar: avatars[ws.owner_principal] } : ws)
   }, [client, phone])
   const list = useLoad<WorkspaceListItem[]>(load, version)
   const loadJoined = useCallback(async () => unwrap(await client.wsListJoined()), [client])
   const joined = useLoad(loadJoined, version)
-  const workspaces = useMemo(() => [...(list.data ?? []), ...(joined.error ? [] : joined.data?.joined ?? [])], [list.data, joined.data, joined.error])
+  const workspaces = useMemo(() => [...(list.data ?? []), ...(joined.error ? [] : joined.data?.joined ?? []).flatMap((ws) => {
+    const zone = normalizeZoneHost(ws.zone_host ?? '')
+    return zone && zone !== currentZoneHost() && isWorkspaceId(ws.workspace_id) ? [{ ...ws, zone_host: zone }] : []
+  })], [list.data, joined.data, joined.error])
+  const shortcuts = useLoad(useCallback(() => shortcutAccess(transport), [transport]), version)
   const loadSessions = useCallback(() => loadHomeSessions(transport), [transport])
   const sessions = useLoad<OpenSession[]>(loadSessions, version)
   const loadRecent = useCallback(() => readRecentList(transport), [transport])
@@ -105,8 +112,8 @@ export function WorkspaceList({ client, onOpen, opening, restricted = false }: P
   const workspaceTab = category === 'all' || category === 'mine'
   const visibleWorkspaces = category === 'mine' ? workspaces.filter((ws) => isMine(ws, facts.me)) : workspaces
 
-  const openWorkspace = (workspaceId: string) => {
-    void noteOpened(transport, 'workspace', workspaceId).catch(() => undefined).then(() => onOpen(workspaceId))
+  const openWorkspace = (workspaceId: string, conversation?: boolean) => {
+    void noteOpened(transport, 'workspace', workspaceId).catch(() => undefined).then(() => { recent.reload(); onOpen(workspaceId, conversation) })
   }
   const openClass = (session: OpenSession) => {
     if (openSession(session)) void noteOpened(transport, 'session', session.session_id).then(() => recent.reload())
@@ -123,23 +130,24 @@ export function WorkspaceList({ client, onOpen, opening, restricted = false }: P
     document.addEventListener('visibilitychange', resume)
     window.addEventListener('focus', resume)
     window.addEventListener('pageshow', restored)
+    window.addEventListener(WORKSPACES_CHANGED, resume)
     return () => {
       off()
       cancelAnimationFrame(pending)
       document.removeEventListener('visibilitychange', resume)
       window.removeEventListener('focus', resume)
       window.removeEventListener('pageshow', restored)
+      window.removeEventListener(WORKSPACES_CHANGED, resume)
     }
   }, [refresh])
 
-  const act = async (action: CardAction, text: string, work: () => Promise<string | void>, failed: (error: unknown) => string) => {
+  const act = async (action: CardAction, text: string, work: () => Promise<string | Message | void>, failed: (error: unknown) => string) => {
     setBusy(action)
     setBusyText(text)
     setMessage(null)
     try {
       const done = await work()
-      if (done) setMessage({ kind: 'info', text: done })
-      list.reload()
+      if (done) setMessage(typeof done === 'string' ? { kind: 'info', text: done } : done)
     } catch (error) {
       setMessage({ kind: 'error', text: failed(error) })
     } finally {
@@ -150,13 +158,21 @@ export function WorkspaceList({ client, onOpen, opening, restricted = false }: P
 
   const cardActions = (workspace: WorkspaceListItem) => {
     const ws = { workspace_id: workspace.workspace_id }
+    const shortcut = workspaceShortcut(workspace.workspace_id, workspace.zone_host, shortcuts.error ? null : shortcuts.data ?? null)
     return {
+      desktop: shortcut && {
+        label: shortcut.label, reason: shortcut.reason,
+        run: () => shortcut.run(workspace.title, (kind, text) => { setMessage({ kind, text }); shortcuts.reload() }),
+      },
       openTab: () => {
         openWorkspaceInNewTab(client, workspace.workspace_id, t('aiworkspace.home.noPage'))
-          .then(() => noteOpened(transport, 'workspace', workspace.workspace_id))
+          .then(() => noteOpened(transport, 'workspace', workspace.workspace_id)).then(recent.reload)
           .catch((error: unknown) => setMessage({ kind: 'error', text: t('aiworkspace.home.openTabFailed', { error: describeError(error) }) }))
       },
-      clone: () => { void act('clone', t('aiworkspace.core.list.cloning'), async () => t('aiworkspace.core.list.cloned', { id: unwrap(await client.wsClone(ws)).workspace_id }), failedAs('clone')) },
+      clone: () => { void act('clone', t('aiworkspace.core.list.cloning'), async () => {
+        const id = unwrap(await client.wsClone(ws)).workspace_id
+        return { kind: 'info', text: t('aiworkspace.core.list.cloned', { id }), openClone: id }
+      }, failedAs('clone')) },
       exportPackage: () => setExporting(workspace),
       prepare: () => {
         void act('prepare', t('aiworkspace.home.preparing', { name: workspace.title }), async () => {
@@ -253,7 +269,9 @@ export function WorkspaceList({ client, onOpen, opening, restricted = false }: P
       )}
       {!offline && !phone && tabs}
       <div ref={scroller} className="aiws-home-scroll" inert={phone && creating !== null}>
-        {message && <div className={message.kind === 'error' ? 'aiws-error' : 'aiws-warning'} role={message.kind === 'error' ? 'alert' : 'status'} data-testid="aiws-list-message">{message.text}</div>}
+        {message && <div className={message.kind === 'error' ? 'aiws-error' : 'aiws-warning'} role={message.kind === 'error' ? 'alert' : 'status'} data-testid="aiws-list-message">{message.text}
+          {message.openClone && <button type="button" className="aiws-link" onClick={() => openWorkspace(message.openClone!)}>{t('aiworkspace.shell.menu.openClone')}</button>}
+        </div>}
         {busy && <div className="aiws-muted" role="status" data-testid="aiws-list-busy">{busyText}</div>}
         {list.error && <div className="aiws-error" role="alert" data-testid="aiws-list-error">{t('aiworkspace.core.list.loadFailed', { error: list.error })}</div>}
         {offline ? <PreparedList onOpen={onOpen} opening={opening} principal={transport.principalHint} />
@@ -284,14 +302,14 @@ export function WorkspaceList({ client, onOpen, opening, restricted = false }: P
       {sheet && category && <FilterSheet category={category} prefs={prefs} tags={visibleWorkspaces.flatMap(ws => ws.tags ?? [])} onChange={setPrefs} onClose={() => setSheet(false)} />}
       {creating && <NewDialog client={client} store={null} initialTab={creating} onClose={() => setCreating(null)} onOpenWorkspace={openWorkspace} />}
       {importing && <ImportDialog client={client} file={importing} stayLabel={t('aiworkspace.common.close')} onClose={() => setImporting(null)} onOpenWorkspace={openWorkspace}
-        onDone={(text) => { setMessage({ kind: 'info', text }); list.reload() }} />}
+        onDone={(text) => setMessage({ kind: 'info', text })} />}
       {exporting && <ExportDialog client={client} workspace={exporting} onClose={() => setExporting(null)} />}
       {details && <DetailsDialog workspace={details} me={facts.me} prepared={prepared[details.workspace_id]} onClose={() => setDetails(null)} />}
       {deleting && <DeleteDialog workspace={deleting} busy={busy !== null} onConfirm={() => confirmDelete(deleting)} onClose={() => setDeleting(null)} />}
       {covering && (
         <CoverDialog target={{ workspaceId: covering.workspace_id, title: covering.title, current: covering.cover ?? null, transport, reason: null, write: (file) => writeCoverFromHome(client, covering, file) }}
           onClose={() => setCovering(null)}
-          onDone={(removed) => { setMessage({ kind: 'info', text: t(removed ? 'aiworkspace.cover.removed' : 'aiworkspace.cover.saved', { name: covering.title }) }); list.reload(); sessions.reload() }} />
+          onDone={(removed) => setMessage({ kind: 'info', text: t(removed ? 'aiworkspace.cover.removed' : 'aiworkspace.cover.saved', { name: covering.title }) })} />
       )}
     </div>
   )
@@ -300,7 +318,7 @@ export function WorkspaceList({ client, onOpen, opening, restricted = false }: P
 /** The backend cannot be reached: the Workspaces prepared for offline on this device can still be opened, as cards. */
 function PreparedList({ onOpen, opening, principal }: { onOpen: (workspaceId: string) => void; opening: string | null; principal: string | null }) {
   const { t } = useAiwsText()
-  const prepared = Object.values(preparedIndex()).filter((hint) => !principal || hint.principal === principal)
+  const prepared = Object.values(preparedIndex()).filter((hint) => hint.principal === principal)
   return (
     <div className="aiws-home-prepared" data-testid="aiws-prepared-list">
       <div className="aiws-warning" role="status">

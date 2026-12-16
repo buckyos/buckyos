@@ -1,3 +1,4 @@
+import { useWorkspaceEvent } from '../window'
 import { Activity, useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent, type ReactNode } from 'react'
 import { Ellipsis, GripHorizontal, Maximize2 } from 'lucide-react'
 import { adjustViewport } from '@controls/viewport'
@@ -157,6 +158,7 @@ function FloatingFrame({ root, box, ...props }: LayerProps & { root: Root; box: 
   const { conflict } = floating
   const dragging = preview !== null
   if (dragging && !enabled) setPreview(null)
+  const ownsEvent = useWorkspaceEvent()
   useLayoutEffect(() => {
     if (!dragging) { drag.current = null; return }
     const off = outline.subscribe(() => {
@@ -165,11 +167,11 @@ function FloatingFrame({ root, box, ...props }: LayerProps & { root: Root; box: 
         conflict()
       }
     })
-    const escape = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancel() } }
+    const escape = (e: KeyboardEvent) => { if (ownsEvent(e) && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancel() } }
     window.addEventListener('blur', cancel)
     window.addEventListener('keydown', escape, true)
     return () => { off(); window.removeEventListener('blur', cancel); window.removeEventListener('keydown', escape, true) }
-  }, [dragging, cancel, outline, id, conflict])
+  }, [ownsEvent, dragging, cancel, outline, id, conflict])
   const update = (event: PointerEvent<HTMLButtonElement>, done: boolean) => {
     const g = drag.current
     if (!g || event.pointerId !== g.pointer) return

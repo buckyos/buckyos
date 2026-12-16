@@ -1,3 +1,4 @@
+import { useWorkspaceEvent } from '../window'
 import { useEffect, useId, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import FocusTrap from '@mui/material/Unstable_TrapFocus'
 import { Check, Copy, Globe, Home, Link2, LockKeyhole, Users, X } from 'lucide-react'
@@ -20,8 +21,10 @@ export function ShareDialog({ onClose }: { onClose: () => void }) {
   const [copied, setCopied] = useState<'copied' | 'manual' | null>(null)
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
+  const ownsEvent = useWorkspaceEvent()
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (!ownsEvent(event)) return
       if (event.key !== 'Escape') return
       event.preventDefault()
       event.stopPropagation()
@@ -29,7 +32,7 @@ export function ShareDialog({ onClose }: { onClose: () => void }) {
     }
     document.addEventListener('keydown', onKey, true)
     return () => document.removeEventListener('keydown', onKey, true)
-  }, [onClose])
+  }, [ownsEvent, onClose])
   const link = shareLink(store.session.info(), shell.topMode === 'canvas' ? shell.activeSurface : null)
   const where = shell.topMode === 'canvas' && shell.activeSurface ? t('aiworkspace.shell.share.whereCanvas', { name: shell.activeSurface.title ?? shell.activeSurface.name ?? '' }) : t('aiworkspace.shell.share.whereWorkspace')
   const canManage = store.session.info().capabilities.includes('manage')

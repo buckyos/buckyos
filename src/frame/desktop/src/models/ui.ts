@@ -1,3 +1,4 @@
+import type { WorkspaceTarget } from '../shared/workspaceApps'
 import { z } from 'zod'
 import type { AppWindowDeclaration } from 'buckyos/open-app'
 import { supportedLocales } from '../../../../apps/shared/locale'
@@ -152,6 +153,8 @@ export interface WindowManifest {
 }
 
 export interface AppDefinition {
+  workspace?: WorkspaceTarget & { title?: string }
+  workspaceRevoked?: boolean
   id: string
   /** Logical app id; `id` is the instance id for backend-provided apps. */
   logicalAppId?: string

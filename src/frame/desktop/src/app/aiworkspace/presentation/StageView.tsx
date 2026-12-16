@@ -4,6 +4,7 @@
  * control bar and the keys of §10.4. Leaving it ends the show (lock released, clone deleted, prompter links dead) and
  * gives the window back to the canvas as it was. */
 
+import { useWorkspaceEvent } from '../ui/window'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   ChevronLeft, ChevronRight, Eraser, Expand, Link2, ListOrdered, LogOut, Monitor, MousePointer2, NotebookText, Pencil, RotateCcw, Square, Trash2, Undo2,
@@ -182,8 +183,10 @@ function StageRunning({ session, client, onExit, controller, path }: { session: 
   }, [])
 
   // ---- keys (§10.4): without an activated Block the keys drive the show; with one, they are the Block's (Esc gives them back)
+  const ownsEvent = useWorkspaceEvent()
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (!ownsEvent(event)) return
       const el = event.target instanceof Element ? event.target : null
       if (editing) {
         if (event.key === 'Escape' && !el?.closest('.aiws-show-drawer input, .aiws-show-drawer textarea')) setEditing(null)
@@ -211,7 +214,7 @@ function StageRunning({ session, client, onExit, controller, path }: { session: 
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [controller, editing, panel, tool, exit, wake])
+  }, [ownsEvent, controller, editing, panel, tool, exit, wake])
 
   // ---- operable Blocks (§10.2): only `presentation.live`; a wish is its card on the stage, worked with in place
   const onEditingChange = (id: string | null) => {

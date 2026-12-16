@@ -24,7 +24,6 @@ import { standaloneFrame } from '../../standalone/frame'
 import { AIWorkspaceAppPanel, type TabHost } from '../AIWorkspaceAppPanel'
 import { AiwsClient } from '../api/client'
 import { resolveTransport } from '../api/transport'
-import { openWorkspaceById } from '../launch'
 import { loginUrl, targetOf, workspaceIdOfHost, WORKSPACE_ROUTE, zoneOrigin } from '../links'
 import { IMPORT_PARAM, readPageImport } from '../ui/handover/pageImport'
 import { externalImports } from '../ui/import/externalImport'
@@ -45,11 +44,6 @@ async function signOut() {
     buckyos.logout(true)
   }
   window.location.assign(loginUrl())
-}
-
-/** Another workspace (a clone, a New dialog's pick): its own origin; the list when the service names no page. */
-async function goToWorkspace(workspaceId: string) {
-  if (!(await openWorkspaceById(workspaceId))) window.location.assign(`${zoneOrigin()}${WORKSPACE_ROUTE}`)
 }
 
 /** Arriving from an entry link (`?entry=<entry id>`): the visitor joins the entry's group before the workspace opens
@@ -167,10 +161,7 @@ function WorkspacePage({ workspaceId, target, joined, phone, title, onShown, chi
   const tab: TabHost = {
     workspaceId,
     target,
-    navigate: (id) => {
-      if (id === null) window.location.assign(`${zoneOrigin()}${WORKSPACE_ROUTE}`)
-      else if (id !== workspaceId) void goToWorkspace(id)
-    },
+    list: () => window.location.assign(`${zoneOrigin()}${WORKSPACE_ROUTE}`),
     // the address keeps naming the workspace; what was asked for has been opened
     consumeTarget: () => {
       const url = new URL(window.location.href)

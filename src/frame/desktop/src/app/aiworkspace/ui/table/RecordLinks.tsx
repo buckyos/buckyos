@@ -22,7 +22,7 @@ export function OriginalRecord({ field, value, onClose }: { field: FieldDef; val
   const open = () => {
     const cell = ui.entities.find(e => !e.deleted && e.view_type === 'table' && e.source_id === table && e.capabilities.includes('read'))
     onClose()
-    requestRecordFocus(cell?.entity_id ?? 'source:' + table, record)
+    requestRecordFocus(store, cell?.entity_id ?? 'source:' + table, record)
     ui.openEntity(cell?.entity_id ?? table)
   }
   return <span className="aiws-record-original">
@@ -86,7 +86,7 @@ function Incoming({ sourceId, recordId, onOpen, onClose }: {
     if (link.source === sourceId) { onOpen(link.record); return }
     const cell = ui.entities.find(e => !e.deleted && e.view_type === 'table' && e.source_id === link.source && e.capabilities.includes('read'))
     onClose()
-    requestRecordFocus(cell?.entity_id ?? 'source:' + link.source, link.record)
+    requestRecordFocus(store, cell?.entity_id ?? 'source:' + link.source, link.record)
     ui.openEntity(cell?.entity_id ?? link.source)
   }
   return <ul className="aiws-relation-list">

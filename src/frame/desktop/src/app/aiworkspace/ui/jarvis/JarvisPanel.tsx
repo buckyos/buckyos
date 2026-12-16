@@ -13,17 +13,16 @@ import { SessionConversation } from '../../../../components/conversation/Session
 import { useOutlineVersion, useStore } from '../../state/hooks'
 import type { WorkspaceStore } from '../../state/store'
 import { useAiwsText } from '../../useAiwsText'
-import { conversationLaunch } from '../../launch'
 import { workspaceIdOfHost } from '../../links'
 import { dataTabsOf } from '../datamode/tabs'
 import { useShell } from '../shell/shellContext'
 import { panelContext, type PanelContext } from './context'
-import { canChatWithAgent, jarvisPanel, openJarvis } from './open'
+import { canChatWithAgent, jarvisPanelOf, openJarvis } from './open'
 import { panelAgent, panelSession, type PanelAgent } from './session'
 import './jarvis.css'
 
 /** Per workspace, the context last sent or put aside (the chip shows again once the place or the selection moves). */
-const settled = new Map<string, string>()
+const settled = new WeakMap<WorkspaceStore, string>()
 
 /** A selection on the canvas is the canvas's state: it is read again after each press and key. */
 function subscribeInput(notify: () => void): () => void {
@@ -77,9 +76,8 @@ function JarvisPanel({ onClose }: { onClose: () => void }) {
   const { t } = useAiwsText()
   const { phase, retry } = usePanelConversation()
   const ctx = useContextNow(store)
-  const ws = store.session.workspaceId
-  const [settledKey, setSettledKey] = useState(() => settled.get(ws) ?? null)
-  const settle = useCallback((key: string) => { settled.set(ws, key); setSettledKey(key) }, [ws])
+  const [settledKey, setSettledKey] = useState(() => settled.get(store) ?? null)
+  const settle = useCallback((key: string) => { settled.set(store, key); setSettledKey(key) }, [store])
   const pending = ctx.key !== settledKey
   const latest = useRef({ ctx, pending })
   useEffect(() => { latest.current = { ctx, pending } })
@@ -133,13 +131,15 @@ function JarvisPanel({ onClose }: { onClose: () => void }) {
 }
 
 export function JarvisButton() {
+  const store = useStore()
+  const jarvisPanel = jarvisPanelOf(store)
   const { identity } = useShell()
   const { t } = useAiwsText()
   const open = useSyncExternalStore(jarvisPanel.emitter.subscribe, () => jarvisPanel.open)
   if (!canChatWithAgent(identity)) return null
   return (
     <button type="button" className="aiws-panel aiws-status-chat" data-action="collab.jarvis" data-testid="aiws-collab-jarvis"
-      aria-label={t('aiworkspace.jarvis.action')} aria-expanded={open} title={t('aiworkspace.jarvis.actionHint')} onClick={() => openJarvis(!open)}>
+      aria-label={t('aiworkspace.jarvis.action')} aria-expanded={open} title={t('aiworkspace.jarvis.actionHint')} onClick={() => openJarvis(store, !open)}>
       <Bot size={16} aria-hidden="true" />
     </button>
   )
@@ -148,23 +148,21 @@ export function JarvisButton() {
 /** Mounted once by the workspace shell (FrameworkHost): the panel while it is open; not over a show. */
 export function JarvisHost() {
   const shell = useShell()
-  const workspaceId = useStore().session.workspaceId
-  const [requested] = useState(() => conversationLaunch.workspaceId === workspaceId ||
-    (workspaceIdOfHost() === workspaceId && new URLSearchParams(window.location.search).get('conversation') === '1'))
+  const store = useStore()
+  const jarvisPanel = jarvisPanelOf(store)
+  const [requested] = useState(() => workspaceIdOfHost() === store.session.workspaceId && new URLSearchParams(window.location.search).get('conversation') === '1')
   const allowed = canChatWithAgent(shell.identity)
   const open = useSyncExternalStore(jarvisPanel.emitter.subscribe, () => jarvisPanel.open)
   useEffect(() => {
     if (requested) {
-      conversationLaunch.workspaceId = ''
       const url = new URL(window.location.href)
       if (url.searchParams.has('conversation')) {
         url.searchParams.delete('conversation')
         window.history.replaceState(window.history.state, '', url)
       }
-      if (allowed) openJarvis()
+      if (allowed) openJarvis(store)
     }
-    return () => openJarvis(false)
-  }, [requested, allowed])
-  if (!open || shell.topMode === 'show') return null
-  return <JarvisPanel onClose={() => openJarvis(false)} />
+  }, [requested, allowed, store])
+  if (!allowed || !open || shell.topMode === 'show') return null
+  return <JarvisPanel onClose={() => openJarvis(store, false)} />
 }

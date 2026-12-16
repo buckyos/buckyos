@@ -14,15 +14,16 @@ import { ImportReportDialog } from '../canvas/ImportReportDialog'
 import type { ImportOutcome } from '../canvas/drawioImport'
 import { FIELD_TYPE_LABEL } from '../values'
 import { runTableImport, wasmValidate, type ImportPart, type TableImportProgress } from './tableImport'
-import { tableImports, type TableImportRequest } from './tableImportRequest'
+import { tableImportsOf, type TableImportRequest } from './tableImportRequest'
 import { baseName, openSource, readPart, TableReader, TableReadError, type OpenedSource } from './tabularFiles'
 
 export function TableImportHost() {
-  const request = useSyncExternalStore(tableImports.subscribe, tableImports.snapshot)
+  const store = useStore()
+  const request = useSyncExternalStore(tableImportsOf(store).subscribe, tableImportsOf(store).snapshot)
   const [report, setReport] = useState<ImportOutcome | null>(null)
   return (
     <>
-      {request && <TableImportDialog key={request.source.kind === 'file' ? request.source.name + request.source.bytes.length : 'clipboard'} request={request} onClose={() => tableImports.open(null)}
+      {request && <TableImportDialog key={request.source.kind === 'file' ? request.source.name + request.source.bytes.length : 'clipboard'} request={request} onClose={() => tableImportsOf(store).open(null)}
         onDone={(outcome) => { if (outcome.error || outcome.report.notes.size > 0) setReport(outcome) }} />}
       {report && <ImportReportDialog outcome={report} onClose={() => setReport(null)} />}
     </>

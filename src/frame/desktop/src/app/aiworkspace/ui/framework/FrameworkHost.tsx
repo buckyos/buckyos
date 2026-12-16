@@ -5,6 +5,7 @@
  * the shell. */
 
 import { useEffect, useState } from 'react'
+import { useStore } from '../../state/hooks'
 import { WorkspaceCoverHost } from '../cover/CoverDialog'
 import { CustomizeDialog } from '../customize/CustomizeDialog'
 import { JarvisHost } from '../jarvis/JarvisPanel'
@@ -14,8 +15,9 @@ import { onCustomizeRequest } from './appMode'
 import { PresenceKeeper } from './members'
 
 export function FrameworkHost() {
+  const store = useStore()
   const [customizing, setCustomizing] = useState(false)
-  useEffect(() => onCustomizeRequest(() => setCustomizing(true)), [])
+  useEffect(() => onCustomizeRequest(store, () => setCustomizing(true)), [store])
   return (
     <>
       <PresenceKeeper />

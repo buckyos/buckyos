@@ -1,5 +1,5 @@
 /* Typed client for the kRPC methods of src/frame/aiworkspace/README.md. One method per service
- * method, no behaviour of its own: retries, idempotency and the change stream live in session.ts. */
+ * method. Successful workspace changes tell the catalog to refresh. Retries, idempotency and the change stream live in session.ts. */
 
 import type {
   AnnotationRead, BucketBinding, BucketDownload, ChangesPage, ClonedFrom, CollabState, CommitRequest, CommitResult, EntityEnvelope, ExportResult, AclChange, AclEntryList, AclGroup, ListAnnotationsParams, LockInfo, PrepareResult, StagedAsset,
@@ -16,6 +16,11 @@ import type { PrintPackageParams, PrintPackageResult } from '@print/package'
 import { testHooks } from './testHooks'
 import type { Transport } from './transport'
 
+import { WORKSPACES_CHANGED } from './events'
+export { WORKSPACES_CHANGED }
+
+const workspaceChanges = new Set(['ws.create', 'ws.clone', 'ws.import', 'ws.delete', 'ws.join_entry', 'ext.create_from_template'])
+
 type Ws = { workspace_id: string }
 
 export class AiwsClient {
@@ -25,7 +30,12 @@ export class AiwsClient {
   }
 
   private call<T>(method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
-    return this.transport.call<T>(method, params, signal)
+    const result = this.transport.call<T>(method, params, signal)
+    if (!workspaceChanges.has(method)) return result
+    return result.then(value => {
+      if ((value as { ok?: boolean })?.ok && typeof window !== 'undefined') window.dispatchEvent(new Event(WORKSPACES_CHANGED))
+      return value
+    })
   }
 
   // ---- workspaces

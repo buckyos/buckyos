@@ -2,8 +2,7 @@
  * §3.1–§3.2): over Preview, Files or a chat, so the user stays where they were while choosing. Once a canvas is chosen,
  * what is not a Zone reference is read here (another's object, an archive member: Q7), a new workspace is created,
  * and the files go
- * - in the Desktop: to the AI Workspace window of this page, in memory, which then opens that canvas (reusing the
- *   window: the same workspace only changes canvas, another one is left after the leave check);
+ * - in the Desktop: to the chosen Workspace's window, in memory;
  * - from a Preview opened alone in a tab: to the workspace's own page, opened (or reused by name) with the references
  *   in its address (pageImport.ts).
  * A failure stays in the panel; cancelling reads nothing and hands nothing over. */
@@ -15,7 +14,7 @@ import { desktopUIStore } from '../../../../models/DesktopUIDataModel'
 import { AiwsClient, unwrap } from '../../api/client'
 import { resolveTransport } from '../../api/transport'
 import { loadAiwsLocale } from '../../i18n'
-import { workspaceLaunchUrl } from '../../launch'
+import { reserveWorkspaceTab, workspaceLaunchUrl } from '../../launch'
 import { workspacePageUrl } from '../../links'
 import { useAiwsText } from '../../useAiwsText'
 import { externalImports, type HandoverTarget } from '../import/externalImport'
@@ -82,8 +81,9 @@ export default function SourceHandover({ request, onClose }: { request: AiwsImpo
       progress(t('aiworkspace.handover.opening'))
       // 3. handed over
       if (request.way === 'window') {
-        externalImports.offer({ name: names[0] ?? '', items, files, target })
-        desktopUIStore.openAppWindow('aiworkspace')
+        const windowId = await desktopUIStore.openWorkspace(workspaceId)
+        if (!windowId) throw new HandoverMessage(t('aiworkspace.core.app.openLinkGone'))
+        externalImports.offer({ name: names[0] ?? '', items, files, target }, windowId)
       } else {
         const info = unwrap(await client.wsGetInfo({ workspace_id: workspaceId }))
         const page = workspacePageUrl(info.public_base, info.title, 'id' in choice.surface ? { id: choice.surface.id, title: choice.surface.title } : null)
@@ -105,7 +105,7 @@ export default function SourceHandover({ request, onClose }: { request: AiwsImpo
   function openNamedTab(choice: HandoverChoice): { tab: Window; fresh: boolean } | null {
     const name = 'id' in choice.workspace ? workspaceWindowName(choice.workspace.id) : '_blank'
     let tab: Window | null = null
-    try { tab = window.open('', name) } catch { return null }
+    try { tab = reserveWorkspaceTab(name) } catch { return null }
     if (!tab) return null
     // a new tab is still this page's blank one; a workspace's page that was there is another origin's
     let fresh = false
@@ -114,12 +114,15 @@ export default function SourceHandover({ request, onClose }: { request: AiwsImpo
   }
 
   if (!textReady) return null
+  const last = request.way === 'window' ? desktopUIStore.getWindowLayerModel().windows
+    .filter(win => win.app.workspace && !win.app.workspace.zoneHost && !win.app.workspaceRevoked)
+    .sort((a, b) => b.lastActive - a.lastActive)[0] : undefined
   return (
     <HandoverPanel
       client={client}
       unavailable={availability.ok ? null : availability.reason}
       names={names}
-      currentWorkspaceId={request.way === 'window' ? externalImports.windowWorkspace : null}
+      currentWorkspaceId={last?.app.workspace?.workspaceId ?? null}
       overlay="fixed"
       phone={phone}
       onChoose={choose}

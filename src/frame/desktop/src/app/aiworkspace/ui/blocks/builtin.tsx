@@ -23,8 +23,8 @@ import { markOf } from '../notes/model'
 import { readGuestName } from '../../state/guest'
 import { useEdit, useLoad, useStore, useVersion, useWorkspaceUi } from '../../state/hooks'
 import type { WorkspaceStore } from '../../state/store'
-import { pdfImports } from '../canvas/pdfImportRequest'
-import { officeImports } from '../import/officeImportRequest'
+import { pdfImportsOf } from '../canvas/pdfImportRequest'
+import { officeImportsOf } from '../import/officeImportRequest'
 import { officeKind } from '@office/package'
 import { TableBlockContext } from '../table/TableBlockContext'
 import { StandardTableEditor } from '../table/StandardTableEditor'
@@ -47,8 +47,8 @@ const textSizes = () => [
 ]
 
 /** Open the Block's editor with `intent` waiting for it (a panel to open, text typed into it). */
-function openWith(context: RenderContext, intent: string) {
-  requestIntent(context.cell.entity_id, intent)
+function openWith(context: RenderContext, store: WorkspaceStore, intent: string) {
+  requestIntent(store, context.cell.entity_id, intent)
   context.activateEditor()
 }
 
@@ -105,11 +105,11 @@ const table: BlockDefinition = {
   // are offered while it is only selected
   actions: [
     { id: 'edit', get label() { return aiwsT('aiworkspace.blocks.action.editContent') }, modes: ['edit'], needs: ['update'], onSource: true, run: (context) => context.activateEditor(), key: 'Enter' },
-    { id: 'table-filter', icon: ListFilter, primary: true, get label() { return aiwsT('aiworkspace.blocks.table.filter') }, modes: ['edit'], when: (context) => !context.editorActive, run: (context) => openWith(context, 'filter') },
-    { id: 'table-fields', icon: Columns3, primary: true, get label() { return aiwsT('aiworkspace.blocks.table.fields') }, modes: ['edit'], needs: ['structure'], onSource: true, when: (context) => !context.editorActive, run: (context) => openWith(context, 'fields') },
-    { id: 'table-add', icon: Plus, primary: true, get label() { return aiwsT('aiworkspace.blocks.table.addRecord') }, modes: ['edit'], when: (context) => !context.editorActive && canAppend(context), run: (context) => openWith(context, 'add') },
+    { id: 'table-filter', icon: ListFilter, primary: true, get label() { return aiwsT('aiworkspace.blocks.table.filter') }, modes: ['edit'], when: (context) => !context.editorActive, run: (context, store) => openWith(context, store, 'filter') },
+    { id: 'table-fields', icon: Columns3, primary: true, get label() { return aiwsT('aiworkspace.blocks.table.fields') }, modes: ['edit'], needs: ['structure'], onSource: true, when: (context) => !context.editorActive, run: (context, store) => openWith(context, store, 'fields') },
+    { id: 'table-add', icon: Plus, primary: true, get label() { return aiwsT('aiworkspace.blocks.table.addRecord') }, modes: ['edit'], when: (context) => !context.editorActive && canAppend(context), run: (context, store) => openWith(context, store, 'add') },
     // "copy as table" (表格数据导入 TODO §4.1): run by the table's editor, which knows the view's rows
-    { id: 'table-copy', icon: ClipboardCopy, primary: true, get label() { return aiwsT('aiworkspace.data.table.copyAsTable') }, modes: ['edit'], when: (context) => !context.editorActive, run: (context) => openWith(context, 'copy') },
+    { id: 'table-copy', icon: ClipboardCopy, primary: true, get label() { return aiwsT('aiworkspace.data.table.copyAsTable') }, modes: ['edit'], when: (context) => !context.editorActive, run: (context, store) => openWith(context, store, 'copy') },
   ],
   hover: () => [],
   create: (rawArgs) => {
@@ -318,7 +318,7 @@ function officeKindOf(context: RenderContext) {
 async function expandOffice(context: RenderContext, store: WorkspaceStore) {
   const sourceId = context.source?.entity_id
   if (!sourceId) return
-  if (officeImports.busy || pdfImports.busy) { store.notify('info', aiwsT('aiworkspace.canvas.import.busy')); return }
+  if (officeImportsOf(store).busy || pdfImportsOf(store).busy) { store.notify('info', aiwsT('aiworkspace.canvas.import.busy')); return }
   try {
     const read = await store.session.read<KeyedContent<{ object_id?: string; file_name?: string }>>(sourceId)
     const objectId = read.content.payload.object_id
@@ -327,7 +327,7 @@ async function expandOffice(context: RenderContext, store: WorkspaceStore) {
     const bytes = new Uint8Array(await (await store.session.fetchAsset(objectId)).arrayBuffer())
     const kind = officeKind(name, bytes)
     if (!kind) { store.notify('info', aiwsT('aiworkspace.office.error.unreadable', { reason: name })); return }
-    officeImports.open({ source: { name, bytes, kind, asset: { object_id: objectId } }, step: 'options' })
+    officeImportsOf(store).open({ source: { name, bytes, kind, asset: { object_id: objectId } }, step: 'options' })
   } catch (error) {
     store.notify('error', aiwsT('aiworkspace.office.error.unreadable', { reason: error instanceof Error ? error.message : String(error) }))
   }
@@ -337,13 +337,13 @@ async function expandOffice(context: RenderContext, store: WorkspaceStore) {
 async function expandPdf(context: RenderContext, store: WorkspaceStore) {
   const sourceId = context.source?.entity_id
   if (!sourceId) return
-  if (pdfImports.busy) { store.notify('info', aiwsT('aiworkspace.canvas.import.busy')); return }
+  if (pdfImportsOf(store).busy) { store.notify('info', aiwsT('aiworkspace.canvas.import.busy')); return }
   try {
     const read = await store.session.read<KeyedContent<{ object_id?: string; file_name?: string }>>(sourceId)
     const objectId = read.content.payload.object_id
     if (!objectId) return
     const bytes = new Uint8Array(await (await store.session.fetchAsset(objectId)).arrayBuffer())
-    pdfImports.open({ source: { name: read.content.payload.file_name ?? context.source?.name ?? 'PDF', bytes, asset: { object_id: objectId } }, step: 'options' })
+    pdfImportsOf(store).open({ source: { name: read.content.payload.file_name ?? context.source?.name ?? 'PDF', bytes, asset: { object_id: objectId } }, step: 'options' })
   } catch (error) {
     store.notify('error', aiwsT('aiworkspace.pdf.error.unreadable', { reason: error instanceof Error ? error.message : String(error) }))
   }
@@ -370,8 +370,8 @@ const asset: BlockDefinition = {
   // replace, fit and preview (§4.4): play and preview also while reading
   actions: [
     { id: 'asset-play', icon: Play, primary: true, get label() { return aiwsT('aiworkspace.blocks.media.playShort') }, modes: ['edit', 'view'], when: (context) => kindOfSource(context).playable,
-      run: (context) => { if (context.mode === 'edit') context.activateEditor(); else requestIntent(context.cell.entity_id, 'open') } },
-    { id: 'asset-preview', icon: Eye, primary: true, get label() { return aiwsT('aiworkspace.blocks.asset.preview') }, modes: ['edit', 'view'], run: (context) => requestIntent(context.cell.entity_id, 'preview') },
+      run: (context, store) => { if (context.mode === 'edit') context.activateEditor(); else requestIntent(store, context.cell.entity_id, 'open') } },
+    { id: 'asset-preview', icon: Eye, primary: true, get label() { return aiwsT('aiworkspace.blocks.asset.preview') }, modes: ['edit', 'view'], run: (context, store) => requestIntent(store, context.cell.entity_id, 'preview') },
     { id: 'asset-replace', icon: Replace, primary: true, get label() { return aiwsT('aiworkspace.blocks.asset.replace') }, modes: ['edit'], needs: ['update'], onSource: true, run: pickReplacement },
     { id: 'asset-expand-pdf', icon: LayoutGrid, primary: true, get label() { return aiwsT('aiworkspace.blocks.asset.expandPdf') }, modes: ['edit'], when: (context) => kindOfSource(context).kind === 'pdf',
       disabled: (_context, store) => expandReason(store), run: (context, store) => { void expandPdf(context, store) } },

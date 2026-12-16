@@ -11,9 +11,7 @@ import { isMockRuntime } from '../../runtime'
 import { requestServiceLaunch } from '../../api/app_launch'
 import { AiwsClient } from './api/client'
 import { DEV_OVERRIDE_KEY, resolveTransport } from './api/transport'
-import { onWorkspaceHost, workspaceLinkForLocale, workspacePageUrl } from './links'
-
-export const conversationLaunch = { workspaceId: '' }
+import { isZoneWorkspaceUrl, onWorkspaceHost, workspaceLinkForLocale, workspacePageUrl } from './links'
 
 function devOverride(): boolean {
   try { return window.localStorage.getItem(DEV_OVERRIDE_KEY) !== null } catch { return false }
@@ -22,23 +20,27 @@ function devOverride(): boolean {
 /** Where the browser should go to open `url` as the current Desktop user: the one-time callback, or the page. */
 export async function workspaceLaunchUrl(url: string): Promise<string> {
   url = workspaceLinkForLocale(url, document.documentElement.lang || 'en')
-  if (isMockRuntime() || devOverride() || onWorkspaceHost() || getRuntimeEnvironment().container !== 'browser') return url
+  if (!isZoneWorkspaceUrl(url) || isMockRuntime() || devOverride() || onWorkspaceHost() || getRuntimeEnvironment().container !== 'browser') return url
   const launch = await requestServiceLaunch('aiworkspace', url).catch(() => null)
   return launch?.status === 'ready' ? launch.callback_url : url
 }
 
 /** A workspace by id (picked from the list, a clone, a New dialog's choice): its page as the service names it. False
  * when there is no page to go to (a deployment without a host). */
-export async function openWorkspaceById(workspaceId: string): Promise<boolean> {
+export async function openWorkspaceById(workspaceId: string, conversation = false): Promise<boolean> {
   const availability = resolveTransport()
   if (!availability.ok) return false
   const info = await new AiwsClient(availability.transport).wsGetInfo({ workspace_id: workspaceId })
   const url = info.ok ? workspacePageUrl(info.public_base, info.title) : null
   if (!url) return false
   const address = new URL(url)
-  if (conversationLaunch.workspaceId === workspaceId) address.searchParams.set('conversation', '1')
+  if (conversation) address.searchParams.set('conversation', '1')
   await openWorkspacePage(address.href)
   return true
+}
+
+export function reserveWorkspaceTab(name = '_blank'): Window | null {
+  return getRuntimeEnvironment().container === 'browser' ? window.open('', name) : null
 }
 
 /** Open a Workspace page: in this tab, or in a new one (the window is opened before the asynchronous launch so that
@@ -48,7 +50,7 @@ export async function openWorkspacePage(url: string, how: { newTab?: boolean } =
     window.location.assign(await workspaceLaunchUrl(url))
     return
   }
-  const tab = window.open('', '_blank')
+  const tab = reserveWorkspaceTab()
   const destination = await workspaceLaunchUrl(url)
   if (tab) {
     tab.opener = null

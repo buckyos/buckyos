@@ -10,13 +10,14 @@
  * handwriting comes from the menu; a flow page it edits, with undo / redo in the title zone and the text format bar
  * over the keyboard. */
 
+import { inFront, useWorkspaceWindow, windowBackground } from '../window'
 import { createPortal } from 'react-dom'
 import { FloatingBlocks, ViewportFields } from './FloatingBlocks'
 import { useFloating } from './useFloating'
 import { exitFullscreen } from './fullscreen'
 import { CanvasOutline, CanvasOutlineContext } from './canvasOutline'
 import { onInsertDefinition } from '../extensions/extEvents'
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { looksLikeDrawio } from '@drawio/file'
 import { svgShapeFromDocument } from '@drawio/svg'
 import { isControlKind, isDataControl } from '@controls/contract'
@@ -67,8 +68,8 @@ import { describeMediaFile } from '../media/poster'
 import { mediaBlockSize, stageMediaFile } from '../media/stage'
 import { placePhoto, type PhotoClip } from '../directory/transfer'
 import { makeClip, pasteOperations, type Clip } from './clipboard'
-import { AIWS_APP, assetRef, CLIP_FORMAT, isSpentCut, selectionItems, selectionRepresentations, spendCut, textDocument, TransferWindowContext } from './transfer'
-import { controlCommands } from '../controls/commands'
+import { AIWS_APP, assetRef, CLIP_FORMAT, isSpentCut, selectionItems, selectionRepresentations, spendCut, textDocument } from './transfer'
+import { controlCommandsOf, type ControlCommand } from '../controls/commands'
 import { addNode } from '../controls/mindmap/definition'
 import { importOutline, outlineFileKind, richtextToMindmap } from '../controls/mindmap/convert'
 import { resetLayoutOps } from '../controls/mindmap/ops'
@@ -89,15 +90,15 @@ import { mergeTheme, ThemeContext, useThemeStyle, type Theme } from './theme'
 import { ReadingSettings } from './ReadingSettings'
 import { FlowSurface } from './FlowSurface'
 import { exportSurfaceDrawio, saveTextFile } from './drawioExport'
-import { classifyFile, importDrawio, importReports, type ImportOutcome } from './drawioImport'
+import { classifyFile, importDrawio, importReportsOf, type ImportOutcome } from './drawioImport'
 import { ImportReportDialog } from './ImportReportDialog'
 import { PdfImportHost } from './ImportPdfDialog'
-import { pdfImports } from './pdfImportRequest'
-import { officeImports } from '../import/officeImportRequest'
+import { pdfImportsOf } from './pdfImportRequest'
+import { officeImportsOf } from '../import/officeImportRequest'
 import { OFFICE_ACCEPT, officeKind } from '@office/package'
 import { TABULAR_ACCEPT, tabularKind } from '@table/files'
 import { clipboardTable } from '../import/clipboardTable'
-import { tableImports, type TableImportSource } from '../import/tableImportRequest'
+import { tableImportsOf, type TableImportSource } from '../import/tableImportRequest'
 import { DRAWIO_ACCEPT, externalImports, PDF_ACCEPT } from '../import/externalImport'
 import { filesOf, zoneItemsOf } from '../handover/windowTarget'
 import { readZoneItems, zoneItemName } from '../import/zoneItems'
@@ -159,12 +160,13 @@ export function CanvasView({ focus }: { focus: CanvasFocus | null }) {
   const shell = useShell()
   const mode = useCanvasMode()
   const active = shell.activeSurface
-  const report = useSyncExternalStore(importReports.subscribe, importReports.snapshot)
+  const store = useStore()
+  const report = useSyncExternalStore(importReportsOf(store).subscribe, importReportsOf(store).snapshot)
   return (
     <>
       {active ? <SurfaceView key={active.entity_id} surface={active} mode={mode} focus={focus} /> : <EmptyCanvas mode={mode} />}
       <PdfImportHost />
-      {report && <ImportReportDialog outcome={report} onClose={() => importReports.show(null)} onStartShow={report.pathId ? () => { const pathId = report.pathId; importReports.show(null); shell.startShow({ pathId }) } : undefined} />}
+      {report && <ImportReportDialog outcome={report} onClose={() => importReportsOf(store).show(null)} onStartShow={report.pathId ? () => { const pathId = report.pathId; importReportsOf(store).show(null); shell.startShow({ pathId }) } : undefined} />}
     </>
   )
 }
@@ -223,7 +225,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   const readOnlyNow = readOnlyReason !== null
   const overlayOpen = useOverlayOpen()
   // the transfer records of this window (剪贴板规范 §3.4): its live cut is marked on the canvas
-  const windowId = useContext(TransferWindowContext)
+  const windowId = useWorkspaceWindow()
   useSyncExternalStore(desktopTransfers.subscribe, desktopTransfers.getVersion)
   const cutRecord = desktopTransfers.cutOf(AIWS_APP, windowId)
   const surfaceId = surface.entity_id
@@ -375,9 +377,9 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
       setSelectionState(new Set([id]))
       return
     }
-    if (id && caretAt) requestIntent(id, caretAt)
+    if (id && caretAt) requestIntent(store, id, caretAt)
     else if (l) {
-      const tableAction = getIntent(l.entity.entity_id)?.table?.action
+      const tableAction = getIntent(store, l.entity.entity_id)?.table?.action
       if (tableAction !== 'edit' && tableAction !== 'rename') camera.ensureVisible(l.bounds)
     }
     setEditingState(id)
@@ -607,7 +609,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     // table view, or create a new one (a control's data is settled by its on_bind below)
     const standard = definition.type === 'table' && request.sourceId === undefined ? standardTableOf(request.entry.config) : null
     if (standard && findData(store, { schema_id: standard.schemaId }).length > 0) {
-      const picked = await bindDialogs.pickOne({ title: request.title || request.entry.title, note: aiwsT('aiworkspace.datactl.source.standardNote'), query: { schema_id: standard.schemaId }, allow_new: true })
+      const picked = await bindDialogs(store).pickOne({ title: request.title || request.entry.title, note: aiwsT('aiworkspace.datactl.source.standardNote'), query: { schema_id: standard.schemaId }, allow_new: true })
       if (picked === null) return false
       if (typeof picked === 'string') request = { ...request, sourceId: picked }
     }
@@ -676,7 +678,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
       try { operations = [...operations, ...await also(cellId, { ...spot, ...size })] } catch (error) { store.notify('error', aiwsT('aiworkspace.canvas.insertFailed', { name: request.entry.title, reason: describeError(error) })); return false }
     }
     // the controls it places settle their data (on_bind from parent to child, on_init_control back up): one Commit
-    const bound = await bindPlacement(store, operations, { folderId: contentFolderId, dialogs: bindDialogs })
+    const bound = await bindPlacement(store, operations, { folderId: contentFolderId, dialogs: bindDialogs(store) })
     if (!bound.ok) {
       if (bound.message) store.notify('error', aiwsT('aiworkspace.canvas.insertFailed', { name: request.entry.title, reason: bound.message }))
       return false
@@ -695,7 +697,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     }
     if (isFree) setSelectionState(new Set([cellId]))
     if (request.entry.catalog.editAfterInsert && !request.sourceId && policy.editContent) {
-      requestIntent(cellId, 'end')
+      requestIntent(store, cellId, 'end')
       setEditing(cellId)
     }
     return true
@@ -811,7 +813,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   }
   const openCatalog = (tab: CatalogTab, key?: string, world: { x: number; y: number } | null = null, parentId?: string, afterId?: string | null) => setCatalog({ tab, key, world, parentId, afterId })
   // "insert an instance" from the Workspace controls dialog (扩展控件 P0)
-  useEffect(() => onInsertDefinition((defEntityId) => setCatalog({ tab: 'extension', key: `def:${defEntityId}`, world: null })), [])
+  useEffect(() => onInsertDefinition(store, (defEntityId) => setCatalog({ tab: 'extension', key: `def:${defEntityId}`, world: null })), [store])
 
   // ---- a flow page inserts where the user is (流式页交互改进 §2.3): after a Block, a file asked for first when needed
   const insertGroup = (parent: string, afterId?: string | null) => {
@@ -855,7 +857,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   const controlCtx = (containerId: string, nodeId: string | null): ControlCommandContext => ({
     store, laid, nodeId, containerId, surface, canEdit: policy.insert && insertReason === null,
     select: (ids) => setSelectionState(new Set(ids)),
-    edit: (id) => { if (policy.editContent) { requestIntent(id, 'end'); setEditing(id) } },
+    edit: (id) => { if (policy.editContent) { requestIntent(store, id, 'end'); setEditing(id) } },
   })
   /** The control the selection belongs to: a node selected in it, or the control itself. */
   const controlOfSelection = (): { containerId: string; nodeId: string | null } | null => {
@@ -869,7 +871,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   /** Nodes of a control in the selection: they stay in their control (no grouping, no other canvas, no stacking). */
   const nodesSelected = [...selection].some((id) => laid.get(id)?.node)
   // a node's editor or toolbar asks for a child or a sibling (it saves first); the canvas adds, selects and edits it
-  const commandRef = useRef<(command: ReturnType<typeof controlCommands.take>[number]) => void>(() => undefined)
+  const commandRef = useRef<(command: ControlCommand) => void>(() => undefined)
   useLayoutEffect(() => {
     commandRef.current = (command) => {
       if (command.kind === 'select') { setSelectionState(new Set(command.ids)); if (command.edit) setEditing(command.edit); return }
@@ -885,7 +887,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
       addNode(controlCtx(containerId, command.nodeId), command.kind === 'add-child' || !l?.node?.parent ? 'child' : 'sibling', command.nodeId)
     }
   })
-  useEffect(() => controlCommands.subscribe(() => { for (const command of controlCommands.take()) commandRef.current(command) }), [])
+  useEffect(() => controlCommandsOf(store).subscribe(() => { for (const command of controlCommandsOf(store).take()) commandRef.current(command) }), [store])
   /** Ctrl+D: the selected node's subtree copied right after it (D05: own data cloned on the same canvas). */
   const duplicateNode = async (nodeId: string) => {
     const l = laid.get(nodeId)
@@ -1121,7 +1123,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
       if (outcome.surfaceId && outcome.surfaceId !== surfaceId) shell.selectSurface(outcome.surfaceId)
       else if (outcome.created.length) { setSelectionState(new Set(outcome.created)); if (outcome.bounds) camera.fit(outcome.bounds, 60) }
       const { report } = outcome
-      if (outcome.error || report.notes.size > 0) importReports.show(outcome)
+      if (outcome.error || report.notes.size > 0) importReportsOf(store).show(outcome)
       else store.notify('info', t('aiworkspace.canvas.import.done', { name: outcome.name, pages: t('aiworkspace.drawio.count.pages', { count: report.pages }), objects: t('aiworkspace.drawio.count.objects', { count: report.objects }), lines: t('aiworkspace.drawio.count.lines', { count: report.lines }) }))
     } catch (error) {
       store.notify('error', t('aiworkspace.canvas.import.failed', { reason: describeError(error) }))
@@ -1140,13 +1142,13 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
       shell.selectSurface(outcome.surfaceId)
     }
     const pathId = outcome.pathId ?? null
-    if (outcome.error || outcome.report.notes.size > 0) importReports.show(outcome)
+    if (outcome.error || outcome.report.notes.size > 0) importReportsOf(store).show(outcome)
     if (!outcome.error) store.notify('info', t('aiworkspace.pdf.done', { name: outcome.name, summary: outcome.summary ?? '' }), pathId ? { label: t('aiworkspace.pdf.startShow'), run: () => shell.startShow({ pathId }) } : undefined)
   }
   /** Open the PDF import for a file: `ask` first when it was dropped or pasted (insert as a file, or as pages). */
   const openPdfImport = async (file: File, bytes: Uint8Array | null, ask: boolean, at: { x: number; y: number } | null, handover = false) => {
-    if (pdfImports.busy) { store.notify('info', t('aiworkspace.canvas.import.busy')); return }
-    pdfImports.open({ source: { name: file.name, bytes: bytes ?? new Uint8Array(await file.arrayBuffer()) }, step: ask ? 'ask' : 'options', insertAsFile: () => { void insertFile(file, at, handover) }, finish: finishPdfImport })
+    if (pdfImportsOf(store).busy) { store.notify('info', t('aiworkspace.canvas.import.busy')); return }
+    pdfImportsOf(store).open({ source: { name: file.name, bytes: bytes ?? new Uint8Array(await file.arrayBuffer()) }, step: ask ? 'ask' : 'options', insertAsFile: () => { void insertFile(file, at, handover) }, finish: finishPdfImport })
   }
   const importPdfCommand: Command = { reason: pdfReason, run: () => void pickFile.file(PDF_ACCEPT).then((file) => { if (file) void openPdfImport(file, null, false, null) }) }
   // ---- Office documents (Office 导入 TODO §6): a docx as a new flow page, a pptx as pages on a new canvas
@@ -1156,33 +1158,33 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
       shell.selectSurface(outcome.surfaceId)
     }
     const pathId = outcome.pathId ?? null
-    if (outcome.error || outcome.report.notes.size > 0) importReports.show(outcome)
+    if (outcome.error || outcome.report.notes.size > 0) importReportsOf(store).show(outcome)
     if (!outcome.error) store.notify('info', t('aiworkspace.office.done', { name: outcome.name, summary: outcome.summary ?? '' }), pathId ? { label: t('aiworkspace.pdf.startShow'), run: () => shell.startShow({ pathId }) } : undefined)
   }
   /** Open the Office import for a file: `ask` first when it was dropped or pasted (insert as a file, or import). */
   const openOfficeImport = async (file: File, bytes: Uint8Array | null, ask: boolean, at: { x: number; y: number } | null, handover = false) => {
-    if (officeImports.busy || pdfImports.busy) { store.notify('info', t('aiworkspace.canvas.import.busy')); return }
+    if (officeImportsOf(store).busy || pdfImportsOf(store).busy) { store.notify('info', t('aiworkspace.canvas.import.busy')); return }
     const data = bytes ?? new Uint8Array(await file.arrayBuffer())
     const kind = officeKind(file.name, data)
     if (!kind) { void insertFile(file, at, handover); return }
-    officeImports.open({ source: { name: file.name, bytes: data, kind }, step: ask ? 'ask' : 'options', insertAsFile: () => { void insertFile(file, at, handover) }, finish: finishOfficeImport })
+    officeImportsOf(store).open({ source: { name: file.name, bytes: data, kind }, step: ask ? 'ask' : 'options', insertAsFile: () => { void insertFile(file, at, handover) }, finish: finishOfficeImport })
   }
   const importOfficeCommand: Command = { reason: pdfReason, run: () => void pickFile.file(OFFICE_ACCEPT).then((file) => { if (file) void openOfficeImport(file, null, false, null) }) }
   const finishOfficeRef = useRef(finishOfficeImport)
   useEffect(() => { finishOfficeRef.current = finishOfficeImport })
   useEffect(() => {
     const finisher = (outcome: ImportOutcome) => finishOfficeRef.current(outcome)
-    officeImports.finisher = finisher
-    return () => { if (officeImports.finisher === finisher) officeImports.finisher = null }
-  }, [])
+    officeImportsOf(store).finisher = finisher
+    return () => { if (officeImportsOf(store).finisher === finisher) officeImportsOf(store).finisher = null }
+  }, [store])
   // an import started elsewhere (a PDF file Block's "expand into pages") ends on this canvas's terms
   const finishRef = useRef(finishPdfImport)
   useEffect(() => { finishRef.current = finishPdfImport })
   useEffect(() => {
     const finisher = (outcome: ImportOutcome) => finishRef.current(outcome)
-    pdfImports.finisher = finisher
-    return () => { if (pdfImports.finisher === finisher) pdfImports.finisher = null }
-  }, [])
+    pdfImportsOf(store).finisher = finisher
+    return () => { if (pdfImportsOf(store).finisher === finisher) pdfImportsOf(store).finisher = null }
+  }, [store])
   // ---- table data import (表格数据导入 TODO §3.5, §4, §5): a TableSource in the content folder, a table Block here
   // a phone's free canvas takes no Block: the table goes into the data only (UI 框架 PRD §6.1)
   const tableToData = phone && isFree
@@ -1195,11 +1197,11 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   /** Open the table import: `ask` first for a dropped or pasted file (a table, or a file). */
   const openTableImport = (source: TableImportSource, ask: boolean, at: { x: number; y: number } | null, file?: File) => {
     if (tableReason) { store.notify('info', tableReason); return }
-    if (tableImports.busy) { store.notify('info', t('aiworkspace.import.busy')); return }
+    if (tableImportsOf(store).busy) { store.notify('info', t('aiworkspace.import.busy')); return }
     const c = camera.center
     // a flow page: after the selected Block (when it sits on the page itself)
     const afterId = !isFree && single && store.outline.get(single.entity_id)?.parent_id === surfaceId ? single.entity_id : null
-    tableImports.open({
+    tableImportsOf(store).open({
       source, step: ask && !tableToData ? 'ask' : 'wizard', finish: finishTableImport, insertAsFile: file && !tableToData ? () => { void insertFile(file, at) } : undefined,
       destination: tableToData ? { folderId: 'data' } : { canvas: { surfaceId, isFree, contentFolderId: surface.content_folder_id ?? '', at: isFree ? at : null, center: camera.toWorld(c.x, c.y), afterId } },
     })
@@ -1298,11 +1300,11 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     return true
   }
   // files handed over from elsewhere ("Import to AI Workspace…") for this canvas go in as if they were dropped here
-  const handedOver = useSyncExternalStore(externalImports.subscribe, externalImports.snapshot)
+  const handedOver = useSyncExternalStore(externalImports.subscribe, () => externalImports.snapshot(windowId))
   const handoverHere = handedOver?.target?.workspaceId === store.session.workspaceId && handedOver.target.surfaceId === surfaceId ? handedOver : null
-  const pdfAsking = useSyncExternalStore(pdfImports.subscribe, pdfImports.snapshot)
-  const officeAsking = useSyncExternalStore(officeImports.subscribe, officeImports.snapshot)
-  const tableAsking = useSyncExternalStore(tableImports.subscribe, tableImports.snapshot)
+  const pdfAsking = useSyncExternalStore(pdfImportsOf(store).subscribe, pdfImportsOf(store).snapshot)
+  const officeAsking = useSyncExternalStore(officeImportsOf(store).subscribe, officeImportsOf(store).snapshot)
+  const tableAsking = useSyncExternalStore(tableImportsOf(store).subscribe, tableImportsOf(store).snapshot)
   const otherImport = pdfAsking ?? officeAsking ?? tableAsking
   const handoverReason = phone ? phoneInkReason : insertReason
   const takeRef = useRef({ handleFiles, importZone })
@@ -1311,13 +1313,13 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     if (!handoverHere) return
     const blocked = handoverReason ?? (otherImport ? t('aiworkspace.canvas.import.busy') : null)
     if (blocked) { externalImports.block(handoverHere.id, blocked); return }
-    const taken = externalImports.take(handoverHere.id)
+    const taken = externalImports.take(handoverHere.id, windowId)
     if (!taken) return
     void (async () => {
       if (taken.items?.length) await takeRef.current.importZone(taken.items, null, { handover: true })
       if (taken.files?.length) await takeRef.current.handleFiles(taken.files, null, { handover: true })
-    })()
-  }, [handoverHere, handoverReason, otherImport, t])
+    })().finally(() => externalImports.cancel(handoverHere.id))
+  }, [handoverHere, handoverReason, otherImport, t, windowId])
   /** A library shape dragged from the shape library onto the canvas (§2.4). */
   const dropLibraryShape = async (data: string, at: { x: number; y: number } | null) => {
     const entry = registryEntries().find((e) => e.definition.type === 'shape' && !e.variant)
@@ -1616,11 +1618,14 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   // ---- keyboard (§8.2; UI improvement §7.2, §11): Esc exits layer by layer; shortcuts need the canvas focus and never take text input
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (!inFront(windowId)) return
       const target = event.target as HTMLElement | null
+      const background = windowBackground(windowId, target)
+      if (background && target?.closest('button') && (event.key === 'Enter' || event.key === ' ')) return
       // a guide owns the keys while it runs (第三期规划 §10.4)
       if (reading || shell.guide || event.defaultPrevented || floating.list || floating.fullscreen || target?.closest('.aiws-floating-content, .aiws-floating-frame button')) return
       // F2 is "properties" (UI 框架 PRD §10.2): also from inside a flow Block's editor (it types nothing), for that Block
-      if (event.key === 'F2' && !event.isComposing && policy.select && (hostRef.current?.contains(target) || target === document.body) && !target?.closest('.aiws-dialog, .aiws-menu, .aiws-popover, .aiws-props-panel')) {
+      if (event.key === 'F2' && !event.isComposing && policy.select && (hostRef.current?.contains(target) || background) && !target?.closest('.aiws-dialog, .aiws-menu, .aiws-popover, .aiws-props-panel')) {
         event.preventDefault()
         const inFlow = !isFree ? target?.closest<HTMLElement>('[data-flow-item][data-cell-id]')?.dataset.cellId : undefined
         blockUiRef.current.openProperties(inFlow ?? undefined)
@@ -1636,7 +1641,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
       // a placement or target pick started from a toolbar button is cancelled by Esc even while that button has the focus
       if (event.key === 'Escape' && (placing || annotatePick || tool === 'connector') && !target?.closest('.aiws-popover, .aiws-dialog, .aiws-menu')) { setPlacing(null); setAttach(null); setAnnotatePick(false); setTool((t) => (t === 'connector' ? 'select' : t)); return }
       if (target?.closest('.aiws-panel, .aiws-popover, .aiws-dialog, .aiws-menu, .aiws-side, .aiws-near')) return
-      if (!hostRef.current?.contains(target) && target !== document.body) return
+      if (!hostRef.current?.contains(target) && !background) return
       const mod = event.ctrlKey || event.metaKey
       if (event.key === 'Escape') {
         if (nextObject) { setNextObject(null); return }
@@ -1659,12 +1664,12 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
       if (editing && typed?.id === editing && !mod && !event.altKey && event.key.length === 1) {
         event.preventDefault()
         typeAhead.set('typed', { id: editing, text: typed.text + event.key })
-        requestIntent(editing, `type:${typed.text}${event.key}`)
+        requestIntent(store, editing, `type:${typed.text}${event.key}`)
         return
       }
       if (typable && !mod && !event.altKey && event.key.length === 1 && event.key !== ' ') {
         event.preventDefault()
-        requestIntent(subject.entity_id, `type:${event.key}`)
+        requestIntent(store, subject.entity_id, `type:${event.key}`)
         setEditing(subject.entity_id)
         typeAhead.set('typed', { id: subject.entity_id, text: event.key })
         return
@@ -1693,7 +1698,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
         if (mod && event.key.toLowerCase() === 'd' && selectionControl.nodeId) { event.preventDefault(); void duplicateNode(selectionControl.nodeId); return }
       }
       if ((event.key === 'Delete' || event.key === 'Backspace') && remove.reason === null) { event.preventDefault(); remove.run(); return }
-      if (event.key === 'Enter' && subject && policy.editContent && !editing) { event.preventDefault(); requestIntent(subject.entity_id, 'end'); setEditing(subject.entity_id); return }
+      if (event.key === 'Enter' && subject && policy.editContent && !editing) { event.preventDefault(); requestIntent(store, subject.entity_id, 'end'); setEditing(subject.entity_id); return }
       // a flow page (流式页交互改进 §2.4): ↑ ↓ walk the Blocks, Ctrl+Shift+↑ ↓ move the selected one
       if (!isFree && !isFloating(single) && (event.key === 'ArrowUp' || event.key === 'ArrowDown') && single) {
         event.preventDefault()
@@ -1729,13 +1734,13 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     const outside = (target: EventTarget | null) => {
       const el = target instanceof Element ? target : null
       if (reading || isEditableTarget(el) || el?.closest('.aiws-floating-content, .aiws-panel, .aiws-popover, .aiws-dialog, .aiws-menu, .aiws-side, .aiws-near')) return true
-      return !hostRef.current?.contains(el) && el !== document.body
+      return !hostRef.current?.contains(el) && !windowBackground(windowId, el)
     }
     /** Whether this clipboard event is the canvas's: its shortcut was pressed here, or (a browser menu) it targets the canvas. */
     const ours = (event: ClipboardEvent) => {
       const shortcut = armed.current === event.type
       armed.current = null
-      return Boolean(event.clipboardData) && !event.defaultPrevented && (shortcut || !outside(event.target))
+      return inFront(windowId) && Boolean(event.clipboardData) && !event.defaultPrevented && (shortcut || !outside(event.target))
     }
     const onCopy = (event: ClipboardEvent) => {
       const kind = event.type === 'cut' ? 'cut' : 'copy'
@@ -1747,7 +1752,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
       void announce(kind, made)
     }
     // a middle click pans the canvas: the selection paste Linux makes of it is not a paste here
-    const onMouseUp = (event: MouseEvent) => { if (event.button === 1) middleUp.current = performance.now() }
+    const onMouseUp = (event: MouseEvent) => { if (event.button === 1 && inFront(windowId)) middleUp.current = performance.now() }
     const onPaste = (event: ClipboardEvent) => {
       if (armed.current !== 'paste' && performance.now() - middleUp.current < 500) return
       if (!ours(event) || !event.clipboardData) return
@@ -1866,7 +1871,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     // open: expand (the data's own editor, a control's page, an asset's preview), properties
     // a phone opens the data's standard editor full screen (§6.4); a data control's page and an asset's preview as anywhere
     const fullScreen = phone && source && !source.deleted && single.type_id === 'buckyos.cell' && PHONE_EDITORS.has(source.type_id)
-    const expand = floating.roots.some((r) => r.entity_id === single.entity_id && r.placement.viewport.fill) ? () => floating.locate(single.entity_id) : fullScreen ? () => setExpanded({ cellId: single.entity_id, sourceId: source.entity_id }) : expandOf(single, source, ui.openEntity)
+    const expand = floating.roots.some((r) => r.entity_id === single.entity_id && r.placement.viewport.fill) ? () => floating.locate(single.entity_id) : fullScreen ? () => setExpanded({ cellId: single.entity_id, sourceId: source.entity_id }) : expandOf(store, single, source, ui.openEntity)
     if (expand) entries.push({ id: 'expand', actionId: 'block.expand', group: 'open', icon: Expand, label: t('aiworkspace.blockui.expand'), run: expand })
     if (single.parent_id === surfaceId && viewportAllowed(single)) {
       const pinned = Boolean(single.placement?.viewport)
@@ -1894,7 +1899,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     if (source && canLayout && !singleLocked) entries.push({ id: 'add-view', actionId: 'block.add-view', group: 'relate', label: t('aiworkspace.canvas.addView'), run: () => setPicker({ kind: 'add-view' }) })
     const manage = single.capabilities.includes('manage')
     entries.push({ id: 'permissions', actionId: 'block.permissions', group: 'relate', icon: Shield, label: t(manage ? 'aiworkspace.blockui.permissions' : 'aiworkspace.blockui.myPermissions'),
-      run: () => { if (!openPermissions({ entityId: single.entity_id, dataId: source?.entity_id ?? null, readOnly: !manage })) shell.openPermissions() } })
+      run: () => { if (!openPermissions(store, { entityId: single.entity_id, dataId: source?.entity_id ?? null, readOnly: !manage })) shell.openPermissions() } })
   }
   if (selection.size > 1 && canLayout) entries.push({ id: 'group', actionId: 'block.group', group: 'arrange', icon: Group, label: t('aiworkspace.canvas.group'), key: 'Ctrl+G', primary: mode === 'edit', run: group })
   // the selection as a composite control: its definition in the user's home, built, and an instance in its place
@@ -2024,7 +2029,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   // a Block's content asks for its menu (a data control's title row ⋯): the same menu, here
   const menuFromRef = useRef(menuFrom)
   useLayoutEffect(() => { menuFromRef.current = menuFrom })
-  useEffect(() => onOpenBlockMenu((blockId, anchor) => menuFromRef.current(anchor, blockId)), [])
+  useEffect(() => onOpenBlockMenu(store, (blockId, anchor) => menuFromRef.current(anchor, blockId)), [store])
   /** A phone's context window of the selected Block (UI 框架 PRD §6.4), in place of the near toolbar. */
   const contextWindow = (bbox: Rect) => {
     if (!single || inkTool || expanded) return null

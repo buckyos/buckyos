@@ -18,6 +18,7 @@
 import type { DesktopFolderEntry, DesktopSeedItem } from '../api/desktop_items'
 import { desktopCatalogIdForLogicalApp } from '../app/backend-apps'
 import { clampWidgetSize, defaultWidgetSize } from '../desktop/widgets/catalog'
+import { isWorkspaceAppId, workspaceAppId } from '../shared/workspaceApps'
 import { coordToSlot } from './layout'
 import type {
   AppDefinition,
@@ -84,12 +85,18 @@ export function widgetText(raw: Record<string, unknown>): string {
 // Resolving shortcuts to apps
 // ---------------------------------------------------------------------------
 
+export function matchesWorkspaceShortcut(ref: string, app?: AppDefinition): boolean {
+  return app?.id === ref && !!app.workspace && !app.workspaceRevoked
+    && workspaceAppId(app.workspace.workspaceId, app.workspace.zoneHost) === ref
+}
+
 /**
  * The app a shortcut opens: the definition with that id, else the first instance of that app (by AppId or by
  * its built-in catalog id). Undefined when the account has no such app; the shortcut is then not shown.
  */
 export function resolveShortcutApp(ref: string, apps: readonly AppDefinition[]): string | undefined {
   const exact = apps.find((app) => app.id === ref)
+  if (isWorkspaceAppId(ref)) return matchesWorkspaceShortcut(ref, exact) ? ref : undefined
   if (exact) return exact.id
   return apps.find(
     (app) => app.logicalAppId && (app.logicalAppId === ref || desktopCatalogIdForLogicalApp(app.logicalAppId) === ref),
@@ -98,7 +105,7 @@ export function resolveShortcutApp(ref: string, apps: readonly AppDefinition[]):
 
 /** What a new shortcut to `app` stores: the AppId of an installed app, so it keeps working across reinstalls. */
 export function shortcutRefForApp(app: AppDefinition): string {
-  return app.logicalAppId ?? app.id
+  return app.workspace || !app.logicalAppId || isWorkspaceAppId(app.logicalAppId) ? app.id : app.logicalAppId
 }
 
 // ---------------------------------------------------------------------------
@@ -129,16 +136,21 @@ const SEED_SHORTCUTS: readonly SeedShortcut[] = [
 /** A display name as one file name: no separators or control characters. */
 export function fileNameStem(label: string, fallback: string): string {
   // eslint-disable-next-line no-control-regex
-  const cleaned = label.replace(/[/\\\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^\.+/, '')
+  const cleaned = label.replace(/[/\\\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^\.+/, '')
   return cleaned || fallback
 }
 
 /** `stem + extension`, numbered when the name is taken: `Files.lnk`, `Files (2).lnk`, … */
 export function uniqueFileName(stem: string, extension: string, taken: ReadonlySet<string>): string {
   const lowerTaken = new Set([...taken].map((name) => name.toLowerCase()))
-  let candidate = `${stem}${extension}`
-  for (let n = 2; lowerTaken.has(candidate.toLowerCase()); n++) candidate = `${stem} (${n})${extension}`
-  return candidate
+  const encoder = new TextEncoder()
+  const bytes = new Uint8Array(255)
+  for (let n = 1; ; n++) {
+    const suffix = n === 1 ? extension : ` (${n})${extension}`
+    const { read } = encoder.encodeInto(stem, bytes.subarray(encoder.encode(suffix).length))
+    const name = stem.slice(0, read) + suffix
+    if (!lowerTaken.has(name.toLowerCase())) return name
+  }
 }
 
 /** The files a new account's Desktop folder is created with, named in the current language. */
@@ -257,7 +269,7 @@ export interface BuildDesktopLayoutInput {
 
 function itemForEntry(entry: DesktopEntry, input: BuildDesktopLayoutInput): LayoutItem | null {
   if (entry.kind === 'app') {
-    const appId = resolveShortcutApp(entry.app, input.apps)
+    const appId = isWorkspaceAppId(entry.app) ? entry.app : resolveShortcutApp(entry.app, input.apps)
     return appId ? { id: entry.name, type: 'app', appId, w: 1, h: 1 } : null
   }
   if (entry.kind === 'widget') {

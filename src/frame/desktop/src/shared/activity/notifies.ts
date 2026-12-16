@@ -1,6 +1,7 @@
 /* ── System Notify as rows ── */
 
 import type { MsgCenterClient, NotifyView } from 'buckyos'
+import { isWorkspacePage, workspaceIdFromAppId } from '../workspaceApps.ts'
 import { parseHumanTaskPrompt } from '../messagehub/msgobj.ts'
 import { inActivity, newerStatus, messageSessionPath, notifyPath, taskPath, type ActivityNotifyItem } from './model.ts'
 
@@ -54,14 +55,13 @@ export function notificationTarget(view: NotifyView) {
   }
   if (link && sender === 'system:homestation' && ((event === 'home.comment' && /^\/homestation\?entry=[^&#]+&comment=[^&#]+$/.test(link)) ||
       (event === 'home.draft.failed' && /^\/homestation\?draft=[^&#]+$/.test(link)))) return page('homestation', link)
-  if (link && sender === 'system:aiworkspace' && (event === 'aiws.comment.direct' || event === 'aiws.comment.participant')) {
+  if (link && sender === 'system:aiworkspace' && (!event || ['aiws.comment.direct', 'aiws.comment.participant', 'aiws.comment.resolved'].includes(event))) {
     try {
       const url = new URL(link)
       const host = new URL(view.url).hostname.replace(/^sys\./, '')
-      if (url.protocol === 'https:' && url.hostname.startsWith('aiws-') && url.hostname.split('.').slice(1).join('.') === host
+      if (url.protocol === 'https:' && workspaceIdFromAppId(url.hostname.split('.')[0]) && url.hostname.split('.').slice(1).join('.') === host
         && !url.username && !url.password && !url.port && !url.hash
-        && url.searchParams.get('id') && url.searchParams.get('annotation')
-        && Array.from(url.searchParams.keys()).every(key => ['id', 'annotation', 'block', 'record', 'occ'].includes(key) && url.searchParams.getAll(key).length === 1)) {
+        && (!event || url.searchParams.get('annotation')) && isWorkspacePage(url)) {
         return { app: 'aiworkspace', path: url.pathname + url.search, href: link }
       }
     } catch { /* no public host */ }

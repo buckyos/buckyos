@@ -69,8 +69,8 @@ export interface ShellApi {
   client: AiwsClient
   /** Leave the workspace (after the leave check) and show the list. */
   close: () => void
-  /** Leave this workspace and open another one (new workspace, template result, clone). */
-  openWorkspace: (workspaceId: string) => void
+  openWorkspaceList: () => void
+  openWorkspace: (workspaceId: string, conversation?: boolean) => void
   offline: OfflineActions
   topMode: TopMode
   setTopMode: (mode: TopMode) => void

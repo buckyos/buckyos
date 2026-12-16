@@ -3,7 +3,7 @@
  * content folder, with a table Block) or a folder of the data tree (no Block). TableImportDialog.tsx shows it at the
  * workspace shell level, so the data-tree mode can open it too; the requester says how an import ends. */
 
-import { Emitter } from '../../state/emitter'
+import { Emitter, perWorkspace } from '../../state/emitter'
 import type { ImportOutcome } from '../canvas/drawioImport'
 
 export type TableImportSource =
@@ -41,4 +41,4 @@ class RequestSink {
   open(request: TableImportRequest | null) { this.request = request; this.emitter.emit() }
   get busy() { return this.request !== null }
 }
-export const tableImports = new RequestSink()
+export const tableImportsOf = perWorkspace(() => new RequestSink())

@@ -20,7 +20,6 @@ import { useNetworkResource } from '../../../../components/network/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { usePhone } from './shellContext'
 import { CONTEXT_HEADER, objectUrl } from '../jarvis/context'
-import { conversationLaunch } from '../../launch'
 import { panelAgent, panelSession, sendToPanelSession, type PanelAgent } from '../jarvis/session'
 import { briefProblems, briefValues, fieldText, sceneBrief, visibleField, type BriefField, type SceneBrief } from './sceneBrief'
 import { escapeToken, isObject, kindOf, norm, orderedProperties, schemaAt, setAt, setObjectField, getAt, stepsOf, tokens, type JsonObject, type Schema } from './sceneData'
@@ -84,7 +83,7 @@ export function TemplateWizard({ client, item, cover, onBack, onOpen }: {
   item: WorkspaceTemplate
   cover: ReactNode
   onBack: () => void
-  onOpen: (workspaceId: string) => void
+  onOpen: (workspaceId: string, conversation?: boolean) => void
 }) {
   const { t, tNode, locale } = useAiwsText()
   const { template, pkgId } = item
@@ -172,8 +171,7 @@ export function TemplateWizard({ client, item, cover, onBack, onOpen }: {
       setCreating(null)
       return
     }
-    conversationLaunch.workspaceId = request.id
-    onOpen(request.id)
+    onOpen(request.id, true)
   }
   const create = async (withAgent = false) => {
     if (busy || (scene && !validator)) return

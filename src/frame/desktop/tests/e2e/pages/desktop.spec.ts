@@ -1299,3 +1299,24 @@ test('phone client Home tab: the client draws the row, the page pads for its bar
   await expect(page.getByTestId('desktop-search-app-settings')).toBeVisible()
   await expect(page.getByTestId('desktop-search-app-files')).toHaveCount(0)
 })
+
+test('phone client Home finds a shared workspace by title and opens its own app id', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 })
+  await asClientTab(page)
+  await withoutAgents(page)
+  await page.addInitScript(() => localStorage.setItem('aiworkspace.dev', JSON.stringify({ token: 'tok-alice' })))
+  await page.route('**/kapi/aiworkspace', route => {
+    const { params } = route.request().postDataJSON()
+    const result = params.joined_zones ? { ok: true, joined: [] } : {
+      ok: true, workspaces: [{ workspace_id: 'ws_2612a0b3', owner_principal: 'bob', title: 'Shared trip' }],
+    }
+    return route.fulfill({ json: { result } })
+  })
+  await page.goto('/?scenario=normal')
+  await expect(page.getByTestId('desktop-pages')).toBeVisible()
+  await page.evaluate(() => (window as unknown as { __send: (type: string, payload: unknown) => void }).__send('header.event', { kind: 'search', value: 'trip' }))
+  await page.getByTestId('desktop-search-app-aiws-2612a0b3').click()
+  const opened = () => page.evaluate(() => (window as unknown as { __posted: Array<{ type: string; payload: { app?: string } }> })
+    .__posted.filter(entry => entry.type === 'app.open').map(entry => entry.payload.app))
+  await expect.poll(opened).toEqual(['aiws-2612a0b3'])
+})

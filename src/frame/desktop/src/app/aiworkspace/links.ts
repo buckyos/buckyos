@@ -12,13 +12,14 @@
  * workspace's own origin — through the Control Panel's launch when the Desktop user is signed in (launch.ts), so
  * the new origin gets its own session (hybrid SSO: the host-only cookies `/sso_callback` sets there). */
 
+import { normalizeZoneHost, workspaceAppId, workspaceIdFromAppId } from '../../shared/workspaceApps'
 import { objectUrl } from 'buckyos'
 import type { LaunchTarget } from './ui/shell/WorkspaceShell'
 
 /** The signed-in user's workspace list on the Zone host. */
 export const WORKSPACE_ROUTE = '/workspace'
 
-const HOST_LABEL = /^aiws-([a-z0-9]+)\./
+const HOST_LABEL = /^aiws-[a-z0-9]+\./
 
 /** The service's `pub_name`: lower-cased, every run of non-ASCII-alphanumerics becomes one `-`, at most 64 characters. */
 export function pubName(text: string): string {
@@ -40,7 +41,7 @@ export function surfaceSlug(title: string): string {
 
 /** True on a Workspace's own origin. */
 export function onWorkspaceHost(host = window.location.host): boolean {
-  return HOST_LABEL.test(host)
+  return workspaceIdOfHost(host) !== null
 }
 
 /** The language for a navigation to another workspace origin. A public or copied link keeps its canonical URL. */
@@ -56,7 +57,7 @@ export function isZoneWorkspaceUrl(address: string): boolean {
   try {
     const url = new URL(address)
     return !url.username && !url.password && url.protocol === window.location.protocol
-      && onWorkspaceHost(url.hostname) && url.host.replace(HOST_LABEL, '') === window.location.host
+      && onWorkspaceHost(url.hostname) && url.host.replace(HOST_LABEL, '') === window.location.host.replace(/^sys\./, '')
   } catch {
     return false
   }
@@ -64,8 +65,7 @@ export function isZoneWorkspaceUrl(address: string): boolean {
 
 /** The workspace id a Workspace host names, null elsewhere. */
 export function workspaceIdOfHost(host = window.location.host): string | null {
-  const m = HOST_LABEL.exec(host)
-  return m ? `ws_${m[1]}` : null
+  return host.includes('.') ? workspaceIdFromAppId(host.split('.')[0]) : null
 }
 
 /** The Zone host's origin: where the Desktop, `/login` and `/sso/entry` live — this origin, or the parent of a
@@ -117,7 +117,9 @@ export function targetQuery(surfaceId: string, blockId?: string | null, inner?: 
 
 /** `https://aiws-<label>.<zoneHost>`: a Workspace's origin from a Zone host, when no service told it (Settings lists). */
 export function workspaceOriginOn(zoneHost: string, workspaceId: string): string {
-  return `https://aiws-${workspaceId.replace(/^ws_/, '')}.${zoneHost}`
+  const zone = normalizeZoneHost(zoneHost)
+  const host = zone && workspaceAppId(workspaceId, zone)
+  return host ? `https://${host}` : ''
 }
 
 /** What a page's address asks to open: `id` names the Surface, `block` the Block in it, `record` / `occ` a record (an

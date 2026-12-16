@@ -4,7 +4,8 @@
  * commit counts are asserted through kRPC and the dev-override hooks, not only through the DOM. */
 
 import type { Page } from '@playwright/test'
-import { asUser, closePermissions, closeWorkspace, expect, hooks, mainMenu, openCanvas, openPermissions, openWorkspacePage, setCanvasMode, showAllWorkspaces, test, wishCard, workspaceOrigin, workspacePage, type Api } from './fixtures'
+import { MOCK_DESKTOP_FOLDER_KEY, openFromAllApps } from '../e2e/fixtures/desktop'
+import { asUser, closePermissions, closeWorkspace, expect, hooks, mainMenu, openCanvas, openPermissions, openWorkspacePage, setCanvasMode, showAllWorkspaces, test, wishCard, workspaceWindow, workspaceOrigin, workspacePage, type Api } from './fixtures'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- RPC results
 type Json = any
@@ -83,7 +84,7 @@ test('UI-P02 three floating toolbars and the bottom-right status area, no naviga
   await openCanvas(page, ALICE, ws.workspace_id)
   await expect(page.getByTestId('aiws-canvas-tools')).toHaveCount(0)
   for (const width of [0, 1024, 768, 390]) {
-    if (width) await page.getByTestId('aiws-root').evaluate((root, w) => { root.style.width = `${w}px`; root.style.flex = 'none' }, width)
+    if (width) await workspaceWindow(page, ws.workspace_id).getByTestId('aiws-root').evaluate((root, w) => { root.style.width = `${w}px`; root.style.flex = 'none' }, width)
     await page.waitForTimeout(400)
     await expect(page.getByTestId('aiws-workspace')).toHaveAttribute('data-size', width === 0 || width >= 1100 ? 'wide' : width >= 760 ? 'medium' : 'narrow')
     const ids = ['aiws-main-toolbar', 'aiws-view-toolbar', 'aiws-object-toolbar', 'aiws-status-row']
@@ -203,7 +204,8 @@ test('UI-P04 New: a canvas with its content folder in one commit; a template cre
   await page.getByTestId('aiws-template-film').click()
   await page.getByLabel('工作区标题', { exact: true }).fill(`p04 模板 ${Date.now()}`)
   await page.getByTestId('aiws-create-template').click()
-  await expect(page.getByTestId('aiws-workspace')).not.toHaveAttribute('data-workspace-id', ws.workspace_id, { timeout: 60_000 })
+  await expect(page.getByTestId('aiws-workspace')).toHaveCount(2, { timeout: 60_000 })
+  await expect(workspaceWindow(page, ws.workspace_id).getByTestId('aiws-surface-name')).toHaveText('流式草稿')
   await expect(page.getByTestId('aiws-canvas-block-blk-wish-1')).toBeVisible()
   expect(await api.headSeq(ALICE, ws.workspace_id)).toBe(head + 1)
 })
@@ -537,7 +539,7 @@ test('UI-P16 one-click public link: a guest opens it without signing in, reads a
   const placed = await noteCell()
   const sheet = (await api.read(ALICE, ws.workspace_id, placed.source_id)).content.payload
   expect([sheet.author, sheet.author_name]).toEqual([principal, '路人甲'])
-  await expect(guest.getByTestId(`aiws-note-${placed.source_id}`)).toContainText('路人甲')
+  await expect(guest.getByTestId(`aiws-note-${placed.source_id}`).getByLabel('路人甲')).toBeVisible()
   await expect(page.getByTestId(`aiws-note-${placed.source_id}`)).toContainText('访客的便签')
   // its own note moves under its hand; the owner's Blocks do not
   const box = (await guest.getByTestId(`aiws-canvas-block-${placed.entity_id}`).boundingBox())!
@@ -685,7 +687,7 @@ test('UI-P15 a workspace in a browser tab of its own: the address names what is 
   // (the Zone's name is not known on the workspace's origin in the mock runtime)
   await expect(page).toHaveTitle(/p14a .* · AI 工作区/)
   // the workspace fills the tab
-  const box = (await page.getByTestId('aiws-root').boundingBox())!
+  const box = (await page.getByTestId('aiws-root').filter({ has: page.getByTestId('aiws-workspace') }).boundingBox())!
   const viewport = page.viewportSize()!
   expect(Math.round(box.width)).toBe(viewport.width)
   expect(Math.round(box.height)).toBe(viewport.height)
@@ -835,7 +837,7 @@ test('UI-P17 the object toolbar in two columns: sixteen buttons without scrollin
   await page.getByTestId('aiws-tool-table').click()
   const tableColumn = page.getByTestId('aiws-tool-table-column')
   expect(await tableColumn.locator('button').evaluateAll((els) => els.map((el) => el.getAttribute('data-testid')))).toEqual(
-    ['aiws-tool-insert-table', 'aiws-tool-insert-calendar', 'aiws-tool-insert-todo', 'aiws-tool-insert-table-todo', 'aiws-tool-insert-table-calendar'])
+    ['aiws-tool-insert-table', 'aiws-tool-insert-calendar', 'aiws-tool-insert-todo', 'aiws-tool-insert-map', 'aiws-tool-insert-table-todo', 'aiws-tool-insert-table-calendar'])
   await page.screenshot({ path: 'test-results/aiworkspace/p17-table-column.png' })
   // a to-do table: a new standard table shown as a table view; the view keeps no `standard`
   await tableColumn.getByTestId('aiws-tool-insert-table-todo').click()
@@ -874,4 +876,133 @@ test('UI-P17 the object toolbar in two columns: sixteen buttons without scrollin
   await shapeColumn.getByTestId('aiws-library-shape-mxgraph.flowchart.decision').click()
   await page.mouse.click(1100, 300)
   await expect.poll(async () => (await cells(api, ws.workspace_id, 'sf-p')).filter((c: Json) => c.view_type === 'shape').length).toBe(1)
+})
+
+test('workspace apps keep two same-title windows, drafts, selections and edits separate', async ({ page, api }) => {
+  const title = '同名工作区 ' + Date.now()
+  const a = await api.demo(ALICE, 'quarterly', title)
+  const b = await api.demo(ALICE, 'quarterly', title)
+  const aId = 'aiws-' + a.workspace_id.slice(3)
+  const bId = 'aiws-' + b.workspace_id.slice(3)
+  const first = workspaceWindow(page, a.workspace_id)
+  const second = workspaceWindow(page, b.workspace_id)
+  await openCanvas(page, ALICE, a.workspace_id)
+  await mainMenu(page, 'aiws-menu-workspace', 'aiws-menu-add-desktop')
+  await expect(page.getByTestId('desktop-app-' + aId)).toHaveCount(1)
+  await mainMenu(page, 'aiws-menu-workspace')
+  await expect(first.getByTestId('aiws-menu-add-desktop')).toBeDisabled()
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Escape')
+  const links = () => page.evaluate(key => {
+    const folder = JSON.parse(localStorage.getItem(key)!) as { entries: Record<string, { text?: string }> }
+    return Object.values(folder.entries).flatMap(row => row.text ? [JSON.parse(row.text)] : [])
+  }, MOCK_DESKTOP_FOLDER_KEY)
+  expect((await links()).filter(link => link.app === aId)).toEqual([{ app: aId }])
+  await page.reload({ waitUntil: 'networkidle' })
+  await page.getByTestId('desktop-app-' + aId).click()
+  await expect(first.getByTestId('aiws-workspace')).toHaveAttribute('data-workspace-id', a.workspace_id)
+  await expect(first).toHaveAttribute('data-window-id', new RegExp('\\|' + aId + '\\|'))
+  await first.getByTestId('aiws-canvas-block-blk-kpi').click()
+  await expect(first.getByTestId('aiws-selection-blk-kpi')).toBeVisible()
+  await first.getByTestId('aiws-surface-switch').click()
+  await first.getByTestId('aiws-surface-new').click()
+  const draft = first.getByLabel('新画布标题')
+  await draft.fill('保留在 A 的草稿')
+  await first.getByRole('button', { name: /^(Minimize|最小化)$/ }).click()
+  await expect(first).toBeHidden()
+  await page.getByTestId('desktop-taskbar-avatar').click()
+  await page.getByTestId('taskbar-all-apps').click()
+  await page.getByTestId('all-apps-search').fill(title)
+  for (const id of [aId, bId]) await expect(page.getByTestId('all-apps-item-' + id)).toContainText(id)
+  await page.getByTestId('all-apps-item-' + bId).click()
+  await expect(second.getByTestId('aiws-workspace')).toHaveAttribute('data-workspace-id', b.workspace_id)
+  await expect(second).toHaveAttribute('data-window-id', new RegExp('\\|' + bId + '\\|'))
+  await expect(second.getByTestId('aiws-selection-blk-kpi')).toHaveCount(0)
+  const name = second.getByTestId('aiws-surface-name')
+  const initial = await name.innerText()
+  await name.click()
+  await second.getByTestId('aiws-surface-name-input').fill('另一个画布名')
+  await page.keyboard.press('Enter')
+  await expect(name).toHaveText('另一个画布名')
+  await second.getByTestId('aiws-canvas-block-blk-kpi').click()
+  await page.keyboard.press('Control+z')
+  await expect(name).toHaveText(initial)
+  const before = (await second.boundingBox())!
+  await second.getByTestId('window-drag-' + bId).hover({ position: { x: 150, y: 12 } })
+  await page.mouse.down()
+  await page.mouse.move(before.x + 90, before.y + 36, { steps: 8 })
+  await page.mouse.up()
+  const moved = (await second.boundingBox())!
+  expect(moved.x).not.toBe(before.x)
+  await second.getByTestId('window-resize-bottom-right-' + bId).hover()
+  await page.mouse.down()
+  await page.mouse.move(moved.x + moved.width - 100, moved.y + moved.height - 80, { steps: 8 })
+  await page.mouse.up()
+  const resized = (await second.boundingBox())!
+  expect(resized.width).toBeLessThan(moved.width)
+  expect(resized.height).toBeLessThan(moved.height)
+  await openFromAllApps(page, aId)
+  await expect(first).toBeVisible()
+  await expect(draft).toHaveValue('保留在 A 的草稿')
+  await expect(first.getByTestId('aiws-selection-blk-kpi')).toBeVisible()
+  await expect(page.getByTestId('aiws-workspace')).toHaveCount(2)
+  await page.keyboard.press('Escape')
+  await first.getByTestId('window-drag-' + aId).getByRole('button', { name: /^(Close|关闭)$/ }).click()
+  await expect(first).toHaveCount(0)
+  await expect(second.getByTestId('aiws-workspace')).toBeVisible()
+  expect(await second.boundingBox()).toEqual(resized)
+})
+
+test('an explicit workspace launch waits for the directory and targets only that canvas', async ({ page, api }) => {
+  const a = await api.demo(ALICE, 'quarterly', 'Recent')
+  const b = await api.demo(ALICE, 'quarterly', 'Explicit')
+  await openCanvas(page, ALICE, a.workspace_id)
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const opened: string[] = []
+  await page.route('**/kapi/aiworkspace', async route => {
+    const { method, params } = route.request().postDataJSON()
+    if (method === 'ws.list' && !params.joined_zones) await gate
+    if (method === 'ws.get_info' && params.record_open) opened.push(params.workspace_id)
+    await route.continue()
+  })
+  const request = new URLSearchParams({ 'open-app': 'aiws-' + b.workspace_id.slice(3), path: '/w/s?id=sf-detail&p.year=2026' })
+  await page.goto('/?' + request)
+  await expect(page.getByTestId('desktop-app-files')).toBeVisible()
+  expect(opened).toEqual([])
+  release()
+  await expect(workspaceWindow(page, b.workspace_id).getByTestId('aiws-canvas')).toHaveAttribute('data-surface-id', 'sf-detail')
+  await expect(page.getByTestId('aiws-workspace')).toHaveCount(1)
+  expect(opened).toEqual([b.workspace_id])
+  expect(new URL(page.url()).searchParams.has('open-app')).toBe(false)
+})
+
+test('a shared workspace can be pinned and added from its taskbar, losing access removes the window but keeps the file', async ({ page, api }) => {
+  const ws = await api.demo(BOB, 'quarterly', 'Shared quarterly ' + Date.now())
+  const workspace_id = ws.workspace_id
+  const appId = 'aiws-' + workspace_id.slice(3)
+  const shared = await api.rpc(BOB, 'acl.set', { workspace_id, changes: [{ subject: 'alice', allow: ['read'] }] })
+  expect(shared.ok).toBe(true)
+  await page.addInitScript(() => localStorage.setItem('buckyos.desktop.taskbar-pinned.v1', 'true'))
+  await openCanvas(page, ALICE, workspace_id)
+  const task = page.getByTestId('taskbar-app-' + appId)
+  await expect(page.getByTestId('taskbar-app-running-' + appId)).toBeVisible()
+  await task.click({ button: 'right' })
+  await page.getByTestId('taskbar-menu-pin-app').click()
+  await task.click({ button: 'right' })
+  await page.getByTestId('taskbar-menu-desktop').click()
+  await expect(page.getByTestId('desktop-app-' + appId)).toHaveCount(1)
+  const win = workspaceWindow(page, workspace_id)
+  await win.getByTestId('window-drag-' + appId).getByRole('button', { name: /^(Close|关闭)$/ }).click()
+  await expect(win).toHaveCount(0)
+  await expect(task).toBeVisible()
+  await task.click()
+  await expect(win.getByTestId('aiws-workspace')).toHaveAttribute('data-workspace-id', workspace_id)
+  const revoked = await api.rpc(BOB, 'acl.set', { workspace_id, changes: [{ subject: 'alice', allow: [], deny: [] }] })
+  expect(revoked.ok).toBe(true)
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect(win).toHaveCount(0)
+  await expect(task).toHaveCount(0)
+  await expect(page.getByTestId('desktop-app-' + appId)).toHaveCount(0)
+  await expect(page.getByTestId('desktop-unavailable-' + appId)).toHaveCount(1)
 })

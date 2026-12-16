@@ -65,7 +65,7 @@ export function NewFromTemplate({ client, onlyPackage, tabs, onOpen }: {
   client: AiwsClient
   onlyPackage?: string
   tabs: ReactNode
-  onOpen: (workspaceId: string) => void
+  onOpen: (workspaceId: string, conversation?: boolean) => void
 }) {
   const { t } = useAiwsText()
   const [only, setOnly] = useState(onlyPackage ?? null)

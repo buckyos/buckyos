@@ -1,3 +1,4 @@
+import { useWorkspaceRoot } from '../window'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
@@ -227,5 +228,5 @@ export function QuickForm(props: Props) {
         <button type="button" className="aiws-table-btn" onClick={onClose} aria-label={t('aiworkspace.common.close')}><X size={18}/></button>
       </div>
       {error ? <div role="alert" className="aiws-error">{error}</div> : table.data ? <UploadFirst {...props} table={table.data.content}/> : '…'}
-    </div>, document.querySelector('.aiws-root') ?? document.body)
+    </div>, useWorkspaceRoot())
 }

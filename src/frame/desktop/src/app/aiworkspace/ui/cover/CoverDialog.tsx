@@ -5,6 +5,7 @@
 
 import { useEffect, useState } from 'react'
 import { ImageOff, X } from 'lucide-react'
+import { WORKSPACES_CHANGED } from '../../api/client'
 import { describeError } from '../../api/session'
 import type { Transport } from '../../api/transport'
 import type { HomeCover } from '../../api/types'
@@ -55,6 +56,7 @@ export function CoverDialog({ target, onClose, onDone }: { target: CoverTarget; 
     setError(null)
     try {
       await target.write(file)
+      window.dispatchEvent(new Event(WORKSPACES_CHANGED))
       onDone?.(file === null)
       onClose()
     } catch (e) {
@@ -99,7 +101,8 @@ export function CoverDialog({ target, onClose, onDone }: { target: CoverTarget; 
  * the shell (FrameworkHost). */
 export function WorkspaceCoverHost() {
   const [open, setOpen] = useState(false)
-  useEffect(() => onCoverDialog(() => setOpen(true)), [])
+  const store = useStore()
+  useEffect(() => onCoverDialog(store, () => setOpen(true)), [store])
   return open ? <WorkspaceCoverDialog onClose={() => setOpen(false)} /> : null
 }
 

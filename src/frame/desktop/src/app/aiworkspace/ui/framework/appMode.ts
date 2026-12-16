@@ -6,6 +6,7 @@
 import { useSyncExternalStore } from 'react'
 import { useStore } from '../../state/hooks'
 import type { WorkspaceStore } from '../../state/store'
+import { Emitter, perWorkspace } from '../../state/emitter'
 
 interface Flag { value: boolean; listeners: Set<() => void> }
 const revealed = new WeakMap<WorkspaceStore, Flag>()
@@ -35,16 +36,15 @@ export function useZonesRevealed(): boolean {
 
 // ---- the customize dialog is asked for here and drawn by FrameworkHost
 
-const customizeListeners = new Set<() => void>()
+const customize = perWorkspace(() => new Emitter())
 
 /** Open "自定义工具栏…" (§4.6). */
-export function requestCustomize(): void {
-  for (const listener of [...customizeListeners]) listener()
+export function requestCustomize(store: WorkspaceStore): void {
+  customize(store).emit()
 }
 
-export function onCustomizeRequest(listener: () => void): () => void {
-  customizeListeners.add(listener)
-  return () => { customizeListeners.delete(listener) }
+export function onCustomizeRequest(store: WorkspaceStore, listener: () => void): () => void {
+  return customize(store).subscribe(listener)
 }
 
 /** Whether the person may change a shared layer of the toolbar here: `manage` on the Workspace, or `structure` on the

@@ -12,7 +12,7 @@ import type { Json, Operation } from '../../api/types'
 import type { WorkspaceStore } from '../../state/store'
 import { submitImport } from '../import/submitImport'
 import { uniqueName } from '@table/operations'
-import { Emitter } from '../../state/emitter'
+import { Emitter, perWorkspace } from '../../state/emitter'
 import { formatErrorText, imageFallbackText } from './drawioText'
 import { libraryShape } from './stencilLibrary'
 import { createSurfaceOps } from './surfaceOps'
@@ -54,7 +54,7 @@ class ReportSink {
   snapshot = () => this.outcome
   show(outcome: ImportOutcome | null) { this.outcome = outcome; this.emitter.emit() }
 }
-export const importReports = new ReportSink()
+export const importReportsOf = perWorkspace(() => new ReportSink())
 
 const OPTIONS: ConvertOptions = {
   stencil: (name) => libraryShape(name),

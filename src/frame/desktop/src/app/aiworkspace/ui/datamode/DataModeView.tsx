@@ -7,6 +7,7 @@
  * medium window turns the sidebar into a drawer, a narrow one the tree too. A phone has its own single column
  * (PhoneDataMode). The tree's actions run here (`DataHost`): open, the sidebar, dialogs, picking files, pasting tables. */
 
+import { inFront, useWorkspaceWindow, windowBackground } from '../window'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react'
 import { ArrowLeft, Ellipsis, PanelLeft, PanelRight } from 'lucide-react'
 import { DATA_ID, type EntityEnvelope, type Json } from '../../api/types'
@@ -18,7 +19,7 @@ import { readClipboardCommand, readTransferEvent } from '../../../../transfer'
 import { useActionContext } from '../framework/hooks'
 import { useMacroWatch } from '../framework/macros'
 import { clipboardTable } from '../import/clipboardTable'
-import { tableImports } from '../import/tableImportRequest'
+import { tableImportsOf } from '../import/tableImportRequest'
 import { AnnotationsPanel } from '../shell/AnnotationsPanel'
 import { useFilePicker } from '../shell/filePicker'
 import { buildMainMenu, type CanvasCommands, type CommentCommand } from '../shell/MainMenu'
@@ -69,6 +70,7 @@ export interface DataController {
 }
 
 function useDataController(): DataController {
+  const windowId = useWorkspaceWindow()
   const store = useStore()
   const { t } = useAiwsText()
   useOutlineVersion()
@@ -91,9 +93,9 @@ function useDataController(): DataController {
   const takeFiles = useCallback(async (files: File[], place: Place, folder: boolean) => {
     if (files.length === 0) return
     if (!folder && files.length === 1 && tabularKind(files[0].name, new Uint8Array(await files[0].slice(0, 64 * 1024).arrayBuffer()))) {
-      if (tableImports.busy) { store.notify('info', aiwsT('aiworkspace.import.busy')); return }
+      if (tableImportsOf(store).busy) { store.notify('info', aiwsT('aiworkspace.import.busy')); return }
       const bytes = new Uint8Array(await files[0].arrayBuffer())
-      tableImports.open({ source: { kind: 'file', name: files[0].name, bytes }, step: 'ask', destination: { folderId: place.parentId },
+      tableImportsOf(store).open({ source: { kind: 'file', name: files[0].name, bytes }, step: 'ask', destination: { folderId: place.parentId },
         insertAsFile: () => { void importFiles(store, place, files, false).then((id) => { if (id) tabs.open(id) }) } })
       return
     }
@@ -105,12 +107,12 @@ function useDataController(): DataController {
   }, [store, tabs])
   // the menu's "paste a table": the system clipboard read on request; refused, the user is pointed to Ctrl/⌘V (剪贴板规范 §3.2)
   const pasteTable = useCallback(async (place: Place) => {
-    if (tableImports.busy) { store.notify('info', aiwsT('aiworkspace.import.busy')); return }
+    if (tableImportsOf(store).busy) { store.notify('info', aiwsT('aiworkspace.import.busy')); return }
     const read = await readClipboardCommand()
     if (!read.ok) { store.notify('info', t('aiworkspace.datamode.pasteDenied')); return }
     const source = clipboardTable(read.reader)
     if (!source) { store.notify('info', t('aiworkspace.datamode.pasteNone')); return }
-    tableImports.open({ source, step: 'wizard', destination: { folderId: place.parentId } })
+    tableImportsOf(store).open({ source, step: 'wizard', destination: { folderId: place.parentId } })
   }, [store, t])
   const host = useMemo<DataHost>(() => ({
     open,
@@ -125,8 +127,8 @@ function useDataController(): DataController {
       if (kind === 'table') {
         void pickFile.file(TABULAR_ACCEPT).then(async (file) => {
           if (!file) return
-          if (tableImports.busy) { store.notify('info', aiwsT('aiworkspace.import.busy')); return }
-          tableImports.open({ source: { kind: 'file', name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) }, step: 'wizard', destination: { folderId: place.parentId } })
+          if (tableImportsOf(store).busy) { store.notify('info', aiwsT('aiworkspace.import.busy')); return }
+          tableImportsOf(store).open({ source: { kind: 'file', name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) }, step: 'wizard', destination: { folderId: place.parentId } })
         })
         return
       }
@@ -137,18 +139,19 @@ function useDataController(): DataController {
   // a table pasted while the data mode has the focus goes into the current folder (表格数据导入 TODO §4)
   useEffect(() => {
     const onPaste = (event: ClipboardEvent) => {
+      if (!inFront(windowId) || event.defaultPrevented) return
       const el = event.target instanceof Element ? event.target : null
-      if (el?.closest('input, textarea, select, [contenteditable="true"], [contenteditable="plaintext-only"], .aiws-dialog') || !(el?.closest('.aiws-dm') || el === document.body)) return
+      if (el?.closest('input, textarea, select, [contenteditable="true"], [contenteditable="plaintext-only"], .aiws-dialog') || !(el?.closest('.aiws-dm') || windowBackground(windowId, el))) return
       const table = event.clipboardData ? clipboardTable(readTransferEvent(event.clipboardData)) : null
-      if (!table || tableImports.busy) return
+      if (!table || tableImportsOf(store).busy) return
       const current = activeEntity && acceptsData(activeEntity) ? activeEntity.entity_id : activeEntity?.parent_id && acceptsData(store.outline.get(activeEntity.parent_id)) ? activeEntity.parent_id : DATA_ID
       if (!store.outline.get(current)?.capabilities.includes('structure')) return
       event.preventDefault()
-      tableImports.open({ source: table, step: 'wizard', destination: { folderId: current } })
+      tableImportsOf(store).open({ source: table, step: 'wizard', destination: { folderId: current } })
     }
     window.addEventListener('paste', onPaste)
     return () => window.removeEventListener('paste', onPaste)
-  }, [store, activeEntity])
+  }, [store, activeEntity, windowId])
   const dialogs = (
     <>
       <input ref={local} type="file" multiple hidden data-testid="aiws-dm-local-input" onChange={(event) => {

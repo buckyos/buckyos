@@ -392,6 +392,7 @@ export interface WorkspaceSession {
   /** The work log (K3): newest first, what this caller may read; `before` is the previous page's `next_before`. Needs the backend. */
   workLog(params?: { before?: string | null; limit?: number; filter?: WorkLogFilter }): Promise<WorkLogPage>
 
+  revoke?(): void
   close(): void
   /** Resolves once a closed session released what it held exclusively (replica database, holder lock). */
   whenClosed(): Promise<void>
@@ -981,6 +982,10 @@ export class OnlineWorkspaceSession implements WorkspaceSession {
   async setMapLocation(entityId: string, location: MapLocation | null) { return unwrap(await this.client.setMapLocation(this.ws, entityId, location)) }
   async workLog(params: { before?: string | null; limit?: number; filter?: WorkLogFilter } = {}) { return unwrap(await this.client.workLog(this.ws, params)) }
 
+  revoke() {
+    this.setStatus({ kind: 'stopped', code: 'PERMISSION_DENIED', detail: STOP_TEXT.PERMISSION_DENIED })
+  }
+
   close() {
     this.closed = true
     this.waitAbort?.abort()
@@ -1166,6 +1171,6 @@ function pumpStills() {
     }, () => job.resolve(null)).finally(() => { runningStills--; pumpStills() })
   }
 }
-function queueStill(fetch: () => Promise<Blob>): Promise<Blob | null> {
+export function queueStill(fetch: () => Promise<Blob>): Promise<Blob | null> {
   return new Promise((resolve) => { stillQueue.push({ fetch, resolve, tries: 0, due: Date.now() }); pumpStills() })
 }

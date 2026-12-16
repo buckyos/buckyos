@@ -3,6 +3,7 @@
  * shared MenuList, with its submenus beside it — and on a phone the same items as a bottom panel entered one level at a
  * time, with "back". Outside pointer and Esc close both. A long press on a touch row opens the menu like a right click. */
 
+import { useWorkspaceEvent, useWorkspaceRoot } from '../window'
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
@@ -13,13 +14,14 @@ import './datamode.css'
 export interface MenuAt { x: number; y: number }
 
 function useDismiss(ref: React.RefObject<HTMLElement | null>, onClose: () => void) {
+  const ownsEvent = useWorkspaceEvent()
   useEffect(() => {
-    const onDown = (event: PointerEvent) => { if (!ref.current?.contains(event.target as Node)) onClose() }
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.stopPropagation(); onClose() } }
+    const onDown = (event: PointerEvent) => { if (ownsEvent(event) && !ref.current?.contains(event.target as Node)) onClose() }
+    const onKey = (event: KeyboardEvent) => { if (ownsEvent(event) && event.key === 'Escape') { event.stopPropagation(); onClose() } }
     window.addEventListener('pointerdown', onDown, true)
     window.addEventListener('keydown', onKey, true)
     return () => { window.removeEventListener('pointerdown', onDown, true); window.removeEventListener('keydown', onKey, true) }
-  }, [ref, onClose])
+  }, [ownsEvent, ref, onClose])
 }
 
 /** A menu at a screen point (viewport coordinates), kept inside the application. */
@@ -27,7 +29,7 @@ export function FloatingMenu({ at, items, label, testId, onClose }: { at: MenuAt
   const ref = useRef<HTMLDivElement>(null)
   useOverlayMounted(true)
   useDismiss(ref, onClose)
-  const host = (document.querySelector('.aiws-root') as HTMLElement | null) ?? document.body
+  const host = useWorkspaceRoot()
   return createPortal(
     <div ref={ref} className="aiws-dm-floating" style={{ left: at.x, top: at.y - 6 }} onPointerDown={(event) => event.stopPropagation()}>
       <MenuList items={items} label={label} className="aiws-popover is-floating aiws-dm-menu" testId={testId} onDone={onClose} />
@@ -47,7 +49,7 @@ export function SheetMenu({ items, label, testId, onClose }: { items: MenuItem[]
   const pressed = useRef(false)
   const level = path.at(-1)
   const shown = level?.items ?? items
-  const host = (document.querySelector('.aiws-root') as HTMLElement | null) ?? document.body
+  const host = useWorkspaceRoot()
   return createPortal(
     <div className="aiws-dm-sheet-backdrop">
       <div ref={ref} className="aiws-dm-sheet" role="menu" aria-label={level?.label ?? label} data-testid={testId}

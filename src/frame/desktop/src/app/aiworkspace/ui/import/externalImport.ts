@@ -31,53 +31,63 @@ export interface ExternalHandover {
 
 export type ExternalImport = ExternalHandover & {
   id: number
+  windowId?: string
   /** Why the canvas shown cannot take it now (read-only, presenting, another import asking); without a target, why it
    * came back to the panel. */
   blocked: string | null
 }
 
 class ExternalImports {
-  private pending: ExternalImport | null = null
+  private readonly pending = new Map<number, ExternalImport>()
+  private readonly importing = new Set<number>()
   private next = 1
   private readonly emitter = new Emitter()
   readonly subscribe = this.emitter.subscribe
-  snapshot = () => this.pending
-  /** Hand content over; it replaces what is still waiting. Returns its id. */
-  offer(handover: ExternalHandover): number {
-    this.pending = { ...handover, id: this.next++, blocked: null }
-    this.emitter.emit()
-    return this.pending.id
+
+  snapshot(windowId?: string) {
+    for (const request of this.pending.values()) {
+      if (request.windowId === windowId) return this.importing.has(request.id) ? null : request
+    }
+    return null
   }
-  /** The canvas it goes to takes it to import (null when there is none, or it was taken). */
-  take(id: number): ExternalHandover | null {
-    if (this.pending?.id !== id) return null
-    const { id: _id, blocked: _blocked, ...handover } = this.pending
-    void _id
-    void _blocked
-    this.pending = null
+
+  offer(handover: ExternalHandover, windowId?: string): number {
+    const id = this.next++
+    this.pending.set(id, { ...handover, id, windowId, blocked: null })
     this.emitter.emit()
-    return handover
+    return id
   }
-  /** The canvas shown says why it cannot take the files now. */
+
+  take(id: number, windowId?: string): ExternalHandover | null {
+    const request = this.snapshot(windowId)
+    if (request?.id !== id) return null
+    this.importing.add(id)
+    this.emitter.emit()
+    return request
+  }
+
   block(id: number, reason: string | null) {
-    if (this.pending?.id !== id || this.pending.blocked === reason) return
-    this.pending = { ...this.pending, blocked: reason }
+    const request = this.pending.get(id)
+    if (!request || request.blocked === reason) return
+    this.pending.set(id, { ...request, blocked: reason })
     this.emitter.emit()
   }
-  /** Where it goes, chosen in the window's panel (a handover that came without a target), or the canvas made for it;
-   * null sends it back to the panel, `reason` saying there why (its canvas is gone, or could not be made). */
-  retarget(id: number, target: HandoverTarget | null, reason: string | null = null) {
-    if (this.pending?.id !== id) return
-    this.pending = { ...this.pending, target, blocked: target ? null : reason }
+
+  retarget(id: number, target: HandoverTarget | null, reason: string | null = null, windowId?: string) {
+    const request = this.pending.get(id)
+    if (!request || this.importing.has(id)) return
+    this.pending.set(id, { ...request, windowId: windowId ?? request.windowId, target, blocked: target ? null : reason })
     this.emitter.emit()
   }
-  cancel(id?: number) {
-    if (id !== undefined && this.pending?.id !== id) return
-    this.pending = null
-    this.emitter.emit()
+
+  cancel(id: number) {
+    this.importing.delete(id)
+    if (this.pending.delete(id)) this.emitter.emit()
   }
-  /** The workspace the Desktop's AI Workspace window shows now (the panel marks it and starts there). */
-  windowWorkspace: string | null = null
+
+  close(windowId: string) {
+    for (const [id, request] of this.pending) if (request.windowId === windowId) this.cancel(id)
+  }
 }
 
 export const externalImports = new ExternalImports()

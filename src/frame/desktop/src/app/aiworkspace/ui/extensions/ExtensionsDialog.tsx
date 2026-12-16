@@ -294,7 +294,7 @@ function DefinitionPanel({ def, canBuild, onInsert, onUpgrade }: { def: EntityEn
       <section className="aiws-ext-section aiws-ext-users">
         <div className="aiws-ext-section-head">
           <span className="aiws-ext-section-title">{t('aiworkspace.ext.instances', { count: users.length })}</span>
-          {canBuild && <button type="button" data-testid="aiws-ext-insert" onClick={() => { if (requestInsertDefinition(def.entity_id)) onInsert(); else store.notify('info', t('aiworkspace.ext.openCanvasFirst')) }}><Plus size={15} aria-hidden="true" />{t('aiworkspace.ext.insertInstance')}</button>}
+          {canBuild && <button type="button" data-testid="aiws-ext-insert" onClick={() => { if (requestInsertDefinition(store, def.entity_id)) onInsert(); else store.notify('info', t('aiworkspace.ext.openCanvasFirst')) }}><Plus size={15} aria-hidden="true" />{t('aiworkspace.ext.insertInstance')}</button>}
         </div>
         {users.length > 0 && <ul>{users.map((u) => <li key={u.entity_id}><span>{u.title || u.entity_id}</span><code>{u.entity_id}</code></li>)}</ul>}
       </section>

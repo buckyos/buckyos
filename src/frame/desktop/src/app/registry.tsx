@@ -67,7 +67,7 @@ export function resolveDesktopApps(
   return apps
     .filter((app) => supportsFormFactor(app, formFactor))
     .map((app) => {
-      const catalogId = desktopCatalogIdForLogicalApp(app.logicalAppId ?? app.id)
+      const catalogId = app.workspace ? 'aiworkspace' : desktopCatalogIdForLogicalApp(app.logicalAppId ?? app.id)
       const loader = appLoaders[catalogId]
         ?? (app.webHosts?.length ? WebAppFramePanel : undefined)
       return { ...app, loader }

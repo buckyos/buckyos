@@ -44,6 +44,7 @@
  * after it near an edge; on the map's blank space: pinned there (a free topic, R16); outside the map: refused (R9). The
  * other nodes show the proposed layout while the pointer moves. Resizing a node writes its size only; nodes do not turn. */
 
+import { inFront, useWorkspaceWindow } from '../../window'
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { Lock, RotateCw } from 'lucide-react'
 import { COMPOSITE, isTextView } from '@controls/contract'
@@ -304,6 +305,7 @@ export function RenderHost(props: RenderHostProps) {
   const { camera, laid, index, selection, mode, editing, canLayout } = props
   const store = useStore()
   const { t } = useAiwsText()
+  const windowId = useWorkspaceWindow()
   const budget = useContext(BudgetContext)
   const rootRef = useRef<HTMLDivElement>(null)
   const worldRef = useRef<HTMLDivElement>(null)
@@ -1312,6 +1314,7 @@ export function RenderHost(props: RenderHostProps) {
 
   useEffect(() => {
     const down = (event: KeyboardEvent) => {
+      if (!inFront(windowId)) return
       if (event.defaultPrevented || (event.target instanceof Element && event.target.closest('.aiws-floating-frame, .aiws-floating-list'))) return
       shiftHeld.current = event.shiftKey
       if (event.code === 'Space' && !insideEditor(event.target)) { spaceHeld.current = true }
@@ -1321,7 +1324,7 @@ export function RenderHost(props: RenderHostProps) {
     window.addEventListener('keydown', down)
     window.addEventListener('keyup', up)
     return () => { window.removeEventListener('keydown', down); window.removeEventListener('keyup', up) }
-  }, [finishDrag])
+  }, [finishDrag, windowId])
 
 
   /** The context menu of the Block at `p` (selecting it first) or of the blank spot. */
@@ -1822,7 +1825,7 @@ export function RenderHost(props: RenderHostProps) {
         const l = hit ? laid.get(hit.id) : undefined
         if (!hit || !l || l.isGroup) return
         // reading: a media Block opens — plays in place, or shows its preview (多媒体对象 §4.1)
-        if (!policy.editContent) { if (l.entity.view_type === 'asset') requestIntent(hit.id, 'open'); return }
+        if (!policy.editContent) { if (l.entity.view_type === 'asset') requestIntent(store, hit.id, 'open'); return }
         // a line's label is typed in place (标准对象的交互改进 §4.4)
         if (l.connector && !lineEditable(hit.id)) return
         editBlockAt(l, p)

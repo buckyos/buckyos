@@ -48,7 +48,8 @@ async function expectEnglish(page: Page, where: string) {
 /** The Desktop's language setting, changed live while the workspace stays open: minimise the AI Workspace
  * window, Settings → Appearance → Language, close Settings, bring the workspace back. */
 async function switchLanguage(page: Page, locale: SupportedLocale) {
-  const workspace = page.getByTestId('window-aiworkspace')
+  const workspace = page.getByTestId(/^window-aiws-/)
+  const appId = (await workspace.getAttribute('data-testid'))!.slice('window-'.length)
   await workspace.getByRole('button', { name: desktopLabel('common.minimize') }).click()
   await openFromAllApps(page, 'settings')
   const settings = page.getByTestId('window-settings')
@@ -56,8 +57,8 @@ async function switchLanguage(page: Page, locale: SupportedLocale) {
   await settings.getByTestId('settings-language').selectOption(locale)
   await settings.getByRole('button', { name: desktopLabel('common.close') }).first().click()
   await expect(settings).toHaveCount(0)
-  await page.getByTestId('desktop-app-aiworkspace').click()
-  await expect(page.getByTestId('aiws-workspace')).toBeVisible()
+  await openFromAllApps(page, appId)
+  await expect(workspace.getByTestId('aiws-workspace')).toBeVisible()
 }
 
 test.beforeEach(async ({ page }) => {

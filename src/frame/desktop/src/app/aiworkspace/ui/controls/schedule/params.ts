@@ -14,8 +14,6 @@ type Values = Record<string, Json>
 type Config = { definitions?: Param[]; defaults?: Values; embedded?: boolean }
 const keyOf = (id: string) => 'surface:' + id + '/params'
 const links = new WeakMap<WorkspaceStore, { initial: URLSearchParams; released: Set<string>; emitter: Emitter; version: number }>()
-const locationParams = () => new URLSearchParams(typeof window === 'undefined' ? '' : window.location.search)
-const initial = locationParams()
 
 function release(state: { version: number; emitter: Emitter }) {
   state.version += 1
@@ -25,11 +23,17 @@ function release(state: { version: number; emitter: Emitter }) {
 function linkState(store: WorkspaceStore) {
   let state = links.get(store)
   if (!state) {
-    const now = locationParams()
-    state = { initial: [...now.keys()].some(k => k.startsWith('p.')) ? now : initial, released: new Set(), emitter: new Emitter(), version: 0 }
+    state = { initial: new URLSearchParams(), released: new Set(), emitter: new Emitter(), version: 0 }
     links.set(store, state)
   }
   return state
+}
+
+export function setLinkParams(store: WorkspaceStore, params: URLSearchParams) {
+  const state = linkState(store)
+  state.initial = params
+  state.released.clear()
+  release(state)
 }
 
 export function surfaceOf(store: WorkspaceStore, id?: string) {
@@ -133,7 +137,8 @@ export function watchParams(store: WorkspaceStore, cellId: string, notify: () =>
     if (rev() !== last) { last = rev(); notify() }
   })
   const acl = store.session.subscribeAcl(notify)
-  return () => { personal(); defs(); acl() }
+  const link = linkState(store).emitter.subscribe(notify)
+  return () => { personal(); defs(); acl(); link() }
 }
 
 export async function readParams(store: WorkspaceStore, id: string) {

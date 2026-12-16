@@ -873,6 +873,8 @@ export class ReplicaWorkspaceSession implements WorkspaceSession {
     return this.direct.workLog(params)
   }
 
+  revoke() { this.stop('PERMISSION_DENIED') }
+
   close() {
     if (this.disposed) return
     this.disposed = true

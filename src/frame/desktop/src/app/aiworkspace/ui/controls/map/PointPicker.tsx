@@ -3,6 +3,7 @@
  * draft that asked and closes; nothing is written here, and no map, table or Block is made for it. The map is the Map
  * control's (the same tiles, the same projection), opened for this one choice. */
 
+import { useWorkspaceRoot } from '../../window'
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { Locate, MapPin, Minus, Plus, X } from 'lucide-react'
@@ -117,7 +118,7 @@ export function PointPicker({ initial, places = NO_PLACES, title, onUse, onCance
   }
   const zoom = (by: number) => { if (camera) setCam(zoomCamera(camera, size, Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, camera.zoom + by)))) }
   const pin = camera && point ? screenPoint(camera, size, point.lat, point.lon) : null
-  const host = (document.querySelector('.aiws-root') as HTMLElement | null) ?? document.body
+  const host = useWorkspaceRoot()
   return createPortal(
     <div className={`aiws-point-picker${phone ? ' is-phone' : ''}`} role="dialog" aria-modal="true" aria-label={title} data-testid="aiws-point-picker"
       onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); onCancel() } }} onPointerDown={(event) => event.stopPropagation()}>

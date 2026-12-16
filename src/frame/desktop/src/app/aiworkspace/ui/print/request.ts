@@ -3,6 +3,7 @@
  * and the person is told so, with path editing when they may edit paths here. The shell's host (PrintHost) opens the
  * dialog. "工作区 ▸ 打印字体…" (T6, Q17) asks the same host for the fonts dialog. */
 
+import { perWorkspace } from '../../state/emitter'
 import type { EntityEnvelope, KeyedContent, ShowPathPayload } from '../../api/types'
 import { aiwsT } from '../../i18n'
 import { pathsOf, playable, resolveSteps } from '../../presentation/model'
@@ -15,19 +16,20 @@ export interface PrintTarget { surfaceId: string; mode: 'flow' | 'free'; paths: 
 
 type Request = { kind: 'print'; target: PrintTarget } | { kind: 'fonts' }
 
-const listeners = new Set<(request: Request) => void>()
+const listenersOf = perWorkspace(() => new Set<(request: Request) => void>())
 
-export function onPrintRequest(listener: (request: Request) => void): () => void {
+export function onPrintRequest(store: WorkspaceStore, listener: (request: Request) => void): () => void {
+  const listeners = listenersOf(store)
   listeners.add(listener)
   return () => { listeners.delete(listener) }
 }
 
-function emit(request: Request) {
-  for (const listener of [...listeners]) listener(request)
+function emit(store: WorkspaceStore, request: Request) {
+  for (const listener of [...listenersOf(store)]) listener(request)
 }
 
-export function requestPrintFonts() {
-  emit({ kind: 'fonts' })
+export function requestPrintFonts(store: WorkspaceStore) {
+  emit(store, { kind: 'fonts' })
 }
 
 /** The presentation paths with a step that plays on `surfaceId`, in tree order. */
@@ -44,12 +46,12 @@ export async function pathsThrough(store: WorkspaceStore, surfaceId: string): Pr
 /** The entry's run: the dialog, or for a free canvas without a path the reason (and path editing, `editPaths`). */
 export async function beginPrint(store: WorkspaceStore, surface: EntityEnvelope, editPaths: (() => void) | null): Promise<void> {
   if (surface.layout?.mode !== 'free') {
-    emit({ kind: 'print', target: { surfaceId: surface.entity_id, mode: 'flow', paths: [] } })
+    emit(store, { kind: 'print', target: { surfaceId: surface.entity_id, mode: 'flow', paths: [] } })
     return
   }
   const paths = await pathsThrough(store, surface.entity_id)
   if (paths.length > 0) {
-    emit({ kind: 'print', target: { surfaceId: surface.entity_id, mode: 'free', paths } })
+    emit(store, { kind: 'print', target: { surfaceId: surface.entity_id, mode: 'free', paths } })
     return
   }
   store.notify('info', aiwsT('aiworkspace.print.noPath'), editPaths ? { label: aiwsT('aiworkspace.print.editPaths'), run: editPaths } : undefined)

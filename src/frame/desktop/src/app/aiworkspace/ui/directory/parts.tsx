@@ -2,6 +2,7 @@
  * a sheet from the bottom on a phone, both drawn over the workspace (not inside a transformed canvas Block) — the row
  * pictures, the upload list and the preview. */
 
+import { useWorkspaceEvent, useWorkspaceRoot } from '../window'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type SyntheticEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { ObjectImage } from '../../../../presentation/ObjectIcon'
@@ -25,7 +26,6 @@ import { entriesAt, placeInside, placeOf, samePlace, type Crumb, type DirectoryC
 import type { Resolution } from './ops'
 import { uploadQueue, type UploadJob } from './uploads'
 
-const portalRoot = () => (document.querySelector('.aiws-root') as HTMLElement | null) ?? document.body
 const stop = (event: SyntheticEvent) => event.stopPropagation()
 
 // ---- menus
@@ -73,11 +73,12 @@ export function DirDialog({ label, testId, onClose, children, actions }: { label
   const close = useRef(onClose)
   useEffect(() => { close.current = onClose })
   useOverlayMounted()
+  const ownsEvent = useWorkspaceEvent()
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.stopPropagation(); close.current() } }
+    const onKey = (event: KeyboardEvent) => { if (ownsEvent(event) && event.key === 'Escape') { event.stopPropagation(); close.current() } }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [])
+  }, [ownsEvent])
   return createPortal(
     <div className={`aiws-modal-backdrop aiws-dir-backdrop${phone ? ' is-sheet' : ''}`} onClick={stop} onDoubleClick={stop} onKeyDown={stop} onContextMenu={stop} onWheel={stop}
       onPointerDown={(event) => { event.stopPropagation(); if (event.target === event.currentTarget) onClose() }}>
@@ -90,7 +91,7 @@ export function DirDialog({ label, testId, onClose, children, actions }: { label
         <div className="aiws-dialog-actions aiws-dir-dialog-actions">{actions}</div>
       </div>
     </div>,
-    portalRoot(),
+    useWorkspaceRoot(),
   )
 }
 
@@ -407,6 +408,7 @@ export function Stars({ rating, name, onRate, compact }: { rating: Rating; name:
  * / next go through the same files. `start` is the file opened from the list; `onShown` follows the preview's own paging. */
 export function PreviewPane({ album, immersive, files, start, allowExport, reader, onRate, onShown, onClose,actions,error,raters,displayName }: { album?:boolean; immersive:boolean; error:string|null; raters:number; displayName:(id?:string)=>string; actions:(file:PreviewFile)=>ReactNode; files: PreviewFile[]; start: string; allowExport: boolean; reader: AssetReader; onRate: ((key: string, value: number | null) => void) | null; onShown: (key: string) => void; onClose: () => void }) {
   const { t } = useAiwsText()
+  const portal = useWorkspaceRoot()
   const store = useStore()
   const phone = usePhone()
   const full = phone || immersive
@@ -476,5 +478,5 @@ export function PreviewPane({ album, immersive, files, start, allowExport, reade
       </div>}
     </div>
   )
-  return full ? createPortal(body, portalRoot()) : body
+  return full ? createPortal(body, portal) : body
 }

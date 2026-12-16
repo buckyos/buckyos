@@ -3,6 +3,7 @@
  * pre-check (unchanged: still-referenced data is not deleted, references this caller cannot see are only said to
  * exist). Full screen on a phone (§6.1), a modal elsewhere. */
 
+import { useWorkspaceEvent, useWorkspaceRoot } from '../window'
 import { createElement, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
@@ -26,12 +27,13 @@ function Dialog({ label, testId, onClose, children, actions }: { label: string; 
   const close = useRef(onClose)
   useEffect(() => { close.current = onClose })
   useOverlayMounted()
+  const ownsEvent = useWorkspaceEvent()
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.stopPropagation(); close.current() } }
+    const onKey = (event: KeyboardEvent) => { if (ownsEvent(event) && event.key === 'Escape') { event.stopPropagation(); close.current() } }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [])
-  const host = (document.querySelector('.aiws-root') as HTMLElement | null) ?? document.body
+  }, [ownsEvent])
+  const host = useWorkspaceRoot()
   return createPortal(
     <div className={`aiws-modal-backdrop aiws-dm-backdrop${phone ? ' is-phone' : ''}`} onPointerDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
       <div className="aiws-dialog aiws-dm-dialog" role="dialog" aria-modal="true" aria-label={label} data-testid={testId}>

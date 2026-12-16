@@ -451,19 +451,23 @@ export class WorkspaceStore {
    * the saves that can still complete. Resolves with what would still be lost. */
   async prepareLeave(timeoutMs = 4000): Promise<{ unsaved: number; attention: number; memoryOnly: number }> {
     const active = document.activeElement
-    if (active instanceof HTMLElement && active !== document.body) active.blur()
+    if (active instanceof HTMLElement && this.root?.contains(active)) active.blur()
     const deadline = Date.now() + timeoutMs
+    let savingUserState = true
+    void this.userState.flush().finally(() => { savingUserState = false })
     await new Promise((resolve) => window.setTimeout(resolve, 50))
-    while (Date.now() < deadline && this.leaveSummary().unsaved > 0 && this.session.status().kind === 'live') {
+    while (Date.now() < deadline && (savingUserState || this.leaveSummary().unsaved > 0) && this.session.status().kind === 'live') {
       await new Promise((resolve) => window.setTimeout(resolve, 100))
     }
     return this.leaveSummary()
   }
 
   private disposed = false
+  private root: HTMLElement | null = null
 
   /** Mount/unmount pairing that survives React's development double-mount: a release is undone by a retain that follows at once. */
-  retain() {
+  retain(root: HTMLElement | null = null) {
+    this.root = root
     if (this.disposeTimer !== null) { window.clearTimeout(this.disposeTimer); this.disposeTimer = null }
   }
 

@@ -6,7 +6,7 @@
  * go to test-results/aiworkspace-preview-import/. */
 
 import type { Locator, Page } from '@playwright/test'
-import { backToList, openCanvas, test, expect, type Api } from './fixtures'
+import { backToList, openCanvas, workspaceWindow, test, expect, type Api } from './fixtures'
 
 const ALICE = 'tok-alice'
 const BOB = 'tok-bob'
@@ -38,18 +38,24 @@ const onCanvas = async (api: Api, ws: Ws | string, surfaceId: string) => (await 
 
 /** The AI Workspace window out of the way (it is maximised over the desktop icons); the import brings it back. */
 async function minimizeWorkspaceWindow(page: Page) {
-  const workspaceWindow = page.getByTestId('window-aiworkspace')
-  if (await workspaceWindow.isVisible()) await workspaceWindow.getByRole('button', { name: /^(Minimize|最小化)$/ }).click()
+  const windows = page.locator('[data-testid^="window-aiws-"]:visible, [data-testid="window-aiworkspace"]:visible')
+  for (const win of (await windows.all()).reverse()) {
+    await win.getByRole('button', { name: /^(Minimize|最小化)$/ }).dispatchEvent('click')
+  }
 }
 
 /** The mock Files window in Documents. */
 async function filesInDocuments(page: Page): Promise<Locator> {
   await minimizeWorkspaceWindow(page)
-  await page.getByTestId('desktop-app-files').click()
+  const preview = page.getByTestId('window-preview')
+  if (await preview.isVisible()) await preview.getByRole('button', { name: /^(Minimize|最小化)$/ }).click()
   const files = page.getByTestId('window-files')
+  if (!await files.isVisible()) await page.getByTestId('desktop-app-files').click()
   await expect(files).toBeVisible()
   const marker = files.getByRole('cell', { name: /^Friend Contract Draft\.pdf/ }).first()
-  if (!(await marker.isVisible())) await files.getByRole('cell', { name: /^Documents/ }).first().dblclick()
+  const documents = files.getByRole('cell', { name: /^Documents/ }).first()
+  await expect(marker.or(documents).first()).toBeVisible()
+  if (await documents.isVisible()) await documents.dblclick()
   await expect(marker).toBeVisible()
   return files
 }
@@ -116,9 +122,9 @@ async function chooseCanvas(page: Page, workspaceId: string, surfaceId?: string)
 
 /** The canvas the AI Workspace window shows. */
 async function expectShown(page: Page, workspaceId: string, surfaceId: string) {
-  const workspace = page.getByTestId('aiws-workspace')
+  const workspace = workspaceWindow(page, workspaceId).getByTestId('aiws-workspace')
   await expect(workspace).toHaveAttribute('data-workspace-id', workspaceId, { timeout: 30_000 })
-  await expect(page.locator(`[data-testid="aiws-canvas"][data-surface-id="${surfaceId}"], [data-testid="aiws-flow"][data-surface-id="${surfaceId}"]`).first()).toBeVisible({ timeout: 30_000 })
+  await expect(workspace.locator(`[data-testid="aiws-canvas"][data-surface-id="${surfaceId}"], [data-testid="aiws-flow"][data-surface-id="${surfaceId}"]`).first()).toBeVisible({ timeout: 30_000 })
 }
 
 test('PV-01 a PDF from Open with…: the panel, the canvas, the ask step, the workspace', async ({ page, api }) => {
@@ -225,8 +231,8 @@ test('HO-01 the panel: cancelling hands nothing over; a read-only canvas says wh
   await expect(panel.getByTestId('aiws-handover-new-workspace-title')).toHaveValue('Kyoto Trip Plan')
   await panel.getByTestId('aiws-handover-create-import').click()
   await expect(panel).toHaveCount(0, { timeout: 30_000 })
-  const workspace = page.getByTestId('aiws-workspace')
-  await expect(workspace).not.toHaveAttribute('data-workspace-id', mine.workspace_id, { timeout: 30_000 })
+  const workspace = page.locator(`[data-testid="aiws-workspace"]:not([data-workspace-id="${mine.workspace_id}"])`)
+  await expect(workspace).toBeVisible({ timeout: 30_000 })
   const created = await workspace.getAttribute('data-workspace-id')
   expect(created).toBeTruthy()
   const info = await api.rpc(ALICE, 'ws.get_info', { workspace_id: created! }) as { title: string }
@@ -234,24 +240,30 @@ test('HO-01 the panel: cancelling hands nothing over; a read-only canvas says wh
   await expect.poll(async () => JSON.stringify(await live(api, created!)), { timeout: 30_000 }).toMatch(/mindmap/i)
 })
 
-test('HO-02 the window is reused: another workspace is left, a closed window opens on the canvas', async ({ page, api }) => {
+test('HO-02 an import opens B independently and another import reuses A', async ({ page, api }) => {
   const first = await canvasWorkspace(api, 'Reuse A')
   const second = await canvasWorkspace(api, 'Reuse B', [['sf-b', 'B 画布']])
   await openCanvas(page, ALICE, first.workspace_id)
 
-  // another workspace: the window leaves the one it shows (nothing unsaved here, so no question) and opens the target
+  const a = workspaceWindow(page, first.workspace_id)
+  const b = workspaceWindow(page, second.workspace_id)
+  const firstId = await a.getAttribute('data-window-id')
+  await a.evaluate(el => { (el as HTMLElement).dataset.marker = 'same-A' })
   await importFromPreviewMore(page, /^Kyoto Trip Plan\.md/)
   await chooseCanvas(page, second.workspace_id)
   await expectShown(page, second.workspace_id, 'sf-b')
   await expect.poll(async () => (await onCanvas(api, second, 'sf-b')).length, { timeout: 30_000 }).toBeGreaterThan(0)
-  await expect(page.getByTestId('window-aiworkspace')).toHaveCount(1)
-
-  // the window closed: opened again, straight onto the canvas chosen (not the last workspace)
-  await page.getByTestId('window-aiworkspace').getByRole('button', { name: /^(Close|关闭)$/ }).click()
-  await expect(page.getByTestId('window-aiworkspace')).toHaveCount(0)
+  await expect(page.getByTestId('aiws-workspace')).toHaveCount(2)
+  expect(await b.getAttribute('data-window-id')).not.toBe(firstId)
+  await expect(a.getByTestId('aiws-workspace')).toHaveAttribute('data-workspace-id', first.workspace_id)
+  expect(await onCanvas(api, first, 'sf-p')).toHaveLength(0)
+  await b.getByRole('button', { name: /^(Close|关闭)$/ }).click()
+  await expect(b).toHaveCount(0)
   await importFromPreviewMore(page, /^Kyoto Trip Plan\.md/)
   await chooseCanvas(page, first.workspace_id)
   await expectShown(page, first.workspace_id, 'sf-p')
+  await expect(a).toHaveAttribute('data-marker', 'same-A')
+  await expect(page.getByTestId('aiws-workspace')).toHaveCount(1)
   await expect.poll(async () => (await onCanvas(api, first, 'sf-p')).length, { timeout: 30_000 }).toBeGreaterThan(0)
   await page.screenshot({ path: `${SHOTS}/ho02-reopened.png` })
 })
@@ -281,7 +293,7 @@ test('HO-04 a chat attachment is read where it was received and imported', async
   await page.getByTestId('desktop-app-messagehub').click()
   const hub = page.getByTestId('window-messagehub')
   await expect(hub).toBeVisible()
-  await hub.getByText(/^Alice/).first().click()
+  await hub.getByRole('button', { name: /^Alice Chen .*brief for Friday/ }).click()
   const message = hub.getByTestId('conversation-history').getByTestId('attachment-file').filter({ hasText: 'design-brief.pdf' }).first()
   await expect(message).toBeVisible({ timeout: 20_000 })
   const row = message.locator('xpath=ancestor::*[@data-message-id][1]')

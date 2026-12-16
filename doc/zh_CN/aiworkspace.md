@@ -26,6 +26,16 @@ AiWorkspace 运行在用户自己的 Zone 里，数据保存在 Zone 的存储�
 | 界面 | `src/frame/desktop/src/app/aiworkspace/` | Desktop（WebUI）里的 AiWorkspace 应用 |
 | 命令行 | `buckyos aiws` | 给 Agent 和脚本用的入口 |
 
+## 从桌面打开工作区
+
+在「全部应用」或手机主页搜索工作区名，就能直接打开自己创建的工作区和他人共享给自己的工作区。同名条目会带上各自的启动标识。桌面的 AI Workspace 入口仍可恢复最近打开的工作区，也提供工作区列表、新建和导入。
+
+每个本区工作区有自己的窗口。可以把两个窗口并排放置，分别固定到任务栏、最小化和关闭。再次点击同一工作区会恢复原窗，保留当前画布、选中项和未提交的输入。打开指定记录的链接或导入文件时，只有目标工作区接收请求。
+
+在工作区卡片的「⋯」、工作区菜单或桌面「添加到桌面 → 应用」里选择工作区，即可添加快捷方式。移除快捷方式只删除自己桌面上的文件。改名或更换封面后，入口随目录刷新。失去访问权限时可清理遗留的快捷方式。BuckyOSApp 的「添加到首页」单独保存，与 Zone 桌面的快捷方式分开管理。
+
+浏览器中的 `/workspace` 是列表页。「在新标签页打开」会访问服务提供的短域地址。已加入的外区工作区直接在所属 Zone 打开，登录由该 Zone 处理。
+
 ## 数据模型
 
 ### 工作区和两棵树
@@ -340,7 +350,7 @@ HTML 控件的宿主接口第 8 版使用隔离的 iframe 和宿主消息接口�
 
 ### 服务
 
-AiWorkspace 是系统服务 `aiworkspace`，在 `127.0.0.1:4120` 监听，经网关路径 `/kapi/aiworkspace` 访问，协议是 kRPC（见 [内核流程：kRPC 端到端](flow-krpc.md)）。每个工作区还有自己的地址 `aiws-<workspace_id>.<Zone 主机名>`：在这里打开的是这个工作区的页面，发布（`ws.publish`）的内容也从这里访问。方法按前缀分组：
+AiWorkspace 是系统服务 `aiworkspace`，在 `127.0.0.1:4120` 监听，经网关路径 `/kapi/aiworkspace` 访问，协议是 kRPC（见 [内核流程：kRPC 端到端](flow-krpc.md)）。每个工作区还有自己的地址。例如 `ws_2612a0b3` 使用 `https://aiws-2612a0b3.<Zone 主机名>/`，工作区页面和发布（`ws.publish`）的内容都从这里访问。本区快捷方式只保存 `{"app":"aiws-2612a0b3"}`，外区标识还包含所属 Zone 主机名。目录与窗口由桌面和客户端管理，AppService 仍只管理服务。方法按前缀分组。
 
 | 前缀 | 用途 |
 | --- | --- |
@@ -390,6 +400,9 @@ Desktop 的 AiWorkspace 应用通过 WebSDK 调用服务，在浏览器里维护
 - 不可变发布，以及把工作区内容登记到用户的内容库。
 
 ## 对应实现
+
+- `src/frame/desktop/src/shared/workspaceApps.ts` 定义工作区启动标识与条目映射，供 Web 和客户端共用
+- `src/frame/desktop/src/models/workspaceDirectory.ts` 将当前身份可见的工作区合并到桌面运行时目录
 
 - `src/frame/aiworkspace/core/`：数据内核：对象模型、操作规划与校验（`plan.rs`）、权限（`access.rs`）、标准表（`standard.rs`）、定义的信任标记（`types.rs`）、新鲜度、许愿格契约
 - `src/frame/aiworkspace/store/`：SQLite 存储、对象保留、权限条目（`acl.rs`）、控件库与打包（`ext.rs`）、模板（`template.rs`）、打印包（`print.rs`）、许愿格运行（`wish/`）

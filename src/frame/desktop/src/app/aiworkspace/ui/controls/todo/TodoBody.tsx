@@ -777,7 +777,7 @@ export function TodoBody({ containerId, mode, active, size, phone, host }: Contr
     ...(view.mode === 'list' && levels ? [{ id: 'unfold', label: t('aiworkspace.todo.unfoldAll'), icon: <ListTree size={14} />, disabled: view.folded.length ? false : t('aiworkspace.todo.noneFoldedItems'), run: () => ctl.set({ folded: null }) } as MenuItem] : []),
     ...(view.mode === 'board' ? [{ id: 'expand', label: t('aiworkspace.todo.expandColumns'), icon: <PanelLeftOpen size={14} />, disabled: view.collapsed.length ? false : t('aiworkspace.todo.noneFolded'), run: () => ctl.set({ collapsed: [] }) } as MenuItem] : []),
     { id: 'status-settings', label: t('aiworkspace.todo.statusSettings'), icon: <Settings2 size={14} />, run: () => setPopover({ kind: 'settings', anchor: anchorOf(rootRef.current) }) },
-    ...(host !== 'page' ? [{ id: 'page', label: t('aiworkspace.datactl.openAsPage'), icon: <Expand size={14} />, run: () => openControlPage(containerId) } as MenuItem] : []),
+    ...(host !== 'page' ? [{ id: 'page', label: t('aiworkspace.datactl.openAsPage'), icon: <Expand size={14} />, run: () => openControlPage(store, containerId) } as MenuItem] : []),
     'separator',
     { id: 'set-default', label: t('aiworkspace.datactl.setDefault'), icon: <PanelLeftClose size={14} />, disabled: ctl.setDefault ? false : ctl.canChange ? t('aiworkspace.datactl.alreadyDefault') : t('aiworkspace.datactl.noUpdate'), run: () => ctl.setDefault?.() },
     { id: 'reset', label: t('aiworkspace.datactl.resetView'), icon: <Undo2 size={14} />, disabled: Object.keys(ctl.personal).length ? false : t('aiworkspace.datactl.alreadyDefault'), run: () => ctl.reset() },
@@ -855,7 +855,7 @@ export function TodoBody({ containerId, mode, active, size, phone, host }: Contr
       </div>
       {host === 'canvas' && (
         <button type="button" className="aiws-dc-iconbtn" aria-label={t('aiworkspace.blockui.menu')} title={t('aiworkspace.blockui.menu')} {...controlInputProps(active)} data-testid={`aiws-todo-menu-${containerId}`}
-          onClick={(e) => openBlockMenu(containerId, e.currentTarget)}><Ellipsis size={16} aria-hidden="true" /></button>
+          onClick={(e) => openBlockMenu(store, containerId, e.currentTarget)}><Ellipsis size={16} aria-hidden="true" /></button>
       )}
     </div>
   )

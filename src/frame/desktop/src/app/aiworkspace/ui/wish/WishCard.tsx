@@ -308,9 +308,9 @@ function PromptTab({ wishId, w, canEdit, cellId }: { wishId: string; w: WishStat
   const [focus, setFocus] = useState<HTMLTextAreaElement | null>(null)
   useEffect(() => {
     if (!cellId || !intent || intent.value !== 'end' || !focus || !canEdit) return
-    consumeIntent(cellId, intent)
+    consumeIntent(store, cellId, intent)
     focus.focus()
-  }, [cellId, intent, focus, canEdit])
+  }, [store, cellId, intent, focus, canEdit])
   const prompt = w.payload?.prompt ?? ''
   const change = async (value: string, field: HTMLTextAreaElement) => {
     if (draft !== null) { setDraft(value); return }
@@ -411,7 +411,7 @@ export function WishCard({ wishId, cellId, mode, readOnly, compact = false }: Wi
       <div className={`aiws-wc-status is-${status.kind}`} data-testid="aiws-wish-status" data-kind={status.kind} role={status.kind === 'failed' ? 'alert' : undefined} title={status.text}>{status.text}</div>
       {external && !compact && mode === 'edit' && (
         <button type="button" className="aiws-link aiws-wc-external" data-testid="aiws-wish-request-source"
-          onClick={() => openDataSourceRequest({ wishId, blockId: cellId ?? null, wanted: external })}>{t('aiworkspace.wishcard.requestSource')}</button>
+          onClick={() => openDataSourceRequest(store, { wishId, blockId: cellId ?? null, wanted: external })}>{t('aiworkspace.wishcard.requestSource')}</button>
       )}
     </>
   )

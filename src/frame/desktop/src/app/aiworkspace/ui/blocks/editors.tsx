@@ -257,7 +257,7 @@ export function NoteEditor({ entityId, entity, readOnly, startEditing = false, i
   // characters typed on the canvas while the note was only selected arrive as an intent
   const intent = useIntent(intentKey ?? '')
   const [intentSeen, setIntentSeen] = useState(0)
-  useEffect(() => { if (intent && intentKey && intent.seq === intentSeen) consumeIntent(intentKey, intent) }, [intent, intentKey, intentSeen])
+  useEffect(() => { if (intent && intentKey && intent.seq === intentSeen) consumeIntent(store, intentKey, intent) }, [store, intent, intentKey, intentSeen])
   if (note.error && !note.data) return <div className="aiws-error" role="alert">{t('aiworkspace.blocks.note.readFailed', { error: note.error })}</div>
   if (!note.data) return <div className="aiws-muted">{t('aiworkspace.blocks.loading')}</div>
   const payload = note.data.content.payload

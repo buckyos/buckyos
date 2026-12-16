@@ -11,6 +11,7 @@
  * canvas), as do ⋮⋮, a right click and Shift+F10. Whether a type has a heading line and whether ＋ offers it is the
  * type's own declaration (`traits`). */
 
+import { useWorkspaceEvent } from '../window'
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import type { ViewportDevice } from '@controls/placement'
 import { GripVertical, Plus } from 'lucide-react'
@@ -74,7 +75,7 @@ export function FlowSurface(props: FlowSurfaceProps) {
 
   // a click below the last Block continues writing: in the last text, or in a new one
   const continueWriting = () => {
-    if (last?.view_type === 'richtext' && last.type_id === 'buckyos.cell') { requestIntent(last.entity_id, 'newline'); return }
+    if (last?.view_type === 'richtext' && last.type_id === 'buckyos.cell') { requestIntent(store, last.entity_id, 'newline'); return }
     const text = registryEntries().find((entry) => entry.definition.type === 'richtext')
     if (text) props.insertAt(text, surfaceId, last?.entity_id ?? null)
   }
@@ -263,14 +264,15 @@ function Gutter({ entity, kind, ...props }: ItemProps & { entity: EntityEnvelope
   const [open, setOpen] = useState(false)
   useOverlayMounted(open)
   const ref = useRef<HTMLDivElement>(null)
+  const ownsEvent = useWorkspaceEvent()
   useEffect(() => {
     if (!open) return
-    const onDown = (event: PointerEvent) => { if (!ref.current?.contains(event.target as Node) && !insideSheet(event.target)) setOpen(false) }
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.stopPropagation(); setOpen(false) } }
+    const onDown = (event: PointerEvent) => { if (ownsEvent(event) && !ref.current?.contains(event.target as Node) && !insideSheet(event.target)) setOpen(false) }
+    const onKey = (event: KeyboardEvent) => { if (ownsEvent(event) && event.key === 'Escape') { event.stopPropagation(); setOpen(false) } }
     window.addEventListener('pointerdown', onDown, true)
     window.addEventListener('keydown', onKey, true)
     return () => { window.removeEventListener('pointerdown', onDown, true); window.removeEventListener('keydown', onKey, true) }
-  }, [open])
+  }, [ownsEvent, open])
   const { policy } = props
   const parentId = entity.parent_id ?? props.surfaceId
   const parent = store.outline.get(parentId)

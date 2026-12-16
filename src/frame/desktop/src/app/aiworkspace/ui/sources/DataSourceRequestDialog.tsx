@@ -20,7 +20,7 @@ import { objectUrl } from '../jarvis/context'
 import { panelAgent, sendToPanelSession } from '../jarvis/session'
 import { Modal } from '../shell/dialogs'
 import { useShell } from '../shell/shellContext'
-import { openDataSourceRequest, sourceRequests, type DataSourceRequest, type DataSourceWanted } from './sourceRequest'
+import { openDataSourceRequest, sourceRequestsOf, type DataSourceRequest, type DataSourceWanted } from './sourceRequest'
 
 const labelOf = (e: EntityEnvelope) => e.title || e.name || e.entity_id
 
@@ -100,7 +100,7 @@ function RequestDialog({ request, onClose }: { request: DataSourceRequest; onClo
         await sendToPanelSession(agent, text)
         onClose()
         store.notify('info', t('aiworkspace.sourcereq.sentAgent'))
-        openJarvis()
+        openJarvis(store)
         return
       }
       if (!owner) throw Error(t('aiworkspace.sourcereq.noOwner'))
@@ -147,7 +147,9 @@ function RequestDialog({ request, onClose }: { request: DataSourceRequest; onClo
 
 /** Mounted once by the workspace shell (FrameworkHost). */
 export function DataSourceRequestHost() {
+  const store = useStore()
+  const sourceRequests = sourceRequestsOf(store)
   const request = useSyncExternalStore(sourceRequests.emitter.subscribe, () => sourceRequests.current)
-  useEffect(() => () => openDataSourceRequest(null), [])
-  return request ? <RequestDialog request={request} onClose={() => openDataSourceRequest(null)} /> : null
+  useEffect(() => () => openDataSourceRequest(store, null), [store])
+  return request ? <RequestDialog request={request} onClose={() => openDataSourceRequest(store, null)} /> : null
 }

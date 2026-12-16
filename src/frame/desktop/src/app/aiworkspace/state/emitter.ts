@@ -1,3 +1,14 @@
+import type { WorkspaceStore } from './store'
+
+export function perWorkspace<T extends object>(create: () => T) {
+  const values = new WeakMap<WorkspaceStore, T>()
+  return (store: WorkspaceStore) => {
+    let value = values.get(store)
+    if (!value) { value = create(); values.set(store, value) }
+    return value
+  }
+}
+
 export class Emitter {
   private readonly listeners = new Set<() => void>()
   readonly subscribe = (listener: () => void) => {

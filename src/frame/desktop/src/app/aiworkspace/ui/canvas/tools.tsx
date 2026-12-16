@@ -4,6 +4,7 @@
  * Block. The near toolbar is a row of icons — the Editor's format tools while editing, the type's tools, the
  * common ones (annotate, lock, AI) — and "more"; what does not fit moves into "more". */
 
+import { useWorkspaceEvent } from '../window'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { ChevronDown, Ellipsis, Palette, PencilRuler, Play } from 'lucide-react'
 import type { RunMode } from '../../state/runMode'
@@ -168,13 +169,14 @@ function useFit(ref: RefObject<HTMLDivElement | null>, items: ToolbarItem[], roo
 function MorePanel({ item, onClose }: { item: Extract<ToolbarItem, { kind: 'panel' }>; onClose: () => void }) {
   const ref = useRef<HTMLSpanElement>(null)
   useOverlayMounted(true)
+  const ownsEvent = useWorkspaceEvent()
   useEffect(() => {
-    const onDown = (event: PointerEvent) => { if (!ref.current?.contains(event.target as Node)) onClose() }
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.stopPropagation(); onClose() } }
+    const onDown = (event: PointerEvent) => { if (ownsEvent(event) && !ref.current?.contains(event.target as Node)) onClose() }
+    const onKey = (event: KeyboardEvent) => { if (ownsEvent(event) && event.key === 'Escape') { event.stopPropagation(); onClose() } }
     window.addEventListener('pointerdown', onDown, true)
     window.addEventListener('keydown', onKey, true)
     return () => { window.removeEventListener('pointerdown', onDown, true); window.removeEventListener('keydown', onKey, true) }
-  }, [onClose])
+  }, [ownsEvent, onClose])
   return <span ref={ref}><PopoverPanel label={item.label} testId={`aiws-panel-${item.id}`} align="end">{item.render(onClose)}</PopoverPanel></span>
 }
 
@@ -325,13 +327,14 @@ export function ContextMenu({ at, items, onClose, label, testId = 'aiws-context-
     if (!el || sheet || !(menu instanceof HTMLElement) || !(area instanceof HTMLElement)) return
     setSpot({ x: Math.max(8, Math.min(at.x, area.clientWidth - menu.offsetWidth - 8)), y: Math.max(8, Math.min(at.y, area.clientHeight - menu.offsetHeight - 8)) })
   }, [at.x, at.y, items.length, sheet])
+  const ownsEvent = useWorkspaceEvent()
   useEffect(() => {
-    const onDown = (event: PointerEvent) => { if (!ref.current?.contains(event.target as Node)) onClose() }
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose() }
+    const onDown = (event: PointerEvent) => { if (ownsEvent(event) && !ref.current?.contains(event.target as Node)) onClose() }
+    const onKey = (event: KeyboardEvent) => { if (ownsEvent(event) && event.key === 'Escape') onClose() }
     window.addEventListener('pointerdown', onDown, true)
     window.addEventListener('keydown', onKey)
     return () => { window.removeEventListener('pointerdown', onDown, true); window.removeEventListener('keydown', onKey) }
-  }, [onClose])
+  }, [ownsEvent, onClose])
   return (
     <div ref={ref} className={`aiws-context-menu${sheet ? ' is-sheet' : ''}`} data-testid={testId} style={sheet ? undefined : { left: spot.x, top: spot.y }}
       onPointerDown={(event) => { pressed.current = true; event.stopPropagation() }}

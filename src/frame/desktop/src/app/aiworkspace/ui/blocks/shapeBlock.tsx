@@ -175,7 +175,7 @@ function ShapeEditor(context: RenderContext) {
     const selection = window.getSelection()
     selection?.removeAllRanges()
     selection?.addRange(range)
-    if (intent) consumeIntent(context.cell.entity_id, intent)
+    if (intent) consumeIntent(store, context.cell.entity_id, intent)
     // the initial text is set once: later renders (a format change) must not touch what is being typed
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])

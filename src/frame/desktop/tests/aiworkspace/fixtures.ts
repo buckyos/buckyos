@@ -265,14 +265,13 @@ export async function openApp(page: Page, token: string) {
   // before that is lost, so the click waits for the loading to settle
   await page.goto('/?scenario=normal', { waitUntil: 'networkidle' })
   await page.getByTestId('desktop-app-aiworkspace').click()
-  // the window opens maximised: the canvas has the room the specs' coordinates assume
-  await page.getByTestId('window-aiworkspace').getByRole('button', { name: desktopLabel('common.maximize') }).click()
   await backToList(page)
+  await page.getByTestId('window-aiworkspace').getByRole('button', { name: desktopLabel('common.maximize') }).click()
 }
 
 /** After the app started: a restored workspace (UI improvement §4) is closed so the list shows; returns its id. */
 export async function backToList(page: Page): Promise<string | null> {
-  await expect(page.getByTestId('aiws-list').or(page.getByTestId('aiws-workspace'))).toBeVisible({ timeout: 30_000 })
+  await expect(page.getByTestId('aiws-list').or(page.getByTestId('aiws-workspace')).first()).toBeVisible({ timeout: 30_000 })
   let restored: string | null = null
   if (await page.getByTestId('aiws-workspace').isVisible()) {
     restored = await page.getByTestId('aiws-workspace').getAttribute('data-workspace-id')
@@ -425,11 +424,17 @@ export async function treeMenu(page: Page, entityId: string | null, ...testIds: 
   }
 }
 
+export function workspaceWindow(page: Page, workspaceId: string) {
+  return page.getByTestId('window-aiws-' + workspaceId.slice(3))
+}
+
 export async function openWorkspace(page: Page, token: string, workspaceId: string) {
   await openApp(page, token)
   await page.locator(`[data-testid="aiws-workspace-card"][data-workspace-id="${workspaceId}"]`).getByTestId('aiws-open').click()
-  await expect(page.getByTestId('aiws-workspace')).toBeVisible({ timeout: 30_000 })
-  await expect(page.getByTestId('aiws-conn')).toHaveAttribute('data-status', 'live')
+  const win = workspaceWindow(page, workspaceId)
+  await expect(win.getByTestId('aiws-workspace')).toHaveAttribute('data-workspace-id', workspaceId, { timeout: 30_000 })
+  await expect(win.getByTestId('aiws-conn')).toHaveAttribute('data-status', 'live')
+  await win.getByRole('button', { name: desktopLabel('common.maximize') }).click()
 }
 
 /** No edit is unsaved or waiting for a decision. */

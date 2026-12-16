@@ -506,7 +506,7 @@ function EditorSurface(props: RichTextEditorProps & { collab: RichTextCollab }) 
 
   useEffect(() => {
     if (!built || built.view.isDestroyed || !intent || !intentKey) return
-    consumeIntent(intentKey, intent)
+    consumeIntent(store, intentKey, intent)
     if (source.on) {
       // the text area takes the caret at its end (typed characters go after it)
       const area = root?.querySelector<HTMLTextAreaElement>('textarea.aiws-md-source')
@@ -517,7 +517,7 @@ function EditorSurface(props: RichTextEditorProps & { collab: RichTextCollab }) 
       return
     }
     applyIntent(built.view, intent)
-  }, [built, intent, intentKey, source.on, root])
+  }, [store, built, intent, intentKey, source.on, root])
 
   useEffect(() => {
     if (built && !built.view.isDestroyed) setAnnotations(built.view, annotations, activeAnnotation)

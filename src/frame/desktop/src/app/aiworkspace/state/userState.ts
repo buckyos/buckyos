@@ -80,6 +80,7 @@ export class UserWorkState {
   /** Keys the server is known to hold (seen in a pull or accepted by a flush). */
   private readonly onServer = new Set<string>()
   private flushTimer: number | null = null
+  private flushQueue: Promise<void> = Promise.resolve()
   /** When each key was last written here (a counter): a pull sent before that write never overwrites it, even after
    * the write's flush took it out of `dirty` while the server had not stored it yet. */
   private readonly written = new Map<string, number>()
@@ -162,7 +163,12 @@ export class UserWorkState {
   }
 
   /** A discrete action can wait for its key without flushing unrelated viewport changes. */
-  async flush(key?: string) {
+  flush(key?: string): Promise<void> {
+    this.flushQueue = this.flushQueue.then(() => this.flushBatch(key))
+    return this.flushQueue
+  }
+
+  private async flushBatch(key?: string) {
     if (this.disposed || this.dirty.size === 0 || (key !== undefined && !this.dirty.has(key))) return
     if (this.session.status().kind !== 'live') { this.syncState = 'offline'; this.emitter.emit(); return }
     const batch = key === undefined ? Object.fromEntries(this.dirty) : { [key]: this.dirty.get(key)! }

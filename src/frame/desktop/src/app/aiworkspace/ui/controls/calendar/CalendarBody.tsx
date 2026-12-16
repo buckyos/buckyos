@@ -221,7 +221,7 @@ export function CalendarBody({ containerId, mode, active, size, phone, host }: C
   const canBind = !readOnlyNow && mode !== 'presentation_edit' && (container?.capabilities ?? []).includes('update')
   const chooseTables = async () => {
     setPopover(null)
-    const result = await bindControl(store, containerId, 'rebind', bindDialogs, t('aiworkspace.datactl.source.bindLabel', { name: container?.title ?? t('aiworkspace.calendar.title') }))
+    const result = await bindControl(store, containerId, 'rebind', bindDialogs(store), t('aiworkspace.datactl.source.bindLabel', { name: container?.title ?? t('aiworkspace.calendar.title') }))
     if (result !== 'done' && result !== 'cancelled') store.notify('error', t('aiworkspace.datactl.rejected', { reason: result }))
   }
   const rowsOf = (sourceId: string) => (snapshots.get(sourceId)?.rows ?? []) as never[]
@@ -459,7 +459,7 @@ export function CalendarBody({ containerId, mode, active, size, phone, host }: C
     if (p.plan) {
       setPopover(null)
       const cell = store.outline.childrenOf(container?.parent_id ?? '').find(e => e.source_id === p.calendar && e.type_id === 'buckyos.cell')
-      requestRecordFocus(cell?.entity_id ?? `source:${p.calendar}`, p.occ.row.record_id)
+      requestRecordFocus(store, cell?.entity_id ?? `source:${p.calendar}`, p.occ.row.record_id)
       ui.openEntity(cell?.entity_id ?? p.calendar)
       return
     }
@@ -687,7 +687,7 @@ export function CalendarBody({ containerId, mode, active, size, phone, host }: C
         run: () => ctl.set({ hidden: hidden ? (view.hidden ?? []).filter((x) => x !== c.binding) : [...(view.hidden ?? []), c.binding] }) }
     }) : []),
     ...(canBind ? ['separator', { id: 'tables', label: t('aiworkspace.calendar.chooseTables'), icon: <Table2 size={14} />, run: () => void chooseTables() }] as (MenuItem | 'separator')[] : []),
-    ...(host !== 'page' ? [{ id: 'page', label: t('aiworkspace.datactl.openAsPage'), icon: <Expand size={14} />, run: () => openControlPage(containerId) } as MenuItem] : []),
+    ...(host !== 'page' ? [{ id: 'page', label: t('aiworkspace.datactl.openAsPage'), icon: <Expand size={14} />, run: () => openControlPage(store, containerId) } as MenuItem] : []),
     'separator',
     { id: 'set-default', label: t('aiworkspace.datactl.setDefault'), disabled: ctl.setDefault ? false : ctl.canChange ? t('aiworkspace.datactl.alreadyDefault') : t('aiworkspace.datactl.noUpdate'), run: () => ctl.setDefault?.() },
     { id: 'reset', label: t('aiworkspace.datactl.resetView'), icon: <Undo2 size={14} />, disabled: Object.keys(ctl.personal).length ? false : t('aiworkspace.datactl.alreadyDefault'), run: () => ctl.reset() },
@@ -752,7 +752,7 @@ export function CalendarBody({ containerId, mode, active, size, phone, host }: C
       {canCreate && !phone && <button type="button" className="aiws-dc-iconbtn" {...controlInputProps(active)} aria-label={t('aiworkspace.calendar.newEvent')} title={`${t('aiworkspace.calendar.newEvent')} (N)`} data-testid={`aiws-cal-new-${containerId}`}
         onClick={(e) => setPopover({ kind: 'form', draft: newEventDraft(anchor, 9 * 60), p: null, anchor: anchorOf(e.currentTarget) })}><Plus size={16} aria-hidden="true" /></button>}
       {host === 'canvas' && <button type="button" className="aiws-dc-iconbtn" {...controlInputProps(active)} aria-label={t('aiworkspace.blockui.menu')} title={t('aiworkspace.blockui.menu')} data-testid={`aiws-cal-menu-${containerId}`}
-        onClick={(e) => openBlockMenu(containerId, e.currentTarget)}><Ellipsis size={16} aria-hidden="true" /></button>}
+        onClick={(e) => openBlockMenu(store, containerId, e.currentTarget)}><Ellipsis size={16} aria-hidden="true" /></button>}
     </div>
   )
 

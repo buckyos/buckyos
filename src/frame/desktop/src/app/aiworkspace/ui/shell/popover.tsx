@@ -7,9 +7,11 @@
  * On a phone (UI 框架 PRD §6.1) every one of them rises from the bottom instead: a panel is a sheet over the window, a
  * menu is a sheet entered one level at a time with "back" (no hover), and the reason of a disabled entry is printed. */
 
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { useWorkspaceEvent } from '../window'
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, ChevronLeft, ChevronRight, X } from 'lucide-react'
+import { Emitter } from '../../state/emitter'
 import { useAiwsText } from '../../useAiwsText'
 import { useMobileBackHandler } from '../../../../desktop/windows/MobileNavContext'
 import { ShellContext } from './shellContext'
@@ -17,24 +19,29 @@ import '../phone/sheets.css'
 
 // ---- open overlays (the canvas pauses its gestures while one is open)
 
-let openOverlays = 0
-const overlayListeners = new Set<() => void>()
-function changeOverlays(delta: number) {
-  openOverlays = Math.max(0, openOverlays + delta)
-  for (const listener of [...overlayListeners]) listener()
+export class WorkspaceOverlays {
+  readonly emitter = new Emitter()
+  count = 0
+  change(delta: number) {
+    this.count += delta
+    this.emitter.emit()
+  }
 }
+
+export const OverlayContext = createContext(new WorkspaceOverlays())
 
 export function useOverlayOpen(): boolean {
-  return useSyncExternalStore((listener) => { overlayListeners.add(listener); return () => { overlayListeners.delete(listener) } }, () => openOverlays > 0)
+  const state = useContext(OverlayContext)
+  return useSyncExternalStore(state.emitter.subscribe, () => state.count > 0)
 }
 
-/** Count an overlay as open while mounted (dialogs). */
 export function useOverlayMounted(active = true) {
+  const state = useContext(OverlayContext)
   useEffect(() => {
     if (!active) return
-    changeOverlays(1)
-    return () => changeOverlays(-1)
-  }, [active])
+    state.change(1)
+    return () => state.change(-1)
+  }, [active, state])
 }
 
 // ---- popover state
@@ -64,14 +71,15 @@ export function usePopover(): PopoverState {
     anchor.addEventListener(SHEET_CLOSE, onClose)
     return () => anchor.removeEventListener(SHEET_CLOSE, onClose)
   }, [anchor])
+  const ownsEvent = useWorkspaceEvent()
   useEffect(() => {
     if (!open) return
-    const onDown = (event: PointerEvent) => { if (!anchor?.contains(event.target as Node) && !insideSheet(event.target)) setOpen(false) }
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.stopPropagation(); close() } }
+    const onDown = (event: PointerEvent) => { if (ownsEvent(event) && !anchor?.contains(event.target as Node) && !insideSheet(event.target)) setOpen(false) }
+    const onKey = (event: KeyboardEvent) => { if (ownsEvent(event) && event.key === 'Escape') { event.stopPropagation(); close() } }
     window.addEventListener('pointerdown', onDown, true)
     window.addEventListener('keydown', onKey, true)
     return () => { window.removeEventListener('pointerdown', onDown, true); window.removeEventListener('keydown', onKey, true) }
-  }, [open, close, anchor])
+  }, [ownsEvent, open, close, anchor])
   const toggle = useCallback(() => setOpen((value) => !value), [])
   return { open, setOpen, toggle, close, bindAnchor, bindTrigger }
 }

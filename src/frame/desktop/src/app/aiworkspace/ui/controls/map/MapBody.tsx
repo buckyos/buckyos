@@ -396,7 +396,7 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
   }
   const chooseTables = async () => {
     setPopover(null)
-    const result = await bindControl(store, containerId, 'rebind', bindDialogs, t('aiworkspace.datactl.source.bindLabel', { name: container?.title ?? t('aiworkspace.map.title') }))
+    const result = await bindControl(store, containerId, 'rebind', bindDialogs(store), t('aiworkspace.datactl.source.bindLabel', { name: container?.title ?? t('aiworkspace.map.title') }))
     if (result !== 'done' && result !== 'cancelled') store.notify('error', t('aiworkspace.datactl.rejected', { reason: result }))
   }
 
@@ -568,7 +568,7 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
     ...(stopsId ? [{ id: 'unreferenced', label: t('aiworkspace.map.unreferenced'), checked: view.show_unreferenced === true, icon: <MapPin size={14} />,
       disabled: schedule.filtered ? t('aiworkspace.map.clearFilters') : false as const, run: () => ctl.set({ show_unreferenced: view.show_unreferenced !== true }) }] : []),
     ...(canBind ? ['separator', { id: 'tables', label: t('aiworkspace.map.chooseTables'), icon: <Table2 size={14} />, run: () => void chooseTables() }] as (MenuItem | 'separator')[] : []),
-    ...(host !== 'page' ? [{ id: 'page', label: t('aiworkspace.datactl.openAsPage'), icon: <Expand size={14} />, run: () => openControlPage(containerId) } as MenuItem] : []),
+    ...(host !== 'page' ? [{ id: 'page', label: t('aiworkspace.datactl.openAsPage'), icon: <Expand size={14} />, run: () => openControlPage(store, containerId) } as MenuItem] : []),
     'separator',
     { id: 'set-default', label: t('aiworkspace.datactl.setDefault'), disabled: ctl.setDefault ? false : ctl.canChange ? t('aiworkspace.datactl.alreadyDefault') : t('aiworkspace.datactl.noUpdate'), run: () => ctl.setDefault?.() },
     { id: 'reset', label: t('aiworkspace.datactl.resetView'), icon: <Undo2 size={14} />, disabled: Object.keys(ctl.personal).length ? false : t('aiworkspace.datactl.alreadyDefault'), run: () => ctl.reset() },
@@ -588,7 +588,7 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
     setPopover(null)
     if (!schedule.listId) { ui.openEntity(stopsId); return }
     schedule.select(id, 'map')
-    if (!schedule.tableId) requestRecordFocus(schedule.listId, id)
+    if (!schedule.tableId) requestRecordFocus(store, schedule.listId, id)
     if (reading) readingTarget(store, schedule.surfaceId, null)
     else if (phone) showFullscreen(store, schedule.listId)
   }
@@ -633,7 +633,7 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
       {canAdd && !printing && <button type="button" className="aiws-dc-iconbtn" {...controlInputProps(active)} aria-label={t('aiworkspace.map.addPlace')} title={t('aiworkspace.map.addPlace')} data-testid={`aiws-map-add-${containerId}`}
         onClick={() => { setPopover(null); setPicking(picking?.kind === 'new' ? null : { kind: 'new' }) }}><Plus size={16} aria-hidden="true" /></button>}
       {host === 'canvas' && !printing && <button type="button" className="aiws-dc-iconbtn" {...controlInputProps(active)} aria-label={t('aiworkspace.blockui.menu')} title={t('aiworkspace.blockui.menu')} data-testid={`aiws-map-menu-${containerId}`}
-        onClick={(e) => openBlockMenu(containerId, e.currentTarget)}><Ellipsis size={16} aria-hidden="true" /></button>}
+        onClick={(e) => openBlockMenu(store, containerId, e.currentTarget)}><Ellipsis size={16} aria-hidden="true" /></button>}
     </div>
   )
 

@@ -3,7 +3,7 @@
  * the canvas being shown registers how an import ends (switch to the new page, notify, report). */
 
 import type { OfficeKind } from '@office/package'
-import { Emitter } from '../../state/emitter'
+import { Emitter, perWorkspace } from '../../state/emitter'
 import type { ImportOutcome } from '../canvas/drawioImport'
 
 export interface OfficeImportSource {
@@ -33,4 +33,4 @@ class RequestSink {
   open(request: OfficeImportRequest | null) { this.request = request; this.emitter.emit() }
   get busy() { return this.request !== null }
 }
-export const officeImports = new RequestSink()
+export const officeImportsOf = perWorkspace(() => new RequestSink())

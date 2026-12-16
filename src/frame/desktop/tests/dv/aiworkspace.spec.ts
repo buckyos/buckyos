@@ -1,9 +1,30 @@
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import type { Page } from '@playwright/test'
+import type { DesktopFolderListing } from '../../src/api/desktop_items'
 import type { Result, WorkspaceInfo, WorkspaceSummary } from '../../src/app/aiworkspace/api/types'
-import { createSample, expect, expectAllCommitted, openWorkspace, screenshot, test } from './aiworkspace.fixtures'
+import { workspaceAppId } from '../../src/shared/workspaceApps'
+import { cardMenu, desktopLabel, mainMenu } from '../aiworkspace/fixtures'
+import { openFromAllApps } from '../e2e/fixtures/desktop'
+import { createSample, expect, expectAllCommitted, expectDesktopWorkspace, openWorkspace, screenshot, test, workspaceOrigin, type Actor } from './aiworkspace.fixtures'
 
 function table(page: Page) { return page.getByTestId('aiws-table-cell-all-tasks') }
+
+async function desktopItems(actor: Actor, data: { action: 'items.list' } | { action: 'items.delete'; name: string }) {
+  expect(actor.userId).toMatch(/^dvaiws[a-f0-9]{16}$/)
+  const response = await actor.page.request.post('/api/desktop', {
+    headers: { 'X-Auth': await actor.client.session() }, data, maxRedirects: 0,
+  })
+  const result = await response.json()
+  expect(result.ok, data.action).toBe(true)
+  return result.data
+}
+
+async function listShortcuts(actor: Actor, title: string) {
+  const folder: DesktopFolderListing = await desktopItems(actor, { action: 'items.list' })
+  expect(folder.path).toBe(`/home/${actor.userId}/Desktop`)
+  return folder.items.filter(item => item.name.startsWith(title) && item.name.endsWith('.lnk'))
+}
 
 async function edit(page: Page, record: string, field: string, label: string, value: string) {
   await table(page).getByTestId(`aiws-cell-${record}-${field}`).getByRole('button').first().click()
@@ -42,6 +63,107 @@ test('real login, desktop launch, table and Chinese rich text persist after relo
   await expect.poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBe(16)
   await expectAllCommitted(page)
   await screenshot(page, info, 'reloaded-document')
+})
+
+test('workspace-shortcuts: a reader signs in again, restores two shortcuts and opens a signed-in workspace tab', async ({ owner, peer, browser, baseURL }, info) => {
+  test.setTimeout(240_000)
+  const title = owner.client.prefix
+  const share = async (name: string) => {
+    const ws = await owner.client.ok<WorkspaceSummary>('ws.create', { title })
+    owner.client.owned.add(ws.workspace_id)
+    const app = workspaceAppId(ws.workspace_id)
+    if (!app) throw new Error('Invalid workspace id')
+    await owner.client.ok('acl.set', { workspace_id: ws.workspace_id, changes: [{ subject: peer.userId, resource: '/', allow: ['read'] }] })
+    return { ws, app, name }
+  }
+  const a = await share(`${title}.lnk`)
+  const b = await share(`${title} (2).lnk`)
+  expect(a.app).not.toBe(b.app)
+  const page = peer.page
+  await page.goto('/workspace')
+  await page.getByTestId('aiws-home-tab-all').click()
+  await page.getByTestId('aiws-home-search').fill(title)
+  await expect(page.getByTestId('aiws-workspace-card')).toHaveCount(2)
+  expect(await listShortcuts(peer, title)).toHaveLength(0)
+  try {
+    for (const { ws, app, name } of [a, b]) {
+      await cardMenu(page, ws.workspace_id, 'aiws-home-add-desktop')
+      await expect.poll(async () => {
+        const item = (await listShortcuts(peer, title)).find(file => file.name === name)
+        return item?.text && JSON.parse(item.text)
+      }).toEqual({ app })
+    }
+
+    const origin = workspaceOrigin(peer, a.ws)
+    const [popup, launch] = await Promise.all([
+      page.waitForEvent('popup', { timeout: 30_000 }),
+      page.waitForResponse(response => new URL(response.url()).pathname.replace(/\/+$/, '') === '/kapi/control-panel'
+        && response.request().method() === 'POST' && response.request().postDataJSON().method === 'auth.prepare_app_launch', { timeout: 30_000 }),
+      cardMenu(page, a.ws.workspace_id, 'aiws-home-open-tab'),
+    ])
+    try {
+      const params = launch.request().postDataJSON().params
+      expect(params.service_id).toBe('aiworkspace')
+      expect(new URL(params.redirect_url).origin).toBe(origin)
+      expect((await launch.json()).result?.status).toBe('ready')
+      await expect(popup.getByTestId('aiws-workspace')).toHaveAttribute('data-workspace-id', a.ws.workspace_id, { timeout: 30_000 })
+      expect(new URL(popup.url()).origin).toBe(origin)
+      await expect(popup.getByTestId('aiws-principal')).toHaveAttribute('data-principal', peer.userId)
+      await expect(popup.getByTestId('aiws-conn')).toHaveAttribute('data-status', 'live')
+      await screenshot(popup, info, 'signed-in-workspace-tab')
+    } finally {
+      await popup.close()
+    }
+
+    const context = await browser.newContext({ baseURL, ignoreHTTPSErrors: true, viewport: { width: 1600, height: 1000 } })
+    try {
+      const other = await peer.loginAgain(await context.newPage())
+      const desktop = other.page
+      expect(await listShortcuts(other, title)).toHaveLength(2)
+      const open = async ({ app, ws, name }: typeof a) => {
+        const shortcut = desktop.getByTestId(`desktop-item-${name}`).getByTestId(`desktop-app-${app}`)
+        await expect(shortcut).toContainText(title)
+        await shortcut.click()
+        const win = await expectDesktopWorkspace(desktop, ws.workspace_id)
+        await expect(win.getByTestId('aiws-principal')).toHaveAttribute('data-principal', peer.userId)
+        await expect(win).toHaveAttribute('data-window-id', /.+/)
+        return win
+      }
+      const first = await open(a)
+      const firstId = (await first.getAttribute('data-window-id'))!
+      await mainMenu(desktop, 'aiws-menu-workspace')
+      await expect(first.getByTestId('aiws-menu-add-desktop')).toBeDisabled()
+      await desktop.keyboard.press('Escape')
+      await desktop.keyboard.press('Escape')
+      await first.getByRole('button', { name: desktopLabel('common.minimize') }).click()
+      await expect(first).toBeHidden()
+      const second = await open(b)
+      expect(await second.getAttribute('data-window-id')).not.toBe(firstId)
+      await openFromAllApps(desktop, a.app)
+      await expect(first).toBeVisible()
+      await expect(first).toHaveAttribute('data-window-id', firstId)
+      await expect(second).toBeVisible()
+      await expect(desktop.getByTestId('aiws-workspace')).toHaveCount(2)
+      await screenshot(desktop, info, 'second-login-workspace-windows')
+    } finally {
+      await context.close()
+    }
+  } finally {
+    const removed: string[] = []
+    for (const { name, app } of [a, b]) {
+      const entry = (await listShortcuts(peer, title)).find(item => item.name === name)
+      if (!entry) continue
+      if (entry.kind !== 'file' || !entry.text) continue
+      let link: unknown
+      try { link = JSON.parse(entry.text) } catch { continue }
+      if (!isDeepStrictEqual(link, { app })) continue
+      await desktopItems(peer, { action: 'items.delete', name })
+      removed.push(name)
+    }
+    const remaining = (await listShortcuts(peer, title)).map(item => item.name)
+    await info.attach('shortcut-cleanup', { body: JSON.stringify({ removed, remaining }), contentType: 'application/json' })
+    expect(remaining).toEqual([])
+  }
 })
 
 test('private workspace, UI reader grant, refused write and revocation use real identities', async ({ owner, peer }, info) => {

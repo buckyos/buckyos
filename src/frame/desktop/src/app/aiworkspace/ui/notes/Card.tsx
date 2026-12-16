@@ -66,7 +66,7 @@ export function RecordLink({ target, about }: { target: NoteRef; about?: boolean
     e.stopPropagation()
     const cell = ui.entities.find((b) => b.source_id === table || Object.values(b.bindings ?? {}).flat().includes(table))
     if (ui.annotationFilter) ui.showAnnotations(null)
-    requestRecordFocus(cell?.entity_id ?? table, id)
+    requestRecordFocus(store, cell?.entity_id ?? table, id)
     ui.openEntity(cell?.entity_id ?? table)
   }}>{about ? t('aiworkspace.blocks.note.about', { name: title ?? '…' }) : title}</button>
 }

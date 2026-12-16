@@ -239,7 +239,7 @@ function HtmlActive(context: RenderContext & { live?: boolean; action?: Json }) 
       if (cancelled) return
       runtime.pushClock(clock.now() - Date.now())
       if (isolated && !context.action && context.source?.type_id === 'buckyos.table-source') {
-        offRecord = onRecordFocus(cellId, focus => { void runtime.request('record', { ...focus }).catch(() => undefined) })
+        offRecord = onRecordFocus(store, cellId, focus => { void runtime.request('record', { ...focus }).catch(() => undefined) })
       }
       offForward = onForwardedAction(cellId, (id) => { void runtime.request(`action:${id}`, null).catch((error: unknown) => store.notify('error', error instanceof Error ? error.message : String(error))) })
     }).catch((error: unknown) => { if (!cancelled && runtime.alive) setFailure(error instanceof Error ? error.message : String(error)) })

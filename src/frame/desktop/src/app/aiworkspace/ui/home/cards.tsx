@@ -17,6 +17,7 @@ import { CoverPicture } from './CoverPicture'
 import { hueOf, isMine, ROLE_KEY, roleOf } from './model'
 
 export interface WorkspaceCardActions {
+  desktop: { label: string; reason: () => string | null; run: () => void } | null
   openTab: () => void
   clone: () => void
   exportPackage: () => void
@@ -89,8 +90,14 @@ export function WorkspaceCard({ workspace, transport, me, phone, openedAt, prepa
   const zone = workspace.zone_host
   const live = (workspace.live_sessions ?? 0) > 0
   const published = workspace.public === true
-  const menu = (): MenuItem[] => [
+  const desktop = (): MenuItem[] => {
+    if (!actions.desktop) return []
+    const reason = actions.desktop.reason()
+    return [{ id: 'add-desktop', label: actions.desktop.label, disabled: !!reason, reason, explain: true, run: actions.desktop.run, testId: 'aiws-home-add-desktop' }]
+  }
+  const menu = (): MenuItem[] => zone ? desktop() : [
     { id: 'open-tab', label: t('aiworkspace.home.menu.openTab'), run: actions.openTab, testId: 'aiws-home-open-tab' },
+    ...desktop(),
     ...(can('manage') && !restricted ? [{ id: 'clone', label: t('aiworkspace.core.list.clone'), disabled: busy, run: actions.clone, testId: 'aiws-clone' }] : []),
     ...(workspace.owner ? [{ id: 'export', label: t('aiworkspace.home.menu.export'), run: actions.exportPackage, testId: 'aiws-home-export' }] : []),
     { id: 'prepare', label: t('aiworkspace.shell.prepareOffline'), disabled: busy || offlineReason !== null, reason: offlineReason, explain: true, run: actions.prepare, testId: 'aiws-home-prepare' },
@@ -124,7 +131,7 @@ export function WorkspaceCard({ workspace, transport, me, phone, openedAt, prepa
           )}
         </span>}
       </button>
-      {!zone && <MenuButton items={menu} floating align="end" className="aiws-home-card-more" label={t('aiworkspace.home.more')} testId="aiws-home-card-more" menuTestId="aiws-home-card-menu">
+      {(!zone || actions.desktop) && <MenuButton items={menu} floating align="end" className="aiws-home-card-more" label={t('aiworkspace.home.more')} testId="aiws-home-card-more" menuTestId="aiws-home-card-menu">
         <MoreHorizontal size={18} />
       </MenuButton>}
     </div>

@@ -7,7 +7,8 @@ import { isDataControl } from '@controls/contract'
 import type { EntityEnvelope } from '../../api/types'
 import { aiwsT } from '../../i18n'
 import { targetQuery, workspacePageUrl } from '../../links'
-import { Emitter } from '../../state/emitter'
+import { useStore } from '../../state/hooks'
+import { Emitter, perWorkspace } from '../../state/emitter'
 import type { WorkspaceStore } from '../../state/store'
 import { requestIntent } from '../blocks/editorToolbar'
 import { openControlPage } from '../controls/data/focus'
@@ -34,9 +35,9 @@ export function copyBlockLink(store: WorkspaceStore, surface: EntityEnvelope, bl
 /** "Expand" (§6.4, §10.5): a data control opens as its own page, an asset its full preview, a Block with data that data in
  * the data view (the same editor as its tab there); pure UI objects have none. On a phone the full-screen editor of the
  * data comes later (the phone package); here it is the data view. */
-export function expandOf(entity: EntityEnvelope, source: EntityEnvelope | undefined, openEntity: (id: string) => void): (() => void) | null {
-  if (entity.type_id === 'buckyos.container') return isDataControl(entity.kind) ? () => openControlPage(entity.entity_id) : null
-  if (entity.view_type === 'asset' && source) return () => requestIntent(entity.entity_id, 'preview')
+export function expandOf(store: WorkspaceStore, entity: EntityEnvelope, source: EntityEnvelope | undefined, openEntity: (id: string) => void): (() => void) | null {
+  if (entity.type_id === 'buckyos.container') return isDataControl(entity.kind) ? () => openControlPage(store, entity.entity_id) : null
+  if (entity.view_type === 'asset' && source) return () => requestIntent(store, entity.entity_id, 'preview')
   if (source && !source.deleted) return () => openEntity(source.entity_id)
   return null
 }
@@ -53,12 +54,16 @@ export interface PublishedAction {
   run: () => void
 }
 
-const published = new Map<string, { actions: PublishedAction[]; key: string }>()
-const emitter = new Emitter()
-let version = 0
+const publishedState = perWorkspace(() => ({
+  published: new Map<string, { actions: PublishedAction[]; key: string }>(),
+  emitter: new Emitter(),
+  version: 0,
+}))
 
 /** Listeners hear of a change of what is offered; a new render with the same offer only refreshes the handlers. */
-function publish(containerId: string, actions: PublishedAction[] | null) {
+function publish(store: WorkspaceStore, containerId: string, actions: PublishedAction[] | null) {
+  const state = publishedState(store)
+  const { published } = state
   if (!actions || actions.length === 0) { if (!published.delete(containerId)) return }
   else {
     const key = JSON.stringify(actions.map((a) => [a.id, a.label, a.checked ?? false, a.disabled ?? false, a.primary ?? false]))
@@ -66,8 +71,8 @@ function publish(containerId: string, actions: PublishedAction[] | null) {
     published.set(containerId, { actions, key })
     if (same) return
   }
-  version += 1
-  emitter.emit()
+  state.version += 1
+  state.emitter.emit()
 }
 
 /** A control's menu items as published actions: "open as a page" is the Block menu's own "expand", so it is left out. */
@@ -77,12 +82,14 @@ export function publishedOf(items: readonly ({ id: string; label: string; checke
 
 /** A control's body publishes its actions while it is mounted (they change with its state). */
 export function usePublishActions(containerId: string, actions: PublishedAction[]) {
-  useEffect(() => { publish(containerId, actions) })
-  useEffect(() => () => publish(containerId, null), [containerId])
+  const store = useStore()
+  useEffect(() => { publish(store, containerId, actions) })
+  useEffect(() => () => publish(store, containerId, null), [store, containerId])
 }
 
 /** The actions the control `containerId` publishes now (re-rendering when they change). */
 export function usePublishedActions(containerId: string | null): PublishedAction[] {
-  useSyncExternalStore(emitter.subscribe, () => version)
-  return containerId ? published.get(containerId)?.actions ?? [] : []
+  const state = publishedState(useStore())
+  useSyncExternalStore(state.emitter.subscribe, () => state.version)
+  return containerId ? state.published.get(containerId)?.actions ?? [] : []
 }

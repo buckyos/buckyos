@@ -4,6 +4,7 @@
  * tour's keys work). It writes no document, locks nothing and clones nothing; the progress is user state
  * `guide:<path>` (resumed next time). Frames are not cropped, no background is changed and `hide` does not apply. */
 
+import { useWorkspaceEvent } from '../ui/window'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import type { Json, KeyedContent, PresentationProps, ShowPathPayload, ViewportPayload } from '../api/types'
@@ -70,18 +71,20 @@ export function GuideOverlay({ camera, surfaceId }: { camera: Camera; surfaceId:
     else camera.animateTo(target, 360)
   }, [step, surfaceId, camera, shell])
 
+  const ownsEvent = useWorkspaceEvent()
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (!ownsEvent(event)) return
       if (event.isComposing) return
       // the canvas's own shortcuts do not run during a guide (§10.4)
       if (event.key === 'ArrowRight' || event.key === 'PageDown') { event.preventDefault(); event.stopImmediatePropagation(); if (index < steps.length - 1) go(index + 1); else end(true) }
       else if (event.key === 'ArrowLeft' || event.key === 'PageUp') { event.preventDefault(); event.stopImmediatePropagation(); go(index - 1) }
-      else if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); end(false) }
+      else if (ownsEvent(event) && event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); end(false) }
       else if (!(event.target instanceof Element ? event.target : null)?.closest('input, textarea, select, [contenteditable="true"]')) event.stopImmediatePropagation()
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [index, steps.length, go, end])
+  }, [ownsEvent, index, steps.length, go, end])
 
   // the overlay appears once the path is read: observe it from then on
   const [root, setRoot] = useState<HTMLDivElement | null>(null)

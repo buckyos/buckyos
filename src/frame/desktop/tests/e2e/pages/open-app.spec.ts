@@ -195,3 +195,77 @@ test('an open MessageHub window is brought to the front and switched to the sess
   await expect(await activeSession()).toHaveAttribute('data-session-id', 'session-coder-1')
   await expect(hub).toHaveCount(1)
 })
+
+test('a late workspace directory cannot replace another identity or restore access after denial', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('aiworkspace.dev', JSON.stringify({ token: 'tok-alice' })))
+  let release!: () => void
+  const previous = new Promise<void>(resolve => { release = resolve })
+  let waiting = false
+  let denied = false
+  let info = 0
+  await page.route('**/kapi/aiworkspace', async route => {
+    const { method, params, sys } = route.request().postDataJSON()
+    if (method === 'ws.get_info') info++
+    const old = sys[1] === 'tok-alice'
+    if (old && !params.joined_zones) {
+      waiting = true
+      await previous
+    }
+    const result = params.joined_zones ? { ok: true, joined: [], unavailable_zones: 1 }
+      : denied ? { ok: false, error: { code: 'PERMISSION_DENIED' } }
+        : { ok: true, workspaces: [{ workspace_id: 'ws_2612a0b3', title: old ? 'Alice only' : 'Bob only' }] }
+    await route.fulfill({ json: { result } })
+  })
+  await page.goto('/?scenario=normal')
+  await expect.poll(() => waiting).toBe(true)
+  await page.getByTestId('desktop-taskbar-avatar').click()
+  await page.getByTestId('taskbar-all-apps').click()
+  await expect(page.getByTestId('all-apps-item-files')).toBeVisible()
+  const app = page.getByTestId('all-apps-item-aiws-2612a0b3')
+  await expect(app).toHaveCount(0)
+  const switched = page.waitForResponse(response => response.url().endsWith('/kapi/aiworkspace') && response.request().postDataJSON().sys[1] === 'tok-bob')
+  await page.evaluate(() => {
+    localStorage.setItem('aiworkspace.dev', JSON.stringify({ token: 'tok-bob' }))
+    window.dispatchEvent(new Event('focus'))
+  })
+  await switched
+  await page.getByTestId('desktop-taskbar-avatar').click()
+  await page.getByTestId('taskbar-all-apps').click()
+  await expect(app).toContainText('Bob only')
+  const late = page.waitForResponse(response => response.url().endsWith('/kapi/aiworkspace') && response.request().postDataJSON().sys[1] === 'tok-alice')
+  release()
+  await late
+  await expect(app).toContainText('Bob only')
+  denied = true
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect(app).toHaveCount(0)
+  await expect(page.getByTestId('all-apps-item-files')).toBeVisible()
+  expect(info).toBe(0)
+})
+
+test('a joined workspace opens at its own Zone without using a same-id local window or forwarding a login', async ({ page, context }) => {
+  await page.addInitScript(() => localStorage.setItem('aiworkspace.dev', JSON.stringify({ token: 'tok-alice' })))
+  const workspace = { workspace_id: 'ws_2612a0b3', title: 'Travel Plan' }
+  const calls: string[] = []
+  await page.route('**/kapi/aiworkspace', async route => {
+    const { method, params } = route.request().postDataJSON()
+    calls.push(method)
+    const result = params.joined_zones
+      ? { ok: true, joined: [{ ...workspace, zone_host: 'OTHER.example.' }], unavailable_zones: 1 }
+      : { ok: true, workspaces: [workspace] }
+    await route.fulfill({ json: { result } })
+  })
+  await context.route('https://aiws-2612a0b3.other.example/**', route => route.fulfill({ body: 'Remote' }))
+  await page.goto('/?scenario=normal&open-app=aiws-2612xxxx')
+  await expect(page).not.toHaveURL(/open-app=/)
+  await expect(page.getByTestId('window-aiworkspace')).toHaveCount(0)
+  expect(context.pages()).toHaveLength(1)
+  const unavailable = page.getByRole('dialog').filter({ hasText: 'aiws-2612xxxx' })
+  await unavailable.getByRole('button', { name: 'Close' }).click()
+  const popup = context.waitForEvent('page')
+  await openFromAllApps(page, 'aiws-2612a0b3.other.example')
+  const remote = await popup
+  await expect(remote).toHaveURL(/^https:\/\/aiws-2612a0b3\.other\.example\/travel-plan\?lang=[a-zA-Z-]+$/)
+  await expect(page.getByTestId('window-aiws-2612a0b3')).toHaveCount(0)
+  expect(new Set(calls)).toEqual(new Set(['ws.list']))
+})

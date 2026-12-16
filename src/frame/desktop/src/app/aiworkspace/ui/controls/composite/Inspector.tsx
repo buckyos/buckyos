@@ -83,7 +83,7 @@ export function InstanceData({ entity, readOnly }: { entity: EntityEnvelope; rea
         <InstanceForm def={instance.def} config={instance.config} bindings={instance.bindings} commitOnBlur part="bindings" onConfig={() => undefined}
           onBindings={(next) => instance.write('bindings', instance.payload.bindings as Record<string, Json> | undefined, Object.fromEntries(Object.entries(next).map(([k, v]) => [k, { entity_id: v }])), t('aiworkspace.ext.composite.setBindings'))} />
         {Object.keys(instance.def.bindings ?? {}).length > 0 && (
-          <button type="button" className="aiws-link" data-testid="aiws-instance-rebind" onClick={() => void bindControl(store, id, 'rebind', bindDialogs, t('aiworkspace.ext.composite.setBindings')).then((r) => {
+          <button type="button" className="aiws-link" data-testid="aiws-instance-rebind" onClick={() => void bindControl(store, id, 'rebind', bindDialogs(store), t('aiworkspace.ext.composite.setBindings')).then((r) => {
             if (r !== 'done' && r !== 'cancelled') store.notify('error', t('aiworkspace.datactl.rejected', { reason: r }))
           })}>{t('aiworkspace.ext.composite.rebind')}</button>
         )}

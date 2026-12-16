@@ -7,6 +7,7 @@ import {
 } from '@mui/material'
 import { contentDescriptor, parseSystemOpen } from 'buckyos/content'
 import { parseSystemOpenApp } from 'buckyos/open-app'
+import { DEV_OVERRIDE_KEY, WORKSPACES_CHANGED } from '../app/aiworkspace/api/events'
 import { openContent } from '../app/content/open'
 import { openAppAddress, openAppRequest } from '../app/openApp'
 import { OpenWithHost, requestOpenWith } from '../app/content/OpenWithSheet'
@@ -103,6 +104,8 @@ import type {
   SystemPreferencesInput,
   WindowRecord,
 } from '../models/ui'
+import { isWorkspaceAppId } from '../shared/workspaceApps'
+import { matchesWorkspaceShortcut, resolveShortcutApp } from '../models/desktopFolder'
 import { isLauncherApp, supportsFormFactor } from '../models/ui'
 import { signOutToLogin } from '../auth/signOut'
 import { useThemeMode } from '../theme/provider'
@@ -258,11 +261,14 @@ export function DesktopRoute() {
     if (snap.status !== 'success' || openAppHandled.current || !searchParams.has('open-app')) return
     openAppHandled.current = true
     const request = parseSystemOpenApp(searchParams)
-    const params = new URLSearchParams(searchParams)
-    for (const name of ['open-app', 'path', 'window', 'mode']) params.delete(name)
-    setSearchParams(params, { replace: true })
-    const reply = request && openAppRequest(request)
-    if (reply && !reply.ok) store.setFailure(t('webFrame.unableToOpen', undefined, { app: request.app }))
+    const consume = async () => {
+      const available = request && (!isWorkspaceAppId(request.app) || await store.ensureWorkspaceApp(request.app))
+      const params = new URLSearchParams(window.location.search)
+      for (const name of ['open-app', 'path', 'window', 'mode']) params.delete(name)
+      setSearchParams(params, { replace: true })
+      if (request && (!available || !openAppRequest(request).ok)) store.setFailure(t('webFrame.unableToOpen', undefined, { app: request.app }))
+    }
+    void consume()
   }, [snap.status, searchParams, setSearchParams, store, t])
 
   // The Agent setup wizard comes back here after a sign-in (`?agent_setup=<source>[&agent_id=]`).
@@ -336,14 +342,30 @@ export function DesktopRoute() {
     void store.init(formFactor, scenario)
   }, [store, formFactor, scenario])
 
+  const account = useRef(currentUser?.userId)
+  useEffect(() => {
+    const previous = account.current
+    account.current = currentUser?.userId
+    if (previous && previous !== account.current) void store.init(formFactor, scenario, true)
+    const switched = (event: StorageEvent) => {
+      if (event.key === DEV_OVERRIDE_KEY) void store.init(formFactor, scenario, true)
+    }
+    window.addEventListener('storage', switched)
+    return () => window.removeEventListener('storage', switched)
+  }, [currentUser?.userId, formFactor, scenario, store])
+
   // The Desktop folder can change elsewhere (Files, another device): look again when the page comes back
   // into view, now and then while it is shown, and right after Files changes it in this page.
   const storeStatus = snap.status
   useEffect(() => {
     if (storeStatus !== 'success') return
+    const changed = () => { void store.refreshWorkspaces(true) }
     const refresh = () => {
-      if (document.visibilityState === 'visible') void store.refreshDesktopFolder()
+      if (document.visibilityState !== 'visible') return
+      void store.refreshDesktopFolder()
+      void store.refreshWorkspaces()
     }
+    window.addEventListener(WORKSPACES_CHANGED, changed)
     const folderPath = store.getDesktopFolderPath()
     const stopWatching = folderPath
       ? watchDfsPath(folderPath, () => void store.refreshDesktopFolder({ force: true }))
@@ -352,6 +374,7 @@ export function DesktopRoute() {
     window.addEventListener('focus', refresh)
     document.addEventListener('visibilitychange', refresh)
     return () => {
+      window.removeEventListener(WORKSPACES_CHANGED, changed)
       stopWatching?.()
       window.clearInterval(timer)
       window.removeEventListener('focus', refresh)
@@ -534,8 +557,9 @@ export function DesktopRoute() {
   )
   // The trays' rows are pages of MessageHub and the Task Center: they open over the home, as the apps do.
   const openAddress = useCallback((address: string) => {
+    if (openAppAddress(address)) return
     if (address.startsWith('https://')) window.location.assign(address)
-    else if (!openAppAddress(address)) navigate(address)
+    else navigate(address)
   }, [navigate])
 
   const describeWindow = useCallback(
@@ -680,10 +704,16 @@ export function DesktopRoute() {
 
   const handleOpenItem = useCallback(
     (item: LayoutItem) => {
-      if (item.type === 'app') handleOpenApp(item.appId)
-      else if (item.type === 'file') openDesktopFile(item)
+      if (item.type === 'file') return openDesktopFile(item)
+      if (item.type !== 'app') return
+      const { appId } = item
+      if (!isWorkspaceAppId(appId) || resolveShortcutApp(appId, store.getSnapshot().apps)) return handleOpenApp(appId)
+      void store.ensureWorkspaceApp(appId).then((app) => {
+        if (app) handleOpenApp(appId)
+        else store.setFailure(`${appId} · ${t('systemInfo.unavailable')}`)
+      })
     },
-    [handleOpenApp],
+    [handleOpenApp, store, t],
   )
 
   const handleOpenItemContextMenu = useCallback(
@@ -1053,8 +1083,7 @@ export function DesktopRoute() {
         <MenuItem
           disabled={contextMenuItem?.type === 'widget'}
           onClick={() => {
-            if (contextMenuItem?.type === 'app') handleOpenApp(contextMenuItem.appId)
-            if (contextMenuItem?.type === 'file') openDesktopFile(contextMenuItem)
+            if (contextMenuItem) handleOpenItem(contextMenuItem)
             store.setContextMenu(null)
           }}
         >
@@ -1511,6 +1540,7 @@ function DesktopTile({
   onUpdateConfig: (itemId: string, patch: Record<string, unknown>) => void
 }) {
   const appText = useAppText()
+  const { t } = useI18n()
   const opens = item.type === 'app' || item.type === 'file'
   const gesture = useLauncherGesture({
     cell:
@@ -1525,7 +1555,14 @@ function DesktopTile({
     lockPaging,
   })
 
-  const tile = item.type === 'app' && app
+  const unavailable = item.type === 'app' && isWorkspaceAppId(item.appId) && !matchesWorkspaceShortcut(item.appId, app)
+  const tile = item.type === 'app' && unavailable
+    ? {
+      title: `${item.appId} · ${t('systemInfo.unavailable')}`,
+      testId: `desktop-unavailable-${item.appId}`,
+      icon: <span className="shrink-0 opacity-50" style={{ width: 'var(--icon-size)', height: 'var(--icon-size)' }}><AppIcon iconKey="aiworkspace" fill /></span>,
+    }
+    : item.type === 'app' && app
     ? {
       title: appText(app).title,
       testId: `desktop-app-${app.id}`,
@@ -1590,7 +1627,7 @@ function DesktopTile({
             style={{ paddingTop: 'var(--icon-padding-top)', containerType: 'inline-size' }}
           >
             {tile.icon}
-            {item.type === 'app' && app?.iconBadge ? (
+            {item.type === 'app' && !unavailable && app?.iconBadge ? (
               <span
                 aria-hidden="true"
                 data-testid={`desktop-app-badge-${app.id}`}

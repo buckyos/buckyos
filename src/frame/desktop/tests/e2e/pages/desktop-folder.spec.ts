@@ -280,3 +280,141 @@ test.describe('Desktop folder', () => {
     await expect(page.getByTestId('window-diagnostics')).toBeVisible()
   })
 })
+
+test.describe('AI workspace shortcuts', () => {
+  const local = { workspace_id: 'ws_2612a0b3', title: 'My / notes', owner_principal: 'bob', capabilities: ['read'] }
+  const remote = { ...local, zone_host: 'Other.Example.', cover_preview: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' }
+
+  async function directory(page: Page, options: { guest?: boolean; beforeList?: () => Promise<void> } = {}) {
+    await page.addInitScript((guest) => localStorage.setItem('aiworkspace.dev', JSON.stringify(guest ? { guest } : { token: 'tok-alice' })), !!options.guest)
+    const data = { local: [local], joined: [remote], info: 0 }
+    await page.route('**/kapi/aiworkspace', async (route) => {
+      const { method, params } = route.request().postDataJSON()
+      if (method === 'ws.list') await options.beforeList?.()
+      if (method === 'ws.get_info') data.info++
+      const result = method === 'ws.list' && params.joined_zones ? { ok: true, joined: data.joined }
+        : method === 'ws.list' ? { ok: true, workspaces: data.local }
+        : method === 'session.list_open' ? { ok: true, sessions: [] } : { ok: true, prefs: {}, revision: 1 }
+      await route.fulfill({ json: { result } })
+    })
+    return data
+  }
+
+  for (const standalone of [false, true]) {
+    test(`read-only workspace cards add once per Zone from ${standalone ? '/workspace' : 'the desktop'}`, async ({ page }) => {
+      const data = await directory(page)
+      await page.goto(standalone ? '/workspace' : '/?scenario=normal')
+      if (!standalone) await page.getByTestId('desktop-app-aiworkspace').click()
+      const cards = page.getByTestId('aiws-workspace-card')
+      await expect(cards).toHaveCount(2, { timeout: 30_000 })
+      const localCard = cards.filter({ hasNot: page.getByTestId('aiws-home-zone') })
+      const remoteCard = cards.filter({ has: page.getByTestId('aiws-home-zone') })
+      for (const [card, id, name] of [
+        [localCard, 'aiws-2612a0b3', 'My notes.lnk'],
+        [remoteCard, 'aiws-2612a0b3.other.example', 'My notes (2).lnk'],
+      ] as const) {
+        await card.getByTestId('aiws-home-card-more').click()
+        await expect(card.getByTestId('aiws-delete')).toHaveCount(0)
+        await card.getByTestId('aiws-home-add-desktop').click()
+        await expect.poll(async () => (await folderEntries(page))[name]?.text).toContain(id)
+        expect(JSON.parse((await folderEntries(page))[name].text!)).toEqual({ app: id })
+        await card.getByTestId('aiws-home-card-more').click()
+        await expect(card.getByTestId('aiws-home-add-desktop')).toBeDisabled()
+        await expect(card.getByTestId('aiws-home-add-desktop')).toContainText('On the desktop')
+        await page.keyboard.press('Escape')
+      }
+      await page.goto('/?scenario=normal')
+      await expect(page.getByTestId('desktop-app-aiws-2612a0b3')).toBeVisible()
+      await expect(page.getByTestId('desktop-app-aiws-2612a0b3.other.example')).toBeVisible()
+      expect(Object.keys(await folderEntries(page)).filter(name => name.startsWith('My notes'))).toHaveLength(2)
+      expect(data.info).toBe(0)
+    })
+  }
+
+  test('Add to desktop searches workspace titles and distinguishes identical ids across Zones', async ({ page }) => {
+    const data = await directory(page)
+    await seedDesktopFolder(page, { Travel: 'aiws-2612a0b3' })
+    await page.goto('/?scenario=normal')
+    await expect(page.getByTestId('desktop-app-aiws-2612a0b3')).toBeVisible()
+    await page.mouse.click(700, 450, { button: 'right' })
+    await page.getByTestId('desktop-menu-add').click()
+    await page.getByTestId('desktop-add-tab-apps').click()
+    await page.getByTestId('desktop-add-search').fill('notes')
+    await expect(page.getByTestId('desktop-add-app-files')).toHaveCount(0)
+    await expect(page.getByTestId('desktop-add-app-aiws-2612a0b3')).toBeDisabled()
+    await expect(page.getByTestId('desktop-add-app-aiws-2612a0b3').locator('img')).toHaveAttribute('src', '/aiworkspace/icon-white.svg')
+    await expect(page.getByTestId('desktop-add-app-aiws-2612a0b3.other.example').locator('img')).toHaveAttribute('src', remote.cover_preview)
+    await page.getByTestId('desktop-add-app-aiws-2612a0b3.other.example').click()
+    await expect(page.getByTestId('desktop-app-aiws-2612a0b3.other.example')).toBeVisible()
+    expect(data.info).toBe(0)
+  })
+
+  test('a late workspace listing restores the shortcut in place and a revoked shortcut is removable', async ({ page }) => {
+    let release!: () => void
+    const wait = new Promise<void>((resolve) => { release = resolve })
+    const data = await directory(page, { beforeList: () => wait })
+    data.joined = []
+    await seedDesktopFolder(page, { 'Old name': 'aiws-2612a0b3', Files: 'files' })
+    await page.goto('/?scenario=normal')
+    const missing = page.getByTestId('desktop-unavailable-aiws-2612a0b3')
+    await expect(missing).toBeVisible()
+    await expect(missing).not.toContainText('Old name')
+    const position = await center(page, 'desktop-unavailable-aiws-2612a0b3')
+    release()
+    const tile = page.getByTestId('desktop-app-aiws-2612a0b3')
+    await expect(tile).toHaveText(local.title)
+    expect(await center(page, 'desktop-app-aiws-2612a0b3')).toEqual(position)
+    data.local = [{ ...local, title: 'New title' }]
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect(tile).toHaveText('New title')
+    expect(Object.keys(await folderEntries(page))).toContain('Old name.lnk')
+    data.local = []
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect(missing).toBeVisible()
+    await expect(missing).not.toContainText('New title')
+    await missing.click()
+    await expect(page.getByTestId('shell-failure-dialog')).toContainText('Unavailable')
+    await expect(page.getByTestId('aiws-list')).toHaveCount(0)
+    await page.getByTestId('shell-failure-dialog').getByRole('button').click()
+    await missing.click({ button: 'right' })
+    await page.getByTestId('desktop-menu-remove').click()
+    await expect.poll(async () => Object.keys(await folderEntries(page))).toEqual(['Files.lnk'])
+    expect(data.info).toBe(0)
+  })
+
+  test('a failed workspace write rolls back and can be retried without overwriting another file', async ({ page }) => {
+    const data = await directory(page)
+    data.joined = []
+    await page.goto('/?scenario=normal')
+    await page.getByTestId('desktop-app-aiworkspace').click()
+    const more = page.getByTestId('aiws-home-card-more')
+    const add = page.getByTestId('aiws-home-add-desktop')
+    await more.click()
+    await page.evaluate((key) => {
+      const folder = JSON.parse(localStorage.getItem(key)!)
+      folder.entries['My notes.lnk'] = { kind: 'file', text: JSON.stringify({ app: 'settings' }), size: 18, mtime: 1 }
+      localStorage.setItem(key, JSON.stringify(folder))
+    }, MOCK_DESKTOP_FOLDER_KEY)
+    await add.click()
+    const failure = page.getByTestId('shell-failure-dialog')
+    await expect(failure).toContainText('The Desktop folder could not be changed')
+    await failure.getByRole('button').click()
+    await expect(failure).toHaveCount(0)
+    await expect(page.getByTestId('desktop-app-settings')).toBeAttached()
+    await expect(page.getByTestId('desktop-app-aiws-2612a0b3')).toHaveCount(0)
+    await more.click()
+    await add.click()
+    await expect.poll(async () => (await folderEntries(page))['My notes (2).lnk']?.text).toContain('aiws-2612a0b3')
+    expect(JSON.parse((await folderEntries(page))['My notes.lnk'].text!)).toEqual({ app: 'settings' })
+  })
+
+  test('guest workspace lists cannot add to the desktop', async ({ page }) => {
+    const data = await directory(page, { guest: true })
+    data.joined = []
+    await page.goto('/workspace')
+    await page.getByTestId('aiws-home-card-more').click()
+    await expect(page.getByTestId('aiws-home-card-menu')).toBeVisible()
+    await expect(page.getByTestId('aiws-home-add-desktop')).toHaveCount(0)
+    expect(await folderEntries(page)).toEqual({})
+  })
+})

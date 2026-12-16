@@ -2,8 +2,9 @@
 
 入口是 Desktop 的 `playwright.aiworkspace.zone.config.ts`，用例在
 `tests/dv/aiworkspace.spec.ts`、`aiworkspace.mobile.spec.ts`、
-`aiworkspace.journeys.spec.ts`、`aiworkspace.logic.spec.ts` 和
-`aiworkspace.integrity.spec.ts`，
+`aiworkspace.journeys.spec.ts`、`aiworkspace.logic.spec.ts`、
+`aiworkspace.integrity.spec.ts`、`aiworkspace.controls.spec.ts`、
+`aiworkspace.coreapi.spec.ts` 和 `aiworkspace.perf.spec.ts`，
 身份与清理逻辑在 `aiworkspace.fixtures.ts`。
 测试连接已经运行的 Zone，不构建或启动独立后台。
 
@@ -35,8 +36,8 @@ pnpm exec playwright test --config=playwright.aiworkspace.zone.config.ts
 ```
 
 当本机 DNS 不能解析测试域名时，可设置 `BUCKYOS_UI_DV_GATEWAY_IP` 为当前网关 IP。
-配置通过 Chromium 的 host resolver 将根域名和子域名映射到该地址，仍保留 URL 和 Host；
-不修改系统 hosts，也不把测试改成直打 aiworkspace 服务端口。
+配置通过 Chromium 的 host resolver 将基础 URL 的主机及其子域名映射到该地址，保留 URL 和 Host。
+如果基础 URL 使用 `sys.<zone>`，还需确保浏览器可解析同级的 `aiws-<短号>.<zone>`。
 浏览器内的辅助 RPC 同样通过这个 Gateway。
 
 若测试证书使 Chromium Service Worker 报 SSL 错误，可设置
@@ -77,6 +78,7 @@ setsid nohup bash /path/to/project/.work/aiworkspace-zone/run.sh \
 | 场景 | 独立验证 |
 | --- | --- |
 | 登录、Desktop 打开、模板创建、表格和中文 IME 编辑、刷新 | 真实 session 的主体、Zone transport、服务端字段和富文本 AST、图片下载渲染 |
+| 工作区快捷方式、短域登录、同账号第二次登录 | 同名工作区的两个实际文件、只读用户身份、独立窗口与原窗口复用 |
 | 私有工作区、UI 授予 reader、拒绝写入、撤回 | 第二用户不可枚举私有工作区；拒绝写入后值与版本未变；撤权后 API 与 UI 均不可读 |
 | 双用户协作 | 富文本收敛；不同字段都保留；同字段冲突保留双方输入；确认覆盖后两端刷新结果一致 |
 | 手机视口 | Chromium Pixel 7、375px 宽度；文档和工具栏可见、无横向溢出，刷新不增加文档提交 |
@@ -86,6 +88,24 @@ UI 使用真实 SDK 的 Zone transport，不设置 `aiworkspace.dev`，不拦截
 辅助 RPC 经浏览器同源 Gateway 发出，用于独立读取服务端结果和构造明确的异常请求。
 现有 `playwright.aiworkspace.config.ts` 继续负责独立后台的更大回归集合。
 本入口尚未覆盖离线冷启动、展示、真实 AICC/Provider 或模型质量。
+
+## 工作区快捷方式与短域登录
+
+在有权创建和删除测试账号的测试 Zone 执行下列命令。此用例会写入该 Zone。
+
+```bash
+pnpm exec playwright test --config=playwright.aiworkspace.zone.config.ts \
+  aiworkspace.spec.ts --project=chromium-real-zone -g workspace-shortcuts
+```
+
+1. 管理员创建两个同名的临时工作区 A、B，授予随机临时用户读取权限。该用户在 `/workspace` 的两张卡片上分别添加到桌面。
+2. 从 `/api/desktop` 的 `items.list` 读取 `/home/<临时用户>/Desktop`，确认 `<标题>.lnk` 和 `<标题> (2).lnk` 各只含对应的 `{"app":"aiws-<短号>"}`。从卡片在新标签页打开 A，检查 `auth.prepare_app_launch` 的 `service_id` 为 `aiworkspace`，跳转到预期短域，工作区、登录主体和在线状态一致。
+3. 启用新的 Chromium 浏览器上下文，重新输入同一临时用户的账号和密码，不复制 cookies 或本地存储。分别从两枚图标打开 A、B，确认菜单已禁止重复添加。最小化 A 后，从全部应用恢复 A，核对两个窗口的 `data-window-id` 互不相同且 A 的 ID 保持不变。
+4. 用例结束前核对临时用户名、目录、精确文件名和文件内容，只删除匹配的两份快捷方式。检查 `shortcut-cleanup`、`peer-cleanup`、`workspace-cleanup`、`signed-in-workspace-tab` 和 `second-login-workspace-windows` 附件。若清理中断，依据本次记录逐个核对后处理，禁止按前缀批量删除。
+
+**跨设备实测需另行记录。** 独立浏览器上下文可以检验重新登录后能否从 Zone 恢复快捷方式。验证真实设备时，在专用测试账号下手工创建同名 A、B，记下两个 ID。在设备一添加并移动图标，刷新确认位置保留。在未登录过该账号的设备二登录，确认两枚图标均能直接打开正确的工作区，布局可以不同。移除 A 的图标，在设备一刷新，确认 B 仍可打开，A 仍能从全部应用访问。核对 ID 后移除剩余测试图标并删除这两个测试工作区。
+
+验证原生桌面客户端时，另记操作系统和客户端版本，在系统窗口切换器中核对 A、B 分别占一窗，再次启动 A 回到同一窗。报告分别列出 Web 短域登录、两个浏览器上下文、实际设备和原生窗口的结果，未执行的项目标为未验证。
 
 ## 两条入门业务场景
 

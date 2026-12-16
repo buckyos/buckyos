@@ -2,6 +2,7 @@
  * above the keyboard — the control of the value's type, done, cancel and comment. Leaving it writes the value like the
  * record form does. */
 
+import { useWorkspaceRoot } from '../window'
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, MessageSquarePlus, X } from 'lucide-react'
@@ -52,7 +53,8 @@ export function PhoneEditBar({ host, sourceId, field, row, pager, base, onClose,
   }
   const live = useLiveValue(form, write)
   const done = () => { if (live.commit()) onClose() }
-  const target = host ?? (document.querySelector('.aiws-root') as HTMLElement | null) ?? document.body
+  const root = useWorkspaceRoot()
+  const target = host ?? root
   return createPortal(
     <div className="aiws-table-edit-bar" role="dialog" aria-label={t('aiworkspace.table.editBar.label', { field: field.name })} data-testid="aiws-table-edit-bar" style={inset ? { bottom: inset } : undefined}
       onPointerDown={(event) => event.stopPropagation()}>

@@ -9,7 +9,6 @@
  *
  * Nothing internal (ids, JSON, markers) goes into `text/plain`. */
 
-import { createContext } from 'react'
 import { plainText as plainInline } from '@controls/inline'
 import type { ZoneContent } from 'buckyos/content'
 import { buckyosAddressUri, CONTENT_REFS_FORMAT, contentRefsHtml, contentRefsValue, type TransferRepresentations } from 'buckyos/transfer'
@@ -24,10 +23,6 @@ import { webAddresses } from '../../richtext/inputRules'
 export const CLIP_FORMAT = 'application/vnd.buckyos-aiws.clip+json'
 /** The App name transfer records carry. */
 export const AIWS_APP = 'aiworkspace'
-
-/** The desktop window this app runs in (absent on a standalone route): transfer records and the Shell's targets are
- * per window. */
-export const TransferWindowContext = createContext<string | undefined>(undefined)
 
 /** Cut records of this document that were moved or cancelled: a paste still carrying their handle is told so instead
  * of falling to the clipboard's text. */

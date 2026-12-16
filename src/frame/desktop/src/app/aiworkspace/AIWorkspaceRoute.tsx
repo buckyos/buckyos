@@ -9,7 +9,6 @@ import { signOutToLogin } from '../../auth/signOut'
 import { useI18n } from '../../i18n/provider'
 import { StandalonePage } from '../standalone/StandalonePage'
 import { AIWorkspaceAppPanel, type TabHost } from './AIWorkspaceAppPanel'
-import { openWorkspaceById } from './launch'
 
 export function AIWorkspaceRoute() {
   const navigate = useNavigate()
@@ -20,7 +19,7 @@ export function AIWorkspaceRoute() {
   const tab: TabHost = {
     workspaceId: null,
     target: null,
-    navigate: (id) => { if (id) void openWorkspaceById(id) },
+    list: () => undefined,
     consumeTarget: () => undefined,
     onShown: (shown) => setShownTitle(shown?.title ?? null),
     home: () => navigate('/'),

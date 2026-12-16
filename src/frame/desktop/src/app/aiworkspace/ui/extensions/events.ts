@@ -197,7 +197,7 @@ async function runHandlers(args: RaiseArgs, entityId: string, payload: InstanceP
           const rows = await typedWriter(store, dest, bindings).allRows(b)
           if (!rows.some(r => r.record_id === h.record)) throw denied()
           if (h.reveal) await locateRecord(store, surface, b.entity_id, h.record, id)
-          if (!h.reveal || (dest.view_type === 'html' && dest.source_id === b.entity_id)) requestRecordFocus(id, h.record)
+          if (!h.reveal || (dest.view_type === 'html' && dest.source_id === b.entity_id)) requestRecordFocus(store, id, h.record)
         } else if (h.reveal && args.phone && dest.kind === 'map') {
           await locatePresentedPlace(store, surface, entityId, id)
         }

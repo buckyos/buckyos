@@ -33,7 +33,7 @@ export async function contentHandlers(request: PreviewOpenRequest, hints: { name
   if (!isTransferableRef(request.source) || request.session && !isTransferableSession(request.session)) return []
   const client = await contentRegistry().catch(() => undefined)
   const snapshot = desktopUIStore.getSnapshot()
-  return resolveContentHandlers(client?.registry ?? { schema_version: 1, handlers: {} }, client?.defaults ?? emptyDefaults(), contentDescriptor(request.source, hints), 'open', {}, snapshot.apps.map(app => app.appInstanceId ?? app.id))
+  return resolveContentHandlers(client?.registry ?? { schema_version: 1, handlers: {} }, client?.defaults ?? emptyDefaults(), contentDescriptor(request.source, hints), 'open', {}, snapshot.apps.filter(app => !app.workspace).map(app => app.appInstanceId ?? app.id))
 }
 export function handlerLabel(plan: HandlerPlan): string {
   if (!plan.appInstanceId) return translateNow('apps.preview', 'Preview')

@@ -5,6 +5,7 @@
  * apply). A phone has no title zone of its own: its title zone (§6.1) is the system's title row (mobile-app-frame TODO
  * T4.2) — the canvas and workspace names, the phone's main menu in its "more". */
 
+import { useWorkspaceEvent } from '../window'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { Database, Ellipsis, LayoutDashboard } from 'lucide-react'
 import type { EntityEnvelope } from '../../api/types'
@@ -92,16 +93,18 @@ export function PhoneTitle({ canvas, navigation }: { canvas: CanvasCommands | nu
   const [panel, setPanel] = useState<'surfaces' | 'objects' | null>(null)
   const close = () => setPanel(null)
   useOverlayMounted(panel !== null)
+  const ownsEvent = useWorkspaceEvent()
   useEffect(() => {
     if (!panel) return
     const onKey = (event: KeyboardEvent) => {
+      if (!ownsEvent(event)) return
       if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return
       event.stopPropagation()
       setPanel(null)
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [panel])
+  }, [ownsEvent, panel])
   const surface = shell.activeSurface
   const workspace = store.session.info().title
   const controls = useCanvasOutline()?.controls
@@ -136,7 +139,7 @@ function SurfaceIconButton({ surface, reason, menuOnly = false }: { surface: Ent
   const { t } = useAiwsText()
   const { open, setOpen, toggle, close, bindAnchor, bindTrigger } = usePopover()
   // "画布 ▸ 页面设置…" opens this popover (the icon and the page background)
-  useEffect(() => onPageSettings(() => { if (reason === null) setOpen(true) }), [reason, setOpen])
+  useEffect(() => onPageSettings(store, () => { if (reason === null) setOpen(true) }), [store, reason, setOpen])
   const choose = (icon: string | null) => {
     close()
     if ((surface.icon ?? null) === icon) return

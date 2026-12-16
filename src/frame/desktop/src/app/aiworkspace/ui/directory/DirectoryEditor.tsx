@@ -420,9 +420,9 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
   useEffect(() => {
     // it waits for the directory: "add" needs to know whether this editor may write
     if (!intent || !cellId || variant !== 'edit' || !data) return
-    consumeIntent(cellId, intent)
+    consumeIntent(store, cellId, intent)
     if (intent.value === 'add' && canWrite && !mobile) setMenu({ kind: 'add', anchor: anchorOf(addButton.current) })
-  }, [intent, cellId, variant, canWrite, data, mobile])
+  }, [store, intent, cellId, variant, canWrite, data, mobile])
 
   const toggle = (entry: Entry) => setSelected((previous) => {
     const next = new Set(previous)
@@ -779,7 +779,7 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
                     store.userState.set('block:'+source+'/view',{mode:'all',preset:preset.id})
                     linkRequests.set(source,e.key)
                     ui.openEntity(source)
-                    requestRecordFocus(source,e.key)
+                    requestRecordFocus(store, source,e.key)
                   }}>{label('source')}</button>}
                 </details>
               </>

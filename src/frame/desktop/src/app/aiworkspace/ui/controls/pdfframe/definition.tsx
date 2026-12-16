@@ -12,7 +12,7 @@ import type { Json, Operation } from '../../../api/types'
 import { aiwsT } from '../../../i18n'
 import type { WorkspaceStore } from '../../../state/store'
 import type { BlockAction, ConfigField, RenderContext } from '../../blocks/registry'
-import { controlCommands } from '../commands'
+import { controlCommandsOf } from '../commands'
 import type { ContainerDefinition, ControlCommandContext } from '../registry'
 import { PdfFrameFlow } from './Art'
 import { PdfFrameChrome } from './Chrome'
@@ -58,8 +58,8 @@ function addBandLabel(ctx: ControlCommandContext, band: FrameBand, title: string
   })
 }
 
-const run = (band: FrameBand, title: () => string, align: 'left' | 'center' | 'right') => (context: RenderContext) =>
-  controlCommands.send({ kind: 'run', containerId: context.cell.entity_id, run: (ctx) => addBandLabel(ctx, band, title(), align) })
+const run = (band: FrameBand, title: () => string, align: 'left' | 'center' | 'right') => (context: RenderContext, store: WorkspaceStore) =>
+  controlCommandsOf(store).send({ kind: 'run', containerId: context.cell.entity_id, run: (ctx) => addBandLabel(ctx, band, title(), align) })
 
 const actions: BlockAction[] = [
   { id: 'pdfframe-header-text', icon: PanelTop, get label() { return aiwsT('aiworkspace.pdfframe.addHeaderText') }, modes: ['edit'], needs: ['structure'], run: run('header', () => '', 'left') },

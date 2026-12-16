@@ -1,3 +1,4 @@
+import { useWorkspaceRoot } from '../window'
 import { useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { boundIds } from 'buckyos'
@@ -24,6 +25,7 @@ export type QuickItem = FormItem | { action: 'note' | 'upload' | 'footprint'; ta
 export function QuickActions({ selection, surfaceId, items, params, onNote, canNote }: {
   selection?: SelectionSpec; params?: Record<string, Json>; canNote?: boolean; surfaceId: string; items: QuickItem[]; onNote: (start: StartNote) => void
 }) {
+  const host = useWorkspaceRoot()
   const store = useStore()
   const ui = useWorkspaceUi()
   const phone = usePhone()
@@ -117,6 +119,6 @@ export function QuickActions({ selection, surfaceId, items, params, onNote, canN
             fields: visitFields }}
           fields={[...visits.fields]} onClose={() => setFoot(false)} canAppend canDelete={false}
           bindings={footprint.bindings ?? {}} />)}
-      </div>, document.querySelector('.aiws-root') ?? document.body)}
+      </div>, host)}
   </>
 }

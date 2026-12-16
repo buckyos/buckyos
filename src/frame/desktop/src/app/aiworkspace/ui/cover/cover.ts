@@ -8,6 +8,7 @@
  * the way the service will (type, size) so the person learns at once. "工作区 ▸ 设置封面…" asks the shell's host to
  * open the dialog (`requestCoverDialog`); the home's card menu opens it itself and writes over kRPC. */
 
+import type { WorkspaceStore } from '../../state/store'
 import { unwrap, type AiwsClient } from '../../api/client'
 import { randomId } from '../../api/ids'
 import { uploadWorkspaceAsset } from '../../api/session'
@@ -52,15 +53,15 @@ export function outcomeProblem(outcome: CommitOutcome): string | null {
 
 // ---- "工作区 ▸ 设置封面…": the menu entry asks the shell's host to open the dialog
 
-const listeners = new Set<() => void>()
+const listeners = new WeakMap<WorkspaceStore, () => void>()
 
-export function onCoverDialog(listener: () => void): () => void {
-  listeners.add(listener)
-  return () => { listeners.delete(listener) }
+export function onCoverDialog(store: WorkspaceStore, listener: () => void): () => void {
+  listeners.set(store, listener)
+  return () => { listeners.delete(store) }
 }
 
-export function requestCoverDialog() {
-  for (const listener of [...listeners]) listener()
+export function requestCoverDialog(store: WorkspaceStore) {
+  listeners.get(store)?.()
 }
 
 // ---- the home page: no Workspace is open there, the card writes over kRPC

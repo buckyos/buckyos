@@ -2,6 +2,7 @@
  * their sort (last modified, last opened, name); public classes by status and "only those I present". A popover under
  * its button on a computer, a panel from the bottom on a phone (§9.4). They are the person's preference (prefs.ts). */
 
+import { useWorkspaceEvent } from '../window'
 import { useEffect } from 'react'
 import { SlidersHorizontal, X } from 'lucide-react'
 import { useAiwsText } from '../../useAiwsText'
@@ -92,11 +93,12 @@ export function FilterButton({ category, prefs, tags, onChange }: { category: Ho
 export function FilterSheet({ category, prefs, tags, onChange, onClose }: { category: HomeCategory; prefs: HomePrefs; tags?: string[]; onChange: (prefs: HomePrefs) => void; onClose: () => void }) {
   const { t } = useAiwsText()
   useOverlayMounted()
+  const ownsEvent = useWorkspaceEvent()
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.stopPropagation(); onClose() } }
+    const onKey = (event: KeyboardEvent) => { if (ownsEvent(event) && event.key === 'Escape') { event.stopPropagation(); onClose() } }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [onClose])
+  }, [ownsEvent, onClose])
   return (
     <div className="aiws-home-sheet-backdrop" onPointerDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
       <div className="aiws-home-sheet" role="dialog" aria-modal="true" aria-label={t('aiworkspace.home.filter')} data-testid="aiws-home-filter-sheet">

@@ -245,7 +245,7 @@ function LabelEditor(context: RenderContext) {
     range.collapse(false)
     window.getSelection()?.removeAllRanges()
     window.getSelection()?.addRange(range)
-    if (intent) consumeIntent(context.cell.entity_id, intent)
+    if (intent) consumeIntent(store, context.cell.entity_id, intent)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   if (context.source) return <LabelStatic {...context} />

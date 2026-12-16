@@ -146,11 +146,3 @@ export function orderKeyAfter(store: WorkspaceStore, parentId: string, afterId: 
 export function canMoveInto(store: WorkspaceStore, id: string, parentId: string): boolean {
   return parentId !== id && !store.outline.ancestors(parentId).includes(id)
 }
-
-/** Asks the shell to open the permission view of one entity (按实体的权限视图, PRD §8.4): a cancelable window event
- * `aiws:entity-permissions` with `{ entityId }`; true when a listener took it (called `preventDefault`). */
-export const ENTITY_PERMISSIONS_EVENT = 'aiws:entity-permissions'
-
-export function requestEntityPermissions(entityId: string): boolean {
-  return !window.dispatchEvent(new CustomEvent(ENTITY_PERMISSIONS_EVENT, { detail: { entityId }, cancelable: true }))
-}

@@ -7,7 +7,9 @@
  * mounts (e.g. the table's filter panel). */
 
 import { createContext, useContext, useEffect, useSyncExternalStore } from 'react'
-import { Emitter } from '../../state/emitter'
+import type { WorkspaceStore } from '../../state/store'
+import { useStore } from '../../state/hooks'
+import { Emitter, perWorkspace } from '../../state/emitter'
 import type { Shape } from '../canvas/connectors/anchors'
 import type { HoverAffordance, RenderContext, ToolbarItem } from './registry'
 
@@ -65,27 +67,29 @@ export interface TableIntent {
 }
 export interface Intent { table?: TableIntent; value: string; seq: number; caretAt?: CanvasCaret }
 
-const intents = new Map<string, Intent>()
-const intentEmitter = new Emitter()
-let intentSeq = 0
+const intentState = perWorkspace(() => ({ intents: new Map<string, Intent>(), emitter: new Emitter(), seq: 0 }))
 
 /** Ask the Editor of `key` (a Block id) to do `value` when it mounts, or now if it is mounted. */
-export function requestIntent(key: string, value: string | CanvasCaret | TableIntent) {
-  intentSeq += 1
+export function requestIntent(store: WorkspaceStore, key: string, value: string | CanvasCaret | TableIntent) {
+  const state = intentState(store)
+  const { intents } = state
+  const intentSeq = ++state.seq
   intents.set(key, typeof value === 'string' ? { value, seq: intentSeq } : 'action' in value ? { value: 'table', table: value, seq: intentSeq } : { value: 'caret', caretAt: value, seq: intentSeq })
-  intentEmitter.emit()
+  state.emitter.emit()
 }
 
-export function getIntent(key: string): Intent | undefined {
-  return intents.get(key)
+export function getIntent(store: WorkspaceStore, key: string): Intent | undefined {
+  return intentState(store).intents.get(key)
 }
 
 /** The intent waiting for `key`; the receiver handles it once (by `seq`) and consumes it. */
 export function useIntent(key: string): Intent | undefined {
-  return useSyncExternalStore(intentEmitter.subscribe, () => (key ? getIntent(key) : undefined))
+  const state = intentState(useStore())
+  return useSyncExternalStore(state.emitter.subscribe, () => (key ? state.intents.get(key) : undefined))
 }
 
-export function consumeIntent(key: string, intent: Intent) {
+export function consumeIntent(store: WorkspaceStore, key: string, intent: Intent) {
+  const { intents } = intentState(store)
   if (intents.get(key) === intent) intents.delete(key)
 }
 

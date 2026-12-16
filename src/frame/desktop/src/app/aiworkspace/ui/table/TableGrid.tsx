@@ -266,11 +266,14 @@ export function TableGrid(props: TableGridProps) {
     const dismiss = () => { setPicked(null); setMenu(null) }
     // Shift or Ctrl on another grip of the same kind extends the selection rather than leaving it
     const extending = (event: PointerEvent) => (event.shiftKey || event.ctrlKey || event.metaKey) && gripTrack(event.target, picked.axis) !== null
+    const workspace = scrollRef.current?.closest('.aiws-root')
+    const elsewhere = (target: EventTarget | null) => workspace && target instanceof Node && !workspace.contains(target)
     const onPress = (event: PointerEvent) => {
+      if (elsewhere(event.target)) return
       if (event.isPrimary && !owns(event.target) && !extending(event) && !(event.button === 2 && inside(event.target))) dismiss()
     }
     const onBlur = (event: FocusEvent) => {
-      if (selecting.current || !keeps(event.target) || keeps(event.relatedTarget)) return
+      if (elsewhere(event.relatedTarget) || selecting.current || !keeps(event.target) || keeps(event.relatedTarget)) return
       // a grip unmounted while its row reloads loses the focus to nothing: that is not leaving the selection
       const target = event.target as Element
       if (event.relatedTarget) dismiss()

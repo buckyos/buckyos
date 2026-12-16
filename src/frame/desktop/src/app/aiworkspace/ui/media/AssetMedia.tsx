@@ -145,7 +145,7 @@ function PlainAssetMedia({ asset, cellId, fit, activated = false, onActivate, on
     if (wanted.value === 'open' && playable) setPlaying(true)
     else setPreviewing(true)
   }
-  useEffect(() => { if (wanted && cellId) consumeIntent(cellId, wanted) }, [wanted, cellId])
+  useEffect(() => { if (wanted && cellId) consumeIntent(store, cellId, wanted) }, [store, wanted, cellId])
   // the still of the picture (or of the poster) for the Block's own box, not the zoomed one; a print package's file
   const frame = useRef<HTMLDivElement>(null)
   const measured = useShownBox(frame)

@@ -10,6 +10,7 @@ import type { AppDefinition, WindowLaunch } from '../models/ui'
 import { desktopCatalogIdForLogicalApp } from './backend-apps'
 import { agentBrowserLaunchParams, agentBrowserLaunchQuery, agentBrowserLaunchSchema } from './agent-browser/launch'
 import { agentSetupLaunchSchema } from './agent-setup/launch'
+import { isWorkspaceTargetQuery } from '../shared/workspaceApps'
 import { aiCenterLaunchSchema } from './ai-center/launch'
 import { appServiceLaunchSchema } from './app-service/launch'
 import { filesOpenRequest, type FilesOpenPayload } from './filebrowser/launch'
@@ -178,7 +179,25 @@ const pages: Readonly<Record<string, AppPages>> = {
 export interface AppPathPayload { kind: 'app-path'; path: string }
 const APP_PATH_KIND = 'app-path'
 
+function workspaceSearch(params: URLSearchParams): string | undefined {
+  return isWorkspaceTargetQuery(params) ? params.toString() : undefined
+}
+
+const workspacePages: AppPages = {
+  payload: (_name, params) => {
+    const search = workspaceSearch(params)
+    return search ? { action: 'workspace_target', search } : undefined
+  },
+  path: (payload) => {
+    const request = payload as { action?: string; search?: string } | undefined
+    if (request?.action !== 'workspace_target' || typeof request.search !== 'string') return undefined
+    const search = workspaceSearch(new URLSearchParams(request.search))
+    return search ? '/?' + search : undefined
+  },
+}
+
 function pagesOf(app: AppDefinition): AppPages | undefined {
+  if (app.workspace) return workspacePages
   return pages[desktopCatalogIdForLogicalApp(app.logicalAppId ?? app.id)]
 }
 

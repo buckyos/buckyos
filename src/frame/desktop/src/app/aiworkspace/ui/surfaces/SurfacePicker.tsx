@@ -19,10 +19,11 @@ import { SurfaceIcon } from '../canvas/icons'
 import { accepted, deleteSurfaceFolder, renameBase, renameSurface, type RenameBase } from '../canvas/surfaceManage'
 import { duplicateSurfaceOps } from '../canvas/surfaceOps'
 import { MenuButton, PopoverPanel, usePopover, type MenuItem } from '../shell/popover'
+import { openPermissions } from '../blockui/bus'
 import { useShell } from '../shell/shellContext'
 import { usePickerList } from './usePickerList'
 import {
-  allFolders, canMoveInto, COLLAPSED_KEY, createFolderOps, entityPath, entriesOf, entryLabel, folderTrail, isPathFolder, moveEntryOps, RECENT_KEY, requestEntityPermissions,
+  allFolders, canMoveInto, COLLAPSED_KEY, createFolderOps, entityPath, entriesOf, entryLabel, folderTrail, isPathFolder, moveEntryOps, RECENT_KEY,
   searchEntries, SORT_KEY, SURFACES_ROOT, treeRows, type SortMode,
 } from './tree'
 import './surfaces.css'
@@ -213,8 +214,7 @@ function PickerBody({ phone, onClose }: { phone: boolean; onClose: () => void })
   }
   const permissions = (e: EntityEnvelope) => {
     onClose()
-    if (requestEntityPermissions(e.entity_id)) return
-    // until the per-entity view exists (PRD §8.4): the workspace permissions of the data view
+    if (openPermissions(store, { entityId: e.entity_id, dataId: null, readOnly: !e.capabilities.includes('manage') })) return
     if (!phone) shell.setTopMode('sources')
     store.notify('info', t('aiworkspace.surfaces.permissionsFallback'))
   }
@@ -298,7 +298,7 @@ function PickerBody({ phone, onClose }: { phone: boolean; onClose: () => void })
             <b data-testid="aiws-workspace-title">{store.session.info().title}</b>
           </div>
           {!guest && (
-            <button type="button" className="aiws-tool aiws-tool-text aiws-sp-home" data-testid="aiws-switch-workspace" onClick={() => { onClose(); shell.close() }}>
+            <button type="button" className="aiws-tool aiws-tool-text aiws-sp-home" data-testid="aiws-switch-workspace" onClick={() => { onClose(); shell.openWorkspaceList() }}>
               <House size={16} aria-hidden="true" /><span>{t('aiworkspace.surfaces.home')}</span>
             </button>
           )}

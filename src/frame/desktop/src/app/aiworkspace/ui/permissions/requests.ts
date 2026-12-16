@@ -2,7 +2,8 @@
  * object's permissions in the side drawer without leaving the canvas. `PermissionsHost` (mounted once at the workspace
  * shell) answers; menus, the object tree's "权限…", a Block's "权限…" and the share dialog only call `openPermissions`. */
 
-import { Emitter } from '../../state/emitter'
+import type { WorkspaceStore } from '../../state/store'
+import { Emitter, perWorkspace } from '../../state/emitter'
 
 export type PermissionRequest =
   /** The Workspace's permission editor: the data mode with the editor open (a full-screen sheet on a phone). */
@@ -22,9 +23,9 @@ class PermissionRequests {
   }
 }
 
-export const permissionRequests = new PermissionRequests()
+export const permissionRequestsOf = perWorkspace(() => new PermissionRequests())
 
 /** Open the permission editor or an object's permissions; `null` closes the drawer. */
-export function openPermissions(request: PermissionRequest | null) {
-  permissionRequests.open(request)
+export function openPermissions(store: WorkspaceStore, request: PermissionRequest | null) {
+  permissionRequestsOf(store).open(request)
 }

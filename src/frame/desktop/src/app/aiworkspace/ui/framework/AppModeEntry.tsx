@@ -19,7 +19,7 @@ export function AppModeEntry() {
   if (shell.identity.guest || !mayCustomize(store, shell.activeSurface?.entity_id ?? null)) return null
   const items: MenuItem[] = [
     { id: 'app-mode-reveal', label: t('aiworkspace.customize.reveal'), run: () => setZonesRevealed(store, true) },
-    ...(shell.phone ? [] : [{ id: 'app-mode-customize', label: t('aiworkspace.customize.menu'), run: requestCustomize }]),
+    ...(shell.phone ? [] : [{ id: 'app-mode-customize', label: t('aiworkspace.customize.menu'), run: () => requestCustomize(store) }]),
   ]
   return (
     <div className="aiws-app-mode-entry">

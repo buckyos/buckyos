@@ -46,6 +46,7 @@ export function AddToDesktopDialog({
   const titleId = useId()
   const [tab, setTab] = useState<AddTab>('widgets')
 
+  const [query, setQuery] = useState('')
   const onDesktop = useMemo(() => {
     const items = layout?.pages.flatMap((page) => page.items) ?? []
     return {
@@ -63,8 +64,9 @@ export function AddToDesktopDialog({
   }, [apps, locale, appText])
 
   const addedLabel = t('desktop.add.added', 'On the desktop')
-  const addableApps = sortedApps.filter(({ app }) => !onDesktop.apps.has(app.id))
-  const addedApps = sortedApps.filter(({ app }) => onDesktop.apps.has(app.id))
+  const matches = sortedApps.filter(({ label }) => label.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
+  const addableApps = matches.filter(({ app }) => !onDesktop.apps.has(app.id))
+  const addedApps = matches.filter(({ app }) => onDesktop.apps.has(app.id))
 
   return (
     <Dialog
@@ -142,7 +144,12 @@ export function AddToDesktopDialog({
           </ul>
         ) : sortedApps.length > 0 ? (
           <div className="space-y-4">
-            {addableApps.length > 0 ? (
+            <input type="search" placeholder={t('shell.searchApps', 'Search apps')} aria-label={t('shell.searchApps', 'Search apps')}
+              data-testid="desktop-add-search" value={query} onChange={event => setQuery(event.target.value)}
+              className="w-full rounded-[10px] border border-[color:var(--cp-border)] bg-transparent px-3 py-2 text-sm" />
+            {matches.length === 0 ? (
+              <p className="py-6 text-center text-sm text-[color:var(--cp-muted)]">{t('shell.noMatchingApps', 'No matching apps')}</p>
+            ) : addableApps.length > 0 ? (
               <AppGrid apps={addableApps} isMobile={isMobile} onAddApp={onAddApp} testId="desktop-add-apps" />
             ) : (
               <p className="py-6 text-center text-sm text-[color:var(--cp-muted)]">{t('desktop.add.allAppsAdded', 'Every app is on the desktop')}</p>

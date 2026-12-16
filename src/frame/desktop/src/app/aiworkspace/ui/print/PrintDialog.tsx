@@ -38,8 +38,9 @@ let opened = 0
 /** The print dialog and the print fonts dialog, as the menu entries ask for them; the fonts dialog opened from the print
  * dialog goes back to it (which checks the fonts again). */
 export function PrintHost() {
+  const store = useStore()
   const [open, setOpen] = useState<OpenPrint | { kind: 'fonts'; back: OpenPrint | null } | null>(null)
-  useEffect(() => onPrintRequest((request) => setOpen(request.kind === 'print' ? { ...request, n: ++opened } : { kind: 'fonts', back: null })), [])
+  useEffect(() => onPrintRequest(store, (request) => setOpen(request.kind === 'print' ? { ...request, n: ++opened } : { kind: 'fonts', back: null })), [store])
   if (!open) return null
   if (open.kind === 'fonts') return <PrintFontsDialog onClose={() => setOpen(open.back ? { ...open.back, n: ++opened } : null)} />
   return <PrintDialog key={open.n} target={open.target} onClose={() => setOpen(null)} onFonts={() => setOpen({ kind: 'fonts', back: open })} />

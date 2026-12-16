@@ -391,3 +391,20 @@ Deno.test('Activity walks hidden pages, counts hidden open and never resurrects 
   await activity.refresh('notify')
   equal(keys(activity), [])
 })
+
+Deno.test('workspace notifications keep the verified local host, canvas and control location', () => {
+  const link = 'https://aiws-2612a0b3.zone.example/w/s?id=sf-a&block=blk&record=row&occ=1&annotation=note&page=control&p.year=26'
+  const target = (href: string, event = 'aiws.comment.direct') => notificationTarget(notice('n', 1, {
+    url: 'https://sys.zone.example/notice', source: { app_id: 'system:aiworkspace', ...(event && { event_type: event }), link: href },
+  }))
+  equal(target(link).href, link)
+  const thread = 'https://aiws-2612a0b3.zone.example/w?annotation=thread'
+  const reminder = 'https://aiws-2612a0b3.zone.example/w/s?id=sf-a&block=blk&record=row&occ=1'
+  equal(target(thread, 'aiws.comment.resolved').href, thread)
+  equal(target(reminder, '').href, reminder)
+  equal(target(reminder, 'aiws.comment.direct').href, '/messagehub?notify=n')
+  equal(target(reminder + '&page=unknown', '').href, '/messagehub?notify=n')
+  for (const bad of [link.replace('2612', '2613'), link.replace('zone.example', 'other.example'), link + '&id=b', link + '&entry=x']) {
+    equal(target(bad).href, '/messagehub?notify=n')
+  }
+})

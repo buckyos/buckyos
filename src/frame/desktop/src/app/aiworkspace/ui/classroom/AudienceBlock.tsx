@@ -15,7 +15,7 @@ import type { BlockDefinition, RenderContext } from '../blocks/registry'
 import { cellOp } from '../blocks/ops'
 import { TABULAR_ACCEPT } from '@table/files'
 import { useFilePicker } from '../shell/filePicker'
-import { tableImports } from '../import/tableImportRequest'
+import { tableImportsOf } from '../import/tableImportRequest'
 import { boundId, ensureBindings, rosterColumns, text, useRows } from './feeds'
 
 export const AUDIENCE_VIEW = 'classroom.audience'
@@ -54,7 +54,7 @@ function AudienceStatic(context: RenderContext) {
   const extra = online.filter((p) => !listedIds.has(text(p, 'principal')))
   const importRoster = async (file: File) => {
     const bytes = new Uint8Array(await file.arrayBuffer())
-    tableImports.open({ source: { kind: 'file', name: file.name, bytes }, step: 'wizard', destination: { folderId: 'data' }, finish: (outcome) => {
+    tableImportsOf(store).open({ source: { kind: 'file', name: file.name, bytes }, step: 'wizard', destination: { folderId: 'data' }, finish: (outcome) => {
       const id = outcome.created[0]
       if (!id || outcome.error) return
       const config: Record<string, Json> = { ...(context.payload.config ?? {}), roster: id, view: 'roster' }

@@ -78,8 +78,36 @@ export interface OpenedReplica { replica: ReplicaClient; lock: ReplicaLock; meta
 
 export type ReplicaOpenResult = { kind: 'replica'; opened: OpenedReplica } | { kind: 'direct'; reason: DirectReason; detail: string }
 
-/** Become the holder of an already prepared replica. Never touches the network. */
+// A reopened Desktop window may mount while its predecessor still closes the replica DB.
+// Wait within this document only. Another tab still gets the immediate Web Lock decision.
+const localHolders = new Map<string, Promise<void>>()
+
 export async function openPreparedReplica(workspaceId: string, principal: string | null): Promise<ReplicaOpenResult> {
+  const previous = localHolders.get(workspaceId)
+  let finish!: () => void
+  const closed = new Promise<void>((resolve) => { finish = resolve })
+  localHolders.set(workspaceId, closed)
+  const finishLocal = () => {
+    if (localHolders.get(workspaceId) === closed) localHolders.delete(workspaceId)
+    finish()
+  }
+  await previous
+  try {
+    const attempt = await tryOpenReplica(workspaceId, principal)
+    if (attempt.kind === 'direct') finishLocal()
+    else {
+      const lock = attempt.opened.lock
+      attempt.opened.lock = { release() { lock.release(); finishLocal() } }
+    }
+    return attempt
+  } catch (error) {
+    finishLocal()
+    throw error
+  }
+}
+
+/** Become the holder of an already prepared replica. Never touches the network. */
+async function tryOpenReplica(workspaceId: string, principal: string | null): Promise<ReplicaOpenResult> {
   if (!preparedIndex()[workspaceId]) return { kind: 'direct', reason: 'not_prepared', detail: aiwsT('aiworkspace.core.session.notPrepared') }
   const unavailable = offlineUnavailableReason()
   if (unavailable) return { kind: 'direct', reason: 'unavailable', detail: unavailable }

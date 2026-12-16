@@ -2,6 +2,7 @@
  * record form, the previous / next record of the view, and the record's ⋯ — comment, copy its link, delete (asked
  * first). A new record's empty form adds it in one Commit, or adds it and starts the next. */
 
+import { useWorkspaceRoot } from '../window'
 import { useMobileBackHandler } from '../../../../desktop/windows/MobileNavContext'
 import { VisitPhotos } from '../controls/schedule/LinkedPhotos'
 import { LinkedFootprints } from '../controls/data/LinkedFootprints'
@@ -85,7 +86,8 @@ export function TableRecordPanel(props: TableRecordPanelProps) {
   useOverlayMounted(phone)
   const { onClose } = props
   useMobileBackHandler(phone ? onClose : null)
-  const host = props.host ?? (document.querySelector('.aiws-root') as HTMLElement | null) ?? document.body
+  const root = useWorkspaceRoot()
+  const host = props.host ?? root
   const body = props.schemaId === 'buckyos.footprint@1' ? <FootprintPanel key={props.state.kind === 'edit' ? props.state.recordId : 'new'} {...props} /> : props.state.kind === 'new' ? <NewRecord {...props} /> : <EditRecord {...props} recordId={props.state.recordId} />
   return createPortal(
     <div className={`aiws-table-record${phone ? ' is-phone' : ''}`} role="dialog" aria-modal={phone ? 'true' : undefined} data-testid="aiws-table-record-panel"

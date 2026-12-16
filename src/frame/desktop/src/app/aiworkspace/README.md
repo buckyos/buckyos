@@ -56,7 +56,8 @@ Removing the last placement asks before deleting replies. Undo restores the thre
 ## Structure
 
 ```text
-AIWorkspaceAppPanel.tsx   entry: what opens (Desktop window: most recent workspace > list; tab: the address),
+AIWorkspaceAppPanel.tsx   entry: a Desktop workspace window owns one fixed workspace; the AI Workspace launcher
+                          opens the most recent one or shows the list. A tab follows its address. The panel handles
                           the leave check, the Desktop close / logout guard, the tab's beforeunload and client window
 AIWorkspaceRoute.tsx      Desktop route `/workspace`: the signed-in user's list in a tab (the phone's entry); opening goes to the workspace's origin
 standalone/StandalonePage.tsx
@@ -430,7 +431,11 @@ own origin, i.e. its own OPFS, service worker and localStorage.
   A paste or drop goes: objects of this workspace → Zone references (read like a picked file, then the drop path) →
   typed table → files → HTML table → text (BuckyOS addresses ask "file or text", TSV, draw.io, SVG, a text Block).
   Editors keep the text clipboard; an inner drop target (a directory) claims its drop.
-- **Leaving.** Close, switch, a changed tab address, window close and log out run `store.prepareLeave()`; what would
+- **Desktop windows.** Opening a workspace from the list, an import or a deep link uses
+  `desktopUIStore.openWorkspace`. Opening it again activates the existing window. Only a new target moves the
+  view. The workspace menu opens the list separately. Each window owns its session, overlays, keyboard handlers
+  and file deliveries. Commands with entity IDs are scoped to the store because copies of a template share IDs.
+- **Leaving.** Close, a changed tab address, window close and log out run `store.prepareLeave()`; what would
   be lost is asked about (返回处理 / 导出后离开 / 仍然离开). Closing or reloading a tab with such edits makes the
   browser ask (`beforeunload`). In the BuckyOS client the workspace's page is a window of its own, which asks the
   page before closing (`TabHost.guardClose`, the app-frame `beforeClose` of `app/standalone/frame.ts`): while the

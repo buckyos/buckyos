@@ -3,6 +3,7 @@
  * canvas, a flow page, the data mode), the whole screen on a phone. And the questions asked with it: before a change that
  * makes later stages out of date (§3.5), before a rollback that loses later changes. */
 
+import { useWorkspaceRoot } from '../window'
 import { useCallback, useState, type ReactNode, type SyntheticEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
@@ -19,7 +20,7 @@ export function WishDialog({ title, kind, onClose, children, actions, wide = fal
   const { t } = useAiwsText()
   const phone = usePhone()
   useOverlayMounted(true)
-  const host = (document.querySelector('.aiws-root') as HTMLElement | null) ?? document.body
+  const host = useWorkspaceRoot()
   return createPortal(
     <div className={`aiws-modal-backdrop aiws-wd-backdrop${phone ? ' is-phone' : ''}`}
       onPointerDown={(event) => { event.stopPropagation(); if (event.target === event.currentTarget) onClose() }}

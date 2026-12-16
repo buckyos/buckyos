@@ -1,3 +1,4 @@
+import { useWorkspaceRoot } from '../window'
 import { useState } from 'react'
 import { createPortal } from 'react-dom'
 import { footprintDurations, FOOTPRINT_SCHEMA_ID } from 'buckyos'
@@ -71,5 +72,5 @@ export function Visits({ bindings, source, cellId, fields, item, close }: Props 
           </article>))}
       </div>
     </>}
-  </div>, document.querySelector('.aiws-root') ?? document.body)
+  </div>, useWorkspaceRoot())
 }
