@@ -1143,3 +1143,161 @@ test('A summary tree in a Flow table keeps dates and single-column cards, reveal
   expect(saved.card.assignee).toBeUndefined()
   expect(saved.item_style).toBeUndefined()
 })
+
+async function setSummaryCard(api: Api, ws: Ws, card: Json) {
+  const rev = (await api.read(ALICE, ws.workspace_id, 'view')).content.key_revs.config
+  const result = await api.commit(ALICE, ws, [{ op: 'entity.set_keys', entity_id: 'view',
+    keys: [{ key: 'config', value: { layout: 'cards', card }, expect: { rev } }] }])
+  expect(result.status, JSON.stringify(result)).toBe('accepted')
+}
+
+test('Card renderer · workspace package, rebinding, read-only actions and live revocation', async ({ api, page }) => {
+  const fields = [...FIELDS,
+    { field_id: 'category', name: 'Category', type: 'select', options: [{ option_id: 'lodging', label: 'Stay' }] },
+    { field_id: 'charge', name: 'Charge', type: 'select', options: [{ option_id: 'included', label: 'Included' }] },
+    { field_id: 'preview', name: 'Photo', type: 'object_ref', ref_purpose: 'image', nullable: true },
+    { field_id: 'total', name: 'Total', type: 'number' },
+  ]
+  const card = { mode: 'summary', title: 'title', status: 'status', thumbnail: 'preview', kind: 'category', paid: 'total' }
+  const ws = await treeWorkspace(api, 'Card permissions ' + Date.now(), { fields, base: null,
+    records: ['root', 'child'].map((id, i) => ({ record_id: id, values: {
+      title: i ? 'Room' : 'Hotel', category: 'lodging', charge: 'included', status: 'doing', total: i ? 12 : 48, order: 'b', ...(i ? { parent: under('root') } : {}),
+    } })),
+    view: { fields: fields.map(f => ({ field_id: f.field_id })), config: { layout: 'cards', card } },
+  })
+  const { workspace_id } = ws
+  const source = await api.freeCanvas(ALICE, 'Card author ' + Date.now())
+  const built = await api.build(ALICE, source.workspace_id, 'card-renderer/')
+  const pkg_id = 'card-sample-' + Date.now()
+  const saved = await api.rpc(ALICE, 'ext.install', { from: { workspace_id: source.workspace_id, entity_ids: [built.def_entity_id] }, package: { name: pkg_id, version: '0.1.0' } })
+  expect(saved.pkg_id, JSON.stringify(saved)).toBe(pkg_id)
+  const imported = await api.rpc(ALICE, 'ext.import', { workspace_id, items: [{ pkg_id, ident: built.ident }] })
+  expect(imported.status, JSON.stringify(imported)).toBe('accepted')
+  const renderer = { entity_id: imported.def_entity_id, version: 1, fields: { billing: 'charge' } }
+  expect(renderer.entity_id).not.toBe(built.def_entity_id)
+  const photo = await api.uploadAsset(ALICE, workspace_id, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABAAAAAJCAIAAAC0SDtlAAAAFElEQVR42mPQiDpBEmIY1TAoNAAAk1q5oVLxFXwAAAAASUVORK5CYII=', 'base64'))
+  const attached = await api.commit(ALICE, ws, [
+    { op: 'entity.create', entity_id: 'image', type_id: 'buckyos.asset-ref', parent_id: 'data', order_key: 'a', payload: { object_id: photo.object_id, file_name: 'Hotel.png' } },
+    { op: 'table.set_values', source_id: 'plan', values: [{ record_id: 'root', field_id: 'preview', value: { entity_id: 'image', version: { mode: 'live_head' } }, expect: { rev: 0 } }] },
+  ])
+  expect(attached.status, JSON.stringify(attached)).toBe('accepted')
+  await setSummaryCard(api, ws, { ...card, renderer })
+  await openWorkspacePage(page, BOB, workspace_id, 'page')
+  const root = table(page).locator('[data-record-id="root"]')
+  const child = table(page).locator('[data-record-id="child"]')
+  const custom = root.getByTestId('aiws-card-rendered')
+  await expect(custom.locator('img')).toBeVisible()
+  await expect(child).toContainText(/分摊\s*12/)
+  await custom.getByTestId('aiws-card-menu').click()
+  await expect(menu(page, 'tree-add-child')).toBeVisible()
+  const revoke = async (resource: string, deny: string[]) => {
+    const acl = await api.rpc(ALICE, 'acl.set', { workspace_id, changes: [{ subject: 'bob', resource, deny }] })
+    expect(acl.ok, JSON.stringify(acl)).toBe(true)
+  }
+  await revoke('plan', ['append', 'update', 'delete'])
+  await expect(menu(page, 'tree-add-child')).toHaveCount(0)
+  await expect(custom.getByTestId('aiws-card-status')).toHaveCount(0)
+  await expect(custom.locator('[data-field-id="status"]')).toHaveText('Doing')
+  await revoke('image', ['read'])
+  await expect(custom).toBeVisible()
+  await expect(custom.locator('img')).toHaveCount(0)
+  await revoke(renderer.entity_id, ['read'])
+  await expect(custom).toHaveCount(0)
+  await expect(root.locator('.aiws-card-main')).toContainText('Hotel')
+  await expect(root.locator('img')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  const head = await api.headSeq(ALICE, workspace_id)
+  await root.press('Enter')
+  await expect(page.getByTestId('aiws-table-record-panel')).toHaveAttribute('data-record-id', 'root')
+  expect(await api.headSeq(ALICE, workspace_id)).toBe(head)
+})
+
+test('Card renderer · one bad row, collaborative updates, virtual scrolling and style changes', async ({ api, page }, info) => {
+  const card = { mode: 'summary', title: 'title', status: 'status', actions: 'menu' }
+  const records = Array.from({ length: 211 }, (_, i) => ({
+    record_id: 'r' + i, values: { title: i === 1 ? 'Bad row' : 'Session ' + i, status: 'todo', order: 'b' + String(i).padStart(3, '0') + 'a' },
+  }))
+  const ws = await treeWorkspace(api, 'Sessions ' + Date.now(), { records, base: null, view: { config: { layout: 'cards', card } } })
+  const { buildProgram } = await import('../../src/app/aiworkspace/ui/table/cardProgram')
+  const { createHash } = await import('node:crypto')
+  const source = `function render({ row, Field, Action }) {
+      if (row.title === "Bad row") return <Action name="unsupported" />
+      return <article><header>{row.title}</header><Field name="status" /><Action name="more" /></article>
+    }`
+  const program = { version: 1, sourceHash: createHash('sha256').update(source).digest('hex'), ops: buildProgram(source) }
+  const built = await api.build(ALICE, ws.workspace_id, {
+    'component.json': { manifest_version: 5, kind: 'html', host_api: 8, title: 'Session',
+      ident: { author_did: 'did:bns:alice', name: 'session' }, accepts: ['buckyos.table-source'], entry: { html: 'card.json', js: 'render.jsx' } },
+    'card.json': { card_renderer: 1, program },
+    'render.jsx': source,
+  })
+  const renderer = { entity_id: built.def_entity_id, version: 1 }
+  await openWorkspacePage(page, ALICE, ws.workspace_id, 'page')
+  const cardAt = (id: string) => table(page).locator('[data-record-id="' + id + '"]')
+  const root = cardAt('r0')
+  const host = page.getByTestId('aiws-flow-host')
+  const workers = () => page.workers().filter(worker => worker.url().includes('card.worker')).length
+  const profile = async (custom: boolean) => {
+    await page.reload()
+    const first = custom ? root.locator('article') : root.locator('.aiws-card-main')
+    const firstMs = await page.waitForFunction(selector => {
+      const el = document.querySelector('[data-record-id="r0"] ' + selector)
+      if (el?.textContent?.includes('Session 0') && el.getBoundingClientRect().height) return Math.round(performance.now())
+    }, custom ? 'article' : '.aiws-card-main').then(value => value.jsonValue())
+    await expect(cardAt('r1').locator('.aiws-card-main')).toContainText('Bad row')
+    if (custom) await expect(cardAt('r2').locator('article')).toContainText('Session 2')
+    const slowFrames = await host.evaluate(async el => {
+      let last = 0, slow = 0
+      for (let i = 0; i <= 60; i++) {
+        const now = await new Promise<number>(resolve => requestAnimationFrame(resolve))
+        if (last && now - last > 25) slow++
+        last = now
+        el.scrollTop = i * 90
+      }
+      return slow
+    })
+    const session = await page.context().newCDPSession(page)
+    await session.send('HeapProfiler.collectGarbage')
+    const { usedSize } = await session.send('Runtime.getHeapUsage')
+    await session.detach()
+    const instances = workers()
+    console.log('Card metrics', { custom, firstMs, slowFrames, heap: usedSize, instances })
+    await info.attach(custom ? 'renderer' : 'builtin', { contentType: 'application/json',
+      body: JSON.stringify({ firstMs, slowFrames, mainHeapMiB: Math.round(usedSize / 1048576), instances }) })
+    expect(instances).toBe(custom ? 1 : 0)
+    expect(await table(page).getByTestId('aiws-table-card').count()).toBeLessThan(40)
+    await expect.poll(async () => {
+      await host.evaluate(el => { el.scrollTop = el.scrollHeight })
+      return cardAt('r210').count()
+    }).toBe(1)
+    const end = cardAt('r210')
+    if (custom) await expect(end.locator('article')).toContainText('Session 210')
+    await expect(end).toBeInViewport()
+    await host.evaluate(el => { el.scrollTop = 0 })
+    await expect(first).toBeInViewport()
+  }
+  await profile(false)
+  await setSummaryCard(api, ws, { ...card, renderer })
+  await expect(root.locator('article')).toContainText('Session 0')
+  await profile(true)
+  const first = (await api.table(BOB, ws.workspace_id, { source_id: 'plan', tree: false })).rows.find(r => r.record_id === 'r0')!
+  const updated = 'Workshop ' + 'W'.repeat(320)
+  const edit = await api.commit(BOB, ws, [{ op: 'table.set_values', source_id: 'plan',
+    values: [{ record_id: 'r0', field_id: 'title', value: updated, expect: { rev: first.revs.title } }] }])
+  expect(edit.status, JSON.stringify(edit)).toBe('accepted')
+  await expect(root.locator('article header')).toHaveText(updated)
+  await expect.poll(async () => {
+    const top = (await root.boundingBox())!
+    return Math.round((await cardAt('r1').boundingBox())!.y - top.y - top.height)
+  }).toBeGreaterThanOrEqual(0)
+  for (const bad of [{ ...renderer, version: 999 }, { ...renderer, entity_id: 'gone' }]) {
+    await setSummaryCard(api, ws, { ...card, renderer: bad })
+    await expect(root.locator('.aiws-card-main')).toContainText(updated)
+    await expect.poll(workers).toBe(0)
+    await setSummaryCard(api, ws, { ...card, renderer })
+    await expect(root.locator('article header')).toHaveText(updated)
+  }
+  await setSummaryCard(api, ws, card)
+  await expect(root.locator('.aiws-card-main')).toContainText(updated)
+  await expect.poll(workers).toBe(0)
+})

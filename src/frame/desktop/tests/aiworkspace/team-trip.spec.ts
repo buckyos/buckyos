@@ -913,6 +913,122 @@ test.describe('M01–02', () => {
     await expect(page.locator('.aiws-reading-nav, [data-floating-id=trip-bar]')).toHaveCount(0)
   })
 
+  test('TR renderer · one booking block across settings, previews and a renderer from the workspace', async ({ page, api }) => {
+    const ws = await create(api)
+    const { workspace_id } = ws
+    const source_id = 'bookings'
+    const data = async () => (await api.table(alice, workspace_id, { source_id, tree: false })).rows
+    const initial = await data()
+    const change = (record_id: string, values: object) => Object.entries(values).map(([field_id, value]) => ({
+      field_id, record_id, value, expect: { rev: initial.find(r => r.record_id === record_id)!.revs[field_id] ?? 0 },
+    }))
+    const photo = await api.uploadAsset(alice, workspace_id, PNG)
+    const cover = { entity_id: 'hotel-cover', version: { mode: 'live_head' } }
+    const file = { entity_id: 'booking-files', name: 'voucher.png', expect: { rev: 0 } }
+    const seeded = await api.commit(alice, ws, [
+      { op: 'dir.set_member', ...file, member: { kind: 'file', object_id: photo.object_id } },
+      { op: 'dir.link', ...file, link: { item: { entity_id: source_id, selector: { kind: 'table_record', record_id: 'hotel' } } } },
+      { op: 'entity.create', entity_id: cover.entity_id, type_id: 'buckyos.asset-ref', parent_id: 'data', order_key: 'q', payload: { object_id: photo.object_id, file_name: 'Hotel.png' } },
+      { op: 'table.set_values', source_id, values: [
+        ...change('hotel', { kind: 'lodging', order: 'b', cover }),
+        ...change('flight', { kind: 'transport', order: 'd', paid: 0, quote: 1122 }),
+      ] },
+      { op: 'table.insert_records', source_id, records: [
+        { record_id: 'room', values: { title: '第二间房', kind: 'lodging', parent: ref(source_id, 'hotel'), order: 'b', cover, billing: 'included', quote: 2100 } },
+        { record_id: 'ticket', values: { title: '剧院门票', kind: 'ticket', order: 'e' } },
+        { record_id: 'misc', values: { title: '快递', kind: 'other', order: 'f' } },
+      ] },
+    ])
+    expect(seeded.status, JSON.stringify(seeded)).toBe('accepted')
+    const before = await data()
+    await openWorkspacePage(page, alice, workspace_id, 'page-bookings')
+    const card = (id: string) => page.locator('.aiws-table-card[data-record-id="' + id + '"]')
+    const hotel = card('hotel')
+    await expect(hotel.getByTestId('aiws-card-amount')).toContainText('60,000')
+    const settings = async () => {
+      await page.getByTestId('aiws-table-properties').tap()
+      await page.getByTestId('aiws-setup-cards').tap()
+    }
+    const save = async () => {
+      await page.getByTestId('aiws-card-save').tap()
+      await expect(page.getByTestId('aiws-card-setup-panel')).toHaveCount(0)
+      await expectAllCommitted(page)
+    }
+    await settings()
+    await page.getByTestId('aiws-card-actions-menu').check()
+    await page.getByTestId('aiws-card-amount-status').check()
+    await expect(page.getByTestId('aiws-card-scope')).toHaveValue('block')
+    await save()
+    const config = async () => (await api.read(alice, workspace_id, 'bookings-1')).content.payload.config.card
+    const cardDefaults = await config()
+    expect(cardDefaults).toMatchObject({ actions: 'menu', amount_position: 'status', paid: 'paid', thumbnail: 'cover' })
+    const def = await api.build(alice, workspace_id, 'card-renderer/')
+    const head = await api.headSeq(alice, workspace_id)
+    await settings()
+    const renderer = page.getByTestId('aiws-card-renderer')
+    const sample = page.getByTestId('aiws-card-example')
+    const source = page.getByTestId('aiws-card-source')
+    await renderer.selectOption('new')
+    await expect(source).toHaveValue(/Field name="title"/)
+    await source.fill('function render({ Field }) { return <article className="demo">试排 <Field name="title" /></article> }')
+    await page.getByTestId('aiws-card-css').fill('.demo { color: #123456; }')
+    await expect(sample.locator('article')).toContainText('试排')
+    await expect(sample.locator('article')).toHaveCSS('color', 'rgb(18, 52, 86)')
+    await expect(sample.locator('button')).toHaveCount(0)
+    await expect(hotel.getByTestId('aiws-card-rendered')).toHaveCount(0)
+    await renderer.selectOption(def.def_entity_id)
+    await page.getByTestId('aiws-card-bind-billing').selectOption('billing')
+    await page.getByTestId('aiws-card-sample').selectOption({ label: '酒店' })
+    await expect(sample.locator('article')).toContainText('60,000')
+    expect(await api.headSeq(alice, workspace_id)).toBe(head)
+    await save()
+    const installed = await config()
+    expect(installed).toMatchObject({ ...cardDefaults, renderer: { entity_id: def.def_entity_id, version: 1, fields: { billing: 'billing' } } })
+    await expect(hotel.locator('.aiws-r-stay')).toHaveCSS('display', 'grid')
+    await expect(hotel.locator('img')).toBeVisible()
+    await expect(card('flight').locator('.aiws-r-pass').getByTestId('aiws-card-amount')).toContainText(/实付.*0/)
+    await expect(card('flight')).not.toContainText('1,122')
+    await expect(card('ticket').locator('.aiws-r-stub')).toBeVisible()
+    await expect(card('ticket').getByTestId('aiws-card-amount')).toHaveCount(0)
+    await expect(card('misc').locator('.aiws-card-main')).toContainText('快递')
+    const room = card('room')
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 844 })
+      const fold = hotel.getByTestId('aiws-tree-fold-hotel')
+      await fold.tap()
+      await expect(room.getByTestId('aiws-card-amount')).toContainText(/分摊\s*2100/)
+      await expect(room.locator('img')).toHaveCount(0)
+      await expect(hotel.getByTestId('aiws-card-menu')).toBeInViewport()
+      const body = room.getByTestId('aiws-card-rendered')
+      expect(await body.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+      await fold.tap()
+      await expect(room).toHaveCount(0)
+    }
+    expect(await data()).toEqual(before)
+    await hotel.getByTestId('aiws-card-menu').tap()
+    const menu = page.getByTestId('aiws-tree-row-menu')
+    await expect(menu.getByTestId('aiws-ctl-menu-files')).toContainText('附件 1')
+    await expect(menu.getByTestId('aiws-ctl-menu-add-task')).toBeVisible()
+    await expect(menu.getByTestId('aiws-ctl-menu-tree-add-child')).toBeVisible()
+    await menu.getByTestId('aiws-ctl-menu-tree-select').tap()
+    await expect(hotel).toHaveAttribute('aria-pressed', 'true')
+    await hotel.press('Space')
+    await expect(hotel).toHaveAttribute('aria-pressed', 'false')
+    await page.getByTestId('aiws-table-selection-cancel').tap()
+    await hotel.getByTestId('aiws-card-status').tap()
+    await page.getByTestId('aiws-card-quick').getByRole('option', { name: /复核/ }).tap()
+    await expect(hotel.getByTestId('aiws-card-status')).toContainText('复核')
+    await expectAllCommitted(page)
+    await settings()
+    await renderer.selectOption('')
+    await expect(sample.locator('.aiws-card-main')).toBeVisible()
+    await save()
+    await expect(hotel.getByTestId('aiws-card-rendered')).toHaveCount(0)
+    expect(await config()).toEqual(cardDefaults)
+    await page.getByTestId('aiws-flow-open-coverage').tap()
+    await expect(control(page, 'coverage').getByTestId('trip-orders')).toContainText('实付 60000')
+  })
+
   test('TR07 · save the booking card menu on the block, dismiss it and add a linked task and a child', async ({ page, api }) => {
     const { workspace_id } = await create(api)
     await openWorkspacePage(page, alice, workspace_id, 'page-bookings')
@@ -1300,6 +1416,65 @@ test.describe('M01–02', () => {
     await expect(page.getByTestId('aiws-table-record-title')).toContainText('机票')
     expect(await api.headSeq(bob, workspace_id)).toBe(before)
   })
+})
+
+test('TR renderer · a card built in settings keeps amounts hidden with accounting off', async ({ page, api }) => {
+  const { workspace_id } = await api.rpc(alice, 'ext.create_from_template', {
+    pkg_id: 'team-trip.buckyos.bns.did', template_id: 'team-trip', title: 'Without accounting ' + Date.now(),
+    data: { destination: { name: 'Kyoto' }, accounting: 'off', members },
+  })
+  const { epoch } = await api.rpc(alice, 'ws.get_info', { workspace_id })
+  const inserted = await api.commit(alice, { workspace_id, epoch }, [{ op: 'table.insert_records', source_id: 'bookings',
+    records: [{ record_id: 'stay', values: { title: 'Hotel', kind: 'lodging' } }] }])
+  expect(inserted.status, JSON.stringify(inserted)).toBe('accepted')
+  await openWorkspacePage(page, alice, workspace_id, 'page-bookings')
+  const stay = page.locator('.aiws-table-card[data-record-id="stay"]')
+  await expect(stay).toContainText('Hotel')
+  await expect(stay.locator('.aiws-card-price')).toHaveCount(0)
+  const head = await api.headSeq(alice, workspace_id)
+  await page.getByTestId('aiws-table-properties').click()
+  await page.getByTestId('aiws-setup-cards').click()
+  await page.route('**/*card.worker*', route => route.fulfill({
+    contentType: 'text/javascript', body: 'self.postMessage({ ready: true })',
+  }), { times: 1 })
+  await page.getByTestId('aiws-card-renderer').selectOption('new')
+  const source = page.getByTestId('aiws-card-source')
+  await expect(source).not.toHaveValue(/<Amount/)
+  await expect(page.getByTestId('aiws-card-renderer-error')).toContainText('timed out', { timeout: 15000 })
+  await expect(page.getByTestId('aiws-card-example').locator('.aiws-card-main')).toContainText('Hotel')
+  await expect(page.getByTestId('aiws-card-save')).toBeDisabled()
+  await source.fill('function render() { return <img /> }')
+  await expect(page.getByTestId('aiws-card-renderer-error')).toContainText('render.jsx:1:')
+  const save = page.getByTestId('aiws-card-save')
+  await expect(save).toBeDisabled()
+  const jsx = 'function render({ Field, Amount }) { return <article><Field name="title" /><Amount prefix="分摊" /></article> }'
+  await source.fill(jsx)
+  await page.getByTestId('aiws-card-renderer-title').fill('Plan')
+  const preview = page.getByTestId('aiws-card-example')
+  await expect(preview.locator('article')).toHaveText('Hotel')
+  expect(await api.headSeq(alice, workspace_id)).toBe(head)
+  await save.click()
+  await expect(page.getByTestId('aiws-card-setup-panel')).toHaveCount(0)
+  await expect(stay.locator('article')).toHaveText('Hotel')
+  await expectAllCommitted(page)
+  const read = async (id: string, entity: string) => (await api.read(alice, id, entity)).content.payload
+  const card = (await read(workspace_id, 'bookings-1')).config.card
+  expect(card.paid).toBeUndefined()
+  expect(card.quote).toBeUndefined()
+  const def = await read(workspace_id, card.renderer.entity_id)
+  expect(def).toMatchObject({ title: 'Plan', trusted: { by: 'alice' }, html: { js: jsx } })
+  expect(JSON.parse(def.html.html).program).toMatchObject({ version: 1, sourceHash: expect.stringMatching(/^[0-9a-f]{64}$/), ops: expect.any(Array) })
+  const exported = await api.rpc(alice, 'doc.export', { workspace_id, mode: 'share', self_contained: true })
+  const imported = await api.importPackage(alice, await api.download(exported.download), 'new')
+  expect((await read(imported.workspace_id, 'bookings-1')).config.card).toEqual(card)
+  expect((await read(imported.workspace_id, card.renderer.entity_id)).html).toEqual(def.html)
+  const unavailable = page.waitForEvent('requestfailed', request => request.url().includes('card.worker'))
+  await page.route('**/*card.worker*', route => route.abort('failed'))
+  await page.reload()
+  await unavailable
+  await expect(stay.locator('.aiws-card-main')).toContainText('Hotel')
+  await stay.press('Enter')
+  await expect(page.getByTestId('aiws-table-record-panel')).toHaveAttribute('data-record-id', 'stay')
 })
 
 test('TR12 · clone and package round trip retain local references', async ({ api }) => {

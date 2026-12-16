@@ -34,6 +34,7 @@
  * states. Errors, crashes and silence are localised: a call that does not answer in time rejects,
  * and the Block falls back to its static snapshot. */
 
+import { cardManifest } from '@controls/cardRenderer'
 import type { Json, Operation } from '../../api/types'
 import { aiwsT, currentAiwsLocale } from '../../i18n'
 
@@ -43,7 +44,8 @@ export const HTML_API_VERSION = 8
 /** A definition that names no version was written for API 2. */
 export const HTML_API_DEFAULT = 2
 /** The version an HTML definition runs on, or null when this host is older than it (Q33: shown as its snapshot). */
-export function htmlApiOf(source: { api_version?: number } | undefined): number | null {
+export function htmlApiOf(source: { api_version?: number; html?: string } | undefined): number | null {
+  if (source?.html && cardManifest(source.html)) return null
   const v = source?.api_version ?? HTML_API_DEFAULT
   return (HTML_API_VERSIONS as readonly number[]).includes(v) ? v : null
 }

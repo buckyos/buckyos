@@ -28,6 +28,7 @@ import type { GridTree } from './TableGrid'
 import { TreeEdge, useTreeShift, type TreeShift } from './treeShift'
 import { usePress } from './usePress'
 import { CardContent, CardValue } from './CardContent'
+import { useCardRenderer, type RenderedCard } from './useCardRenderer'
 import { CardRelations } from './RecordRelations'
 import { lookStyle } from './cardLook'
 import { useCardPhotos } from '../controls/schedule/photos'
@@ -76,7 +77,7 @@ export interface TableCardsProps {
   base?: RelBase | null
   tree?: Pick<GridTree, 'folded' | 'onFold' | 'onAddChild'> | null
   /** A long press opens the row's menu instead of starting a selection (a tree's rows). */
-  onMenu?: (recordId: string, anchor: AnchorRect) => void
+  onMenu?: (recordId: string, anchor: AnchorRect, withRelations?: boolean) => void
 }
 
 export function TableCards(props: TableCardsProps) {
@@ -185,7 +186,8 @@ function useCardColors(scrollRef: RefObject<HTMLDivElement | null>, on: boolean)
   return on ? colors : null
 }
 
-function Card({ onCheckin, computed, onField, stopFields, route, highlight, card: mapped, photo, singleDay, itemStyle, columns, duration, sourceId, row, lines, style, titleField, selection, onToggle, onStartSelect, onOpen, annotatedRecords, phone, base, tree, onMenu, shift, measure, colors }: TableCardsProps & {
+function Card({ onCheckin, computed, onField, stopFields, route, highlight, card: mapped, photo, singleDay, itemStyle, columns, duration, sourceId, row, lines, style, titleField, selection, onToggle, onStartSelect, onOpen, annotatedRecords, phone, base, tree, onMenu, shift, measure, colors, rendered, pager }: TableCardsProps & {
+  rendered?: RenderedCard
   duration?: number; route?: MapRoute; photo?: PreviewFile; row: QueryRow; lines: FieldDef[]; style: CSSProperties; shift: TreeShift | null
   measure?: { index: number; ref: (node: HTMLDivElement | null) => void }; colors?: CardColors | null
 }) {
@@ -195,23 +197,29 @@ function Card({ onCheckin, computed, onField, stopFields, route, highlight, card
     onPointerDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); onCheckin(row.record_id) }}>{t('aiworkspace.foot.visitNow')}</button>
   const selected = Boolean(selection?.has(row.record_id))
   const place = tree ? row.tree : undefined
+  const current = () => !pager.snapshot().error && pager.snapshot().rows.includes(row)
+  const showMenu = (tree || rendered) && onMenu && !selection && !place?.context
+    ? (at: AnchorRect) => { if (current()) onMenu(row.record_id, at, !!rendered) } : undefined
+  const open = () => { if (current()) onOpen(row.record_id) }
   const [card, bindCard] = useState<HTMLDivElement | null>(null)
   const press = usePress({
     // a card whose start is moved out comes back into view first
-    onTap: () => { if (place && shift?.reveal(place.depth)) return; if (selection) onToggle(row.record_id, !selected); else onOpen(row.record_id) },
-    onLong: () => { if (onMenu && !selection) onMenu(row.record_id, anchorOf(card)); else onStartSelect(row.record_id) },
+    onTap: () => { if (place && shift?.reveal(place.depth)) return; if (selection) onToggle(row.record_id, !selected); else open() },
+    onLong: () => { if (tree && showMenu) showMenu(anchorOf(card)); else if (current()) onStartSelect(row.record_id) },
   })
   const title = titleField ? formatValue(titleField, row.values[titleField.field_id], base) : ''
   const folded = Boolean(place?.has_children && tree?.folded(row))
   const fold = place?.has_children && <button type="button" className="aiws-tree-fold" aria-expanded={!folded} data-testid={`aiws-tree-fold-${row.record_id}`}
     aria-label={t(folded ? 'aiworkspace.table.tree.unfold' : 'aiworkspace.table.tree.fold', { name: title || row.record_id })}
-    onPointerDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); tree?.onFold(row) }}><ChevronRight size={14} aria-hidden="true" /></button>
-  const menu = mapped?.mode === 'summary' && onMenu && !selection && !place?.context &&
+    onPointerDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); if (current()) tree?.onFold(row) }}><ChevronRight size={14} aria-hidden="true" /></button>
+  const menu = mapped?.mode === 'summary' && showMenu &&
     <button type="button" className="aiws-link aiws-card-menu" data-testid="aiws-card-menu" aria-label={t('aiworkspace.table.record.more')} aria-haspopup="menu"
-      onPointerDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); onMenu(row.record_id, anchorOf(e.currentTarget)) }}><MoreHorizontal size={17} /></button>
-  const topMenu = mapped?.actions === 'menu' && menu
+      onPointerDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); showMenu(anchorOf(e.currentTarget)) }}><MoreHorizontal size={17} /></button>
+  const topMenu = (rendered || mapped?.actions === 'menu') && menu
   const custom = mapped && !itemStyle
-    ? <CardContent computed={computed} onField={onField && mapped.mode === 'summary' && !selection && !place?.context ? (field, at) => onField(row, field, at) : undefined} fold={fold} actionButton={topMenu ? <>{checkin}{topMenu}</> : checkin} row={row} fields={mapped} photo={photo} singleDay={singleDay} base={base} route={route}
+    ? <CardContent rendered={rendered} onOpen={selection ? undefined : open} computed={computed}
+        onField={onField && mapped.mode === 'summary' && !selection && !place?.context ? (field, at) => { if (current()) onField(row, field, at) } : undefined}
+        fold={fold} actionButton={topMenu ? <>{checkin}{topMenu}</> : checkin} row={row} fields={mapped} photo={photo} singleDay={singleDay} base={base} route={route}
         minutes={stopFields?.duration_min && !row.tree?.context ? row.values[stopFields.duration_min] : undefined} />
     : itemStyle && styledItem(itemStyle, row, columns, duration, text)
   // the look of this record: what the card's definition maps from its values, kept readable on this theme
@@ -315,6 +323,11 @@ function MappedCards(props: TableCardsProps & { card: CardFields<FieldDef> }) {
   })
   const items = long ? virtualizer.getVirtualItems() : null
   const last = items ? items.at(-1)?.index ?? -1 : bands.length - 1
+  const visible = card.mode === 'summary' && card.renderer
+    ? items ? items.flatMap(item => bands[item.index].groups.flatMap(group => group.rows)) : rows.rows
+    : []
+  const fields = useMemo(() => props.columns.map(column => column.field), [props.columns])
+  const { rendered, styles } = useCardRenderer(card, fields, visible, props.tree?.folded)
   useEffect(() => {
     if (!rows.done && !rows.loading && last >= bands.length - 2) pager.ensure(rows.rows.length)
   }, [rows.done, rows.loading, rows.rows.length, last, bands.length, pager])
@@ -351,13 +364,14 @@ function MappedCards(props: TableCardsProps & { card: CardFields<FieldDef> }) {
             <span><CardValue field={card.group} row={group.rows[0]} fallback={t('aiworkspace.data.value.notSet')} /></span>
             <span>{group.count}</span>{expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
           </button>}
-          {expanded && group.rows.map(row => <Card key={row.record_id} {...props} card={card} row={row} route={routes.get(row.record_id)} photo={photos?.get(row.record_id)?.[0]} lines={[]} shift={null} style={{}} colors={colors} />)}
+          {expanded && group.rows.map(row => <Card key={row.record_id} {...props} card={card} rendered={rendered.get(row.record_id)} row={row} route={routes.get(row.record_id)} photo={photos?.get(row.record_id)?.[0]} lines={[]} shift={null} style={{}} colors={colors} />)}
         </div>
       })}
     </div>
   }
   return <div ref={scrollRef} className="aiws-table-scroll aiws-mapped-cards" data-mode={card.mode} data-reading={outer || undefined}
     style={outer || props.maxHeight === null ? undefined : { maxHeight: props.maxHeight }} data-testid={`aiws-table-scroll-${tableId}`} role="list" aria-label={t('aiworkspace.table.layout.cards')}>
+    {styles}
     {items ? <div style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>{items.map(item => bandAt(item.index, item.start))}</div> :
       bands.map((_, index) => bandAt(index))}
   </div>

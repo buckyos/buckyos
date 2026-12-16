@@ -500,6 +500,19 @@ impl Workspace {
             if let Some(t) = theme::theme(&e) {
                 add_art(t, &mut queue)?;
             }
+            if matches!(e.type_id.as_str(), TYPE_TABLE | TYPE_CELL) {
+                if let Some(config) = e.payload.get("config") {
+                    let displays = config["displays"].as_array().into_iter().flatten().map(|d| &d["config"]);
+                    for definition in std::iter::once(config).chain(displays) {
+                        let renderer = &definition["card"]["renderer"];
+                        if let Some(id) = renderer["entity_id"].as_str().filter(|_| renderer["version"] == 1 && renderer.get("workspace_id").is_none()) {
+                            if ctx.entity(id)?.is_some_and(|d| d.type_id == TYPE_BLOCK_DEF && d.payload.get("kind").and_then(Value::as_str) == Some("html")) {
+                                queue.push(id.to_string());
+                            }
+                        }
+                    }
+                }
+            }
             set.insert(cur.clone());
             for edge in ctx.children(&cur)? {
                 queue.push(edge.child_id);

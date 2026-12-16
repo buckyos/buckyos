@@ -191,11 +191,17 @@ fn verify_template_controls(tf: &TemplateFiles, definitions: &BTreeMap<String, c
             let dir = &payload["source_dir"]["entity_id"];
             let members = plan.ops.iter().find(|o| o["entity_id"] == *dir && o["type_id"] == aiworkspace_core::model::TYPE_DIR)
                 .and_then(|o| o["payload"]["members"].as_object()).ok_or_else(|| invalid(format!("{ident}: missing sources")))?;
-            if members.len() != def.members.len() || def.members.iter().any(|(name, file)| members.get(name).is_none_or(|m| m["object_id"] != file["object_id"])) {
-                return Err(invalid(format!("{ident}: template source files differ from the control")));
+            let mismatch = || invalid(format!("{ident}: template source files differ from the control"));
+            if members.len() != def.members.len() {
+                return Err(mismatch());
             }
-            for file in def.members.values() {
-                tf.get_file(file["object_id"].as_str().unwrap_or("")).map_err(|e| invalid(e.detail))?;
+            for (name, file) in &def.members {
+                let member = members.get(name).filter(|m| m["kind"] == "file").ok_or_else(mismatch)?;
+                let id = member["object_id"].as_str().filter(|id| id.starts_with("cyfile:")).ok_or_else(mismatch)?;
+                let bytes = tf.get_file(id).map_err(|e| invalid(e.detail))?;
+                if file["object_id"] != id && file["object_id"] != file_object_id(&bytes)? {
+                    return Err(mismatch());
+                }
             }
         }
         html = html.max(api);

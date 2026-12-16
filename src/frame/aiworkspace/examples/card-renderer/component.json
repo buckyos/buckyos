@@ -1,0 +1,10 @@
+{
+  "manifest_version": 5,
+  "ident": { "author_did": "did:bns:alice", "name": "booking-card" },
+  "kind": "html",
+  "host_api": 8,
+  "title": "预订卡片",
+  "description": "按订单类型展示交通、酒店和门票，其他类型使用内置卡。",
+  "accepts": ["buckyos.table-source"],
+  "entry": { "html": "card.json", "js": "render.jsx", "css": "card.css" }
+}

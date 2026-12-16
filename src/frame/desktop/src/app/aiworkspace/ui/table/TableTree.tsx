@@ -81,7 +81,7 @@ export interface TableTree {
   /** Ask, then delete: says what goes along and offers "only this one". For any view of a tree table. */
   askDelete: ((ids: string[], anchor: AnchorRect, done?: () => void) => void) | null
   /** A card's long press: the row's menu. */
-  openMenu: ((recordId: string, anchor: AnchorRect) => void) | null
+  openMenu: (recordId: string, anchor: AnchorRect, withRelations?: boolean) => void
   moveTo: ((ids: string[], anchor: AnchorRect) => void) | null
   indent: ((ids: string[]) => void) | null
   outdent: ((ids: string[]) => void) | null
@@ -104,7 +104,7 @@ export function useTableTree(a: TableTreeArgs): TableTree {
   const { tasks, notice } = relationsOf(a.tableConfig)
   const [note, setNote] = useState<string | null>(null)
   const [moving, setMoving] = useState<{ ids: string[]; anchor: AnchorRect } | null>(null)
-  const [menu, setMenu] = useState<{ id: string; anchor: AnchorRect; action?: RelationAction } | null>(null)
+  const [menu, setMenu] = useState<{ id: string; anchor: AnchorRect; action?: RelationAction; withRelations?: boolean } | null>(null)
   const [doomed, setDoomed] = useState<{ ids: string[]; anchor: AnchorRect; done?: () => void; edit: TreeEdit | null; plan: DeletePlan | null } | null>(null)
   const title = (row: QueryRow | undefined) => (a.titleField && row ? formatValue(a.titleField, row.values[a.titleField.field_id]) : '') || t('aiworkspace.table.record.untitled')
 
@@ -217,18 +217,18 @@ export function useTableTree(a: TableTreeArgs): TableTree {
     ...(editable ? { onIndent: indent, onOutdent: outdent, onDrop: drop, onMoveTo: (ids: string[], anchor: AnchorRect) => setMoving({ ids, anchor }) } : {}),
   }
   const menuRow = menu ? pager.snapshot().rows.find((row) => row?.record_id === menu.id) : undefined
-  const showRelations = a.cardActionsInMenu && menuRow && !menuRow.tree?.context
-  if (menu && (!menuRow || (menu.action && !showRelations))) setMenu(null)
+  const showRelations = (a.cardActionsInMenu || menu?.withRelations) && menuRow && !menuRow.tree?.context
+  if (menu && (!menuRow || menuRow.tree?.context || (menu.action && !showRelations))) setMenu(null)
   const menuItems: (MenuItem | 'separator')[] = !menu ? [] : [
     ...a.rowActions?.(menu.id) ?? [],
     { id: 'tree-select', label: t('aiworkspace.table.selection.start'), run: () => a.onStartSelect(menu.id) },
     ...(grid?.onAddChild ? [{ id: 'tree-add-child', label: t('aiworkspace.table.tree.addChild'), run: () => addChild(menu.id) }] : []),
-    ...(editable ? [
+    ...(grid && editable ? [
       { id: 'tree-indent', label: t('aiworkspace.table.tree.indent'), run: () => indent([menu.id]) },
       { id: 'tree-outdent', label: t('aiworkspace.table.tree.outdent'), disabled: (menuRow?.tree?.depth ?? 0) === 0 ? t('aiworkspace.table.tree.noOutdent') : false as const, run: () => outdent([menu.id]) },
       { id: 'tree-move-to', label: t('aiworkspace.table.tree.moveTo'), run: () => setMoving({ ids: [menu.id], anchor: menu.anchor }) },
     ] : []),
-    ...(a.canDelete ? ['separator' as const, { id: 'tree-delete', label: t('aiworkspace.table.grid.deleteRow'), danger: true, run: () => askDelete([menu.id], menu.anchor) }] : []),
+    ...(grid && a.canDelete ? ['separator' as const, { id: 'tree-delete', label: t('aiworkspace.table.grid.deleteRow'), danger: true, run: () => askDelete([menu.id], menu.anchor) }] : []),
   ]
 
   const menuProps = menu && { anchor: menu.anchor, label: title(menuRow), items: menuItems, testId: 'aiws-tree-row-menu',
@@ -266,7 +266,7 @@ export function useTableTree(a: TableTreeArgs): TableTree {
   return {
     grid,
     askDelete: decl && a.canDelete ? askDelete : null,
-    openMenu: grid ? (recordId, anchor) => setMenu({ id: recordId, anchor }) : null,
+    openMenu: (id, anchor, withRelations) => setMenu({ id, anchor, withRelations }),
     moveTo: grid && editable ? (ids, anchor) => setMoving({ ids, anchor }) : null,
     indent: grid && editable ? indent : null,
     outdent: grid && editable ? outdent : null,

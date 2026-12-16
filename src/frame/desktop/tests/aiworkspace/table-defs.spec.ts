@@ -220,3 +220,92 @@ test('TD-3 a card takes its look from the record it shows; a value out of range 
   const family = (text: string) => table.locator('.aiws-table-card-item').filter({ hasText: text }).locator('strong').first().evaluate((el) => getComputedStyle(el).fontFamily)
   expect(await family('傍晚东山')).not.toBe(await family('上午东山'))
 })
+
+test('TD-4 inventory cards bind by field ID, keep native actions and survive a saved display and block copy', async ({ page, api }) => {
+  const ws = await api.rpc(ALICE, 'ws.create', { title: 'Inventory ' + Date.now() })
+  const { workspace_id } = ws
+  const definition = await api.build(ALICE, workspace_id, {
+    'component.json': {
+      manifest_version: 5, ident: { author_did: 'did:bns:alice', name: 'inventory-card' }, kind: 'html', host_api: 8,
+      title: 'Inventory', accepts: ['buckyos.table-source'], entry: { html: 'card.json', js: 'render.jsx' },
+    },
+    'card.json': { card_renderer: 1, roles: { locationCode: { types: ['text'], required: true }, internal: { types: ['text'] } } },
+    'render.jsx': `function render({ row, Action, Field, Amount }) {
+      return <article>
+        <h3><Field name="title" /><Action name="open" /></h3>
+        <Field name="locationCode" /><Field name="status" /><Amount prefix="单价" />
+        {row.locationCode === "A" && <span><Action name="more" /><Action name="more" /></span>}
+        <hr /><Field name="internal" />{row.internal || row.private_code || "受限"}
+      </article>
+    }`,
+  })
+  const card = {
+    mode: 'summary', style: 'compact', title: 'product', status: 'state', paid: 'price', appearance: { radius: 9 },
+    renderer: { version: 1, entity_id: definition.def_entity_id, fields: { locationCode: 'shelf', internal: 'private_code' } },
+  }
+  const made = await api.commit(ALICE, ws, [
+    { op: 'entity.create', entity_id: 'page-content', type_id: 'buckyos.container', parent_id: 'canvas-content', order_key: 'a', payload: { kind: 'folder', system: 'surface_content', surface_id: 'page' } },
+    { op: 'entity.create', entity_id: 'page', type_id: 'buckyos.container', parent_id: 'surfaces', order_key: 'a', payload: { kind: 'surface', layout: { mode: 'flow' }, title: '库存', content_folder_id: 'page-content' } },
+    { op: 'entity.create', entity_id: 'stock', type_id: 'buckyos.table-source', parent_id: 'data', order_key: 'a', name: '库存', payload: { title_field_id: 'product', fields: [
+      { field_id: 'product', name: '名称', type: 'text' },
+      { field_id: 'state', name: '库存状态', type: 'select', options: [{ option_id: 'ready', label: '在库' }, { option_id: 'empty', label: '缺货' }] },
+      { field_id: 'price', name: '单价', type: 'number', nullable: true },
+      { field_id: 'shelf', name: '位置', type: 'text' },
+      { field_id: 'private_code', name: '内部编号', type: 'text' },
+    ] } },
+    { op: 'table.insert_records', source_id: 'stock', records: [
+      { record_id: 'pen', values: { product: '钢笔', state: 'ready', shelf: 'A', price: 0, private_code: 'hidden-1' } },
+      { record_id: 'paper', values: { product: '信纸', state: 'empty', shelf: 'B', private_code: 'hidden-2' } },
+    ] },
+    { op: 'entity.create', entity_id: 'stock-view', type_id: 'buckyos.cell', parent_id: 'page', order_key: 'a', payload: {
+      title: '目录', view: { type: 'table' }, source_ref: { entity_id: 'stock' }, config: { layout: 'cards', card },
+      fields: ['product', 'state', 'price', 'shelf'].map(field_id => ({ field_id })),
+    } },
+  ])
+  expect(made.status, JSON.stringify(made)).toBe('accepted')
+  await openWorkspacePage(page, ALICE, workspace_id, 'page')
+  const table = page.getByTestId('aiws-table-stock-view')
+  const pen = table.locator('[data-record-id="pen"]')
+  const paper = table.locator('[data-record-id="paper"]')
+  await expect(table.getByTestId('aiws-card-rendered')).toHaveCount(2)
+  await expect(pen.locator('article')).toContainText(/钢笔.*A.*在库.*单价\s*0.*受限/)
+  await expect(paper.locator('article')).not.toContainText('单价')
+  await expect(table).not.toContainText('hidden-')
+  for (const item of [pen, paper]) await expect(item.getByTestId('aiws-card-menu')).toHaveCount(1)
+  await paper.getByTestId('aiws-card-menu').press('Enter')
+  await expect(page.getByTestId('aiws-ctl-menu-tree-add-child')).toHaveCount(0)
+  await page.getByTestId('aiws-ctl-menu-tree-select').click()
+  await expect(paper).toHaveAttribute('aria-pressed', 'true')
+  await pen.press('Space')
+  await expect(pen).toHaveAttribute('aria-pressed', 'true')
+  await expect(table.getByTestId('aiws-card-menu')).toHaveCount(0)
+  await table.getByTestId('aiws-table-selection-cancel').click()
+  await pen.locator('h3').hover({ position: { x: 5, y: 5 } })
+  await page.mouse.down()
+  try { await expect(pen).toHaveAttribute('aria-pressed', 'true') } finally { await page.mouse.up() }
+  await expect(page.getByTestId('aiws-tree-row-menu')).toHaveCount(0)
+  await table.getByTestId('aiws-table-selection-cancel').click()
+  await pen.getByTestId('aiws-card-open').press('Enter')
+  await expect(page.getByTestId('aiws-table-record-title')).toContainText('钢笔')
+  await page.keyboard.press('Escape')
+  const frame = page.getByTestId('aiws-cell-frame-stock-view')
+  await frame.getByTestId('aiws-table-properties').click()
+  await page.getByTestId('aiws-display-save-as').click()
+  await page.getByTestId('aiws-display-name').fill('库存清单')
+  await page.getByTestId('aiws-display-save').click()
+  await expect(page.getByTestId('aiws-display-name')).toHaveCount(0)
+  await expectAllCommitted(page)
+  expect((await payload(api, workspace_id, 'stock')).config.displays[0].config.card).toEqual(card)
+  await page.keyboard.press('Escape')
+  await frame.getByTestId('aiws-table-board').click()
+  await expect(table).toHaveAttribute('data-layout', 'board')
+  await expect(table.getByTestId('aiws-card-rendered')).toHaveCount(0)
+  const board = table.getByTestId('aiws-board-card').filter({ hasText: '钢笔' })
+  await expect(board).toBeVisible()
+  await expect(board).not.toContainText('在库')
+  await page.getByTestId('aiws-flow-more-stock-view').click()
+  await page.getByTestId('aiws-menu-duplicate').click()
+  await expect(page.getByTestId('aiws-card-rendered')).toHaveCount(2)
+  const copy = (await api.outline(ALICE, workspace_id)).find((e: Json) => e.type_id === 'buckyos.cell' && e.entity_id !== 'stock-view')
+  expect((await payload(api, workspace_id, copy.entity_id)).config.card).toEqual(card)
+})

@@ -7,7 +7,7 @@
  * one writes the display's filter, order and configuration into the Block (`displayPatch`), which every reader — the
  * service, a replica, an Agent — then reads as any Block's. Nothing here reads or writes records. */
 
-import { acceptsCardRole, cardRoles, type CardRole } from './cards.ts'
+import { acceptsCardRole, cardRoles, isRendererRef, type CardRole } from './cards.ts'
 
 export type FieldLike = { field_id: string; type: string; name?: string; ref_purpose?: string; ref_table?: string; required?: boolean; options?: readonly { option_id: string }[] }
 /** One entry of a form: a field, a set of fields one editor fills together (`map-point`: a latitude and a longitude),
@@ -212,7 +212,13 @@ export function bindDefinition<T extends FormDef | DisplayDef>(def: T, bound: Re
     const card: Record<string, unknown> = {}
     for (const [key, v] of Object.entries(config.card)) {
       if (key === 'appearance') card[key] = tree(v)
-      else if (!cardRoles.includes(key as CardRole)) card[key] = v
+      else if (key === 'renderer' && isRendererRef(v) && v.fields) {
+        const fields = Object.fromEntries(Object.entries(v.fields).flatMap(([role, value]) => {
+          const id = field(value)
+          return id ? [[role, id]] : []
+        }))
+        card.renderer = { ...v, fields }
+      } else if (!cardRoles.includes(key as CardRole)) card[key] = v
       else { const id = field(v); if (id) card[key] = id }
     }
     out.config = { ...config, card }
@@ -250,6 +256,8 @@ export function displayProblems(display: DisplayDef, fields: readonly FieldLike[
   for (const [key, value] of Object.entries(display.config?.card ?? {})) {
     if (key === 'appearance' && value && typeof value === 'object') {
       for (const spec of Object.values(value)) if (spec && typeof spec === 'object' && 'field_id' in spec) field(spec.field_id)
+    } else if (key === 'renderer' && isRendererRef(value)) {
+      for (const id of Object.values(value.fields ?? {})) field(id)
     } else if (cardRoles.includes(key as CardRole)) {
       const target = field(value)
       if (target && !acceptsCardRole(key as CardRole, target)) problems.add(target.field_id)

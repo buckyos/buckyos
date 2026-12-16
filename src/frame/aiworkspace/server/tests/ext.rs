@@ -1270,3 +1270,56 @@ fn the_shared_aiws_vectors_install() {
         }
     })
 }
+
+#[test]
+fn table_card_renderer_travels_with_the_canvas() {
+    run_test(|| async move {
+        let mut srv = Srv::start(tempfile::tempdir().unwrap(), model()).await;
+        let ws = workspace(&mut srv, "Bookings").await;
+        let files = ["component.json", "card.json", "render.jsx", "card.css"].map(|name| {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/card-renderer").join(name);
+            (name, std::fs::read_to_string(path).unwrap())
+        });
+        let mut sources = upload(&srv, "booking-card", &files[2..]).await;
+        sources.as_array_mut().unwrap().extend(files[..2].iter().map(|(name, text)| json!({ "name": name, "base64": base64::engine::general_purpose::STANDARD.encode(text) })));
+        let built = srv.rpc("ext.build", json!({ "files": sources })).await;
+        let def = built["def_entity_id"].as_str().unwrap_or_else(|| panic!("{built}"));
+        let card = json!({ "mode": "summary", "title": "subject", "renderer": { "entity_id": def, "version": 1, "fields": { "billing": "rate" } } });
+        srv.commit(surface_ops()).await;
+        srv.commit(json!([
+            { "op": "entity.create", "entity_id": "bookings", "type_id": "buckyos.table-source", "parent_id": "data", "order_key": "t",
+              "payload": { "fields": [{ "field_id": "subject", "name": "Subject", "type": "text" }, { "field_id": "rate", "name": "Rate", "type": "select", "options": [{ "option_id": "included", "label": "Included" }] }] } },
+            { "op": "entity.create", "entity_id": "reservations", "type_id": "buckyos.cell", "parent_id": "sf", "order_key": "a", "placement": { "x": 0, "y": 0, "w": 320, "h": 160 },
+              "payload": { "view": { "type": "table" }, "source_ref": { "entity_id": "bookings" }, "config": { "layout": "cards", "card": card } } }
+        ])).await;
+        let spec = json!({ "surfaces": ["sf"], "template": { "id": "bookings", "category": "canvas", "title": "Reservations" } });
+        let export = srv.rpc("ext.export_template", spec.clone()).await;
+        assert_eq!(export["controls"], json!([def]), "{export}");
+        let mut bundle = std::collections::BTreeMap::new();
+        for file in export["files"].as_array().unwrap() {
+            bundle.insert(file["path"].as_str().unwrap().to_string(), base64::engine::general_purpose::STANDARD.decode(file["base64"].as_str().unwrap()).unwrap());
+        }
+        for (name, text) in &files {
+            bundle.insert(format!("controls/card/{name}"), text.as_bytes().to_vec());
+        }
+        bundle.get_mut("controls/card/component.json").unwrap().push(b' ');
+        let digest = aiworkspace_store::ext::content_digest(bundle.iter().filter_map(|(path, bytes)| Some((path.strip_prefix("controls/card/")?, bytes.as_slice()))));
+        let manifest = json!({ "manifest_version": 7, "purpose": "aiws", "host_api": { "html": 8 }, "workspace_templates": [export["template"]],
+            "controls": [{ "dir": "controls/card/", "ident": "did:bns:alice#booking-card", "name": "booking-card", "kind": "html", "version": 1, "digest": digest }] });
+        let error = aiworkspace_store::library::verify_bundle(&manifest, &bundle).err().unwrap();
+        assert!(error.detail.contains("template source files differ"), "{error:?}");
+        let install = srv.rpc("ext.install", json!({ "from": { "workspace_id": ws, "templates": [spec] }, "package": { "name": "booking-kit", "version": "1.0.0" } })).await;
+        assert_eq!(install["action"], "installed", "{install}");
+        workspace(&mut srv, "Calendar").await;
+        let added = srv.rpc("ext.add_from_template", json!({ "pkg_id": "booking-kit", "template_id": "bookings", "parent_id": "surfaces", "id_seed": "visit" })).await;
+        let id = added["ids"][def].as_str().unwrap_or_else(|| panic!("{added}"));
+        assert_ne!(id, def);
+        let cell = srv.rpc("doc.read", json!({ "entity_id": added["ids"]["reservations"] })).await;
+        let renderer = &cell["content"]["payload"]["config"]["card"]["renderer"];
+        assert_eq!(renderer["entity_id"], id, "{cell}");
+        assert_eq!(renderer["fields"]["billing"], "rate");
+        let imported = srv.rpc("doc.read", json!({ "entity_id": id })).await;
+        assert_eq!(imported["content"]["payload"]["html"]["js"], files[2].1);
+        assert_eq!(imported["content"]["payload"]["html"]["css"], files[3].1);
+    })
+}

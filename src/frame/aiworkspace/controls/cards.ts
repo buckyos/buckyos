@@ -42,7 +42,9 @@ export const CARD_NUMBERS = { size: [12, 28], radius: [0, 32], spacing: [4, 32],
 /** One record's look: colours as the option or the configuration gives them (a theme colour name or `#rrggbb`). */
 export type CardLook = Partial<Record<(typeof CARD_COLORS)[number], string>> & Partial<Record<(typeof CARD_FAMILIES)[number], CardFamily>>
   & Partial<Record<keyof typeof CARD_NUMBERS, number>>
+export type CardRendererRef = { entity_id: string; version: 1; fields?: Record<string, string> }
 type CardOptions = {
+  renderer?: CardRendererRef
   mode: CardMode; common?: string; action?: 'open'; style?: CardStyle; appearance?: CardAppearance
   actions?: 'menu'; amount_position?: 'status'
 }
@@ -59,6 +61,15 @@ export function acceptsCardRole(role: CardRole, field: Field) {
   return field.ref_purpose === 'record'
 }
 
+export function isRendererRef(value: unknown): value is CardRendererRef {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const { entity_id, version, fields } = value as CardRendererRef
+  return typeof entity_id === 'string' && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(entity_id) && version === 1 &&
+    Object.keys(value).every(k => ['entity_id', 'version', 'fields'].includes(k)) &&
+    (fields === undefined || (!!fields && typeof fields === 'object' && !Array.isArray(fields) &&
+      Object.keys(fields).length <= 16 && Object.values(fields).every(v => typeof v === 'string' && !!v)))
+}
+
 export function cardFields<F extends Field>(config: unknown, visible: readonly F[], group?: { field: string; common: string }): CardFields<F> | null {
   const card = config as CardConfig | null
   if (!card || !['timeline', 'grouped', 'summary'].includes(card.mode)) return null
@@ -73,6 +84,7 @@ export function cardFields<F extends Field>(config: unknown, visible: readonly F
   const common = card.common ?? (fields.group?.field_id === group?.field ? group?.common : undefined)
   const appearance = card.appearance && typeof card.appearance === 'object' && !Array.isArray(card.appearance) ? card.appearance : undefined
   return { ...fields, title: fields.title, mode, ...(typeof common === 'string' && common ? { common } : {}), ...(card.action === 'open' ? { action: card.action } : {}),
+    ...(mode === 'summary' && isRendererRef(card.renderer) ? { renderer: card.renderer } : {}),
     ...(mode === 'summary' && card.actions === 'menu' ? { actions: card.actions } : {}),
     ...(mode === 'summary' && card.amount_position === 'status' ? { amount_position: card.amount_position } : {}),
     ...((CARD_STYLES as readonly unknown[]).includes(card.style) ? { style: card.style } : {}), ...(appearance ? { appearance } : {}) }

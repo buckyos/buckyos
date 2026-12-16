@@ -1,0 +1,6 @@
+{
+  "card_renderer": 1,
+  "roles": {
+    "billing": { "types": ["select"], "required": true }
+  }
+}

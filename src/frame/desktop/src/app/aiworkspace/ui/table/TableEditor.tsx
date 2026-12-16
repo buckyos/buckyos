@@ -53,6 +53,7 @@ import { quickColumnOps, insertColumnId } from '../fieldOps'
 import { copyDeferredWithCommand } from '../canvas/transfer'
 import { COPY_LIMIT, tableClipboard } from '../import/copyTable'
 import { usePhone } from '../shell/shellContext'
+import { useAclRev } from '../permissions/aclData'
 import { TablePager, isFolded, type Folding, type PagerQuery } from '../tablePager'
 import { PhoneEditBar } from './EditBar'
 import { FilterSortPanel } from './FilterPanel'
@@ -76,7 +77,6 @@ import './table.css'
 import './tree.css'
 
 export type CellRead = ReadOk<KeyedContent<CellPayload>>
-type SourceRead = ReadOk<TableSourceContent>
 /** "Show the first N rows" of a table view (PRD §4.3, §6 Q9). */
 const DEFAULT_ROW_LIMIT = 100
 /** What a resting canvas table hands to its editor to write once the editor holds the lock. */
@@ -115,14 +115,21 @@ interface TablePref extends PersonalColumns {
 
 type Panel = 'none' | 'filter' | 'fields'
 
+function useTableSource(sourceId: string, version: number, acl: number) {
+  const store = useStore()
+  const load = useMemo(() => async () => ({ acl, table: await store.session.read<TableSourceContent>(sourceId) }), [store, sourceId, acl])
+  const read = useLoad(load, version)
+  return { ...read, data: read.data?.acl === acl && read.data.table.entity_id === sourceId ? read.data.table : undefined }
+}
+
 function useTableData({ cell, sourceMode }: TableEditorBodyProps) {
   const store = useStore()
   const cellId = cell.entity_id
   const payload = cell.content.payload
   const sourceId = payload.source_ref?.entity_id ?? ''
   const sourceVersion = useVersion(`e:${sourceId}`)
-  const loadSource = useMemo(() => () => store.session.read<TableSourceContent>(sourceId), [store, sourceId])
-  const source = useLoad<SourceRead>(loadSource, sourceVersion)
+  const acl = useAclRev()
+  const source = useTableSource(sourceId, sourceVersion, acl)
 
   // ---- personal state: a Block's `block:<id>/table`; the table itself keeps its old `tableview:<id>` entry (phase two §6.1)
   const prefKey = sourceMode ? `tableview:${sourceId}` : `block:${cellId}/table`
@@ -193,7 +200,7 @@ function useTableData({ cell, sourceMode }: TableEditorBodyProps) {
   // a display may fix its order (`config.fixed`): the reader's own sorts then order what the fixed ones leave equal
   const fixedSorts = !sourceMode && sessionView.sorts?.length && Array.isArray(payload.config?.fixed) && payload.config.fixed.includes('sorts')
     ? effectiveSorts(payload.sorts ?? [], sessionView.sorts, payload.config.fixed) : sessionView.sorts
-  const sessionKey = JSON.stringify({ ...sessionView, sorts: dateField ? [{ field_id: dateField, direction: 'asc' }] : fixedSorts, ...(dynamic ? { params: { ...bound.overrides, ...preset.params }, version: bound.version } : {}), filter: intersectFilters(search, intersectFilters(preset.filter, intersectFilters(sessionView.filter, hasFixed ? null : fixed))) })
+  const sessionKey = JSON.stringify({ acl, ...sessionView, sorts: dateField ? [{ field_id: dateField, direction: 'asc' }] : fixedSorts, ...(dynamic ? { params: { ...bound.overrides, ...preset.params }, version: bound.version } : {}), filter: intersectFilters(search, intersectFilters(preset.filter, intersectFilters(sessionView.filter, hasFixed ? null : fixed))) })
   const ordered = (payload.config?.stop_order === true && !!mapped.date) && !sessionView.sorts?.length && !payload.sorts?.length && !asTree && !payload.group && !rowOrder
   const orderSpec = ordered && source.data ? JSON.stringify([mapped, source.data.content.base, source.data.content.fields.map(f => f.field_id)]) : ''
   // a table with a view part shows what its bound tables hold: their changes re-read it, and so does every change of
@@ -333,6 +340,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
   const [phoneCell, setPhoneCell] = useState<CellRef | null>(null)
   const [editBar, setEditBar] = useState<CellRef | null>(null)
   const [quickEdit, setQuickEdit] = useState<{ row: QueryRow; id: string; at: AnchorRect } | null>(null)
+  if (quickEdit && !shown.rows.some(row => row.record_id === quickEdit.row.record_id && !row.tree?.context)) setQuickEdit(null)
   const [reveal, setReveal] = useState<{ record: string; nonce: number }>()
   const pops = usePop<'menu' | 'delete-selected' | 'base-date' | 'cards'>()
   // a toolbar button pressed while the Block was only selected names what to open (标准对象的交互改进 §5.2)
@@ -1097,7 +1105,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
           onOpen={(id) => { if (interactiveStatic && !reading) activeBlock({ action: 'openRecord', recordId: id }); else setRecord({ kind: 'edit', recordId: id }) }} />
       ) : layout === 'cards' ? (
         <TableCards computed={computed} flow={Boolean(flow && size === 'embedded')} onField={canUpdate && !isFootprint ? (row, field, at) => {
-          if (field.submitter || computed.has(field.field_id)) return
+          if (field.submitter || computed.has(field.field_id) || !shownFields.includes(field)) return
           if (field.type === 'person' || field.type === 'select') setQuickEdit({ row, id: field.field_id, at })
           else setRecord({ kind: 'edit', recordId: row.record_id, focusField: field.field_id })
         } : undefined} stopFields={data.stopFields} onCheckin={checkin} card={card} reading={reading} singleDay={fixedDay !== null || schedule.params.definitions.some(d => d.type === 'date' && schedule.params.values[d.id] != null && schedule.params.values[d.id] !== d.all_value)}
@@ -1110,7 +1118,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
           }}
           highlight={highlight} revealKey={reveal?.nonce} key={itemStyle?.id} itemStyle={itemStyle} sourceId={sourceId} tableId={tableId} fields={fields} columns={columns} titleField={columns.some(c => c.field.field_id === titleField?.field_id) ? titleField : undefined} rows={shown} pager={pager} scrollRef={scrollRef} maxHeight={maxHeight}
           selection={selection} onToggle={toggle} onStartSelect={(id) => setSelection(new Set([id]))} onOpen={(id) => { if (interactiveStatic && !reading) activeBlock({ action: 'openRecord', recordId: id }); else setRecord({ kind: 'edit', recordId: id }) }} annotatedRecords={annotatedSet}
-          phone={phone} base={base} tree={tree.grid} onMenu={compact ? undefined : tree.openMenu ?? undefined} />
+          phone={phone} base={base} tree={tree.grid} onMenu={compact ? undefined : tree.openMenu} />
       ) : (
         <TableGrid rowActions={rowActions} highlight={highlight} tableId={tableId} sourceId={sourceId} fields={fields} columns={columns} rows={shown} pager={pager} scrollRef={scrollRef} maxHeight={maxHeight} compact={Boolean(compact)} phone={phone}
           editable={isFootprint ? canAppend : canUpdate} allowCell={allowCell} resultTable={Boolean(source.data.derived)} titleField={titleField} annotations={annotations} onAnnotate={onAnnotate} onActivateAnnotation={onActivateAnnotation}
@@ -1177,7 +1185,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
       )}
       {pops.pop?.kind === 'cards' && (
         <TablePop anchor={pops.pop.anchor} onClose={pops.close} label={t('aiworkspace.table.card.fields')} testId="aiws-card-setup-panel" width={370}>
-          <CardSetup tree={asTree} current={config?.card} own={ownConfig?.card !== undefined} rows={shown.rows} fields={columns.map(c => c.field)} base={base}
+          <CardSetup tree={asTree} folded={tree.grid?.folded} current={config?.card} own={ownConfig?.card !== undefined} rows={shown.rows} fields={columns.map(c => c.field)} base={base}
             scopes={[sourceMode ? 'personal' : 'block', ...(canStructure ? ['table' as const] : [])]} save={async (value, scope) => {
               if (scope === 'table') {
                 // the table's default card: every Block of the table that names no card of its own shows it

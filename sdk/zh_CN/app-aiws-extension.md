@@ -843,7 +843,66 @@ Surface 的 `config` 可为下列各项指定单个引用或引用数组。每�
 - 卡片的 `style` 取 `compact`（只有文字，不请求图片）、`media`（小图在旁）或 `cover`（16∶9 大图在上）；不写 `style` 的旧卡片保持原样。`thumbnail` 是本行的图片引用字段，可以是派生列。`thumbnail` 为空时可回退到关联照片。摘要图文卡在图片为空或不可读时显示选项图标或占位。
 - 卡片的 `appearance` 可写 `accent`、`primary`、`border`、`ink`、`card`（颜色：`#rrggbb`，或 `{ "field_id": "period" }` 取该记录在这个单选字段上所选选项自己的颜色）、`heading`、`body`（`sans`、`serif`、`mono`）、`size`（12–28）、`radius`（0–32）、`spacing`（4–32）、`shadow`（0–20）。字体和数值可以按记录变化：`{ "field_id": "period", "cases": { "evening": "serif" }, "default": "sans" }`。超出范围的数值被夹到范围内，引用不到的字段被忽略；对比度不够时宿主改用主题里可读的颜色。
 - 摘要卡片（`mode: "summary"`）支持两个独立的配置项。树形卡片设置 `actions: "menu"` 时，右上角的「⋯」替代详情箭头和底部操作栏，菜单按权限提供待办、附件、加子项等操作，点卡片仍可打开详情。设置 `amount_position: "status"` 时，金额紧跟状态，负责人排在其后。优先显示 `paid`（包括 0），为空时显示 `quote`，都为空则不显示金额。两项省略时沿用原布局。
-- 定义只引用字段，不带代码。第一期的单元格显示、卡片和表单都是声明式的。
+
+### 为摘要卡片编写 render
+
+换字段、调颜色、挪动金额或收起操作栏，用上面的卡片选项就够了。当同一张表中的记录需要不同的内部结构时，可以给 `layout: "cards"` 的摘要卡片指定单卡函数。比如把机票排成登机牌、酒店排成入住凭证，其余记录沿用内置卡。跨行核算放在表视图或业务逻辑里。看板、时间线、分组卡片、表单和单元格沿用原来的显示方式。
+
+最快的试写方法是在「卡片设置」选「摘要」，在「卡片内容」下按当前字段生成示例。修改 JSX 和 CSS，切换样本，核对返回结果和报错位置。预览不提交数据。工作区管理者点「构建并应用」会创建一份新的受信定义，再把引用保存到所选范围。编辑副本不会覆盖原定义。选择「内置卡片」即可去掉引用，原来的字段和外观仍然保留。
+
+从模板引入时，在现有的 `config.card` 上增加 `renderer`。块级 `card` 整体覆盖表默认值，写回时保留完整配置。下面的 `booking-card-def` 要换成当前工作区中定义的实体 ID。版本 1 指单卡函数接口，更新包仍走原有控件的版本与信任流程。
+
+```json
+{
+  "layout": "cards",
+  "card": {
+    "mode": "summary", "style": "media", "title": "subject", "kind": "category",
+    "thumbnail": "cover", "status": "state", "paid": "paid", "quote": "estimate",
+    "renderer": { "entity_id": "booking-card-def", "version": 1, "fields": { "billing": "charge" } }
+  }
+}
+```
+
+定义沿用 HTML 控件包的构建、安装和权限检查。在 `component.json` 里使用 `kind: "html"`、`host_api: 8` 和 `"entry": {"html":"card.json","js":"render.jsx","css":"card.css"}`。宿主识别 `card.json` 标记后交给卡片 Worker 处理。最小的文件内容是 `{"card_renderer":1}`。要增加上例的计费方式，写成以下内容。
+
+```json
+{
+  "card_renderer": 1,
+  "roles": { "billing": { "types": ["select"], "required": true } }
+}
+```
+
+最多声明 16 个额外角色，不能与内置角色重名。每个角色用 `types` 指定字段类型，可用 `options` 限定必需的选项 ID，或用 `ref_purpose` 限定引用用途。用 `renderer.fields` 按字段 ID 显式绑定。可选角色允许留空。换表时同时重绑卡片字段和额外角色，单独引入控件后使用目标工作区返回的定义 ID。把整页保存为模板时会带上可读的卡片定义，应用模板时会改写引用。
+
+`render.jsx` 只接收当前记录中已绑定且可见、可读的角色。单选取选项 ID，引用只给出有值标记或空值。树上下文有 `isChild`、`depth`、`hasChildren`、`folded`。例如只重排酒店卡片，可以这样写。
+
+```jsx
+function render({ row, isChild, Field, Amount, Action, DefaultCard }) {
+  if (row.kind !== "lodging") return <DefaultCard />
+  return (
+    <article className="stay">
+      <header><Field name="status" /><Action name="more" /></header>
+      {!isChild && <Field name="thumbnail" />}
+      <h3><Action name="fold" /><Field name="title" /></h3>
+      <Amount prefix={isChild && row.billing === "included" ? "分摊" : ""} />
+    </article>
+  )
+}
+```
+
+- `Field` 使用角色名，沿用原生格式、编辑和图片权限。`Amount` 优先实付（含 0），再取报价，两者都缺时连前缀一起隐藏。`Action` 只接受 `fold`、`more`、`open`。宿主补齐遗漏的折叠和菜单入口，按当前权限执行操作。`DefaultCard` 只能作为整张卡返回。
+- 使用函数声明、局部组件、`const`、解构、`if`、短路和三元表达式。只允许受控的排版元素、文本、`className` 和原生组件。没有 DOM、导入、网络、表查询、事件脚本或 HTML 宿主桥。每个列表使用一个 Worker，按虚拟窗口分批求值，结果在 Worker 和宿主分别校验。单行最多 128 个节点、12 层嵌套和 8192 个文本字符。
+- `card.css` 最多 16 KiB，只作用于卡片内作者创建的元素。可用标签、类和后代选择器，支持常用的 flex、grid、间距、边框、字体和颜色。主题变量有 `--cards-accent`、`--cards-primary`、`--cards-paper`、`--cards-border`、`--card-bg`、`--card-ink`、`--card-heading`、`--card-body`。例如 `.stay { display: grid; gap: 8px; }` 和 `@container (max-width: 320px) { .stay header { flex-wrap: wrap; } }`。禁止外部资源和任意样式注入。
+- 单行执行或输出校验失败时，仅该行使用内置卡。定义不可读、未受信、版本不符、必填角色缺失、Worker 不可用或整批超时，均可回退。保留有效的内置字段映射也方便旧客户端读取。
+
+完整示例在 `src/frame/aiworkspace/examples/card-renderer/`。复制目录并修改 `component.json` 的作者和名称。用已安装 Desktop 依赖的源码树，在仓库根目录运行下面两条命令。第一条需要支持直接加载 TypeScript 的 Node.js（如 22.18 及以上的 22.x 或 24.x）。
+
+```sh
+node src/frame/desktop/scripts/build-card.mjs ./booking-card
+buckyos aiws build ./booking-card --workspace "$WS"
+```
+
+第一条把受限 JSX 转换成 `card.json` 里的 `program`，修改源码后可重复执行。无需手写指令。预编译结果缺失、源码摘要不匹配或浏览器无法计算摘要时，Worker 按需加载解析器。摘要只用于检查源码是否更新，信任由整个控件定义提供。第二条构建工作区定义。发布和跨工作区安装沿用控件包流程。
 
 ## 给记录添加附件、原单与待办
 
@@ -908,6 +967,8 @@ Surface 的 `config` 可为下列各项指定单个引用或引用数组。每�
 - `src/frame/aiworkspace/core/src/types.rs`：定义实体的校验、`manifest_version`、HTML 代码的信任标记
 - `src/frame/aiworkspace/core/src/sqlview.rs`、`sqlauth.rs`：表的视图部分和 SQL 的读取规则；`types.rs` 的 `check_table_config` 检查表上的定义
 - `src/frame/aiworkspace/controls/cards.ts`、`tabledefs.ts`：卡片的字段映射、样式和外观，表单和展示定义的解析
+- `src/frame/aiworkspace/controls/cardRenderer.ts` 检查单卡定义、角色和返回节点，`src/frame/aiworkspace/examples/card-renderer/` 提供示例
+- `src/frame/desktop/scripts/build-card.mjs` 预编译单卡函数，`src/frame/desktop/src/app/aiworkspace/ui/table/` 下的 `card.worker.ts`、`useCardRenderer.ts` 和 `CardContent.tsx` 负责隔离执行、批处理与原生交互
 - `src/frame/aiworkspace/server/tests/ext.rs`：构建示例控件的测试
 - `src/frame/aiworkspace/examples/registration/` 提供活动报名、场次联动和建页示例
 - `src/frame/aiworkspace/store/src/template/migration.rs` 负责旧工作区匹配、预览和提交
