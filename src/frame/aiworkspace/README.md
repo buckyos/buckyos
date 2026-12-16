@@ -57,7 +57,7 @@ everything but NDM uploads and bucket downloads works (the Rust tests). The Desk
 
 ## File and folder imports
 
-Nothing is copied: the FileObject the browser uploaded is the asset (`object_id` is its id). A single file is uploaded through WebSDK NDM with `bind` into the caller's own `user/aiworkspace/<user>/assets` (key `<workspace_id>/<object_id>`), then `asset.import_object { workspace_id, bucket_id, key }` registers it: the service reads the binding (`bucket.get`), checks workspace update/structure access, binds the object under `<workspace_id>/<object_id>` in the Workspace owner's `assets` bucket (a collaborator's upload moves there and its own key goes) and lists it as staged. A folder or several files are uploaded without `bind` (NDM's 24 h hold covers them) and each FileObject is registered with `asset.import_object { workspace_id, obj_id }`: the service authorizes the object at the trusted NDM gateway with the caller's own token, then binds it. The SDK splits files larger than 32 MiB into chunks. Each file, including each leaf of a directory, is subject to `max_asset_bytes` (defaults to the 16 GiB per-user storage quota) or, for audio and video identified by content, `max_media_bytes` (defaults to 2 GiB). When migrating `services/aiworkspace/settings` from v1 to v2, Node Updater replaces only the old `max_asset_bytes` default of 32 MiB with 16 GiB. Other limits and settings are preserved. A 32 MiB limit set in v2 is retained. The service streams media by Range from `asset.stream_url`. A self-contained `doc.export` lists multi-chunk assets as missing because packages carry single chunks only. A file into a directory goes through the Workspace instead, for every caller (an External DID or a Limited account cannot reach the file service): `asset.begin_upload` checks `append` on the directory and the size and answers a ticket and its address `/kapi/aiworkspace/upload/<ticket>`, the browser sends the NDM upload there without a session (the service forwards only the chunks sent with that ticket and looks nothing up), `asset.finish_upload` stages it, and `dir.set_member` adds it with `added_by`. Into a mounted directory the same address takes a tus upload at `<address>/nfs` and the file is written into the folder.
+Nothing is copied: the FileObject the browser uploaded is the asset (`object_id` is its id). A single file is uploaded through WebSDK NDM with `bind` into the caller's own `user/aiworkspace/<user>/assets` (key `<workspace_id>/<object_id>`), then `asset.import_object { workspace_id, bucket_id, key }` registers it: the service reads the binding (`bucket.get`), checks workspace write access (comment alone permits PNG, JPEG, WebP and GIF), binds the object under `<workspace_id>/<object_id>` in the Workspace owner's `assets` bucket (a collaborator's upload moves there and its own key goes) and lists it as staged. A folder or several files are uploaded without `bind` (NDM's 24 h hold covers them) and each FileObject is registered with `asset.import_object { workspace_id, obj_id }`: the service authorizes the object at the trusted NDM gateway with the caller's own token, then binds it. The SDK splits files larger than 32 MiB into chunks. Each file, including each leaf of a directory, is subject to `max_asset_bytes` (defaults to the 16 GiB per-user storage quota) or, for audio and video identified by content, `max_media_bytes` (defaults to 2 GiB). When migrating `services/aiworkspace/settings` from v1 to v2, Node Updater replaces only the old `max_asset_bytes` default of 32 MiB with 16 GiB. Other limits and settings are preserved. A 32 MiB limit set in v2 is retained. The service streams media by Range from `asset.stream_url`. A self-contained `doc.export` lists multi-chunk assets as missing because packages carry single chunks only. A file into a directory goes through the Workspace instead, for every caller (an External DID or a Limited account cannot reach the file service): `asset.begin_upload` checks `append` on the directory and the size and answers a ticket and its address `/kapi/aiworkspace/upload/<ticket>`, the browser sends the NDM upload there without a session (the service forwards only the chunks sent with that ticket and looks nothing up), `asset.finish_upload` stages it, and `dir.set_member` adds it with `added_by`. Into a mounted directory the same address takes a tus upload at `<address>/nfs` and the file is written into the folder.
 
 Apart from the viewer (the preview dialog, a video or sound played after an explicit “play”), the Desktop never downloads an asset's original to show it (Preview 用途档 TODO 第二期, `notepads/preview-renditions-todo.md`): it asks `asset.grant_preview` to hand the assets on screen to its own App session at nfs-server and then shows the Preview Pipeline's renditions (`repr` by `obj_id`) — the still for the size shown (ladder 320 / 640 / 1280 / 2048) of a picture Block or a video's / PDF's poster (`ui/media/AssetMedia.tsx`; a presentation stage the largest), of a table cell's or projected node's picture and an HTML Block's snapshot (`ui/extensions/AssetBlobImage.tsx`), of a directory row (`ui/directory/parts.tsx`) and of a home card's cover (`ui/home/CoverPicture.tsx`); the inline rendition (≤720p MP4) of a broadcast video (`ui/media/BroadcastMedia.tsx`: its poster while it is prepared, and where there is none the viewer taps to play the original) and of an animated GIF on screen. The original stands in only where the Pipeline cannot help: an SVG, a picture of at most 256 KiB, a node without a Pipeline, a session that hands nothing over (a guest, offline, a print page, which shows its packaged files). The hooks are `ui/media/rendition.ts` (`useAssetStill`, `useAssetInline`), the reader and grants `ui/media/previewGrant.ts`, the source `ui/media/source.ts`; extensions ask with HTML host API 7 (“Manifest 5 and 6, HTML host API 5 to 7” below).
 
@@ -149,6 +149,21 @@ record leaves the decision and the link in place. The author with `comment` or a
 `doc.read` and `doc.list_annotations` return `created_seq` and `created_at` and derive `resolution_by` and
 `resolution_at` from the Commit of the current resolution. Times are Unix milliseconds when history is available.
 
+A note can link one uploaded picture with `image_ref: { entity_id }`. The reference is local and weak. Read the
+AssetRef with the caller's permissions and use the existing asset preview routes. Removal or denial leaves the rest
+of the discussion readable. With only `comment`, an author may create an image AssetRef in the same folder and
+Commit as the new shared note that uses it. The service checks that the caller staged the object or can already
+read it. The AssetRef can carry `object_id`, `file_name`, `image`, `media_type` and `size`. Content determines its
+media type and size. A free note needs text or a picture. Use an empty body for a picture-only note. Text is
+limited to 4000 characters.
+
+`checklist` contains 1 to 50 items with unique, stable `id` and nonempty `text` of up to 200 characters. Record each
+reaction as a shared note in the thread's folder with a plain `target: { entity_id }` and either `like: boolean`
+or `check: { id, checked: boolean }`. Both the folder and the readable target require `comment`. Each check names
+an existing item. The server sets the author and a read-only `reaction_order` so that import into a single Commit
+retains the order of reactions. In `doc.list_annotations` order (`created_seq`, `reaction_order` or 0, then
+`entity_id`), the last like per author and last check per item win. Only nonempty reply text counts as a message.
+
 A Cell's `view.type` is any renderer id (format checked here, support
 decided by the front-end registry, D6); it may have no `source_ref`, a `config` (≤ 64 KiB) and a `def_ref` to a
 Block definition entity (blocks its deletion).
@@ -168,7 +183,7 @@ and gets an addressable version in `entity_versions` at every application. Fresh
 A result the user keeps against a later run ("保留人工修改") is re-recorded with that run's read set and `kept_manual: true`, so the wish is current again without regenerating it.
 those versions with the cells now: `current | stale | upstream_stale | unavailable | unknown`.
 
-The online database marker remains `1.2`. Exported content roots, snapshots and packages name the lowest supported reading format. Ordinary content uses 1.0, viewport placement requires 1.1, tree tables and people require 1.2, and dynamic table filters and parameter controls require 1.3. All four import. Earlier immutable snapshots stay unchanged. Protocol 1.1 added Block-controls (container kind `mindmap`, `"auto"` placement components, Cells holding Cells inside a control, `slot`; see “Block-controls”); requests speaking 1.0 are still accepted. Protocol 1.2 (storage schema 6) is “Finding, reading and querying”: `doc.list`, `doc.find`, `doc.read { as, path }`, `doc.query` with `text` or `sql` only, `doc.source_query`, every entity named; Commit requests of 1.0 / 1.1 are still accepted. Extension controls P1 added, within the same versions, the container kind
+The online database marker is `1.4`. Exported content roots, snapshots and packages name the lowest supported reading format. Ordinary content uses 1.0, viewport placement requires 1.1, tree tables and people require 1.2, dynamic table filters and parameter controls require 1.3, and table views, sticky note walls and the new note fields require 1.4. All five import. Earlier immutable snapshots stay unchanged. Protocol 1.1 added Block-controls (container kind `mindmap`, `"auto"` placement components, Cells holding Cells inside a control, `slot`; see “Block-controls”); requests speaking 1.0 are still accepted. Protocol 1.2 (storage schema 6) is “Finding, reading and querying”: `doc.list`, `doc.find`, `doc.read { as, path }`, `doc.query` with `text` or `sql` only, `doc.source_query`, every entity named; Commit requests of 1.0 / 1.1 are still accepted. Extension controls P1 added, within the same versions, the container kind
 `composite` (`def_ref`, `bindings`, `slot` on Block containers), the block-def keys `deps` / `composition`, the reference
 kind `def_dep` (live, strong), the error code `REFERENCE_CYCLE`, the operation `tree.clone`, `tree.move { slot }` and
 directory member names holding `/` (see “Extension controls”). 1.1 also added the value type `currency` (表格数据导入 TODO §6, Q2: format and protocol versions unchanged): a field `{ type: "currency", currency: "<ISO 4217>", scale?: 0–18 (default 2) }` stores `{ "amount": "<decimal of that scale>", "currency": "<code>" }` — the code always written out (a bare amount or number takes the field's default; changing the default, `table.update_field { changes: { currency } }`, never changes stored values); symbols and names (`$12`, `USD 12`) are refused. Values order by (code, amount); `lt / lte / gt / gte` only meet amounts of the operand's currency; `eq` / `ne` / `in` need the same code; no `unique`, no grouping. Migrations: `number | decimal → currency` (the target's default), `currency → decimal` (drops the code), `currency → text` (`"USD 12.00"`), `currency → currency` (another scale).
@@ -413,9 +428,9 @@ Workspace's writer (one head; nothing is written to the document):
   `owns`, `embed`, `value`, `body`, `def`, `def_dep` and `member` references (tables with their live fields and records,
   rich texts with pending updates folded in, records' bodies, Block definitions); then every ancestor, whole when readable,
   else only its id and kind (as the outline's path nodes). Only `shared` scope; speaker notes (`without_notes`) are left
-  out, captions stay; comments — an annotation with a `target` and a Block showing one — are left out (Q7), a sticky note
-  (an annotation without one) is content. It includes its resolution, the current vote totals and the paper artwork.
-  Replies and individual ballots stay out of the print package. What the caller may not read is left out and counted per canvas
+  out, captions stay. Free notes and record-linked notes displayed as Blocks print with their resolution, poll totals,
+  paper artwork, permitted image and final `print_checked`, `print_likes` and `print_messages` aggregates.
+  Comments, replies, individual reactions and ballots stay out of the print package. What the caller may not read is left out and counted per canvas
   (`content_unreadable`, `detail` = the count).
 - **Assets** (`assets/<obj_id_to_filename>.<ext>`, the extension by media type — svg, png, jpg, gif, webp, avif, bmp, pdf,
   none otherwise — since Chromium types `file://` by it; listed in `assets`): the AssetRefs' files and posters and the Blocks'
@@ -488,7 +503,8 @@ over every Workspace but the copies shows and sessions run on. Standalone mode h
 **Discussion notices** come from human and Agent commits. A reply goes to the author of the note and the people
 who participated in that thread. A comment on a Block or record concerns its creator and earlier participants on
 that target. Photo comments concern the uploader and earlier participants on the same object in that directory.
-When the uploader is unknown the directory creator is used. Free notes notify only the people named in the body.
+When the uploader is unknown the directory creator is used. Free notes notify the people named in the body. Setting `notify_all: true` at creation
+also works for a picture-only post. It has the same delivery rules as an explicit `@all` mention.
 `@all` includes every Zone account that can read
 the discussion, its target and its canvas. The service skips the sender and silent votes. A new or changed
 resolution sends `aiws.comment.resolved` at level `timely` to participants, the note author and the accounts named
@@ -597,6 +613,23 @@ for draw.io), `catalog.ts` + `mindmap.ts` (the control catalogue with each contr
 generated into `aiws/controls.json` by `deno run -A tools/build_catalog.ts`). Layout snapshots:
 `fixtures/mindmap/layout/*.json` (`MINDMAP_REGEN=1 deno test -A` after an intended change; the formula is not
 versioned, R18); outline cases shared with the service's parser: `fixtures/mindmap/outlines.json`.
+
+### Sticky note wall
+
+Create a `buckyos.container` with `kind: "sticky-note-wall"` and the implied `layout: {mode: "free"}`.
+A Surface's optional `config.default_note_wall: {entity_id}` points to a wall on that Surface. The wall supports
+`placement.viewport`. Direct children must be `note` Cells, each bound to a different shared discussion root by
+`source_ref`. Another wall or page can display the same discussion. The last Block deletion removes owned data
+and the thread's replies. Use `tree.move` to move a display out while keeping the discussion.
+
+Use positive `w` and `h`. Automatic notes have `payload.slot` from `s0` through `s99999` without leading zeroes,
+and `placement.x` and `y` both set to `"auto"`. To fix a position, use `tree.move` with `slot: null`, the same
+parent and a new `order_key`. Set `x` to a fraction of horizontal travel (0 to 1), `y` to a row offset (0 to
+10000) and optionally `slot_hint` to the former slot. A hint never reserves space. Adjust with `tree.place`.
+Restore with `tree.move` and a free slot. Both operations require `expect.rev` from the Cell's `struct_rev`.
+A collision returns `SLOT_CONFLICT` for the entire Commit, including any newly created source. Re-read the
+wall and allocate a free slot before retrying. Changing another author's placement requires structural access.
+Locked walls and locked notes must be unlocked before moving. See [the shared layout](controls/stickyNoteWall.ts).
 
 ### Data controls (控件机制 TODO G2–G6, G13, G14)
 
@@ -2556,7 +2589,7 @@ a capability on `/` or on a named entity) before the handler, which keeps its fi
 | `doc.undo` | stable | each operation's capability on its target (`schemas/operations.json`) |
 | `doc.get_changes` | stable | may enter; `read` on each entity |
 | `doc.wait_changes` | stable | may enter |
-| `asset.import_object` | stable | a write right anywhere (the Commit that references it is judged where it writes) |
+| `asset.import_object` | stable | update, structure or append anywhere, or comment for PNG, JPEG, WebP and GIF. The Commit that references it is judged where it writes. |
 | `asset.begin_upload` | experimental | `append` or `update` on `entity_id`; replacing a file someone else added needs `update` |
 | `asset.finish_upload` | experimental | the ticket `asset.begin_upload` gave the caller |
 | `asset.rate` | experimental | a signed-in person who reads the file (the asset, or `entity_id` mounted) |

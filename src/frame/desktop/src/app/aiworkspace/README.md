@@ -20,7 +20,7 @@ A `note` Block (version 2, reads version 1) shows an annotation on a free canvas
 Click the sticky note icon in the upper right to add a note directly. On a phone in free canvas view, swipe to pan
 or hold a movable note for half a second before dragging it. Choose the display style in the note's properties.
 A canvas or workspace can opt into the floating **+** shortcut with `toolbar.zones.quick` as shown below.
-Its notification switch appends `@all` to the body. **Details** opens a chat dialog with the full note,
+The notification switch can send `@all` through the body or the annotation's `notify_all` field. **Details** opens a chat dialog with the full note,
 ballot and replies. The author or a member with update rights can close voting, pick a
 winner and save or reopen a resolution. A place reference opens directions. The same note can appear in several
 places. A commenter may place their own note, while placing another person's note requires `structure`.
@@ -52,6 +52,32 @@ Removing the last placement asks before deleting replies. Undo restores the thre
   "toolbar": { "zones": { "quick": { "items": [{ "action": "note", "args": { "surface": "tips", "at": "top" } }] } } }
 }
 ```
+
+### Sticky note walls
+
+Insert a **Sticky note wall** from Layout. Each direct child is a real `note` Cell. A post creates a shared
+`buckyos.annotation` in the destination surface's content folder and a Cell with `source_ref` in one commit.
+The wall reads only these sources and their replies. Use **Existing note** to show the same discussion elsewhere.
+Liking, replying, voting, changing a checklist item and editing the paper affect every copy. Moving a note changes
+only that Cell. Moving it off the wall keeps it on the canvas. Deleting its last owned copy can remove the thread.
+
+A wall is a `buckyos.container` with `kind: "sticky-note-wall"` and `layout.mode: "free"`.
+Set the surface's `config.default_note_wall` to `{"entity_id":"wall-id"}` for cross-page note actions.
+With no default, a shortcut uses the only visible wall or the original canvas path if none exists.
+With multiple walls, a missing or invalid default keeps the draft open. Keep quick actions targeted at the surface.
+When a wall post links a record, a matching seeded page with a configured quick selection mirror can display the
+same discussion in that commit. Set the wall's phone viewport to `fill: "primary"` and the
+surface's `config.extend_to_edges` to the same reference for a full-screen wall.
+
+On a phone, scroll normally or hold a note for half a second and drag it. On desktop, drag or focus a note and
+use the arrow keys (Shift for larger steps). Open the outline to search by author, text or visible replies and
+bring a hidden note to the front. The wall menu changes the personal background or returns movable pins to the grid.
+The shared solver in `controls/stickyNoteWall.ts` projects stable slots and pins for each width. Pins use a fraction
+of horizontal travel and a vertical row offset. `slot_hint` remembers a released slot without reserving it.
+The interactive Body owns its children, including when hosted in a floating frame.
+
+The browser suite `tests/aiworkspace/sticky-note-wall.spec.ts` uses the standalone AIWS service and two
+sessions. It writes the phone and desktop captures under `test-results/sticky-note-wall/`.
 
 ## Structure
 

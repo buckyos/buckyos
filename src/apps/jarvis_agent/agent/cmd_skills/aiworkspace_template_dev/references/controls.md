@@ -28,6 +28,25 @@ buckyos aiws template create "$TEMPLATE_PKG_ID#team-board" --title "Red team" --
 buckyos aiws template create "$TEMPLATE_PKG_ID#team-board" --workspace "$WS" --parent /surfaces --seed red-2611 --title "Red team" --param team_name=Red
 ```
 
+#### Place a sticky note wall
+
+Use `buckyos aiws controls describe sticky-note-wall` for the layout rules. Create a `buckyos.container` under
+the surface with `{"kind":"sticky-note-wall","layout":{"mode":"free"}}`. To make this the target of the general
+note shortcut, set the surface’s `config.default_note_wall` to the wall reference. Keep `action:"note"` targeted
+at the surface. For a phone wall set the same reference in `config.extend_to_edges` and include
+`"viewport":{"anchor":"top-left","device":"phone","fill":"primary","w":1000,"h":740}` in its placement.
+
+To post, create an annotation in the surface content folder and place its Cell in a single `doc.commit`.
+A child with payload `{"view":{"type":"note","version":2},"source_ref":{"entity_id":"note-id"},"slot":"s0"}`
+uses placement `{"x":"auto","y":"auto","w":176,"h":192}`. Choose a free slot, starting at s0.
+On `SLOT_CONFLICT`, reread the wall before retrying the whole commit. Preserve IDs when retrying.
+For an existing discussion add only the Cell. Keep one copy per wall. A linked record stays on the annotation.
+For a move use the Cell's `struct_rev` and leave the annotation alone. Reuse `slot_hint` on restore only if free.
+Check access to the wall, content folder and source. A user with comment rights may place and move their own notes.
+
+In Team Trip 0.1.25, post on `notes-wall` under `page-tips`. Keep preference records in `tips` and
+their view in `tips-1`. Existing instances need a separate upgrade preview on a copy (see `sharing.md`).
+
 #### Start a team trip with dates pending
 For a Desktop creation request, take `WS` from `obj://aiworkspace/<workspace_id>` in the message and proceed to `content.md`. To create a trip from scratch, inspect the installed scene in the owner’s library. If missing, identify the matching package and installation source. A new trip has five canvases and no Day pages.
 

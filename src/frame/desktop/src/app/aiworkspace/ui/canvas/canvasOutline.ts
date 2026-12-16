@@ -9,6 +9,7 @@ export type OutlineControls = {
   header?: { title: string; subtitle: string }
   menu?: MenuItem[]
   search?: string
+  searchText?: Record<string, string>
   group?: {
     value: string
     options: { id: string; title: string; icon?: 'calendar' | 'place' }[]

@@ -310,6 +310,7 @@ export class OutlineModel {
           if (!op) { if (event.local) reload = true; else reload = true; break }
           const update: Partial<EntityEnvelope> = { struct_rev: item.rev }
           if (op.op === 'tree.move') {
+            if ('slot' in op) update.slot = typeof op.slot === 'string' ? op.slot : null
             update.parent_id = op.new_parent_id as string; update.order_key = op.order_key as string; update.placement = (op.placement as StoredPlacement | null | undefined) ?? undefined
             // into a folder this outline does not hold (nor as a path node, nor made by this event): only a read places it
             const into = update.parent_id

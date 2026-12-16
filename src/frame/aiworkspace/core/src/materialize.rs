@@ -129,9 +129,14 @@ fn uses_format_1_2(ctx: &dyn ReadCtx, e: &EntityRow) -> WsResult<bool> {
     })
 }
 
-/// Does the entity hold what format 1.4 added: a table's view part or its own display defaults?
+/// Does the entity use table views, note fields or layout introduced in format 1.4?
 fn uses_format_1_4(e: &EntityRow) -> bool {
-    e.type_id == TYPE_TABLE && (e.payload.contains_key(crate::tableview::VIEW_KEY) || e.payload.contains_key("config") || crate::tableview::is_view_table(e))
+    match e.type_id.as_str() {
+        TYPE_ANNOTATION => ["image_ref", "checklist", "like", "check", "notify_all"].iter().any(|k| e.payload.contains_key(*k)),
+        TYPE_CONTAINER => crate::types::is_wall(e) || e.payload.get("config").is_some_and(|c| c.get("default_note_wall").is_some()),
+        TYPE_TABLE => e.payload.contains_key(crate::tableview::VIEW_KEY) || e.payload.contains_key("config") || crate::tableview::is_view_table(e),
+        _ => false,
+    }
 }
 
 /// The hashed `content` of one entity (design doc §3.x "物化").
@@ -398,6 +403,7 @@ fn materialize_stripped(
     let mut parameters = false;
     let mut views = false;
     let entities = shared_entities(ctx)?;
+    let mut walls = BTreeSet::new();
     for (e, edge) in &entities {
         let parent_ok = edge.as_ref().map_or(true, |x| included.contains(&x.parent_id));
         if !parent_ok || !visible(e)? {
@@ -405,8 +411,15 @@ fn materialize_stripped(
             continue;
         }
         included.insert(e.entity_id.clone());
+        if types::is_wall(e) { walls.insert(e.entity_id.clone()); }
     }
     for (e, edge) in entities.into_iter().filter(|(e, _)| included.contains(&e.entity_id)) {
+        if redact_context && edge.as_ref().is_some_and(|edge| walls.contains(&edge.parent_id))
+            && e.payload.get("source_ref").filter(|r| reference_is_local(r)).and_then(crate::value::reference_entity_id)
+                .is_some_and(|id| !included.contains(id)) {
+            excluded += 1;
+            continue;
+        }
         parameters |= crate::params::requires_format(&e);
         views |= uses_format_1_4(&e);
         newest = newest || uses_format_1_2(ctx, &e)? || edge.as_ref().and_then(|x| x.placement.as_ref())
@@ -703,13 +716,20 @@ pub fn load_ops(src: &dyn ObjectSource, content_root: &str, collab: &dyn Fn(&str
     Ok(LoadPlan { ops, entity_count, types, asset_objects: assets })
 }
 
-/// Rebuild the reference index from scratch (design doc §2.4): the index is
-/// derived data and must equal what incremental maintenance produced.
+/// Rebuild the derived references. Ownership is historical (the original Commit and later data.pin),
+/// so retain its local edges while both endpoints exist, including deleted Blocks.
 pub fn rebuild_refs(ctx: &dyn ReadCtx, entity_ids: &[String]) -> WsResult<BTreeSet<RefEdge>> {
     let mut out = BTreeSet::new();
     for id in entity_ids {
         let Some(e) = ctx.entity(id)? else { continue };
         out.extend(types::entity_refs(&e)?);
+        if matches!(e.type_id.as_str(), TYPE_CELL | TYPE_CONTAINER) {
+            for edge in ctx.refs_from(id)?.into_iter().filter(|r| r.kind == "owns") {
+                if ctx.entity(&edge.dst_entity_id)?.is_some() {
+                    out.insert(RefEdge::local(id, "", "owns", &edge.dst_entity_id));
+                }
+            }
+        }
         match e.type_id.as_str() {
             TYPE_TABLE => {
                 let refs: Vec<FieldDef> =
@@ -742,6 +762,5 @@ pub fn rebuild_refs(ctx: &dyn ReadCtx, entity_ids: &[String]) -> WsResult<BTreeS
             _ => {}
         }
     }
-    let _ = reference_is_local;
     Ok(out)
 }

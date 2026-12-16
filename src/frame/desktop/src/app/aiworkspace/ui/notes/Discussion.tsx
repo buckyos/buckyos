@@ -1,5 +1,5 @@
 import { ContextAction } from '../extensions/ContextAction'
-import { useCallback, useContext, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowLeft, ChartNoAxesColumn, CheckCheck, CircleCheck, CircleStop, CornerDownLeft, Pencil, Pin, PinOff, RotateCcw, Send, StickyNote, Trash2, X } from 'lucide-react'
 import { bubbleStyle } from '../../../../components/conversation/history/bubble'
 import type { NotePoll, NoteResolution, Operation } from '../../api/types'
@@ -10,8 +10,10 @@ import { annotationOp } from '../creators'
 import { commentsIn } from '../annotationInfo'
 import { ShellContext } from '../shell/shellContext'
 import { Modal } from '../shell/dialogs'
-import { Participants, Result, Signature } from './Card'
-import { ChooseRecord, MessageInput, PollFields } from './Composer'
+import { Checklist, Like, NotePhoto, Participants, Result, Signature } from './Card'
+import { LookPicker, PaperColors } from './Looks'
+import { paperLook, useLooks } from './useLooks'
+import { ChecklistFields, ChooseRecord, MessageInput, PollFields } from './Composer'
 import { atTarget, getNotes, markOf, newPoll, setNoteKey, tally, who } from './model'
 
 export type PlaceNote = (note: AnnotationMark, detach?: boolean) => Promise<boolean>
@@ -53,7 +55,40 @@ export function Reply({ reply, poll, continued }: { reply: AnnotationMark; poll?
   </article>
 }
 
-function Thread({ note, replies, place }: { note: AnnotationMark; replies: AnnotationMark[]; place?: PlaceNote }) {
+function EditNote({ note, close }: { note: AnnotationMark; close: () => void }) {
+  const { t } = useAiwsText()
+  const save = useSaveNote()
+  const [base] = useState(note)
+  const { payload } = base
+  const [body, setBody] = useState(payload.body ?? '')
+  const [items, setItems] = useState(payload.checklist ?? [])
+  const [style, setStyle] = useState(payload.style ?? {})
+  const [busy, setBusy] = useState(false)
+  const valid = !busy && (body.trim() || payload.image_ref) && items.every(i => i.text.trim())
+  const submit = async () => {
+    if (!valid) return
+    const changes = []
+    if (body !== (payload.body ?? '')) changes.push(setNoteKey(base, 'body', body.trim()))
+    if (JSON.stringify(style) !== JSON.stringify(payload.style ?? {})) changes.push(setNoteKey(base, 'style', style))
+    if (items !== payload.checklist && (items.length || payload.checklist)) changes.push(setNoteKey(base, 'checklist', items.length ? items : undefined))
+    setBusy(true)
+    try {
+      if (!changes.length || await save(base.entityId, t('aiworkspace.blocks.note.edit'), ...changes)) close()
+    } finally { setBusy(false) }
+  }
+  return <div className="aiws-note-fields">
+    <MessageInput label={t('aiworkspace.blocks.note.text')} value={body} onChange={setBody} focus />
+    <PaperColors value={typeof style.color === 'string' ? style.color : undefined} change={color => setStyle({ ...style, color, look: 'sticky' })} />
+    <LookPicker value={typeof style.look === 'string' ? style.look : 'sticky'} change={look => setStyle({ ...style, look })} />
+    <ChecklistFields items={items} change={setItems} />
+    <div className="aiws-note-row">
+      <button type="button" disabled={busy} onClick={close}>{t('aiworkspace.common.cancel')}</button>
+      <button type="button" disabled={!valid} onClick={() => void submit()}>{t('aiworkspace.common.save')}</button>
+    </div>
+  </div>
+}
+
+function Thread({ note, replies, place, actions }: { note: AnnotationMark; replies: AnnotationMark[]; place?: PlaceNote; actions?: ReactNode }) {
   const { t } = useAiwsText()
   const ui = useWorkspaceUi()
   const shell = useContext(ShellContext)
@@ -61,6 +96,8 @@ function Thread({ note, replies, place }: { note: AnnotationMark; replies: Annot
   const save = useSaveNote()
   const { payload: p, entityId: id, envelope } = note
   const { poll, resolution } = p
+  const { looks } = useLooks()
+  const { bg, fg } = paperLook(looks, p.style, true)
   const [override, setTool] = useState<string>()
   const tool = override ?? ui.discussion?.tool
   const [draft, setDraft] = useState<NoteResolution>({})
@@ -85,7 +122,10 @@ function Thread({ note, replies, place }: { note: AnnotationMark; replies: Annot
   const canReply = ui.annotate && commentsIn(store, folder)
   const onPage = surface && store.outline.descendants(surface.entity_id).some((e) => e.source_id === id)
   const attached = p.target && ui.byId.get(p.target.entity_id)?.type_id === 'buckyos.cell'
-  const { options, votes, voters } = tally(poll, replies)
+  const scores = tally(poll, replies)
+  const { options, votes, voters } = scores
+  const messages = replies.filter(({ payload: r }) => r.body?.trim() || r.vote)
+  const editable = manage || (author && envelope.capabilities.includes('comment'))
   const last = votes.get(store.session.principal ?? '') ?? []
   const selected = changed ?? last
   const leaders = options.filter((o) => o.voters.length === Math.max(...options.map((x) => x.voters.length)))
@@ -103,7 +143,7 @@ function Thread({ note, replies, place }: { note: AnnotationMark; replies: Annot
   const canSend = !busy && (!!body.trim() || (!!changed && !!poll && !poll.closed))
   const submit = async () => {
     if (!canSend) return
-    const op = annotationOp(store.core, store.outline.childrenOf(folder), folder, { target: { entity_id: id }, label: p.body }, body.trim(), shell?.identity.guest ? readGuestName() : undefined)
+    const op = annotationOp(store.core, store.outline.childrenOf(folder), folder, { target: { entity_id: id }, label: p.body ?? '' }, body.trim(), shell?.identity.guest ? readGuestName() : undefined)
     if (changed && poll && !poll.closed) (op.payload as Record<string, unknown>).vote = changed
     setBusy(true)
     try {
@@ -119,9 +159,13 @@ function Thread({ note, replies, place }: { note: AnnotationMark; replies: Annot
   const stale = conflict || rev !== base
   return <>
     <div className="aiws-thread-scroll" ref={scroll} onScroll={({ currentTarget: el }) => { follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40 }}>
-      <section className="aiws-thread-origin">
+      <section className="aiws-thread-origin" style={actions ? { backgroundColor: bg, color: fg } : undefined}>
         <Signature note={note} full />
-        <div className="aiws-note-body">{p.body || t('aiworkspace.blocks.note.empty')}</div>
+        {tool === 'edit' && editable ? <EditNote note={note} close={() => setTool('')} /> : <>
+          {(p.body || !p.image_ref) && <div className="aiws-note-body">{p.body || t('aiworkspace.blocks.note.empty')}</div>}
+          {p.checklist && <Checklist note={note} scores={scores}/>}
+        </>}
+        {p.image_ref && <NotePhoto id={p.image_ref.entity_id} full/>}
         {poll && <div className="aiws-ballot">
           <b>{t(poll.closed ? 'aiworkspace.blocks.note.closed' : poll.multiple ? 'aiworkspace.blocks.note.multiple' : 'aiworkspace.blocks.note.poll')}</b>
           {options.map((o) => <label key={o.id} data-selected={selected.includes(o.id)}>
@@ -136,6 +180,9 @@ function Thread({ note, replies, place }: { note: AnnotationMark; replies: Annot
         {surface && resolution?.ref && p.target?.selector?.kind === 'table_record' && <ContextAction kind="discussion" surface={surface.entity_id}
           source={p.target.entity_id} record={p.target.selector.record_id} note={id}/>}
         <div className="aiws-note-actions">
+          {actions}
+          <Like note={note} scores={scores}/>
+          {editable && tool !== 'edit' && <button type="button" onClick={() => setTool('edit')}><Pencil size={15}/>{t('aiworkspace.blocks.note.edit')}</button>}
           {update && <>
             <button type="button" onClick={() => resolve()}><CircleCheck size={15}/>{t(resolution ? 'aiworkspace.blocks.note.editResult' : 'aiworkspace.blocks.note.resolve')}</button>
             {resolution && <button type="button" onClick={() => void write('resolution', undefined)}><RotateCcw size={15}/>{t('aiworkspace.blocks.note.reopen')}</button>}
@@ -164,7 +211,7 @@ function Thread({ note, replies, place }: { note: AnnotationMark; replies: Annot
         </div>}
       </section>
       <div role="log" aria-label={t('aiworkspace.blocks.note.discussion')}>
-        {replies.map((reply, i) => <Reply key={reply.entityId} reply={reply} poll={poll} continued={i > 0 && who(replies[i - 1]) === who(reply)} />)}
+        {messages.map((reply, i) => <Reply key={reply.entityId} reply={reply} poll={poll} continued={i > 0 && who(messages[i - 1]) === who(reply)} />)}
       </div>
     </div>
     {canReply && <form ref={input} aria-label={t('aiworkspace.blocks.note.replyAnchor')} className="aiws-reply" onSubmit={(e) => { e.preventDefault(); void submit() }}>
@@ -174,7 +221,7 @@ function Thread({ note, replies, place }: { note: AnnotationMark; replies: Annot
   </>
 }
 
-export function Discussion({ id, place }: { id: string; place?: PlaceNote }) {
+export function Discussion({ id, place, wallActions }: { id: string; place?: PlaceNote; wallActions?: (note: AnnotationMark) => ReactNode }) {
   const { t } = useAiwsText()
   const ui = useWorkspaceUi()
   const store = useStore()
@@ -188,11 +235,17 @@ export function Discussion({ id, place }: { id: string; place?: PlaceNote }) {
     return [...parent, ...replies.map(markOf)]
   }, [store, group, id])
   const extra = useLoad(load, version)
-  const byId = new Map([...(extra.data ?? []), ...ui.annotations].map((n) => [n.entityId, n]))
+  const byId = new Map([...ui.annotations, ...(extra.error ? [] : extra.data ?? [])]
+    .filter(n => {
+      const e = ui.byId.get(n.entityId)
+      return e && !e.deleted && e.capabilities.includes('read')
+    })
+    .map(n => [n.entityId, n]))
   const all = [...byId.values()]
   const notes = group && !noteIds ? atTarget(all, id, record) : (noteIds ?? [id]).flatMap((key) => byId.get(key) ?? [])
   const current = notes.length === 1 ? notes[0] : notes.find((n) => n.entityId === expanded)
   const replies = current ? atTarget(all, current.entityId) : []
+  const actions = current && wallActions?.(current)
   const close = () => ui.showAnnotations(null)
   const closeButton = useRef<HTMLButtonElement>(null)
   useLayoutEffect(() => {
@@ -206,7 +259,7 @@ export function Discussion({ id, place }: { id: string; place?: PlaceNote }) {
     }
   }, [])
   const title = t('aiworkspace.blocks.note.discussion')
-  return <Modal label={title} testId="aiws-discussion" className="aiws-discussion" onClose={close}>
+  return <Modal label={title} testId="aiws-discussion" className={'aiws-discussion' + (actions ? ' is-wall-discussion' : '')} onClose={close}>
     <div className="aiws-discussion-inner" data-testid="aiws-annotations-filter">
       <header className="aiws-discussion-head">
         {current && notes.length > 1
@@ -220,9 +273,9 @@ export function Discussion({ id, place }: { id: string; place?: PlaceNote }) {
         if (noteIds) ui.setActiveAnnotation(n.entityId)
         expand(n.entityId)
       }}>
-        <Signature note={n} full /><span>{n.payload.body?.split('\n')[0] || t('aiworkspace.blocks.note.empty')}</span>
+        <Signature note={n} full /><span>{n.payload.body?.split('\n')[0] || t(n.payload.image_ref ? 'aiworkspace.blocks.note.image' : 'aiworkspace.blocks.note.empty')}</span>
       </button>)}</div>}
-      {current && <Thread key={current.entityId} note={current} replies={replies} place={place} />}
+      {current && <Thread key={current.entityId} note={current} replies={replies} place={place} actions={actions} />}
       {!notes.length && <div className="aiws-thread-status" role="status">{extra.error ?? t(extra.loading ? 'aiworkspace.blocks.loading' : 'aiworkspace.shell.workspace.targetGone')}</div>}
     </div>
   </Modal>

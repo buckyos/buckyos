@@ -107,7 +107,7 @@ Each Block goes after the one before it, so the update reads in order under `lat
 
 ## What the canvas does on a phone
 
-- People comment on a whole Block or on a passage they select; a flow canvas has no drawing and no sticky notes. `buckyos aiws notes` lists the comments with the Block each is on.
+- People can comment on a whole Block or a selected passage and post sticky notes on a flow page. `buckyos aiws notes` lists readable discussions and the Blocks that display them. Use the annotation ID to recognize a discussion shown in several places. A picture-only post has an empty body and an `image_ref`.
 - Rewrite rather than delete: after `text replace` a comment on a passage follows the rewritten text. Deleting a Block deletes its data, and its comments are left `target_deleted`, labelled with the data's name: take in what they say first.
 - A picture fills the width of the page (346 px on a 390 px phone): a smaller one, an icon or an avatar, looks broken there.
 - The page holds one Topic: titles, Block and data names and the text never name another Topic of the workspace (whoever it is shared with reads the workspace's history).

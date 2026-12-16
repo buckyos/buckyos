@@ -1,6 +1,19 @@
 /* AI Workspace text: canvas (see src/app/aiworkspace/i18n.ts). English first; the Chinese table has the same keys. */
 
 export const en: Record<string, string> = {
+  'aiworkspace.canvas.wall.title': "Sticky note wall",
+  'aiworkspace.canvas.wall.outline': "Notes",
+  'aiworkspace.canvas.wall.search': "Search authors, notes and replies",
+  'aiworkspace.canvas.wall.empty': "No notes yet",
+  'aiworkspace.canvas.wall.pin': "Pin here",
+  'aiworkspace.canvas.wall.restore': "Return to grid",
+  'aiworkspace.canvas.wall.reset': "Arrange pinned notes automatically",
+  'aiworkspace.canvas.wall.remove': "Move off wall",
+  'aiworkspace.canvas.wall.deleteCell': "Delete this copy",
+  'aiworkspace.canvas.wall.deleteThread': "Delete discussion",
+  'aiworkspace.canvas.wall.confirm': "This may remove the discussion and all its replies. Continue?",
+  'aiworkspace.canvas.wall.conflict': "The layout changed. Check the wall and try again.",
+  'aiworkspace.canvas.wall.unavailable': "Choose a writable note wall on the destination canvas.",
   'aiworkspace.canvas.reading.pages': 'Pages',
   'aiworkspace.canvas.reading.preview': 'Preview template artwork',
   'aiworkspace.canvas.reading.import': 'Import theme only',
@@ -489,6 +502,19 @@ export const en: Record<string, string> = {
 }
 
 export const zh: Record<string, string> = {
+  'aiworkspace.canvas.wall.title': "便签墙",
+  'aiworkspace.canvas.wall.outline': "便签目录",
+  'aiworkspace.canvas.wall.search': "搜索作者、正文和回复",
+  'aiworkspace.canvas.wall.empty': "还没有便签",
+  'aiworkspace.canvas.wall.pin': "固定在这里",
+  'aiworkspace.canvas.wall.restore': "恢复自动排列",
+  'aiworkspace.canvas.wall.reset': "整墙恢复自动排列",
+  'aiworkspace.canvas.wall.remove': "移出墙",
+  'aiworkspace.canvas.wall.deleteCell': "删除此展示",
+  'aiworkspace.canvas.wall.deleteThread': "删除整条讨论",
+  'aiworkspace.canvas.wall.confirm': "此操作可能会删除整条讨论及所有回复。是否继续？",
+  'aiworkspace.canvas.wall.conflict': "位置已变动，请查看墙面后重新放置。",
+  'aiworkspace.canvas.wall.unavailable': "请在目标画布选择一面有权写入的便签墙。",
   'aiworkspace.canvas.reading.pages': '常用页',
   'aiworkspace.canvas.reading.preview': '预览模板插画',
   'aiworkspace.canvas.reading.import': '只导入主题',

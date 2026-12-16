@@ -20,7 +20,7 @@ const SCHEMA = "https://ndn.buckyos.org/schemas/team-trip/v0.json";
 const TEMPLATE = {
   id: "team-trip",
   title: "Team trip",
-  description: "Describe a destination, travel month, group and expense preferences. Let your Agent plan the shared itinerary and artwork, or start planning yourself.",
+  description: "Describe a destination, travel month, group and expense preferences. Let your Agent plan the shared itinerary and artwork, or start planning yourself. Update AI Workspace for the sticky note wall. Older clients can still read discussions in Annotations.",
   category: "workspace",
 };
 const COMPANIONS = "companions";
@@ -261,8 +261,9 @@ export const photoDefaults = {
 };
 const migration = {
   cells: Object.fromEntries(Object.entries(modes).map(([key, mode]) => [key, mode === "bar" ? { trip_bar: true } : { trip_panel: mode }])),
-  surfaces: PAGES.map(p => p.id),
+  surfaces: PAGES.map(p => p.id).filter(id => id !== NOTES),
   defaults: {
+    [NOTES]: ["context_actions", "interactive", "theme"],
     "overview-table": ["stop_fields", "item_fields", "filter_presets"], "places-map": ["stop_fields", "item_fields", "phone_overview", "phone_presenter", "phone_prepare_walks"],
     "plan-1": ["stop_fields"], "itinerary-1": ["plan_fields"],
     "prep-photos": ["item_fields"], [PHOTOS]: ["extend_to_edges"],
@@ -292,6 +293,12 @@ const table = (id: string, page: string, order: string, name: string, fields: Fi
 const box = (x: number, y: number, w: number, h: number, fill = "alternate") => ({
   x, y, w, h, viewport: { anchor: "top-left", device: "phone", w, h, fill },
 });
+export const notesWall = {
+  op: "entity.create", entity_id: "notes-wall", type_id: "buckyos.container", parent_id: NOTES, order_key: "a",
+  placement: box(0, 0, 1000, 740, "primary"),
+  payload: { kind: "sticky-note-wall", layout: { mode: "free" }, title: "便签墙 · Notes" },
+};
+export const notesDefaults = { default_note_wall: ref(notesWall.entity_id), extend_to_edges: ref(notesWall.entity_id) };
 const cell = (id: string, page: string, order: string, source: string, title: string, placement?: Op, extra: Op = {}, type = "table"): Op => ({
   op: "entity.create", entity_id: id, type_id: "buckyos.cell", parent_id: page, order_key: order, placement,
   payload: { view: { type }, source_ref: ref(source), title, ...extra },
@@ -364,7 +371,7 @@ function operations(theme: Op, assets: Op[], overview: { layout: Op; blocks: Op[
     { op: "entity.create", entity_id: p.id, type_id: "buckyos.container", parent_id: "surfaces", order_key: String.fromCharCode(98 + i),
       payload: { kind: "surface", layout: { mode: p.id === NOTES ? "flow" : "free" }, title: p.title, content_folder_id: content(p.id),
         config: { context_actions: actions, interactive: true,
-          ...(p.id === NOTES ? { theme: { creators: true } } : {}),
+          ...(p.id === NOTES ? { theme: { creators: true }, ...notesDefaults } : {}),
           ...(p.id === PHOTOS ? photoDefaults[PHOTOS] : {}),
           ...(p.id === OVERVIEW ? { params, toolbar, ...overview.layout } : {}) } } },
   ]);
@@ -435,6 +442,7 @@ function operations(theme: Op, assets: Op[], overview: { layout: Op; blocks: Op[
     cell("coverage-1", ORDERS, "c", "booking-links", "行程与订单", box(530, 390, 850, 370)),
     cell("expenses-1", ORDERS, "d", "expenses", "预算与实际", box(530, 780, 850, 460)),
     control("bookings-todos", ORDERS, "e", "todo", "待办 · Tasks", box(0, 780, 510, 460), { items: ref("todos") }),
+    notesWall,
     cell("tips-1", NOTES, "b", "tips", "团队偏好 · Tips", undefined, {
       config: { layout: "cards", card: { mode: "summary", title: "who", status: "kind", summary: "text" } },
     }),

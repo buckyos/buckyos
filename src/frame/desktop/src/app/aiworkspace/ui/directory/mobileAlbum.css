@@ -43,17 +43,17 @@
 .aiws-album-video, .aiws-album-hearted { position: absolute; right: 5px; bottom: 5px; color: white; filter: drop-shadow(0 1px 2px #0007) }
 .aiws-album-video { display: flex; align-items: center; gap: 3px; font-size: 12px; padding: 3px 5px; background: #0006; border-radius: 10px }
 .aiws-album-hearted { top: 6px; bottom: auto }
-.aiws-album-scroll.is-wall {
+.aiws-wall-scroll.is-wall, .aiws-album-scroll.is-wall {
   color: #4b311f; background-color: #e9c59d;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='grain'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.43' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .25 0 0 0 0 .12 0 0 0 0 .03 1.7 0 0 0 -.98'/%3E%3C/filter%3E%3Cpath fill='%23733923' filter='url(%23grain)' d='M0 0h160v160H0z'/%3E%3C/svg%3E"),
     radial-gradient(#fffbd977 .75px, transparent 1px), linear-gradient(125deg, #ffedcd55, #97531c0e);
   background-size: 160px 160px, 7px 8px, cover;
 }
-.aiws-album-scroll.is-linen {
+.aiws-wall-scroll.is-linen, .aiws-album-scroll.is-linen {
   background-color: #ede7d7; background-image: repeating-linear-gradient(90deg,#92715312 0 1px, transparent 1px 3px),
     repeating-linear-gradient(0deg,#765c4612 0 1px, transparent 1px 4px); background-size: auto;
 }
-.aiws-album-scroll.is-slate { background: #303b41; color: #fffaf2 }
+.aiws-wall-scroll.is-slate, .aiws-album-scroll.is-slate { background: #303b41; color: #fffaf2 }
 .aiws-album-scroll.is-wall section { padding: 14px var(--album-right) 9px var(--album-left); max-width: 660px; margin: auto }
 .aiws-album-scroll.is-wall h3 { padding: 0 4.5%; font-size: clamp(16px,4.6cqw,21px); margin-bottom: 10px }
 .aiws-album-scroll.is-wall h3 strong { padding: 4px 10px; background: #fff3ccf5; color: #4b311f; rotate: -2deg; box-shadow: 0 1px 3px #62371332 }

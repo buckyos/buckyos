@@ -16,8 +16,8 @@ export interface ViewportPlacement {
   role?: 'block' | 'toolbar'
 }
 export type StoredPlacement =
-  | { x: Axis; y: Axis; w: Axis; h: Axis; rotation?: number; viewport?: ViewportPlacement }
-  | { x?: never; y?: never; w?: never; h?: never; rotation?: never; viewport: ViewportPlacement }
+  | { x: Axis; y: Axis; w: Axis; h: Axis; rotation?: number; slot_hint?: string; viewport?: ViewportPlacement }
+  | { x?: never; y?: never; w?: never; h?: never; rotation?: never; viewport: ViewportPlacement; slot_hint?: never }
 
 export function viewportAllowed(e: { type_id: string; view_type?: string | null; kind?: string | null }): boolean {
   return (e.type_id === 'buckyos.cell' && contract.viewport_views.includes(e.view_type ?? ''))

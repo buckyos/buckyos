@@ -1,9 +1,15 @@
 import { useCallback, useContext, useState, type ReactNode } from 'react'
+import { Check, Heart, MessageCircle, Pin } from 'lucide-react'
 import { navigateHere } from '@controls/navigation'
 import { placeItem, PLACE_SCHEMA_ID } from '@controls/map'
-import type { NoteRef, QueryRow } from '../../api/types'
-import { useLoad, useStore, useVersion, useWorkspaceUi, type AnnotationMark } from '../../state/hooks'
+import type { AnnotationPayload, AssetContent, NoteRef, QueryRow } from '../../api/types'
+import { useEntity, useLoad, useStore, useVersion, useWorkspaceUi, type AnnotationMark } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
+import { readGuestName } from '../../state/guest'
+import { commentsIn } from '../annotationInfo'
+import { annotationOp } from '../creators'
+import { sessionAssetReader } from '../media/previewGrant'
+import { useAssetStill } from '../media/rendition'
 import { hueStyle } from '../framework/faces'
 import { FaceImage, usePeople } from '../people'
 import { useRecordTitle } from '../table/recordRefs'
@@ -90,7 +96,8 @@ export function NoteCard({ note, free, print, rotated, children, onEdit, attache
   const { t } = useAiwsText()
   const { entityId: id, payload: p } = note
   const replies = atTarget(ui.annotations, id)
-  const { people, messages, options, votes, voters } = tally(p.poll, replies)
+  const scores = tally(p.poll, replies)
+  const { people, messages, options, votes, voters } = scores
   const totals = print ? (p as { print_counts?: Record<string, number> }).print_counts : undefined
   const results = options.map((o) => ({ ...o, count: totals?.[o.id] ?? o.voters.length }))
   if (results.length > 4) results.sort((a, b) => b.count - a.count)
@@ -99,7 +106,9 @@ export function NoteCard({ note, free, print, rotated, children, onEdit, attache
   return <Paper free={free} rotated={rotated} id={id} style={p.style}>
     <div className="aiws-paper-main" onClick={shell?.phone || attached ? open : undefined} onDoubleClick={onEdit}>
       <div className="aiws-note-head"><Signature note={note} />{target && !print && <RecordLink target={target} about />}</div>
-      <div className="aiws-note-body">{p.body || t('aiworkspace.blocks.note.empty')}</div>
+      {(p.body || !p.image_ref) && <div className="aiws-note-body">{p.body || t('aiworkspace.blocks.note.empty')}</div>}
+      {p.image_ref && <NotePhoto id={p.image_ref.entity_id} />}
+      {p.checklist && <Checklist note={note} scores={scores} print={print} compact />}
       {results.length > 0 && <div className="aiws-note-results">
         {results.slice(0, print ? undefined : 4).map((o) => <div key={o.id}>
           <i style={{ width: `${o.count * 100 / Math.max(1, (p as { print_voters?: number }).print_voters ?? voters)}%` }} />
@@ -108,11 +117,117 @@ export function NoteCard({ note, free, print, rotated, children, onEdit, attache
       </div>}
       <Result note={note} print={print} />
     </div>
-    {!print && <button type="button" className="aiws-note-more" data-testid={'aiws-note-replies-' + id}
+    {!print && <div className="aiws-note-controls"><Like note={note} scores={scores}/><button type="button" className="aiws-note-more" data-testid={'aiws-note-replies-' + id}
       onPointerDown={(e) => { if (!free || !shell?.phone || e.pointerType !== 'touch') e.stopPropagation() }}
-      onClick={(e) => { e.stopPropagation(); open() }}>
+      onClick={(e) => { e.stopPropagation(); ui.showAnnotations(id, undefined, 'reply') }}>
       {t('aiworkspace.blocks.note.details')}<Participants notes={people} count={messages} />
-    </button>}
+    </button></div>}
     {children}
+  </Paper>
+}
+
+export function NotePhoto({ id, full }: { id: string; full?: boolean }) {
+  const { t } = useAiwsText()
+  const store = useStore()
+  const entity = useEntity(id)
+  const allowed = entity?.type_id === 'buckyos.asset-ref' && !entity.deleted && entity.capabilities.includes('read')
+  const read = useCallback(async () => allowed ? store.readBatched<AssetContent>(id) : null, [store, id, allowed])
+  const { data, error, loading } = useLoad(read, useVersion('e:' + id))
+  const photo = allowed && !error && data?.entity_id === id && data.content_rev === entity.content_rev &&
+    data.content.availability !== 'missing' && data.content.availability !== 'corrupt' ? data.content.payload : null
+  const file = photo?.media_type?.startsWith('image/') ? photo : null
+  const name = file?.file_name ?? t('aiworkspace.blocks.note.image')
+  const still = useAssetStill(sessionAssetReader(store.session), file, name, full ? { width: 560, height: 540 } : { width: 240, height: 180 })
+  const [failed, markFailed] = useState<string>()
+  const pending = loading || (!!file && still.status === 'loading')
+  return <div className="aiws-note-photo" data-testid="aiws-note-photo" data-print-pending={pending || undefined}>
+    {file && still.status === 'ready' && failed !== still.url
+      ? <img src={still.url} draggable={false} onError={() => markFailed(still.url)} alt={name} />
+      : <span>{t(pending ? 'aiworkspace.extension.loadingImage' : 'aiworkspace.blocks.note.imageUnavailable')}</span>}
+  </div>
+}
+
+type Scores = ReturnType<typeof tally>
+type Printed = { print_checked?: string[]; print_likes?: number; print_messages?: number }
+
+function useReaction(note: AnnotationMark) {
+  const ui = useWorkspaceUi()
+  const store = useStore()
+  const { t } = useAiwsText()
+  const shell = useContext(ShellContext)
+  const [pending, setPending] = useState(false)
+  const folder = note.envelope.parent_id
+  const allowed = !pending && !!ui.annotate && !!folder && commentsIn(store, folder) && note.envelope.capabilities.includes('comment')
+  const react = async (action: Pick<AnnotationPayload, 'like' | 'check'>) => {
+    if (!allowed || !folder) return
+    setPending(true)
+    try {
+      const op = annotationOp(store.core, store.outline.childrenOf(folder), folder, { target: { entity_id: note.entityId }, label: '' },
+        '', shell?.identity.guest ? readGuestName() : undefined)
+      Object.assign(op.payload as object, action)
+      const label = t(action.check ? 'aiworkspace.blocks.note.title' : action.like ? 'aiworkspace.blocks.note.like' : 'aiworkspace.blocks.note.unlike')
+      await store.submit({ editId: 'reaction:' + note.entityId + ':' + (action.check?.id ?? 'like'), label, operations: [op] })
+    } finally {
+      setPending(false)
+    }
+  }
+  return { react, allowed }
+}
+
+export function Like({ note, scores }: { note: AnnotationMark; scores: Scores }) {
+  const { t } = useAiwsText()
+  const store = useStore()
+  const { react, allowed } = useReaction(note)
+  const liked = scores.likes.has(store.session.principal ?? '')
+  const label = t(liked ? 'aiworkspace.blocks.note.unlike' : 'aiworkspace.blocks.note.like')
+  return <button type="button" className="aiws-note-like" aria-label={label} title={label} aria-pressed={liked}
+    disabled={!allowed} onPointerDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); void react({ like: !liked }) }}>
+    <Heart size={16} />{scores.likes.size}
+  </button>
+}
+
+export function Checklist({ note, scores, print, compact }: { note: AnnotationMark; scores: Scores; print?: boolean; compact?: boolean }) {
+  const { react, allowed } = useReaction(note)
+  const saved = print ? (note.payload as Printed).print_checked : undefined
+  return <div className="aiws-note-checks">{note.payload.checklist?.slice(0, compact ? 3 : undefined).map(({ id, text }) => {
+    const checked = saved?.includes(id) ?? scores.checks.get(id) ?? false
+    const content = <><i>{checked && <Check size={16}/>}</i><span>{text}</span></>
+    return print || !allowed ? <span key={id} aria-disabled="true" data-checked={checked}>{content}</span>
+      : <button key={id} type="button" role="checkbox" aria-checked={checked} onPointerDown={e => e.stopPropagation()}
+        onClick={e => { e.stopPropagation(); void react({ check: { id, checked: !checked } }) }}>{content}</button>
+  })}</div>
+}
+
+export function WallNoteCard({ note, replies, pinned, print, onOpen }: {
+  note: AnnotationMark; replies: AnnotationMark[]; pinned?: boolean; print?: boolean; onOpen: (reply?: boolean) => void
+}) {
+  const { t } = useAiwsText()
+  const people = usePeople()
+  const { payload: p, entityId: id } = note
+  const scores = tally(p.poll, replies)
+  const [line, ...rest] = (p.body ?? '').trim().split('\n')
+  const title = (rest.length && [...line].length <= 10) || p.image_ref ? line : ''
+  const body = title ? rest.join('\n').trim() : p.body
+  const totals = print ? p as Printed : undefined
+  return <Paper id={id} style={p.style} wall free onClick={print ? undefined : () => onOpen()}>
+    {pinned && <span className="aiws-note-pinned" aria-label={t('aiworkspace.blocks.note.fixed')}><Pin size={15} /></span>}
+    <div className="aiws-note-summary">
+      {title && <strong>{title}</strong>}
+      {p.image_ref ? <NotePhoto id={p.image_ref.entity_id}/> : <>
+        {body && <div className="aiws-note-body">{body}</div>}
+        {p.checklist && <Checklist note={note} scores={scores} print={print} compact />}
+        {p.resolution && <Result note={note} print />}
+      </>}
+    </div>
+    <footer className="aiws-note-footer">
+      <Participants notes={[note]}/><span>{authorName(people, note)}</span>
+      {print ? <><Heart size={16}/>{totals?.print_likes ?? scores.likes.size}<MessageCircle size={16}/>{totals?.print_messages ?? scores.messages}</> : <>
+        <Like note={note} scores={scores}/>
+        <button type="button" data-testid={'aiws-note-replies-' + id} aria-label={t('aiworkspace.blocks.note.replies', { count: scores.messages })}
+          onPointerDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); onOpen(true) }}>
+          <MessageCircle size={16}/>{scores.messages}
+        </button>
+      </>}
+    </footer>
   </Paper>
 }

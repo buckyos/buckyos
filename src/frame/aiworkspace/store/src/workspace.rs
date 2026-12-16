@@ -1422,6 +1422,13 @@ impl Workspace {
         let (ops, changes, lock_targets, reports, warnings, read_denied) = {
             let ctx = self.ctx(&now);
             let plan = plan_commit(&ctx, &req, &env, &access)?;
+            for id in &plan.comment_images {
+                let staged = self.local.query_row("SELECT 1 FROM staged_assets WHERE object_id=?1 AND principal=?2 AND expires_at>?3",
+                    params![id, caller.principal, now], |_| Ok(())).optional().map_err(|e| reject(db_err(e)))?.is_some();
+                if !staged && !self.can_read_asset(caller, id).map_err(reject)? {
+                    return Err(reject(WsError::denied("upload or select a readable note image")));
+                }
+            }
             (plan.ops, plan.overlay.into_changes(), plan.lock_targets, plan.reports, plan.warnings, plan.read_denied)
         };
         // 4. final checks inside the single writer: locks (authorization was evaluated on current grants above)

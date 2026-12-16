@@ -391,6 +391,16 @@ async function openSession(number) {
 
 `actions`（`manifest_version` 4 起）是实例工具栏上的按钮，每个是 `{ id, title, icon, modes, needs, run }`。`run` 的处理除了上面四种，还有 `config`（改实例自己的属性）和 `forward`（交给运行中的 HTML 控件，它用 `aiws.on('action:<id>')` 接收）。
 
+## 便签墙与讨论
+
+便签墙是内置布局控件。将 `buckyos.container` 的 `kind` 设为 `sticky-note-wall`，`layout.mode` 设为 `free`。画布可用 `config.default_note_wall: {"entity_id":"wall-id"}` 指定默认墙，快捷发帖的 `target` 仍指向画布。手机全屏需给墙设置 `placement.viewport.device: "phone"` 和 `fill: "primary"`，并将画布的 `config.extend_to_edges` 指向墙。
+
+每个直接子级都是 `view.type: "note"` 的 Cell，同一面墙内 `source_ref` 指向的主帖唯一。主帖放在内容文件夹。自动位置用 `payload.slot` 的 `s0`、`s1` 等编号，`placement.x/y` 都填 `"auto"`，宽高为正数。首次固定通过 `tree.move` 同时写入同一父级、`slot: null`、顺序和固定位置，`expect.rev` 填 Cell 的 `struct_rev`。横坐标是可移动宽度中的比例，纵坐标以行距为单位。`placement.slot_hint` 可记录原槽号。后续移动用 `tree.place`。恢复时重新选择可用槽位。遇到 `SLOT_CONFLICT` 先重读再分配。
+
+配图用 `image_ref` 指向有读权限的本地 `buckyos.asset-ref`。有配图时正文可以为空。主帖清单 `checklist` 中每项包含稳定的 `id` 和 `text`。点赞与勾选分别用指向主帖的独立注释记录 `like` 布尔值和 `check: {id, checked}`。按作者取最后一次点赞操作，按清单项取最后一次勾选操作。回复数只统计包含正文的可见回复。
+
+同一画布有多面墙时，跨页发帖必须配置默认墙。目标失效时编辑器会保留草稿。只有一面可见墙且未指定默认墙时，快捷操作会使用这面墙。主帖创建时可通过 `notify_all: true` 通知所有人，纯图片帖也可使用。
+
 ## 在自己的工作区里开发和调试
 
 下面用 `buckyos` CLI 演示；Desktop（WebUI）里有对应的界面。CLI 的安装和登录见[搭建开发环境](dev-environment.md)。

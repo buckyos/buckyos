@@ -11,6 +11,7 @@ import { isControlKind, isTextView } from '@controls/contract'
 import { floatingOn, num, type ViewportDevice, type StoredPlacement } from '@controls/placement'
 import { branchColors } from '@controls/edges'
 import { bandOf, PDF_FRAME, type FrameBand } from '@controls/pdfframe'
+import { STICKY_NOTE_WALL, solveWall } from '@controls/stickyNoteWall'
 import { placeControl, type PlacedControl, type PlacedNode } from '@controls/solve'
 import type { Grow } from '@controls/tree'
 import type { EntityEnvelope, Placement } from '../../api/types'
@@ -124,7 +125,7 @@ export function layoutSurface(outline: OutlineModel, surfaceId: string, forms: (
         else if (!p.collapsed) nodes(child.entity_id, nodeDepth + 1, laid.locked)
       }
     }
-    nodes(entity.entity_id, depth + 1, me.locked)
+    if (entity.kind !== STICKY_NOTE_WALL) nodes(entity.entity_id, depth + 1, me.locked)
   }
   const walk = (parentId: string, origin: { x: number; y: number }, depth: number, lockedAbove: boolean) => {
     let autoY = origin.y
@@ -141,7 +142,8 @@ export function layoutSurface(outline: OutlineModel, surfaceId: string, forms: (
         const source = local && entity.entity_id === local.root.entity_id
           ? { get: (id: string) => id === entity.entity_id ? entity : outline.get(id), childrenOf: (id: string) => outline.childrenOf(id) }
           : outline
-        const solved = def.layout.solve(source, entity.entity_id, { measurer: nodeMeasurer, collapsed: folded, fallbackSize, projectionCount })
+        const solved = !local && device === 'print' && entity.kind === STICKY_NOTE_WALL ? solveWall(source, entity.entity_id)
+          : def.layout.solve(source, entity.entity_id, { measurer: nodeMeasurer, collapsed: folded, fallbackSize, projectionCount })
         const at = { x: origin.x + (num(entity.placement?.x) ?? 0), y: entity.placement ? origin.y + (num(entity.placement.y) ?? 0) : autoY - solved.layout.bounds.y }
         control(entity, placeControl(solved, at), depth, parentId, lockedAbove)
         autoY = at.y + solved.layout.bounds.y + solved.layout.bounds.h + 24

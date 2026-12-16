@@ -6,6 +6,7 @@
 import { solveComposite } from './composite.ts'
 import { COMPOSITE, isControlKind, isDataControl, isTextView } from './contract.ts'
 import { PDF_FRAME, solvePdfFrame } from './pdfframe.ts'
+import { solveWall, STICKY_NOTE_WALL } from './stickyNoteWall.ts'
 import { readLabelLook } from './label.ts'
 import { NODE_PAD, NodeMeasurer } from './measure.ts'
 import { num, type StoredPlacement } from './placement.ts'
@@ -113,6 +114,7 @@ export function solveBox(src: ControlSource, containerId: string, opts: SolveOpt
  * Frame by its page shape, a mind map as a tree. */
 export function solveAny(src: ControlSource, containerId: string, opts: SolveOptions): SolvedControl {
   const kind = src.get(containerId)?.kind
+  if (kind === STICKY_NOTE_WALL) return solveWall(src, containerId)
   if (kind === COMPOSITE) return solveComposite(src, containerId, opts)
   if (isDataControl(kind)) return solveBox(src, containerId, opts)
   if (kind === PDF_FRAME) return solvePdfFrame(src, containerId, opts)

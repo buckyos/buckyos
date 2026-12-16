@@ -25,7 +25,7 @@ export function ExistingNotes({ pick, cancel, structure }: { pick: (id: string) 
       if (id) latest.set(id, Math.max(latest.get(id) ?? 0, n.envelope.content_rev))
     }
     const score = (n: AnnotationMark) => Math.max(n.envelope.content_rev, latest.get(n.entityId) ?? 0)
-    return all.filter((n) => n.payload.kind === 'note' && !n.payload.range && !n.payload.vote && ui.byId.get(n.payload.target?.entity_id ?? '')?.type_id !== 'buckyos.annotation'
+    return all.filter((n) => n.payload.kind === 'note' && !n.payload.range && !n.payload.vote && n.payload.like === undefined && !n.payload.check && ui.byId.get(n.payload.target?.entity_id ?? '')?.type_id !== 'buckyos.annotation'
       && (structure || who(n) === store.session.principal)).sort((a, b) => score(b) - score(a))
   }, [store, ui.entities, ui.byId, structure])
   const { data, error } = useLoad(load)
@@ -36,7 +36,7 @@ export function ExistingNotes({ pick, cancel, structure }: { pick: (id: string) 
       const surface = ui.byId.get(ui.byId.get(n.envelope.parent_id ?? '')?.surface_id ?? '')
       const label = surface?.title ?? surface?.name ?? ''
       if (![n.payload.body, who(n), label, n.payload.author_name].join(' ').toLowerCase().includes(q.toLowerCase())) return null
-      return <button type="button" key={n.entityId} onClick={() => pick(n.entityId)}><b>{n.payload.body?.split('\n')[0]}</b><Signature note={n} full /> {label}</button>
+      return <button type="button" key={n.entityId} onClick={() => pick(n.entityId)}><b>{n.payload.body?.split('\n')[0] || (n.payload.image_ref && t('aiworkspace.blocks.note.image'))}</b><Signature note={n} full /> {label}</button>
     })}
     <button type="button" onClick={cancel}>{t('aiworkspace.common.cancel')}</button>
   </div>
@@ -92,8 +92,8 @@ function RecordDiscussion({ table, record, notes }: { table: string; record: str
     <b>{title}</b>
     {notes.map(n => <button type="button" key={n.entityId} onClick={() => ui.showAnnotations(n.entityId)}>
       {n.payload.style?.look || suggestion ? <Paper preview id={n.entityId} style={{ look: suggestion?.id ?? 'sticky', ...n.payload.style }}>
-        <Signature note={n} /><span>{n.payload.body}</span>{n.payload.resolution?.text}
-      </Paper> : <><Signature note={n} /> {n.payload.body?.split('\n')[0]} {n.payload.resolution?.text}</>}
+        <Signature note={n} /><span>{n.payload.body || (n.payload.image_ref && t('aiworkspace.blocks.note.image'))}</span>{n.payload.resolution?.text}
+      </Paper> : <><Signature note={n} /> {n.payload.body?.split('\n')[0] || (n.payload.image_ref && t('aiworkspace.blocks.note.image'))} {n.payload.resolution?.text}</>}
     </button>)}
     {ui.annotate && (draft && parent ? <AnnotationDraft pending={draft} target={parent} done={() => compose(undefined)} /> :
       <button type="button" className="aiws-link" onClick={() => {

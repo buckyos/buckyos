@@ -242,10 +242,12 @@ pub struct CommitPlan<'a> {
     pub warnings: Vec<Value>,
     /// Record ids inserted without read permission on their table.
     pub read_denied: BTreeSet<String>,
+    pub comment_images: BTreeSet<String>,
 }
 
 pub struct Planner<'a> {
     viewport_protocol: bool,
+    comment_images: BTreeSet<String>,
     pub ov: Overlay<'a>,
     pub env: &'a PlanEnv,
     pub access: &'a Access,
@@ -301,6 +303,7 @@ impl<'a> Planner<'a> {
     pub fn new(base: &'a dyn ReadCtx, env: &'a PlanEnv, access: &'a Access) -> Self {
         Planner {
             viewport_protocol: false,
+            comment_images: BTreeSet::new(),
             ov: Overlay::new(base),
             env,
             access,
@@ -1328,6 +1331,7 @@ fn entity_clone(p: &mut Planner, op: &Value) -> OpResult {
         }
         TYPE_ANNOTATION => {
             payload.remove("author");
+            payload.remove("reaction_order");
             Value::Object(payload)
         }
         TYPE_DIR => {
@@ -1626,13 +1630,30 @@ pub fn plan_commit<'a>(
     }
     crate::types::check_open_targets(&p).map_err(|e| reject(e, None))?;
     crate::types::check_reading(&p).map_err(|e| reject(e, None))?;
+    crate::types::check_note_walls(&p).map_err(|e| reject(e, None))?;
     check_viewport_edges(&p).map_err(|e| reject(e, None))?;
     crate::theme::check_themes(&p).map_err(|e| reject(e, None))?;
     add_owns_edges(&mut p).map_err(|e| reject(e, None))?;
     if env.import {
         check_deferred_refs(&p).map_err(|e| reject(e, None))?;
     }
-    Ok(CommitPlan { overlay: p.ov, ops, lock_targets: p.lock_targets, reports: p.reports, warnings: p.warnings, read_denied: p.read_denied })
+    let mut comment_images = BTreeSet::new();
+    for id in &p.comment_images {
+        let asset = &p.ov.entities[id];
+        if !asset.alive() || asset.scope != SCOPE_SHARED || !crate::types::is_note_image(asset)
+            || asset.payload.keys().any(|key| !matches!(key.as_str(), "object_id" | "file_name" | "image" | "media_type" | "size")) {
+            return Err(reject(WsError::denied("comment only permits a note image"), None));
+        }
+        let parent = &p.ov.edges[id].parent_id;
+        let attached = p.ov.refs_to(id).map_err(|e| reject(e, None))?.iter().any(|r| r.src_selector == "image_ref"
+            && p.ov.entities.get(&r.src_entity_id).is_some_and(|note| note.alive() && note.created_seq == p.seq() && note.scope == SCOPE_SHARED
+                && note.type_id == TYPE_ANNOTATION && crate::types::annotation_author(note) == Some(&p.env.principal))
+            && p.ov.edges.get(&r.src_entity_id).is_some_and(|e| &e.parent_id == parent));
+        if !attached { return Err(reject(WsError::denied("comment requires a note with this image in the same folder and Commit"), None)); }
+        let object = asset.payload.get("object_id").and_then(Value::as_str).ok_or_else(|| reject(WsError::invalid_schema("missing note image"), None))?;
+        comment_images.insert(object.to_string());
+    }
+    Ok(CommitPlan { overlay: p.ov, ops, comment_images, lock_targets: p.lock_targets, reports: p.reports, warnings: p.warnings, read_denied: p.read_denied })
 }
 
 /// Import defers reference checks; every local blocking reference staged by
@@ -1740,6 +1761,7 @@ pub fn child_allowed(parent: &EntityRow, in_control: bool, in_surfaces: bool, ch
             "surface" | "group" => block(child_type),
             // a data control's content is projected from its tables, never stored (控件机制 TODO Q19)
             k if crate::types::is_data_control(k) => false,
+            crate::types::NOTE_WALL => child_type == TYPE_CELL && child_scope == SCOPE_SHARED,
             // a PDF Frame holds its two bands, groups (打印 TODO §3.3)
             crate::types::PDF_FRAME => child_type == TYPE_CONTAINER && child_kind == Some("group"),
             k if crate::types::is_control_kind(k) => block(child_type),
@@ -1915,6 +1937,7 @@ fn check_viewport_edges(p: &Planner) -> WsResult<()> {
 pub struct PlaceRules<'a> {
     /// The connector payload, for a line.
     pub viewport: bool,
+    pub wall: bool,
     pub connector: Option<&'a JsonMap>,
     pub internal: bool,
     /// The parent's layout is a control's: `x` / `y` may be `"auto"`.
@@ -1941,7 +1964,8 @@ impl<'a> PlaceRules<'a> {
         let text = type_id == TYPE_CELL && payload.get("view").and_then(|v| v.get("type")).and_then(Value::as_str).is_some_and(crate::types::is_text_view);
         let viewport = crate::types::viewport_allowed(type_id, payload)
             && host.as_ref().is_some_and(|c| c.entity_id == parent_id && container_kind(c) == "surface");
-        Ok(PlaceRules { viewport, connector, internal: p.env.internal, laid_out, auto_size: control || (laid_out && text) })
+        let wall = host.as_ref().is_some_and(crate::types::is_wall);
+        Ok(PlaceRules { viewport, wall, connector, internal: p.env.internal, laid_out, auto_size: control || (laid_out && text) })
     }
 }
 
@@ -1998,7 +2022,7 @@ pub fn check_placement(v: &Value, rules: PlaceRules) -> WsResult<()> {
             )));
         }
     }
-    let ok = o.keys().all(|k| matches!(k.as_str(), "x" | "y" | "w" | "h" | "rotation" | "viewport"))
+    let ok = o.keys().all(|k| matches!(k.as_str(), "x" | "y" | "w" | "h" | "rotation" | "viewport") || rules.wall && k == "slot_hint")
         && (num("x").is_some() || auto("x"))
         && (num("y").is_some() || auto("y"))
         && (num("w").is_some_and(|w| w > 0.0) || auto("w"))
@@ -2113,8 +2137,15 @@ fn entity_create(p: &mut Planner, op: &Value) -> OpResult {
     if !child_allowed_here(p, &parent, type_id, kind, &scope)? && !(p.env.internal && !known) {
         return Err(WsError::sub(Code::InvalidOperation, "CHILD_NOT_ALLOWED", format!("{type_id} cannot be a child of {parent_id}")));
     }
+    if crate::types::is_wall(&parent) && parent.payload.get("locked") == Some(&Value::Bool(true))
+        && !p.env.replay && !p.env.import && parent.created_seq != p.seq() {
+        return Err(WsError::denied("unlock the wall before placing notes"));
+    }
     if type_id == TYPE_ANNOTATION {
         p.require(parent_id, Cap::Comment)?;
+    } else if type_id == TYPE_ASSET && !p.can(parent_id, Cap::Structure)? {
+        p.require(parent_id, Cap::Comment)?;
+        p.comment_images.insert(id.to_string());
     } else if !floating && type_id == TYPE_CELL && !p.can(parent_id, Cap::Structure)? && own_note_payload(&p.ov, &p.env.principal, &payload)? {
         // the caller's own note Block: `comment` puts it on the canvas (see `own_note_block`)
         p.require(parent_id, Cap::Comment)?;
@@ -2226,6 +2257,11 @@ fn entity_delete(p: &mut Planner, op: &Value) -> OpResult {
         return Err(WsError::invalid_op(format!("{id} is a system entity and cannot be deleted")));
     }
     require_session_writer(p, &e)?;
+    if e.type_id == TYPE_CELL {
+        if let Some(parent) = p.ov.edge(id)?.map(|edge| p.ov.entity(&edge.parent_id)).transpose()?.flatten() {
+            check_wall_edit(p, &e, &parent, op)?;
+        }
+    }
     if e.type_id == TYPE_ANNOTATION {
         // own annotations need `comment`; other people's shared ones need `manage`
         let mine = crate::types::annotation_author(&e) == Some(p.env.principal.as_str());
@@ -2267,6 +2303,9 @@ fn entity_delete(p: &mut Planner, op: &Value) -> OpResult {
         }
         return Ok((op.clone(), None));
     }
+    let thread = e.type_id == TYPE_ANNOTATION && e.scope == SCOPE_SHARED
+        && e.payload.get("kind").and_then(Value::as_str) == Some("note")
+        && p.ov.refs_to(id)?.iter().any(|r| r.kind == "bind" || r.kind == "owns");
     let mut doomed = vec![e];
     doomed.extend(descendants);
     let doomed_ids: BTreeSet<String> = doomed.iter().map(|d| d.entity_id.clone()).collect();
@@ -2305,7 +2344,7 @@ fn entity_delete(p: &mut Planner, op: &Value) -> OpResult {
     // normalized operation so the log never has to decide it again (D20)
     let mut norm = op.clone();
     let orphans = orphaned_own_data(p, &doomed_ids)?;
-    if !orphans.is_empty() {
+    if !orphans.is_empty() || thread {
         let mut cascade = Vec::new();
         for data_id in orphans {
             let Some(data) = p.ov.entity(&data_id)?.filter(|d| d.alive()) else { continue };
@@ -2319,17 +2358,17 @@ fn entity_delete(p: &mut Planner, op: &Value) -> OpResult {
             if let Some(inv) = inv {
                 inverse.extend(inv);
                 cascade.push(done);
-                if data.type_id == TYPE_ANNOTATION && data.scope == SCOPE_SHARED {
-                    for edge in p.ov.refs_to(&data_id)?.into_iter().filter(|r| r.kind == "anchor") {
-                        let Some(mut reply) = p.ov.entity(&edge.src_entity_id)?.filter(|r| r.alive() && r.type_id == TYPE_ANNOTATION && r.scope == SCOPE_SHARED) else { continue };
-                        cascade.push(json!({"op":"entity.delete", "entity_id":reply.entity_id, "expect":{"rev":reply.life_rev}}));
-                        inverse.push(json!({"op":"entity.restore", "entity_id":reply.entity_id, "expect":{"rev":seq}}));
-                        reply.deleted_seq = Some(seq);
-                        reply.life_rev = seq;
-                        p.touch(&reply.entity_id, None, "deleted");
-                        p.ov.put_entity(reply);
-                    }
-                }
+            }
+        }
+        if thread {
+            for edge in p.ov.refs_to(id)?.into_iter().filter(|r| r.kind == "anchor") {
+                let Some(mut reply) = p.ov.entity(&edge.src_entity_id)?.filter(|r| r.alive() && r.type_id == TYPE_ANNOTATION && r.scope == SCOPE_SHARED) else { continue };
+                cascade.push(json!({"op":"entity.delete", "entity_id":reply.entity_id, "expect":{"rev":reply.life_rev}}));
+                inverse.push(json!({"op":"entity.restore", "entity_id":reply.entity_id, "expect":{"rev":seq}}));
+                reply.deleted_seq = Some(seq);
+                reply.life_rev = seq;
+                p.touch(&reply.entity_id, None, "deleted");
+                p.ov.put_entity(reply);
             }
         }
         if !cascade.is_empty() {
@@ -2765,6 +2804,25 @@ fn entity_set_derived(p: &mut Planner, op: &Value) -> OpResult {
     Ok((norm, Some(vec![inverse])))
 }
 
+fn check_wall_edit(p: &Planner, child: &EntityRow, parent: &EntityRow, op: &Value) -> WsResult<()> {
+    if !crate::types::is_wall(parent) || p.env.import || p.env.replay { return Ok(()); }
+    if child.payload.get("locked") == Some(&Value::Bool(true)) || parent.payload.get("locked") == Some(&Value::Bool(true)) {
+        return Err(WsError::denied("unlock the wall and note before changing their layout"));
+    }
+    if op.get("expect").is_none() && !p.env.internal {
+        return Err(WsError::invalid_op("moving a wall note requires expect.rev").at("/expect"));
+    }
+    p.require(&parent.entity_id, Cap::Read)?;
+    p.require(&child.entity_id, Cap::Read)?;
+    if op["op"] == "tree.place" && !p.by_comment(child, &child.entity_id, Cap::Structure, false)? {
+        p.require(&child.entity_id, Cap::Structure)?;
+    }
+    if op["op"] != "tree.place" && op["new_parent_id"] != parent.entity_id && !p.by_comment(child, &parent.entity_id, Cap::Structure, false)? {
+        p.require(&parent.entity_id, Cap::Structure)?;
+    }
+    Ok(())
+}
+
 /// `tree.move { entity_id, new_parent_id, order_key, placement?, slot?, expect? }`. `slot` (a name, or `null` to drop
 /// it) rewrites the Block's role together with its place: into a composite a Block needs one, out of it none.
 fn tree_move(p: &mut Planner, op: &Value) -> OpResult {
@@ -2800,6 +2858,10 @@ fn tree_move(p: &mut Planner, op: &Value) -> OpResult {
         }
     }
     let mut edge = p.ov.edge(id)?.ok_or_else(|| WsError::invalid_op("entity has no tree edge"))?;
+    check_wall_edit(p, &e, &new_parent, op)?;
+    if edge.parent_id != new_parent_id {
+        if let Some(parent) = p.ov.entity(&edge.parent_id)? { check_wall_edit(p, &e, &parent, op)?; }
+    }
     let floating = viewport_write(p, op, Some(&edge))?;
     if floating {
         require_viewport_edit(p, &e)?;
@@ -2899,6 +2961,7 @@ fn tree_place(p: &mut Planner, op: &Value) -> OpResult {
     }
     let mut edge = p.ov.edge(id)?.ok_or_else(|| WsError::invalid_op("the root cannot be placed"))?;
     let rules = PlaceRules::new(p, &edge.parent_id, &e.type_id, &e.payload)?;
+    if rules.wall { check_wall_edit(p, &e, &p.entity_alive(&edge.parent_id)?, op)?; }
     let viewport = viewport_write(p, op, Some(&edge))?;
     if viewport {
         require_viewport_edit(p, &e)?;

@@ -107,7 +107,7 @@ export function PhoneCanvasTree({ main, layout, hidden, floating, selected, loca
     if (tab) return tab.rows.map(node => ({
       key: node.id, id: node.id, label: node.title, icon: node.icon === 'calendar' ? CalendarClock : Route,
       type: node.title, depth: node.depth, target: undefined, heading: undefined,
-      search: [node.title, node.subtitle, ...(node.lines ?? [])].join(' ').toLowerCase(), path: '', branch: node.branch, node,
+      search: [node.title, node.subtitle, ...(node.lines ?? []), controls?.searchText?.[node.id]].join(' ').toLowerCase(), path: '', branch: node.branch, node,
     }))
     const all: Item[] = []
     if (layout) {
@@ -132,7 +132,7 @@ export function PhoneCanvasTree({ main, layout, hidden, floating, selected, loca
       trail.push(label)
       return { key, id, label, icon, type, depth, target, search, heading, path, node: undefined, branch: all[index + 1]?.depth > depth }
     })
-  }, [version, layout, hidden, page, floating, store, t, tab])
+  }, [version, layout, hidden, page, floating, store, t, tab, controls])
   const term = custom && !controls?.search ? '' : query.trim().toLowerCase()
   const filters = useMemo(() => {
     const saved = tab && custom?.selections.get(tab.id)
@@ -320,6 +320,7 @@ export function PhoneCanvasTree({ main, layout, hidden, floating, selected, loca
                   aria-label={node?.image && !controls ? [node.title, node.subtitle, ...(node.lines ?? []), ...(node.marks ?? []).map(mark => mark.label)].filter(Boolean).join(' · ') : undefined}
                   onClick={event => { if (!node || event.isTrusted) jump(row) }}>
                   {controls && node ? <>
+                    {node.color && <i className="aiws-wall-swatch" aria-hidden="true" style={{ backgroundColor: node.color }} />}
                     {node.image && <span className="aiws-phone-card-photo" aria-hidden="true"><OutlineImage image={node.image} /></span>}
                     <span>{node.title}{node.subtitle && <small>{node.subtitle}</small>}</span>
                     {node.badge && <small>{node.badge}</small>}

@@ -124,6 +124,21 @@ buckyos aiws template migrate "$REF" --workspace "$WS" \
   --expect-digest "$DIGEST" --expect-epoch "$EPOCH" --expect-head-seq "$HEAD_SEQ"
 ```
 
+### 为已有行程启用 Notes 便签墙
+
+Team Trip 0.1.25 在原来的 `page-tips` 画布中放置 `notes-wall`。手机打开 Notes 后点右下角「＋」发帖，左上角目录可以搜索和定位。通过目录中的画布对象打开「团队偏好」，可以编辑向导写入的 `tips` 表。偏好和讨论分别存放。Overview 和每日页的便签快捷入口仍指向 Notes 画布。关联行程的便签在墙上和对应的每日页共用一条讨论。
+
+安装新版包不会改动旧行程。请使用支持 `sticky-note-wall` 的 Desktop 与 AIWS 服务。旧宿主上仍可从批注入口阅读原讨论。通用模板迁移只补现有对象的配置。要创建墙并移动便签，请先导出自包含备份，以“新建”方式导入独立副本。把副本 ID 赋给 `WS`，设置工作区服务地址 `AIWS_ENDPOINT` 和当前用户令牌 `AIWS_TOKEN`。从仓库根目录运行预览。
+
+```bash
+cd src/tools/buckyos-agent/aiws-packages/team-trip
+deno run --allow-env=AIWS_TOKEN --allow-net upgrade.ts --endpoint "$AIWS_ENDPOINT" --workspace "$WS"
+```
+
+0.1.24 的标准布局应在 `add` 中列出 `notes-wall`，在 `update` 中列出 `page-tips`。`move` 按原顺序列出直接放在画布上的便签 Cell、源 ID 和槽号。`preserve` 列出保留的内容、偏好表、回复和镜像。仅存在内容文件夹里的批注不会上墙。同名冲突、改源、移位或自定义布局会产生 `warnings`。空操作也要核对警告。
+
+确认预览后将返回的 `digest` 赋给 `DIGEST`，在同一条命令后追加 `--apply "$DIGEST"`。遇到 `epoch`、`head_seq` 或 `acl_rev` 变化时重新预览。再次执行应返回 `already_converted`。核对记录关联、回复和权限。保留 `commit_id` 以便通过 `doc.undo` 撤销。需要转换原行程时须用其 ID 重新预览并确认。
+
 ### 为已有行程启用手机相册
 
 Team Trip 0.1.24 需要配套的 Desktop 和 AIWS 服务。安装新版包不会改写已有行程。先导出备份，在独立副本上对 `ext.add_from_template` 设置 `migration: true` 和 `dry_run: true`。从 0.1.23 的默认布局升级时，预览应只给 `photos`、`all-photos` 补 `mobile_album`，给 `page-photos` 补 `extend_to_edges`。遇到已改源、移位或自定义配置，先核对警告并保留原有选择。
@@ -139,7 +154,7 @@ cd src/tools/buckyos-agent/aiws-packages/team-trip
 deno run --allow-env=AIWS_TOKEN --allow-net upgrade.ts --endpoint "$AIWS_ENDPOINT" --workspace "$WS"
 ```
 
-核对 `update` 和 `placement`，确认后用同一命令追加 `--apply "$DIGEST"`，其中 `DIGEST` 取自本次预览的 `digest`。若副本有新提交或权限变化，需重新预览。脚本替换旧版默认工具栏位置，保留已有行程、自定义布局和阅读配置。0.1.24 的脚本也会检查手机相册默认配置，应用前一并核对。原生表格行程仍保留旧绑定。
+核对 `update` 和 `placement`，确认后用同一命令追加 `--apply "$DIGEST"`，其中 `DIGEST` 取自本次预览的 `digest`。若副本有新提交或权限变化，需重新预览。脚本替换旧版默认工具栏位置，保留已有行程、自定义布局和阅读配置。0.1.25 的脚本也会检查手机相册默认配置和 Notes 便签墙，应用前一并核对。原生表格行程仍保留旧绑定。
 
 ### 转换 0.1.12 的旅行副本
 

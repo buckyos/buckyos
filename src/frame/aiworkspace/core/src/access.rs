@@ -6,7 +6,7 @@
 //! record level grants.
 
 use crate::error::{WsError, WsResult};
-use crate::model::{EntityRow, JsonMap, ReadCtx, ROOT_ID, SCOPE_PRESENTER, TYPE_ANNOTATION, TYPE_CELL, TYPE_DIR};
+use crate::model::{EntityRow, JsonMap, ReadCtx, ROOT_ID, SCOPE_PRESENTER, SCOPE_SHARED, TYPE_ANNOTATION, TYPE_CELL, TYPE_DIR};
 use crate::types::annotation_author;
 use crate::value::{reference_entity_id, reference_is_local};
 use serde_json::{json, Value};
@@ -435,6 +435,11 @@ impl Access {
             return Ok(false);
         }
         if e.type_id != TYPE_ANNOTATION { return Ok(true); }
+        if e.payload.contains_key("like") || e.payload.contains_key("check") {
+            let Some(id) = e.payload.get("target").and_then(reference_entity_id) else { return Ok(false) };
+            let Some(note) = ctx.entity(id)?.filter(|a| a.alive() && a.type_id == TYPE_ANNOTATION && a.scope == SCOPE_SHARED) else { return Ok(false) };
+            return Ok(self.caps_of(ctx, &note)?.has(Cap::Read) && crate::anchor::photo_range(&note.payload).is_none());
+        }
         let Some(range) = crate::anchor::photo_range(&e.payload) else { return Ok(true) };
         let Some(photos) = photos else { return crate::read::annotation_target_readable(ctx, self, &e.payload) };
         let Some(id) = e.payload.get("target").filter(|t| reference_is_local(t)).and_then(reference_entity_id) else { return Ok(false) };

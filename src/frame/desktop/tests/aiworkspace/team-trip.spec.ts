@@ -52,6 +52,7 @@ const control = (page: Page, id: string) => page.getByTestId('aiws-block-' + id)
 const bar = (page: Page) => control(page, 'trip-bar')
 const day = (page: Page) => bar(page).getByTestId('aiws-schedule-day')
 const schedule = (page: Page, name: string) => bar(page).getByTestId('aiws-schedule-' + name)
+const notesWall = (page: Page) => page.getByTestId('aiws-note-wall-notes-wall')
 const openPhoneFilters = async (page: Page) => {
   await schedule(page, 'members').tap()
   await expect(schedule(page, 'filters')).toBeInViewport({ ratio: 0.99 })
@@ -918,6 +919,9 @@ test('TR12 · clone and package round trip retain local references', async ({ ap
       bindings: { stops: { entity_id: 'plan', selector: { kind: 'table_query', tree: true, sorts: [{ field_id: 'date', direction: 'asc' }] } } },
     })
     expect((await read('photos')).bindings.items.entity_id).toBe('plan')
+    expect((await read('page-tips')).config.default_note_wall).toEqual({ entity_id: 'notes-wall' })
+    expect((await read('notes-wall')).kind).toBe('sticky-note-wall')
+    expect((await read('tips-1')).source_ref.entity_id).toBe('tips')
     expect((await read('all-photos')).config.mobile_album.wall).toEqual({ entity_id: 'photos' })
     expect((await read('page-photos')).config.extend_to_edges).toEqual([{ entity_id: 'photos' }, { entity_id: 'all-photos' }])
     for (const id of ['prep-photos', 'stamps']) expect((await read(id)).config.mobile_album).toBeUndefined()
@@ -959,9 +963,84 @@ test('B04–06 · lunch lives in one Notes thread, changes choice only with conf
   await bar(page).getByTestId('aiws-schedule-open').click()
   await expect(control(page, 'trip-day-1-nav').getByTestId('trip-day')).toBeVisible()
   await resolveLunch(api, page, ws, 'lunch')
+  const outline = await api.outline(alice, ws.workspace_id)
+  const posted = outline.filter(e => e.parent_id === 'notes-wall')
+  expect(posted).toMatchObject([{ view_type: 'note', slot: 's0' }])
+  expect(outline.filter(e => e.source_id === posted[0].source_id).map(e => e.parent_id).sort()).toEqual(['notes-wall', 'trip-day-1'])
+  expect((await api.read(alice, ws.workspace_id, posted[0].source_id)).content.payload.target).toMatchObject({
+    entity_id: 'plan', selector: { kind: 'table_record', record_id: 'i5' },
+  })
   await openWorkspacePage(page, bob, ws.workspace_id, 'page-tips')
-  await expect(page.locator('.aiws-paper')).toContainText('12:30 车站东口集合')
-  await expect(page.locator('.aiws-paper a.aiws-navigate')).toHaveAttribute('href', /destination=35.03/)
+  await expect(notesWall(page)).toContainText('12:30 车站东口集合')
+  await notesWall(page).getByTestId('aiws-note-' + posted[0].source_id).click()
+  await expect(page.getByTestId('aiws-annotations-filter').locator('.aiws-note-result a.aiws-navigate')).toHaveAttribute('href', /destination=35.03/)
+})
+
+test('A wall post linked in the editor appears on its existing Day in the same commit', async ({ api, page }) => {
+  const { workspace_id } = await create(api)
+  page.on('dialog', d => d.accept())
+  await openWorkspacePage(page, alice, workspace_id)
+  await day(page).selectOption('D1')
+  await schedule(page, 'open').click()
+  await expect(control(page, 'trip-day-1-nav').getByTestId('trip-day')).toBeVisible()
+  await pick(page, 'page-tips')
+  const head = await api.headSeq(alice, workspace_id)
+  await page.getByTestId('aiws-wall-add').click()
+  const draft = page.getByTestId('aiws-note-draft')
+  await draft.locator('textarea').fill('赏樱集合点\n在桥南头等大家')
+  await draft.getByText('选地点或记录').click()
+  await draft.locator('.aiws-note-picker select').selectOption('plan')
+  await draft.getByTestId('aiws-record-option').filter({ hasText: '河边赏樱' }).click()
+  await page.getByTestId('aiws-note-draft-save').click()
+  await expect(notesWall(page)).toContainText('在桥南头等大家')
+  expect(await api.headSeq(alice, workspace_id)).toBe(head + 1)
+  const outline = await api.outline(alice, workspace_id)
+  const posted = outline.filter(e => e.parent_id === 'notes-wall')
+  expect(posted).toHaveLength(1)
+  const { source_id } = posted[0]
+  expect(outline.filter(e => e.source_id === source_id).map(e => e.parent_id).sort()).toEqual(['notes-wall', 'trip-day-1'])
+  expect((await api.read(alice, workspace_id, source_id)).content.payload.target).toMatchObject({
+    entity_id: 'plan', selector: { kind: 'table_record', record_id: 'i2' },
+  })
+  await pick(page, 'trip-day-1')
+  await expect(page.getByTestId('aiws-note-' + source_id)).toContainText('在桥南头等大家')
+})
+
+test('An Overview post keeps one record link when its Day is created later and another member replies from Notes', async ({ api, page, browser }) => {
+  const ws = await create(api)
+  page.on('dialog', d => d.accept())
+  await openWorkspacePage(page, alice, ws.workspace_id)
+  await day(page).selectOption('D1')
+  await page.getByTestId('aiws-quick').click()
+  await page.getByTestId('aiws-quick-record').selectOption('i2')
+  await page.getByTestId('aiws-quick-note').click()
+  await page.getByTestId('aiws-note-draft').locator('textarea').fill('赏樱\n从哪一边上桥？')
+  await page.getByTestId('aiws-note-draft-save').click()
+  await expect(page.getByTestId('aiws-annotations-filter')).toContainText('从哪一边上桥')
+  await page.getByTestId('aiws-annotations-filter-clear').click()
+  const list = () => api.outline(alice, ws.workspace_id)
+  const [cell] = (await list()).filter(e => e.parent_id === 'notes-wall')
+  const source = await api.read(alice, ws.workspace_id, cell.source_id)
+  expect(source.parent_id).toBe('page-tips-content')
+  expect(source.content.payload.target).toMatchObject({ entity_id: 'plan', selector: { kind: 'table_record', record_id: 'i2' } })
+  expect((await list()).some(e => e.entity_id === 'trip-day-1')).toBeFalsy()
+  await schedule(page, 'open').click()
+  await expect(page.getByTestId('aiws-flow-host')).toBeVisible()
+  const dayCard = page.getByTestId('aiws-note-' + cell.source_id)
+  await expect(dayCard).toContainText('从哪一边上桥')
+  expect((await list()).filter(e => e.source_id === cell.source_id).map(e => e.parent_id).sort()).toEqual(['notes-wall', 'trip-day-1'])
+  const peer = await browser.newPage({ ...devices['Pixel 7'], locale: 'zh-CN' })
+  try {
+    await openWorkspacePage(peer, bob, ws.workspace_id, 'page-tips')
+    await notesWall(peer).getByTestId('aiws-note-replies-' + cell.source_id).tap()
+    const thread = peer.getByTestId('aiws-annotations-filter')
+    await thread.locator('.aiws-reply textarea').fill('从东边上桥')
+    await thread.getByTestId('aiws-annotation-save').tap()
+    await expect(thread.getByRole('log')).toContainText('从东边上桥')
+    await dayCard.getByTestId('aiws-note-replies-' + cell.source_id).click()
+    await expect(page.getByTestId('aiws-annotations-filter').getByRole('log')).toContainText('从东边上桥')
+    expect((await list()).filter(e => e.parent_id === 'notes-wall')).toHaveLength(1)
+  } finally { await peer.close() }
 })
 
 async function dropMemory(page: Page, name: string, x: number) {
@@ -1129,7 +1208,7 @@ test('B01–03, C01–08 · two members share a day, a check-in, one original an
     expect(await pages()).toHaveLength(6)
     await resolveLunch(api, page, ws, 'shared-lunch')
     await openWorkspacePage(peer, 'tok-foot', ws.workspace_id, 'page-tips')
-    await expect(peer.locator('.aiws-paper')).toContainText('12:30 车站东口集合')
+    await expect(notesWall(peer)).toContainText('12:30 车站东口集合')
     await picture(peer, 'shared-notes')
     const beforeTime = (await api.table(bob, ws.workspace_id, { source_id: 'plan' })).rows.find(r => r.record_id === 'i7')!
     const edit = await api.commit(bob, ws, [
@@ -1302,11 +1381,66 @@ test('V01–V06 · desktop map and itinerary stay side by side on the original c
   }
   expect(await positions()).toEqual(layout)
   await pick(page, 'page-tips')
-  await expect(page.getByTestId('aiws-flow-creator').first()).toBeVisible()
+  await expect(notesWall(page)).toBeInViewport()
+  await expect(page.getByTestId('aiws-flow-creator')).toHaveCount(0)
+  await expect(page.getByTestId('aiws-wall-add')).toHaveCount(1)
+  await expect(page.getByTestId('aiws-block-tips-1')).toBeVisible()
 })
 
 test.describe('V01–V04 mobile', () => {
   test.use({ isMobile: true, hasTouch: true, userAgent: devices['Pixel 7'].userAgent, viewport: { width: 390, height: 844 } })
+  test('Notes opens on the wall and keeps wizard preferences accessible without creating discussions', async ({ api, page }) => {
+    const { workspace_id } = await api.rpc(alice, 'ext.create_from_template', {
+      pkg_id: 'team-trip.buckyos.bns.did', template_id: 'team-trip', title: 'Notes ' + Date.now(),
+      data: { destination: { name: 'Kyoto' }, members, notes: [{ member: '乙', kind: 'diet', text: '午饭不要花生' }] },
+    })
+    expect(workspace_id).toBeTruthy()
+    const rows = async () => (await api.table(alice, workspace_id, { source_id: 'tips' })).rows
+    const before = await rows()
+    expect(before).toMatchObject([{ values: { who: '乙', kind: 'diet', text: '午饭不要花生' } }])
+    const head = await api.headSeq(alice, workspace_id)
+    await openWorkspacePage(page, alice, workspace_id, 'page-tips')
+    const wall = notesWall(page)
+    const add = page.getByTestId('aiws-wall-add')
+    await expect(wall).toBeInViewport()
+    await expect(wall.locator('.aiws-paper')).toHaveCount(0)
+    await expect(add).toHaveCount(1)
+    await expect(page.getByTestId('aiws-start-note')).toHaveCount(0)
+    await openOutline(page)
+    await page.getByTestId('aiws-phone-tree-objects').tap()
+    await page.getByTestId('aiws-phone-object-tips-1').tap()
+    const preference = page.getByTestId('aiws-block-tips-1').getByTestId('aiws-table-card')
+    await expect(preference).toContainText('午饭不要花生')
+    expect(await api.headSeq(alice, workspace_id)).toBe(head)
+    await preference.tap()
+    const tip = page.getByTestId('aiws-record-field-text').getByRole('textbox')
+    await tip.fill('午饭不要花生和坚果')
+    await tip.blur()
+    await expect.poll(async () => (await rows())[0].values.text).toBe('午饭不要花生和坚果')
+    await page.getByTestId('aiws-table-record-close').tap()
+    const edited = await rows()
+    await page.getByTestId('aiws-wall-expand').tap()
+    await expect(page.getByTestId('aiws-floating-notes-wall')).toBeVisible()
+    await expect(wall.locator('.aiws-paper')).toHaveCount(0)
+    expect(await api.headSeq(alice, workspace_id)).toBe(head + 1)
+    await add.tap()
+    await page.getByTestId('aiws-note-draft').locator('textarea').fill('集合时间\n明早八点见')
+    await page.getByTestId('aiws-note-draft-save').tap()
+    await expect(page.getByTestId('aiws-note-draft')).toHaveCount(0)
+    await expect(page.getByTestId('aiws-annotations-filter')).toHaveCount(0)
+    await expect(wall.locator('.aiws-paper')).toContainText('明早八点见')
+    await picture(page, 'notes-wall')
+    expect(await rows()).toEqual(edited)
+    expect(await api.headSeq(alice, workspace_id)).toBe(head + 2)
+    await openWorkspacePage(page, bob, workspace_id, 'page-tips')
+    await expect(notesWall(page).locator('.aiws-paper')).toContainText('明早八点见')
+    await openOutline(page)
+    const [cell] = (await api.outline(bob, workspace_id)).filter(e => e.parent_id === 'notes-wall')
+    await expect(outlineItem(page, cell.entity_id)).toContainText('集合时间')
+    await outlineItem(page, cell.entity_id).tap()
+    await expect(wall.getByTestId('aiws-wall-cell-' + cell.entity_id)).toBeInViewport({ ratio: .99 })
+    expect(await api.headSeq(alice, workspace_id)).toBe(head + 2)
+  })
   test('two viewers select different days and groups on the same map', async ({ api, page, browser }) => {
     const ws = await splitDay(api)
     const before = await api.headSeq(bob, ws.workspace_id)
@@ -1450,11 +1584,14 @@ test.describe('V01–V04 mobile', () => {
         await expect(page.getByTestId('aiws-mobile-album')).toHaveCount(0)
       }
     }
-    for (const id of ['page-tips', 'trip-day-5']) {
-      await pick(page, id, true)
-      await expect(page.getByTestId('aiws-flow-host')).toBeVisible()
-      await expect(page.locator('.aiws-reading-nav, [data-floating-id=trip-bar]')).toHaveCount(0)
-    }
+    await pick(page, 'page-tips', true)
+    await expect(page.getByTestId('aiws-floating-notes-wall')).toBeVisible()
+    await expect(notesWall(page)).toHaveCount(1)
+    await expect(page.getByTestId('aiws-wall-add')).toBeInViewport({ ratio: .99 })
+    await expect(page.locator('.aiws-reading-nav, [data-floating-id=trip-bar]')).toHaveCount(0)
+    await pick(page, 'trip-day-5', true)
+    await expect(page.getByTestId('aiws-flow-host')).toBeVisible()
+    await expect(page.locator('.aiws-reading-nav, [data-floating-id=trip-bar]')).toHaveCount(0)
     await expect(dayPlan).toContainText('新波兰科')
     await expect(dayPlan).toContainText('Las Estacas')
     await expect(dayPlan).not.toContainText('机场')
@@ -2019,8 +2156,14 @@ if (process.env.AIWS_E2E_PREVIOUS_WORKSPACE) test('P10 · convert the saved 0.1.
 test('A5 · status, current scope and a readable notice are independent of the calendar and the viewer', async ({ api, page }) => {
   const ws = await create(api)
   const { workspace_id } = ws
-  const seed = await api.commit(alice, ws, [{ op: 'entity.create', entity_id: 'assembly', type_id: 'buckyos.annotation',
-    parent_id: 'page-tips-content', order_key: 'z', payload: { kind: 'note', body: '北门集合，带上水壶。' } }])
+  const seed = await api.commit(alice, ws, [
+    { op: 'entity.create', entity_id: 'assembly', type_id: 'buckyos.annotation', parent_id: 'page-tips-content', order_key: 'z',
+      payload: { kind: 'note', body: '北门集合，带上水壶。' } },
+    { op: 'entity.create', entity_id: 'assembly-cell', type_id: 'buckyos.cell', parent_id: 'notes-wall', order_key: 'a',
+      placement: { x: 'auto', y: 'auto', w: 176, h: 192 }, payload: { view: { type: 'note', version: 2 }, source_ref: { entity_id: 'assembly' }, slot: 's0' } },
+    { op: 'entity.create', entity_id: 'assembly-reply', type_id: 'buckyos.annotation', parent_id: 'page-tips-content', order_key: 'zx',
+      payload: { kind: 'note', target: { entity_id: 'assembly' }, body: '收到' } },
+  ])
   expect(seed.status, JSON.stringify(seed)).toBe('accepted')
   await page.setViewportSize({ width: 2700, height: 1500 })
   await openWorkspacePage(page, alice, workspace_id, 'page-prep')
@@ -2037,6 +2180,7 @@ test('A5 · status, current scope and a readable notice are independent of the c
   const plan = control(page, 'planning')
   await plan.getByTestId('trip-notices').click()
   await plan.getByTestId('trip-notice-note').selectOption('assembly')
+  await expect(plan.getByTestId('trip-notice-note').locator('option[value="assembly-reply"]')).toHaveCount(0)
   await plan.getByTestId('trip-notice-title').fill('集合提醒')
   await plan.getByTestId('trip-publish-notice').click()
   await expect(plan.getByTestId('trip-toggle-notice')).toBeVisible()

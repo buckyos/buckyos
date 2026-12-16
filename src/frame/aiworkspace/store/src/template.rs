@@ -1029,7 +1029,7 @@ pub(crate) fn can_export_art(ctx: &dyn ReadCtx, access: &Access, e: &EntityRow) 
     if e.type_id != TYPE_ASSET || access.can(ctx, &e.entity_id, Cap::Export)? {
         return Ok(true);
     }
-    Ok(!ctx.refs_to(&e.entity_id)?.iter().any(|r| r.src_selector == theme::SELECTOR))
+    Ok(!ctx.refs_to(&e.entity_id)?.iter().any(|r| r.src_selector == theme::SELECTOR || r.src_selector == "image_ref"))
 }
 
 fn theme_assets(t: &Value) -> impl Iterator<Item = &str> {

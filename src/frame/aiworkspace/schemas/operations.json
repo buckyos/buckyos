@@ -12,7 +12,7 @@
     "buckyos.cell",
     "buckyos.table-source"
    ],
-   "note": "Create an entity and attach it to the tree in one step. Annotations need `comment` instead. A connector Cell needs a placement and a free-layout Surface. Inside a control (a mindmap container) a Cell may hold Cells and containers (its child nodes); placement components may be \"auto\" there (see $defs.placement), and a Block's optional `slot` is unique among its siblings (SLOT_CONFLICT). Protocol 1.3 allows placement.viewport on supported direct Surface children."
+   "note": "Create an entity and attach it to the tree in one step. With `comment`, create annotations and display your own notes. New shared notes may include an uploaded image via image_ref and an AssetRef created in the same folder and Commit. Sticky note walls accept direct note Cells only, with each discussion shown once per wall. A connector Cell needs a placement and a free-layout Surface. Inside a control (a mindmap container) a Cell may hold Cells and containers (its child nodes); placement components may be \"auto\" there (see $defs.placement), and a Block's optional `slot` is unique among its siblings (SLOT_CONFLICT). Protocol 1.3 allows placement.viewport on supported direct Surface children."
   },
   {
    "op": "entity.delete",
@@ -105,7 +105,7 @@
    "types": [
     "*"
    ],
-   "note": "Auto-merge: later arrival wins; cycles, deleted targets and name clashes are rejected. expect optional. A connector must keep a placement (see $defs.placement in commit-request.schema.json). A Block leaving a control cannot keep \"auto\" components, and a Cell holding Blocks cannot leave it (CHILD_NOT_ALLOWED). `slot?` (a name, or null) rewrites the Block's slot in the same step (into a composite a Block needs one, out of a control none, 扩展控件 P1). Moving a floating root requires explicit placement, protocol 1.3 and expect.rev.",
+   "note": "Auto-merge: later arrival wins; cycles, deleted targets and name clashes are rejected. expect optional. A connector must keep a placement (see $defs.placement in commit-request.schema.json). A Block leaving a control cannot keep \"auto\" components, and a Cell holding Blocks cannot leave it (CHILD_NOT_ALLOWED). `slot?` (a name, or null) rewrites the Block's slot in the same step (into a composite a Block needs one, out of a control none, 扩展控件 P1). Moving a floating root requires explicit placement, protocol 1.3 and expect.rev. Moving a wall note requires expect.rev = struct_rev. Set slot to null and use fixed coordinates to pin, or set an sN slot with automatic coordinates to restore.",
    "params": "commit-request.schema.json#/$defs/tree_move"
   },
   {
@@ -116,7 +116,7 @@
    "types": [
     "*"
    ],
-   "note": "Order/placement within the same parent. expect optional. `placement: null` clears a Block's placement; it is refused for a connector. Writing \"auto\" back into a component resets it to the control's layout. Omit placement to retain it. Pinning, changing or removing viewport requires protocol 1.3 and expect.rev.",
+   "note": "Order/placement within the same parent. expect optional. `placement: null` clears a Block's placement; it is refused for a connector. Writing \"auto\" back into a component resets it to the control's layout. Omit placement to retain it. Pinning, changing or removing viewport requires protocol 1.3 and expect.rev. Wall notes require expect.rev = struct_rev and retain their slot. Use tree.move to change slots.",
    "params": "commit-request.schema.json#/$defs/tree_place"
   },
   {
