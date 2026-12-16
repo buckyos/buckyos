@@ -18,6 +18,15 @@ Deno.test('Card roles resolve by visible id and type, independent of column orde
   assertEquals(cardFields({ title: 'session', mode: 'grouped' }, visible, { field: 'track', common: 'Both' })?.group?.field_id, 'track')
 })
 
+Deno.test('Only summary cards opt into the actions menu and inline amount', () => {
+  const summary = { mode: 'summary', title: 'session' }
+  const options = { actions: 'menu', amount_position: 'status' }
+  const defaults = cardFields(summary, visible)
+  assertEquals(cardFields({ ...summary, ...options }, visible), { ...defaults, ...options })
+  assertEquals(cardFields({ ...summary, actions: true, amount_position: 'above' }, visible), defaults)
+  assertEquals(cardFields({ ...config, ...options }, visible), cardFields(config, visible))
+})
+
 Deno.test('Parallel sessions preserve split and reunion order, common rows appear once', () => {
   const rows = [row('one'), row('two', 'B'), row('three'), row('four'), row('dinner', 'Both'), row('later'), row('next', 'A', 'D6')]
   const fields = cardFields(config, visible)!

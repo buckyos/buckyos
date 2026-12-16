@@ -842,6 +842,7 @@ Surface 的 `config` 可为下列各项指定单个引用或引用数组。每�
 - 定义写在表自己的 `config` 里，按这张表的字段 ID 书写。引用的字段不存在、过滤或默认值用了字段没有的选项时，这份展示定义不可选并列出缺的字段；表单里对不上的条目被略过，成对输入对不上时退回逐个字段输入。`schema_id` 说明定义是为哪种标准表写的。要把一份定义用到字段 ID 不同的同类表上（比如把“餐厅”搬到场馆表），先用 `src/frame/aiworkspace/controls/tabledefs.ts` 的 `bindRoles`、`bindDefinition` 把角色换成那张表的字段 ID 再写入；宿主第一期不自动做这一步。
 - 卡片的 `style` 取 `compact`（只有文字，不请求图片）、`media`（小图在旁）或 `cover`（16∶9 大图在上）；不写 `style` 的旧卡片保持原样。`thumbnail` 是本行的图片引用字段，可以是派生列。`thumbnail` 为空时可回退到关联照片。摘要图文卡在图片为空或不可读时显示选项图标或占位。
 - 卡片的 `appearance` 可写 `accent`、`primary`、`border`、`ink`、`card`（颜色：`#rrggbb`，或 `{ "field_id": "period" }` 取该记录在这个单选字段上所选选项自己的颜色）、`heading`、`body`（`sans`、`serif`、`mono`）、`size`（12–28）、`radius`（0–32）、`spacing`（4–32）、`shadow`（0–20）。字体和数值可以按记录变化：`{ "field_id": "period", "cases": { "evening": "serif" }, "default": "sans" }`。超出范围的数值被夹到范围内，引用不到的字段被忽略；对比度不够时宿主改用主题里可读的颜色。
+- 摘要卡片（`mode: "summary"`）支持两个独立的配置项。树形卡片设置 `actions: "menu"` 时，右上角的「⋯」替代详情箭头和底部操作栏，菜单按权限提供待办、附件、加子项等操作，点卡片仍可打开详情。设置 `amount_position: "status"` 时，金额紧跟状态，负责人排在其后。优先显示 `paid`（包括 0），为空时显示 `quote`，都为空则不显示金额。两项省略时沿用原布局。
 - 定义只引用字段，不带代码。第一期的单元格显示、卡片和表单都是声明式的。
 
 ## 给记录添加附件、原单与待办

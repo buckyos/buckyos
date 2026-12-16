@@ -4744,6 +4744,8 @@ const text: Record<string, string> = {
   'aiworkspace.table.card.style.compact': 'Kompakt (nur Text)',
   'aiworkspace.table.card.style.media': 'Bild neben Text',
   'aiworkspace.table.card.style.cover': 'Titelbild oben',
+  'aiworkspace.table.card.actionsMenu': 'Aktionen ins Menü oben rechts verschieben',
+  'aiworkspace.table.card.amountByStatus': 'Betrag neben dem Status anzeigen',
   'aiworkspace.table.card.look': 'Aussehen',
   'aiworkspace.table.card.look.accent': 'Akzentfarbe',
   'aiworkspace.table.card.look.theme': 'Vom Design',

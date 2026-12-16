@@ -913,6 +913,47 @@ test.describe('M01–02', () => {
     await expect(page.locator('.aiws-reading-nav, [data-floating-id=trip-bar]')).toHaveCount(0)
   })
 
+  test('TR07 · save the booking card menu on the block, dismiss it and add a linked task and a child', async ({ page, api }) => {
+    const { workspace_id } = await create(api)
+    await openWorkspacePage(page, alice, workspace_id, 'page-bookings')
+    const hotel = page.locator('.aiws-table-card[data-record-id="hotel"]')
+    await expect(hotel.getByTestId('aiws-card-amount')).toContainText('60,000')
+    await page.getByTestId('aiws-table-properties').tap()
+    await page.getByTestId('aiws-setup-cards').tap()
+    await page.getByTestId('aiws-card-actions-menu').check()
+    await page.getByTestId('aiws-card-amount-status').check()
+    await page.getByTestId('aiws-card-scope').selectOption('block')
+    await page.getByTestId('aiws-card-save').tap()
+    await expect(page.getByTestId('aiws-card-setup-panel')).toHaveCount(0)
+    await expectAllCommitted(page)
+    const config = (await api.read(alice, workspace_id, 'bookings-1')).content.payload.config
+    expect(config.card).toMatchObject({ actions: 'menu', amount_position: 'status', paid: 'paid' })
+    expect((await api.read(alice, workspace_id, 'bookings')).content.payload.config.card.actions).toBeUndefined()
+
+    const more = hotel.getByTestId('aiws-card-menu')
+    const menu = page.getByTestId('aiws-tree-row-menu')
+    await more.tap()
+    await expect(menu).toBeVisible()
+    await page.locator('.aiws-sheet-layer').filter({ has: menu }).tap({ position: { x: 12, y: 12 } })
+    await expect(menu).toHaveCount(0)
+    await expect(page.getByTestId('aiws-table-record-panel')).toHaveCount(0)
+
+    await more.tap()
+    await menu.getByTestId('aiws-ctl-menu-add-task').tap()
+    const task = page.getByTestId('aiws-linked-todo-title')
+    await task.fill('确认酒店入住时间')
+    await task.press('Enter')
+    await expect(task).toHaveCount(0)
+    const find = async (source_id: string, title: string) => (await api.table(alice, workspace_id, { source_id, tree: false })).rows.find(r => r.values.title === title)?.values
+    await expect.poll(() => find('todos', '确认酒店入住时间')).toMatchObject({ category: 'booking', booking: ref('bookings', 'hotel') })
+    await more.tap()
+    page.once('dialog', dialog => dialog.accept())
+    await menu.getByTestId('aiws-ctl-menu-tree-add-child').tap()
+    await page.getByTestId('aiws-table-new-form').getByTestId('aiws-record-field-title').locator('input').fill('第二间客房')
+    await page.getByTestId('aiws-table-record-add').tap()
+    await expect.poll(() => find('bookings', '第二间客房')).toMatchObject({ parent: ref('bookings', 'hotel') })
+  })
+
   test('TR07 · link a CYFS order in place, restrict attachments and return from its task', async ({ page, api }) => {
     const ws = await create(api)
     const { workspace_id } = ws

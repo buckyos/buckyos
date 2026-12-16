@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ComponentProps, type ReactNode } from 'react'
 import { FilePlus2, ListPlus, LockKeyhole, Paperclip, Unlink } from 'lucide-react'
 import { useMobileBackHandler } from '../../../../desktop/windows/MobileNavContext'
 import type { Json, QueryRow } from '../../api/types'
@@ -13,7 +13,7 @@ import { recordTarget } from '../notes/model'
 import { useOverlayMounted } from '../shell/popover'
 import { addTask, online, relationsOf } from './relations'
 import { OrderSource } from './OrderSource'
-import { usePop, TablePop } from './TablePop'
+import { usePop, TableMenu, TablePop, type MenuItem } from './TablePop'
 import './relations.css'
 
 type Props = { config?: Record<string, Json>; sourceId: string; writable: boolean; children: ReactNode }
@@ -157,21 +157,38 @@ function FileList({ context, files }: { context: Context; files: FileLink[] }) {
   </div>
 }
 
-export function CardRelations({ recordId }: { recordId: string }) {
+export type RelationAction = 'files' | 'add-task'
+type RelationMenu = ComponentProps<typeof TableMenu> & { action?: RelationAction; open: (action: RelationAction) => void }
+
+export function CardRelations({ recordId, menu }: { recordId: string; menu?: RelationMenu }) {
   const context = useContext(Relations)
   const { t } = useAiwsText()
-  const pops = usePop<'files' | 'task'>()
+  const pops = usePop<RelationAction>()
   const files = context?.files.get(recordId)
-  if (!context || (!files && !context.tasks)) return null
   const label = t('aiworkspace.table.relations.files', { count: files?.length ?? 0 })
   const task = t('aiworkspace.table.relations.addTask')
+  const pop = menu?.action ? { kind: menu.action, anchor: menu.anchor } : pops.pop
+  const close = menu?.onClose ?? pops.close
+  const unavailable = !!pop && !(pop.kind === 'files' ? files : context?.tasks)
+  useEffect(() => { if (unavailable) close() }, [unavailable, close])
+  const panel = pop && context && !unavailable && (
+    <TablePop anchor={pop.anchor} onClose={close} label={pop.kind === 'files' ? label : task}>
+      {pop.kind === 'add-task' ? <TaskForm context={context} recordId={recordId} close={close} />
+        : files && <FileList context={context} files={files} />}
+    </TablePop>
+  )
+  if (menu) {
+    if (menu.action) return panel
+    const actions: MenuItem[] = []
+    if (files) actions.push({ id: 'files', icon: <Paperclip size={14} />, label, run: () => menu.open('files') })
+    if (context?.tasks) actions.push({ id: 'add-task', icon: <ListPlus size={16} />, label: task, run: () => menu.open('add-task') })
+    return <TableMenu {...menu} items={[...actions, ...menu.items]} />
+  }
+  if (!context || (!files && !context.tasks)) return null
   return <div className="aiws-card-relations" onClick={e => e.stopPropagation()} onPointerDown={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}>
     {files && <button type="button" className="aiws-link" onClick={e => pops.open('files', e.currentTarget)}><Paperclip size={14} /> {label}</button>}
-    {context.tasks && <button type="button" className="aiws-link" onClick={e => pops.open('task', e.currentTarget)}><ListPlus size={16} /> {task}</button>}
-    {pops.pop && <TablePop anchor={pops.pop.anchor} onClose={pops.close} label={pops.pop.kind === 'files' ? label : task}>
-      {pops.pop.kind === 'task' ? <TaskForm context={context} recordId={recordId} close={pops.close} />
-        : files && <FileList context={context} files={files} />}
-    </TablePop>}
+    {context.tasks && <button type="button" className="aiws-link" onClick={e => pops.open('add-task', e.currentTarget)}><ListPlus size={16} /> {task}</button>}
+    {panel}
   </div>
 }
 

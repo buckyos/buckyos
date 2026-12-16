@@ -1,5 +1,5 @@
 import { useCallback, useState, type ReactNode } from 'react'
-import { ArrowUpRight, ImageIcon, MapPin, UserPlus } from 'lucide-react'
+import { ArrowUpRight, ImageIcon, MapPin, MoreHorizontal, UserPlus } from 'lucide-react'
 import { acceptsCardRole, cardFields, cardLook, cardRoles, CARD_STYLES, type CardAppearance, type CardConfig, type CardFamily, type CardFields, type CardRole } from '@controls/cards'
 import { walkingTotal, type MapRoute } from '@controls/map'
 import { walkingSummary } from '../controls/map/walkingText'
@@ -86,6 +86,7 @@ export function CardContent({ row, fields, photo, base, singleDay, actionButton,
   const payment = amount && edit(amount, <span className="aiws-card-price">
     <small>{t(amount === fields.paid ? 'aiworkspace.table.card.paid' : 'aiworkspace.table.card.quote')}</small> {price}
   </span>, 'amount')
+  const pairAmount = fields.amount_position === 'status' && status && payment
   const picture = get(fields.thumbnail)
   const action = actionButton || fields.action && <span className="aiws-card-action" title={t('aiworkspace.blocks.note.details')}>
     <span>{t('aiworkspace.blocks.note.details')}</span><ArrowUpRight size={15} aria-hidden="true" />
@@ -121,7 +122,9 @@ export function CardContent({ row, fields, photo, base, singleDay, actionButton,
       </span>}
       {!empty(get(fields.summary)) && <span className="aiws-card-summary"><CardValue row={row} field={fields.summary} base={base} /></span>}
     </div>
-    {(status || people || payment) && <span className="aiws-card-tail">{status}{people}{payment}</span>}
+    {(status || people || payment) && <span className="aiws-card-tail">
+      {pairAmount ? <><span className="aiws-card-cost">{status}{payment}</span>{people}</> : <>{status}{people}{payment}</>}
+    </span>}
   </div>
 }
 
@@ -181,6 +184,14 @@ export function CardSetup({ current, own, fields, rows, base, scopes, save, tree
   const colourFields = fields.filter(field => field.type === 'select')
   const mapped = cardFields(draft, fields)
   const grouped = draft.mode === 'grouped'
+  const summary = draft.mode === 'summary'
+  const menu = tree && summary && draft.actions === 'menu'
+  const toggle = <K extends 'action' | 'actions' | 'amount_position'>(key: K, value: CardConfig[K]) => {
+    const next = { ...draft }
+    if (value) next[key] = value
+    else delete next[key]
+    setDraft(next)
+  }
   const invalid = !mapped || (grouped && !mapped.group) || cardRoles.some(role => !!draft[role] && !mapped[role])
   const group = mapped?.group
   const submit = async (card: CardConfig | null) => {
@@ -195,6 +206,7 @@ export function CardSetup({ current, own, fields, rows, base, scopes, save, tree
       <select data-testid="aiws-card-mode" value={draft.mode} onChange={e => {
         const next = { ...draft, mode: e.target.value as CardConfig['mode'] }
         if (next.mode !== 'grouped') { delete next.group; delete next.common }
+        if (next.mode !== 'summary') { delete next.actions; delete next.amount_position }
         setDraft(next)
       }}>
         <option value="timeline">{t('aiworkspace.table.item.footprint.timeline')}</option>
@@ -236,12 +248,14 @@ export function CardSetup({ current, own, fields, rows, base, scopes, save, tree
         {group.options?.map(o => <option key={o.option_id} value={o.option_id}>{o.label}</option>)}
       </select> : <input value={draft.common ?? ''} onChange={e => setDraft({ ...draft, common: e.target.value })} />}
     </label>}
-    <label>{t('aiworkspace.blocks.note.details')}<input type="checkbox" checked={draft.action === 'open'} onChange={e => {
-      const next = { ...draft }
-      if (e.target.checked) next.action = 'open'
-      else delete next.action
-      setDraft(next)
-    }} /></label>
+    <label>{t('aiworkspace.blocks.note.details')}<input type="checkbox" disabled={menu} checked={!menu && draft.action === 'open'}
+      onChange={e => toggle('action', e.target.checked ? 'open' : undefined)} /></label>
+    {tree && summary && <label>{t('aiworkspace.table.card.actionsMenu')}
+      <input data-testid="aiws-card-actions-menu" type="checkbox" checked={menu}
+        onChange={e => toggle('actions', e.target.checked ? 'menu' : undefined)} /></label>}
+    {summary && <label>{t('aiworkspace.table.card.amountByStatus')}
+      <input data-testid="aiws-card-amount-status" type="checkbox" checked={draft.amount_position === 'status'}
+        onChange={e => toggle('amount_position', e.target.checked ? 'status' : undefined)} /></label>}
     <fieldset className="aiws-card-look">
       <legend>{t('aiworkspace.table.card.look')}</legend>
       <label>{t('aiworkspace.table.card.look.accent')}
@@ -271,7 +285,9 @@ export function CardSetup({ current, own, fields, rows, base, scopes, save, tree
           {titles.map((item, index) => <option key={item.record_id} value={index}>{String(item.values[mapped.title.field_id] ?? '') || t('aiworkspace.table.record.untitled')}</option>)}
         </select>}
       </span>
-      <div className="aiws-card-sample" style={lookStyle(cardLook(mapped.appearance, row, fields))}><CardContent row={row} fields={mapped} base={base} /></div>
+      <div className="aiws-card-sample" style={lookStyle(cardLook(mapped.appearance, row, fields))}>
+        <CardContent row={row} fields={mapped} base={base} actionButton={menu && <span className="aiws-card-menu" aria-hidden="true"><MoreHorizontal size={17} /></span>} />
+      </div>
     </div>}
     {error && <span className="aiws-error" role="alert">{error}</span>}
     <div className="aiws-table-pop-actions">

@@ -4753,6 +4753,8 @@ const text: Record<string, string> = {
   'aiworkspace.table.card.style.compact': 'Компактная (только текст)',
   'aiworkspace.table.card.style.media': 'Картинка рядом с текстом',
   'aiworkspace.table.card.style.cover': 'Обложка сверху',
+  'aiworkspace.table.card.actionsMenu': 'Перенести действия в меню справа вверху',
+  'aiworkspace.table.card.amountByStatus': 'Показывать сумму рядом со статусом',
   'aiworkspace.table.card.look': 'Оформление',
   'aiworkspace.table.card.look.accent': 'Акцентный цвет',
   'aiworkspace.table.card.look.theme': 'Как в теме',

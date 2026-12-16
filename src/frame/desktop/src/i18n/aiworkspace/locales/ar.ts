@@ -3977,6 +3977,8 @@ const text: Record<string, string> = {
   "aiworkspace.table.card.style.compact": "مضغوط (نص فقط)",
   "aiworkspace.table.card.style.media": "صورة بجانب النص",
   "aiworkspace.table.card.style.cover": "صورة غلاف في الأعلى",
+  "aiworkspace.table.card.actionsMenu": "نقل الإجراءات إلى القائمة العلوية",
+  "aiworkspace.table.card.amountByStatus": "عرض المبلغ بجانب الحالة",
   "aiworkspace.table.card.look": "المظهر",
   "aiworkspace.table.card.look.accent": "لون التمييز",
   "aiworkspace.table.card.look.theme": "من السمة",

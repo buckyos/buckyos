@@ -4632,6 +4632,8 @@ const text: Record<string, string> = {
   'aiworkspace.table.card.style.compact': '簡潔（純文字）',
   'aiworkspace.table.card.style.media': '圖文（左圖右文）',
   'aiworkspace.table.card.style.cover': '封面（上圖下文）',
+  'aiworkspace.table.card.actionsMenu': '將操作收進右上角選單',
+  'aiworkspace.table.card.amountByStatus': '在狀態旁顯示金額',
   'aiworkspace.table.card.look': '外觀',
   'aiworkspace.table.card.look.accent': '強調色',
   'aiworkspace.table.card.look.theme': '跟隨主題',

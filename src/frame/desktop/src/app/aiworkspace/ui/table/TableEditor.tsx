@@ -658,6 +658,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
   }
   const tree = useTableTree({
     rowActions, tableConfig,
+    cardActionsInMenu: layout === 'cards' && summaryTree && card?.actions === 'menu' && !compact,
     pager, cell, sourceId, sourceMode: Boolean(sourceMode), decl, shown: asTree, fields, titleField, rowOrder, sorted,
     canUpdate, canAppend, canDelete, canEditView, currentId,
     folded: (row) => isFolded(folding, row),

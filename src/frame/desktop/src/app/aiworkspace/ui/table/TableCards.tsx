@@ -206,8 +206,12 @@ function Card({ onCheckin, computed, onField, stopFields, route, highlight, card
   const fold = place?.has_children && <button type="button" className="aiws-tree-fold" aria-expanded={!folded} data-testid={`aiws-tree-fold-${row.record_id}`}
     aria-label={t(folded ? 'aiworkspace.table.tree.unfold' : 'aiworkspace.table.tree.fold', { name: title || row.record_id })}
     onPointerDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); tree?.onFold(row) }}><ChevronRight size={14} aria-hidden="true" /></button>
+  const menu = mapped?.mode === 'summary' && onMenu && !selection && !place?.context &&
+    <button type="button" className="aiws-link aiws-card-menu" data-testid="aiws-card-menu" aria-label={t('aiworkspace.table.record.more')} aria-haspopup="menu"
+      onPointerDown={e => e.stopPropagation()} onClick={e => { e.stopPropagation(); onMenu(row.record_id, anchorOf(e.currentTarget)) }}><MoreHorizontal size={17} /></button>
+  const topMenu = mapped?.actions === 'menu' && menu
   const custom = mapped && !itemStyle
-    ? <CardContent computed={computed} onField={onField && mapped.mode === 'summary' && !selection && !place?.context ? (field, at) => onField(row, field, at) : undefined} fold={fold} actionButton={checkin} row={row} fields={mapped} photo={photo} singleDay={singleDay} base={base} route={route}
+    ? <CardContent computed={computed} onField={onField && mapped.mode === 'summary' && !selection && !place?.context ? (field, at) => onField(row, field, at) : undefined} fold={fold} actionButton={topMenu ? <>{checkin}{topMenu}</> : checkin} row={row} fields={mapped} photo={photo} singleDay={singleDay} base={base} route={route}
         minutes={stopFields?.duration_min && !row.tree?.context ? row.values[stopFields.duration_min] : undefined} />
     : itemStyle && styledItem(itemStyle, row, columns, duration, text)
   // the look of this record: what the card's definition maps from its values, kept readable on this theme
@@ -242,12 +246,11 @@ function Card({ onCheckin, computed, onField, stopFields, route, highlight, card
         </>}
         {annotatedRecords.has(row.record_id) && <RecordNotes table={sourceId} record={row.record_id} mode="card" />}
       </div>
-      {mapped && !itemStyle && !selection && !place?.context && <div className="aiws-card-actions">
+      {mapped && !itemStyle && !topMenu && !selection && !place?.context && <div className="aiws-card-actions">
         <CardRelations recordId={row.record_id} />
         {mapped.mode === 'summary' && tree?.onAddChild && <button type="button" className="aiws-link" data-testid="aiws-card-child"
           onClick={() => tree.onAddChild?.(row.record_id)}><Plus size={14} />{t('aiworkspace.table.tree.addChild')}</button>}
-        {mapped.mode === 'summary' && onMenu && <button type="button" className="aiws-link" data-testid="aiws-card-menu" aria-label={t('aiworkspace.table.record.more')}
-          onClick={e => onMenu(row.record_id, anchorOf(e.currentTarget))}><MoreHorizontal size={17} /></button>}
+        {menu}
       </div>}
     </div>
   )

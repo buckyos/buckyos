@@ -4632,6 +4632,8 @@ const text: Record<string, string> = {
   'aiworkspace.table.card.style.compact': 'コンパクト（文字のみ）',
   'aiworkspace.table.card.style.media': '画像と文字（横並び）',
   'aiworkspace.table.card.style.cover': 'カバー（上に画像）',
+  'aiworkspace.table.card.actionsMenu': '操作を右上のメニューにまとめる',
+  'aiworkspace.table.card.amountByStatus': 'ステータスの横に金額を表示',
   'aiworkspace.table.card.look': '外観',
   'aiworkspace.table.card.look.accent': '強調色',
   'aiworkspace.table.card.look.theme': 'テーマに合わせる',

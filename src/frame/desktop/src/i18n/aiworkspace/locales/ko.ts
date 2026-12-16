@@ -4632,6 +4632,8 @@ const text: Record<string, string> = {
   'aiworkspace.table.card.style.compact': '간결 (텍스트만)',
   'aiworkspace.table.card.style.media': '사진과 글 (나란히)',
   'aiworkspace.table.card.style.cover': '커버 (위에 사진)',
+  'aiworkspace.table.card.actionsMenu': '작업을 오른쪽 위 메뉴로 이동',
+  'aiworkspace.table.card.amountByStatus': '상태 옆에 금액 표시',
   'aiworkspace.table.card.look': '모양',
   'aiworkspace.table.card.look.accent': '강조색',
   'aiworkspace.table.card.look.theme': '테마를 따름',

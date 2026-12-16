@@ -185,3 +185,19 @@
 @container card (max-width: 317px) {
   .aiws-card-body[data-mode=summary][data-style=media] :is(.aiws-dir-thumb,.aiws-card-placeholder) { width: min(5em, 27%); }
 }
+.aiws-card-body:has(.aiws-card-menu) { position: relative; }
+.aiws-root .aiws-card-body .aiws-card-menu {
+  position: absolute; inset-block-start: calc(-1 * min(8px, var(--card-pad-y, 9px))); inset-inline-end: -4px;
+  display: grid; place-items: center; width: 36px; height: 34px; min-height: 0;
+  padding: 0; background: transparent; color: var(--cards-primary); border-radius: 9px;
+}
+.aiws-root .aiws-card-body[data-style=cover] .aiws-card-menu { background: var(--card-bg, var(--cards-paper)); }
+.aiws-root .aiws-card-body .aiws-card-menu:is(:hover, :focus-visible) { color: var(--card-ink, var(--cp-text)); }
+.aiws-card-start:has(.aiws-card-menu) { padding-inline-end: 32px; }
+.aiws-card-body[data-mode=summary]:has(.aiws-card-menu, .aiws-card-cost) .aiws-card-tail {
+  width: 100%; max-width: none; border-inline-start: 0; border-block-start: 1px dashed var(--cards-border);
+  flex-direction: row; padding: 4px 0 0; justify-content: space-between;
+}
+.aiws-card-tail > .aiws-card-cost { flex-wrap: wrap; max-width: 100%; gap: 2px; }
+.aiws-card-cost .aiws-card-price { color: var(--card-ink, inherit); font-weight: 650; overflow-wrap: anywhere; }
+.aiws-card-cost .aiws-card-price small { font-weight: 500; }
