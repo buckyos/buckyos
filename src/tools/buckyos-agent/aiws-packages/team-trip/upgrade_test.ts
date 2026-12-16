@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { bookingRows, connect, mapRows, phonePhotoUpdate, phoneUpdates, planNotes, upgrade, upgradeFilter } from "./upgrade.ts";
-import { bookingConfig, notesDefaults, notesWall, phoneBar, phoneMap, photoDefaults, upgradeDefinitions } from "./make.ts";
+import { bookingRows, connect, mapRows, phonePhotoUpdate, phoneUpdates, planNotes, shareUpdate, upgrade, upgradeFilter } from "./upgrade.ts";
+import { bookingConfig, notesDefaults, notesWall, phoneBar, phoneMap, photoDefaults, shareTargets, upgradeDefinitions } from "./make.ts";
 import { filter } from "./src/overview.ts";
 
 const row = (record_id: string, values: Record<string, unknown>) => ({ record_id, values, revs: {} });
@@ -169,6 +169,16 @@ Deno.test("0.1.24 only migrates direct note views in outline order and skips mod
     payload: { source_ref: { entity_id: "unplaced", version: { mode: "live_head" } } } }, life_rev: 1 });
   assert.equal(plan([...stock, cell("alias", "first"), cell("action", "reply"), cell("custom", "unplaced")])?.move.length, 2);
   assert.deepEqual(warnings, ["alias: duplicate source", "action: not a discussion root", "custom: unreadable or changed source retained"]);
+});
+
+Deno.test("share targets are added once, for the tables and directories that are there", () => {
+  const ids = new Set(["places", "photos-d"]);
+  const [op] = shareUpdate({ payload: { config: { tags: ["旅游"] } } }, ids);
+  assert.deepEqual(op, { op: "entity.set_props", entity_id: "root", key: "config", props: { share_targets: shareTargets }, expect: { share_targets: 0 } });
+  assert.deepEqual(shareUpdate({ payload: {} }, new Set(["places"]))[0].props.share_targets.map((t: { id: string }) => t.id), ["place"]);
+  assert.deepEqual(shareUpdate({ payload: { config: { share_targets: [] } } }, ids), []);
+  assert.deepEqual(shareUpdate({ payload: { config: {} }, key_revs: { "p:config.share_targets": 7 } }, ids), []);
+  assert.deepEqual(shareUpdate({ payload: {} }, new Set()), []);
 });
 
 // Run only against start-backend.mjs with the preserved 0.1.12 package.

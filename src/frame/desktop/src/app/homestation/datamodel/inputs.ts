@@ -13,6 +13,9 @@ export const audienceSchema = z.discriminatedUnion('kind', [
   }),
 ])
 
+export const TEXT_LIMIT = 2000
+export const ATTACHMENT_LIMIT = 9
+
 export const attachmentSchema = z.object({
   id: z.string().min(1),
   kind: z.enum(['image', 'video', 'audio', 'file', 'dir']),
@@ -54,8 +57,8 @@ export const tagsSchema = z.array(z.string().trim().min(1).max(ndn.FEED_MAX_TAG_
 
 export const publishInputSchema = z
   .object({
-    text: z.string().trim().max(2000, 'homestation.validation.textTooLong'),
-    attachments: z.array(attachmentSchema).max(9, 'homestation.validation.tooManyAttachments'),
+    text: z.string().trim().max(TEXT_LIMIT, 'homestation.validation.textTooLong'),
+    attachments: z.array(attachmentSchema).max(ATTACHMENT_LIMIT, 'homestation.validation.tooManyAttachments'),
     link: linkCardSchema.nullable(),
     audience: audienceSchema,
     /** Also list the post in the zone feed (§4.6); sent only with a public audience. */

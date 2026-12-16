@@ -31,6 +31,7 @@ import * as office from './office'
 import * as pathnode from './pathnode'
 import * as pdfframe from './pdfframe'
 import * as people from './people'
+import * as receive from './receive'
 import * as reldate from './reldate'
 import * as pdf from './pdf'
 import * as permissions from './permissions'
@@ -55,7 +56,7 @@ import * as wishlinks from './wishlinks'
 import * as wishcard from './wishcard'
 import * as worklog from './worklog'
 
-const parts = [common, shell, canvas, blocks, wish, data, directory, presentation, richtext, core, demos, mindmap, pdf, ext, imports, session, office, schedule, framework, home, surfaces, settings, activity, table, permissions, blockui, blockprops, customize, members, worklog, datamode, phone, objecttree, fielddefault, tablecurrent, pathnode, cover, runlog, samplewish, wishlinks, wishcard, jarvis, sourcereq, datasource, print, printrender, pdfframe, map, handover, scene, people, reldate]
+const parts = [common, shell, canvas, blocks, wish, data, directory, presentation, richtext, core, demos, mindmap, pdf, ext, imports, session, office, schedule, framework, home, surfaces, settings, activity, table, permissions, blockui, blockprops, customize, members, worklog, datamode, phone, objecttree, fielddefault, tablecurrent, pathnode, cover, runlog, samplewish, wishlinks, wishcard, jarvis, sourcereq, datasource, print, printrender, pdfframe, map, handover, scene, people, reldate, receive]
 
 export const aiWorkspaceEn: Record<string, string> = Object.assign({}, ...parts.map((part) => part.en))
 export const aiWorkspaceZh: Record<string, string> = Object.assign({}, ...parts.map((part) => part.zh))

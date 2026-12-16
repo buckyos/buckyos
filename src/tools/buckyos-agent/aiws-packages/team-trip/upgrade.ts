@@ -1,5 +1,5 @@
 import { isDeepStrictEqual as equal } from "node:util";
-import { bookingConfig, bookingSecondary, tasks, notesDefaults, notesWall, phoneBar, phoneMap, photoDefaults, setDefinition, upgradeDefinitions } from "./make.ts";
+import { bookingConfig, bookingSecondary, tasks, notesDefaults, notesWall, phoneBar, phoneMap, photoDefaults, setDefinition, shareTargets, upgradeDefinitions } from "./make.ts";
 import { active, filter, stopFields as defaults } from "./src/overview.ts";
 import { stopFields, stopOrder, strings, textOf } from "../../../../frame/aiworkspace/controls/stops.ts";
 
@@ -435,6 +435,12 @@ async function planBookings(
   return { add, accounting, roots: rows.order.map(r => r.record_id), linked_reviews: rows.links, categories: rows.changes.length - rows.links.length };
 }
 
+export function shareUpdate({ payload, key_revs }: Wire, ids: Set<string>): Wire[] {
+  if (payload.config?.share_targets || key_revs?.["p:config.share_targets"]) return [];
+  const share_targets = shareTargets.filter(t => ids.has(t.target.entity_id));
+  return share_targets.length ? [{ op: "entity.set_props", entity_id: "root", key: "config", props: { share_targets }, expect: { share_targets: 0 } }] : [];
+}
+
 export async function upgrade(call: RPC, workspace_id: string, confirm?: string): Promise<Wire> {
   const rpc: RPC = (method, params) => call(method, { workspace_id, ...params });
   const { epoch, head_seq, acl_rev, from_template } = await rpc("ws.get_info");
@@ -510,6 +516,7 @@ export async function upgrade(call: RPC, workspace_id: string, confirm?: string)
     if (result.status !== "accepted") throw Error("Conversion refused " + JSON.stringify(result));
     return { ...stamp, status: "accepted", commit_id: result.commit_id, head_seq: result.seq, definition, warnings };
   }
+  operations.push(...shareUpdate(await read("root"), ids));
   if (modern) {
     const table = await read("overview-table");
     for (const id of Object.keys(photoDefaults) as (keyof typeof photoDefaults)[]) {

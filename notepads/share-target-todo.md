@@ -1,6 +1,6 @@
 # BuckyOS 成为系统分享目标 TODO
 
-2026-12-15 立项，未实施。没有待裁决的问题。
+2026-12-15 立项，同日完成阶段 1–4 的代码和文档，实施记录见 §7。阶段 0 的 S1、S2 和阶段 5 的 V3、V4 未做，S3、S4 只在 Android 模拟器上验过。没有待裁决的问题。
 
 同日 owner 的裁决已写进正文，问题和答复原文在 §6：
 - **不考虑旧版本兼容。** 老的应用都没上架，都是贡献者在测试。
@@ -198,69 +198,70 @@ interface TypedData { schema: string; value: Record<string, unknown> }
   - 装了 service worker 的页面（Desktop 的系统应用都有）也能被原生侧拦到。按代码，它不处理不认识的地址，但没在 WebView 里试过。
   - 500 MB 视频 `read()` 成 `File` 再上传，内存平稳，App 不被系统结束。
   - 不行的话定一个大小上限，超过的只列“存到我的文件”。
-- [ ] **S4 存大文件。** 从 Rust 用 App 的会话走 nfs_server 的分块上传，传 500 MB 视频，确认会话有权限、内存平稳、断网后能续传。
+  - 模拟器上已验，结论见 §7，真机待确认。
+- [ ] **S4 存大文件。** 从 Rust 用 App 的会话走 nfs_server 的分块上传，传 500 MB 视频，确认会话有权限、内存平稳、断网后能续传。模拟器上已通过（§7），真机待确认。
 
 ### 阶段 1：契约（websdk、buckyos）
 
-- [ ] **C1 类型与校验。** 在 `content.ts` 加 `ShareRequest`、`ShareItem` 和校验函数。上限：20 项，文字 64 KB，URL 4096 字符，标题 300 字符。
-- [ ] **C2 匹配。** `resolveContentHandlers` 支持 `share`，按 §2.1 处理一项多种匹配和多项内容。`ContentHandlerEntry.intents`、`HandlerPlan.intent` 的类型一并放宽。
-- [ ] **C3 App Frame。** 加 `frame.init.share`、`frame.share`、`share.result`，应用用 `share` 能力声明自己支持。没有声明的应用不投递，并给出明确错误。SDK 实现文件的 `read()`，读取失败或地址已失效时报出明确错误。
-- [ ] **C4 AppDoc 校验。** Rust 和 TypeScript 两处都允许 `open`、`share` 任选其一或同时声明，路径安全规则不变，共用一份测试用例。
-- [ ] **C5 系统 handler。** scheduler 写入 §2.2 的四条，更新 `content_registry_tests`。
-- [ ] **C6 文本识别。** websdk 新增 `share_recognize.ts`：输入标题和文字，输出 `ShareItem`。只做纯文本处理，不访问网络，用 S1 样本测试。
-- [ ] **C7 文档。** `context ext.md` 增加 `share` 的调用契约，并更新 `App 安装协议.md`、websdk 的 SDK.md、`buckyos_app_dev` 技能的 `sdk.md` 与 `package.md`。
+- [x] **C1 类型与校验。** 在 `content.ts` 加 `ShareRequest`、`ShareItem` 和校验函数。上限：20 项，文字 64 KB，URL 4096 字符，标题 300 字符。
+- [x] **C2 匹配。** `resolveContentHandlers` 支持 `share`，按 §2.1 处理一项多种匹配和多项内容。`ContentHandlerEntry.intents`、`HandlerPlan.intent` 的类型一并放宽。
+- [x] **C3 App Frame。** 加 `frame.init.share`、`frame.share`、`share.result`，应用用 `share` 能力声明自己支持。没有声明的应用不投递，并给出明确错误。SDK 实现文件的 `read()`，读取失败或地址已失效时报出明确错误。
+- [x] **C4 AppDoc 校验。** Rust 和 TypeScript 两处都允许 `open`、`share` 任选其一或同时声明，路径安全规则不变，共用一份测试用例。
+- [x] **C5 系统 handler。** scheduler 写入 §2.2 的四条，更新 `content_registry_tests`。
+- [x] **C6 文本识别。** websdk 新增 `share_recognize.ts`：输入标题和文字，输出 `ShareItem`。只做纯文本处理，不访问网络，用 S1 样本测试。
+- [x] **C7 文档。** `context ext.md` 增加 `share` 的调用契约，并更新 `App 安装协议.md`、websdk 的 SDK.md、`buckyos_app_dev` 技能的 `sdk.md` 与 `package.md`。
 
 ### 阶段 2：BuckyOS App（Android）
 
-- [ ] **A1 登记。** `MainActivity` 加 `ACTION_SEND` 和 `ACTION_SEND_MULTIPLE`，MIME 为 `*/*`。
-- [ ] **A2 取出内容。** 在 `ClientPlugin` 仿照 `takeAlert` 加 `takeShare`：
+- [x] **A1 登记。** `MainActivity` 加 `ACTION_SEND` 和 `ACTION_SEND_MULTIPLE`，MIME 为 `*/*`。
+- [x] **A2 取出内容。** 在 `ClientPlugin` 仿照 `takeAlert` 加 `takeShare`：
   - 读取文字、标题和文件流。从“最近任务”恢复时不重复处理。
   - 在后台线程把文件复制到 `cache/share/<id>/`，清理文件名，空间不够时直接说明。
   - **拒绝 `file://` 和指向本 App 自己 FileProvider 的地址。** 后者现在开放了整个缓存目录（[file_paths.xml](../../BuckyOSApp/src-tauri/gen/android/app/src/main/res/xml/file_paths.xml)），不拦的话，别的 App 可以借分享让我们把自己的私有文件发出去。
-- [ ] **A3 排队。** 冷启动时先存着，本地页面就绪后再交付，复用通知的做法。新的分享到来时，替换还没处理的那个。
-- [ ] **A4 目标面板。** 手机上用底部面板：
+- [x] **A3 排队。** 冷启动时先存着，本地页面就绪后再交付，复用通知的做法。新的分享到来时，替换还没处理的那个。
+- [x] **A4 目标面板。** 手机上用底部面板：
   - 顶部显示内容：地点显示地名，链接显示标题和域名，文件显示缩略图、数量和大小。
   - 有多个 Zone 时可以切换，默认是当前 Zone。
   - 去处按匹配程度排序，同等匹配时上次用过的在前。地点因此会先列出登记过的工作区。
   - 工作区显示封面、名称和登记的标题，例如“团队旅行 · 加到地点”。同名时加上所有者。
   - 工作区多时先列 3 个，其余收进“更多”。
   - 收到的是自己 Zone 的链接或 `buckyos://` 时，第一项是“打开”，走现有 `openLink`。
-- [ ] **A5 把文件交给应用。** 在应用 WebView 的 [ContentView.kt](../../BuckyOSApp/src-tauri/gen/android/app/src/main/java/com/buckyos/buckyosapp/content/ContentView.kt) 加请求拦截，按 §2.5 返回缓存文件。只认当前窗口、当前这次分享的地址；`/.buckyos/share/` 下的其他请求回 404，别的请求照常走网络。
-- [ ] **A6 存到我的文件。** Rust 命令从缓存文件直接分块上传到 `Downloads`，显示进度，可以取消，失败可以重试，重名时自动改名。完成后面板给出“打开”和“完成”。
-- [ ] **A7 分流。** `OpenService` 加 `share()`：合并应用和工作区的 handler，打开或切到目标，再交付内容。工作区部分依赖 W0。
-- [ ] **A8 各种状态。** 没有 Zone、未登录、Zone 连不上，都在面板里说明并给出下一步。读取工作区列表慢或失败时，其他去处照常可用。登录后继续刚才的分享，不用重新来一遍。
-- [ ] **A9 收尾。** `done` 后退到后台，`canceled` 后留在 App。两种情况都删除这次的缓存，启动时再清一遍残留。
-- [ ] **A10 文案。** 面板和错误提示补齐 App 支持的全部语言。
+- [x] **A5 把文件交给应用。** 在应用 WebView 的 [ContentView.kt](../../BuckyOSApp/src-tauri/gen/android/app/src/main/java/com/buckyos/buckyosapp/content/ContentView.kt) 加请求拦截，按 §2.5 返回缓存文件。只认当前窗口、当前这次分享的地址；`/.buckyos/share/` 下的其他请求回 404，别的请求照常走网络。
+- [x] **A6 存到我的文件。** Rust 命令从缓存文件直接分块上传到 `Downloads`，显示进度，可以取消，失败可以重试，重名时自动改名。完成后面板给出“打开”和“完成”。
+- [x] **A7 分流。** `OpenService` 加 `share()`：合并应用和工作区的 handler，打开或切到目标，再交付内容。工作区部分依赖 W0。
+- [x] **A8 各种状态。** 没有 Zone、未登录、Zone 连不上，都在面板里说明并给出下一步。读取工作区列表慢或失败时，其他去处照常可用。登录后继续刚才的分享，不用重新来一遍。
+- [x] **A9 收尾。** `done` 后退到后台，`canceled` 后留在 App。两种情况都删除这次的缓存，启动时再清一遍残留。
+- [x] **A10 文案。** 面板和错误提示补齐 App 支持的全部语言。
 
 ### 阶段 3：各应用的接收页
 
 先在共用的 [standalone/frame.ts](../src/frame/desktop/src/app/standalone/frame.ts) 接上 `share`，转成各应用的启动参数，再分别做。文件都用 `read()` 取得 `File`，交给 §1 表里列的现有入口。
 
-- [ ] **H1 MessageHub。** 先选会话，再把内容放进输入框：文字和链接进草稿，文件进附件，**由用户按发送**。Jarvis 是联系人之一，也走这条路，用户可以接着写“帮我总结”。系统分享对话框的旧流程不变。
-- [ ] **H2 HomeStation。** 打开发布框并预填。链接用现有的 `publish.link_preview` 补标题和封面，文件走发布框现有的附件上传。超过 2000 字或 9 个附件时明确提示，不悄悄截断。
-- [ ] **H3 AI 工作区总入口。** 只接文件，接到现有的 `HandoverPanel`，由用户选工作区和画布。
-- [ ] **H4 第三方示例。** `text_editor` 声明接收文字和文本文件，收到文字时新建一个未保存的文档。用来证明第三方应用只靠 AppDoc 加 SDK 就能接入。
+- [x] **H1 MessageHub。** 先选会话，再把内容放进输入框：文字和链接进草稿，文件进附件，**由用户按发送**。Jarvis 是联系人之一，也走这条路，用户可以接着写“帮我总结”。系统分享对话框的旧流程不变。
+- [x] **H2 HomeStation。** 打开发布框并预填。链接用现有的 `publish.link_preview` 补标题和封面，文件走发布框现有的附件上传。超过 2000 字或 9 个附件时明确提示，不悄悄截断。
+- [x] **H3 AI 工作区总入口。** 只接文件，接到现有的 `HandoverPanel`，由用户选工作区和画布。
+- [x] **H4 第三方示例。** `text_editor` 声明接收文字和文本文件，收到文字时新建一个未保存的文档。用来证明第三方应用只靠 AppDoc 加 SDK 就能接入。
 
 ### 阶段 4：工作区直接成为目标
 
-- [ ] **W0 前置。** 先做工作区入口 TODO 的 §1（统一身份）和 §3 的前两条（App 的应用目录和打开逻辑能区分不同工作区）。双窗和桌面快捷方式不是前置。
-- [ ] **W1 登记格式。** 定 `config.share_targets` 的 schema 和上限（每个工作区 8 项），写进 AIWS README 和 `aiworkspace_template_dev` 技能。工作区从模板新建、克隆、导入后，登记要指向新工作区自己的表，补上这几种情况的测试。格式不对的条目跳过，不影响工作区打开。
-- [ ] **W2 `ws.list` 返回登记。** 按 §2.3 的权限规则过滤。只能写部分内容的成员也要判断正确：现在列表里的 `capabilities` 只反映根节点的权限，不能拿来用。
-- [ ] **W3 设置界面。** 工作区设置加“接收分享”：列出已登记的项，可以添加、改名、删除。没有 `manage` 权限时只读。
-- [ ] **W4 接收。** 工作区收到 `ShareRequest` 后按 `handlerId` 找到登记项：
+- [x] **W0 前置。** 先做工作区入口 TODO 的 §1（统一身份）和 §3 的前两条（App 的应用目录和打开逻辑能区分不同工作区）。双窗和桌面快捷方式不是前置。
+- [x] **W1 登记格式。** 定 `config.share_targets` 的 schema 和上限（每个工作区 8 项），写进 AIWS README 和 `aiworkspace_template_dev` 技能。工作区从模板新建、克隆、导入后，登记要指向新工作区自己的表，补上这几种情况的测试。格式不对的条目跳过，不影响工作区打开。
+- [x] **W2 `ws.list` 返回登记。** 按 §2.3 的权限规则过滤。只能写部分内容的成员也要判断正确：现在列表里的 `capabilities` 只反映根节点的权限，不能拿来用。
+- [x] **W3 设置界面。** 工作区设置加“接收分享”：列出已登记的项，可以添加、改名、删除。没有 `manage` 权限时只读。
+- [x] **W4 接收。** 工作区收到 `ShareRequest` 后按 `handlerId` 找到登记项：
   - 表格：弹出确认卡片，字段已按映射填好，可以改，点“加入”后写一行。
   - 照片目录：走现有的上传队列。
   - 地点缺坐标时在后台解析，不挡住保存。不填日期，团队旅行里会出现在“未安排”。
   - 同一张表里已有相同链接时，提示“已经有了”，可以直接打开那条。
   - 登记项已被删除，或目标已不可写时，说明原因，不改写到别处。
-- [ ] **W5 短链接解析接口。** AI 工作区服务按 §2.6 实现，只接受 Google 地图域名，5 秒超时，失败返回“没有坐标”而不是报错。
-- [ ] **W6 团队旅行。** 在 [make.ts](../src/tools/buckyos-agent/aiws-packages/team-trip/make.ts) 里登记“地点”和“照片”两项，重新生成并升 `app.json` 的版本（模板库拒绝同版本的新内容）。已有的团队旅行工作区通过 [upgrade.ts](../src/tools/buckyos-agent/aiws-packages/team-trip/upgrade.ts) 补上，或在设置里手动打开。
-- [ ] **W7 分层。** 接收和登记都做成通用能力，旅行相关的内容只出现在模板里，用 [AIWS 分层检查](../.github/scripts/check-aiws-layering.py)确认。
+- [x] **W5 短链接解析接口。** AI 工作区服务按 §2.6 实现，只接受 Google 地图域名，5 秒超时，失败返回“没有坐标”而不是报错。
+- [x] **W6 团队旅行。** 在 [make.ts](../src/tools/buckyos-agent/aiws-packages/team-trip/make.ts) 里登记“地点”和“照片”两项，重新生成并升 `app.json` 的版本（模板库拒绝同版本的新内容）。已有的团队旅行工作区通过 [upgrade.ts](../src/tools/buckyos-agent/aiws-packages/team-trip/upgrade.ts) 补上，或在设置里手动打开。
+- [x] **W7 分层。** 接收和登记都做成通用能力，旅行相关的内容只出现在模板里，用 [AIWS 分层检查](../.github/scripts/check-aiws-layering.py)确认。
 
 ### 阶段 5：验证与发布
 
-- [ ] **V1 自动测试。** websdk：匹配、识别、App Frame 交付。buckyos：校验、scheduler、`ws.list` 的权限过滤、短链接解析、各接收页的 e2e。App：面板状态和分流。
-- [ ] **V2 Android 模拟器连真实 Zone。** 用 `adb shell am start -a android.intent.action.SEND …` 覆盖冷启动、已在运行、正在使用其他应用三种情况。
+- [x] **V1 自动测试。** websdk：匹配、识别、App Frame 交付。buckyos：校验、scheduler、`ws.list` 的权限过滤、短链接解析、各接收页的 e2e。App：面板状态和分流。
+- [x] **V2 Android 模拟器连真实 Zone。** 用 `adb shell am start -a android.intent.action.SEND …` 覆盖冷启动、已在运行、正在使用其他应用三种情况。
 - [ ] **V3 真机。** 跑完 §4 的验收。
 - [ ] **V4 发布顺序。** websdk → buckyos → BuckyOSApp。阶段 4 要等工作区入口 TODO 的前置部分（W0）；它没做完时，阶段 1–3 可以先发。
 
@@ -327,3 +328,53 @@ interface TypedData { schema: string; value: Record<string, unknown> }
 → 不在 HomeStation 做，等个人工作台。阶段 6。
 
 **Q5 AI 工作区要不要接收普通文字和链接？** 不用答了：由工作区自己登记决定，登记了就接收。总入口只接文件。
+
+## 7. 实施记录（2026-12-15）
+
+基线：buckyos `04901b55b`、buckyos-websdk `92577a1`、BuckyOSApp `fb3a176`。W0 在基线里已经有了（`src/shared/workspaceApps.ts`，App 的目录按工作区区分）。
+
+### 和方案不同或补充的地方
+
+- **`share.result` 之外多了一条回执。** 页面收到 `frame.share` 后先回 `frame.shareResult { accepted }`，App 据此知道当前页面收不收；不收时打开 handler 声明的页面再交付。
+- **隐藏一个工作区**用的键是 `<aiws-id>#<登记项 id>`，写在 `content_defaults.disabled`。App 会过滤，但隐藏的界面还没有做，现在只能关掉工作区里的登记。
+- **团队旅行升到 0.1.27。** 已有的工作区运行 `upgrade.ts`，或在“接收分享…”里手动加。
+- **`text_editor` 只改了源码，没有升版本。** 发布时要升，已安装的实例才会拿到新的 handler。
+- **面板升起时由客户端接过焦点并收起键盘。** 下面的页面正在输入时，键盘会盖住面板。
+
+### Android 模拟器（API 36，WebView 133）连本机的隔离 Zone
+
+从系统“文件”应用和 `am start` 分享，走完了：
+
+| 内容 | 结果 |
+| --- | --- |
+| Google 地图的文字和链接 → 两个团队旅行之一 | 两个都列出，只写进选中的那个；长链接的坐标取自 `!3d!4d`；加入后回到原来的 App |
+| 3 张图片 → 工作区的照片目录，窗口已经打开 | 全部传完后回到原来的 App |
+| 2 张图片，冷启动 → 发消息、发动态 | 进输入框或发布框，由用户发出后返回 |
+| PDF → 导入到 AI 工作区 | 选工作区和画布后插入 |
+| 文字、文本文件 → 文本编辑器 | 列在文字的目标里，图片分享时不出现 |
+| 500 MB 文件 → 存到我的文件 | 42 秒，App 内存一直在 270 MB 左右；传到 104 MB 时断网 20 秒，恢复后接着传，校验值一致；重名自动改名 |
+| 300 MB 视频 → 工作区的照片目录 | 页面读取加上传 18 秒，内存没有上升 |
+| 冷启动时 Zone 连不上 | 面板说明原因，恢复后点“重试”继续 |
+| 从最近任务回来、读不到的内容、失效的文件地址 | 不重复弹出；提示重新分享；回 404 |
+
+**S3 的结论。** 受 service worker 控制的页面能读到分享的文件。500 MB 的文件页面也能读出来，但在模拟器上上传到第 5 个分块时失败：Chromium 给网页的临时存储上限是磁盘的 6%，模拟器的磁盘只有 10 GB，上限约 600 MB，文件加上传分块超过了它。按这个比例 64 GB 的手机约有 3.8 GB，所以没有另设大小上限，**要在真机上确认**。
+
+`BuckyOSApp/test/mobile/container.py` 加了 `share` 一组，可以重跑文字、链接和各种拒绝的情况。
+
+### 回归
+
+| 范围 | 结果 |
+| --- | --- |
+| websdk | jest 77 组通过，2 组失败（`provision_activate`、`app_frame_transfer`），原来就失败；cli 的 Deno 测试通过 |
+| BuckyOSApp | vitest 336 项、Rust 192 项通过；Android 的 `container.py` 只有 `leaks` 的 6 条不通过，它把客户端自己的主页算成了没关掉的页面 |
+| Desktop e2e | 没有新增失败 |
+| AI 工作区 e2e | 框架、地图、导图、导入、团队旅行等。6 项失败（`framework` 3、`map` MP02、`mindmap` MM03 和 MM05），未改动的代码上同样失败 |
+
+“工作区”菜单加了“接收分享…”后正好 12 项，到了 UI 框架 PRD 规定的上限，再加就要先合并。
+
+### 还没做或没验的
+
+- **S1、S2**：识别规则的用例是按已知格式写的，没有真机采集的样本；短链接没有从三个地区的出口试过。
+- **V3**：§4 里第 2 条的手动放点、第 3 条对方点开链接、第 4 条 Jarvis 读到链接、第 7 条两个 Zone、第 8 条登录后继续，没有端到端走过。第 7 条有单元测试。
+- **V4**：代码按顺序推送到三个仓库的 main。BuckyOSApp 从 npm 取 websdk，现在的 `latest`（0.7.228）没有 `share`，要先发布新版，它的 CI 才能构建。
+- **iOS**：不接收系统分享（阶段 6）。构建通过，不依赖 Zone 的用例通过。

@@ -5,16 +5,19 @@ import { Controller, useForm, useWatch } from 'react-hook-form'
 import useSWR from 'swr'
 import { useWindowDialog } from '../../../desktop/windows/dialogs'
 import { useI18n } from '../../../i18n/provider'
+import { standaloneFrame } from '../../standalone/frame'
+import { readShareFiles, shareErrorText } from '../../standalone/share'
 import { reportShareDelivery } from '../../../api/shares'
 import type { ArticleEditorApi } from '../article/ArticleEditor'
 import { ArticleImages } from '../article/images'
 import { docText, fromMarkdown, imageSources, toMarkdown } from '../article/markdown'
-import { publishInputSchema, type PublishInput } from '../datamodel/inputs'
+import { ATTACHMENT_LIMIT, publishInputSchema, TEXT_LIMIT, type PublishInput } from '../datamodel/inputs'
 import type { DraftMode, PublishTask } from '../datamodel/types'
 import { formatScheduled } from '../drafts/schedule'
 import { ComposePrefillContext } from '../launch'
 import { useHsNav } from '../navContext'
 import { ndn } from 'buckyos'
+import type { ShareRequest } from 'buckyos/content'
 import { dimensionTag, type Did, type EntryUrl, type ObjId } from '../protocol/feed'
 import { useHomeStationStore, useStoreSelector } from '../store/context'
 import type { HomeStationStore } from '../store/types'
@@ -35,7 +38,7 @@ import { LeaveBody, MentionAudienceBody, ScheduleBody, type LeaveChoice, type Me
 import { LinkCardView, LinkOffer, LinkUrlRow } from './LinkCard'
 import { DetailButtons, PlaceOffer, PostDetails, type DetailField } from './PostDetails'
 import { prepareForUpload } from './privacy'
-import { articleSummary, draftOf, editOf, emptyArticle, emptyInput, hasContent, seedFromCard, seedFromDraft, seedFromShare, type ArticleState, type ComposerSeed } from './seed'
+import { articleSummary, draftOf, editOf, emptyArticle, emptyInput, hasContent, seedFromCard, seedFromDraft, seedFromReceived, seedFromShare, type ArticleState, type ComposerSeed } from './seed'
 import { acceptsDrag, readComposerTransfer } from './transfer'
 import { useAttachments } from './useAttachments'
 import { useDraftAutosave } from './useDraftAutosave'
@@ -59,16 +62,19 @@ export interface PublishComposerProps {
   /** A saved draft to go on with (P4). */
   draftId?: string
   mode?: DraftMode
+  /** What another App shared, to post. */
+  share?: ShareRequest
   guardRef?: RefObject<ComposerGuard | null>
 }
 
 /** The composer: a new post or long read, a draft, or the edit of an own post (its current version as the start). */
-export function PublishComposer({ variant = 'full', onPublished, edit, draftId, mode, guardRef }: PublishComposerProps) {
+export function PublishComposer({ variant = 'full', onPublished, edit, draftId, mode, share, guardRef }: PublishComposerProps) {
   const { t } = useI18n()
   const store = useHomeStationStore()
   const settings = useStoreSelector(selectSettings)
   const prefillSource = useContext(ComposePrefillContext)
   const [fresh] = useState<ComposerSeed>(() => {
+    if (share) return seedFromReceived(share, settings.defaultAudience)
     const prefill = variant === 'compact' ? null : prefillSource.peek()
     if (prefill) return seedFromShare(prefill, settings.defaultAudience)
     return { mode: mode ?? 'post', input: emptyInput(settings.defaultAudience), article: emptyArticle(), mentions: [] }
@@ -157,8 +163,12 @@ function Composer({ seed, variant, edit, onPublished, guardRef }: { seed: Compos
   const attachments = useAttachments(form, found => {
     if (!(form.getValues('tags') ?? []).some(tag => ndn.feedTagDimension(tag) === 'place')) setPlaceOffer(found)
   })
+  const receivedLink = seed.received ? seed.input.link : null
   const linkFetch = useLinkCardFetch(card => {
-    form.setValue('link', card, { shouldDirty: true })
+    const shared = receivedLink?.url === card.url ? receivedLink : null
+    // Taken out again while its card was being made.
+    if (shared && !form.getValues('link')) return
+    form.setValue('link', shared && shared.title !== shared.url ? { ...card, title: shared.title } : card, { shouldDirty: true })
     setLinkOpen(false)
     setUrlOffer(null)
   })
@@ -190,7 +200,7 @@ function Composer({ seed, variant, edit, onPublished, guardRef }: { seed: Compos
     return JSON.stringify(edit ? editOf(compose()) : snapshot())
   }, [compose, edit, imagesVersion, snapshot, values])
   // what the share dialog handed over is new content: it can be kept as a draft like anything typed
-  const [initialKey, setInitialKey] = useState(() => (seed.shareId ? JSON.stringify(null) : snapshotKey))
+  const [initialKey, setInitialKey] = useState(() => (seed.shareId || seed.received ? JSON.stringify(null) : snapshotKey))
   const dirty = snapshotKey !== initialKey
   useEffect(() => {
     if (dirty) scheduleSave()
@@ -287,7 +297,9 @@ function Composer({ seed, variant, edit, onPublished, guardRef }: { seed: Compos
     return { ...settled, cover: await coverFor(settled) }
   }
 
+  const received = seed.received
   const finish = (task?: PublishTask) => {
+    if (received) standaloneFrame.settleShare(received.requestId, 'done')
     if (sharedId) {
       reportShareDelivery(sharedId, 'confirmed', { businessRef: { entry: task?.entry ?? null, obj_id: task?.objId ?? null } })
       setSharedId(null)
@@ -350,6 +362,7 @@ function Composer({ seed, variant, edit, onPublished, guardRef }: { seed: Compos
       if (!input) return
       await autosave.stop()
       await store.saveDraft(draftOf(input, mode, at), autosave.draftId() ?? undefined)
+      if (received) standaloneFrame.settleShare(received.requestId, 'done')
       const leaving = !!draft && !compact
       reset(leaving)
       toast({ text: t('homestation.compose.scheduledToast', 'Scheduled · {{time}}', { time: formatScheduled(at, locale) }), tone: 'success', action: { label: t('homestation.compose.drafts', 'Drafts'), onClick: () => nav.navigate({ name: 'drafts' }) } })
@@ -395,6 +408,18 @@ function Composer({ seed, variant, edit, onPublished, guardRef }: { seed: Compos
     if (mode === 'article') editorApi.current?.insertFiles(files)
     else attachments.addFiles(files)
   }
+
+  const tookShare = useRef(false)
+  useEffect(() => {
+    if (!received || tookShare.current) return
+    tookShare.current = true
+    if (seed.input.text.trim().length > TEXT_LIMIT) notice(t('homestation.compose.share.textTooLong', undefined, { limit: TEXT_LIMIT }))
+    if (receivedLink) void linkFetch.fetchCard(receivedLink.url)
+    const files = received.items.filter(item => item.kind === 'file').length
+    if (!files) return
+    if (files > ATTACHMENT_LIMIT) notice(t('homestation.compose.share.tooManyFiles', undefined, { limit: ATTACHMENT_LIMIT, count: files }))
+    void readShareFiles(received).then(takeFiles, (failure: unknown) => notice(shareErrorText(t, failure) ?? String(failure)))
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   const onPaste = (event: ClipboardEvent<HTMLFormElement>) => {
     const target = event.target as HTMLElement

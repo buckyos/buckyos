@@ -71,10 +71,12 @@ export interface MessageHubSourceOptions {
   confirmed?: boolean
   /** Why no session can be created for the entity, shown when there is none. */
   creationReason?: string
+  /** A message of the composer was sent, its files included. */
+  onSent?: (sessionId: string) => void
 }
 
 /** The source of a MessageHub session; re-renders the caller with the store. */
-export function useMessageHubConversationSource({ context, entityId, session, confirmation, confirmed = false, creationReason }: MessageHubSourceOptions): ConversationSource {
+export function useMessageHubConversationSource({ context, entityId, session, confirmation, confirmed = false, creationReason, onSent }: MessageHubSourceOptions): ConversationSource {
   const store = useMessageHubStore()
   const sessionId = session?.id ?? ''
   const entity = store.findEntity(context, entityId)
@@ -112,7 +114,11 @@ export function useMessageHubConversationSource({ context, entityId, session, co
     access: !session ? null : channel ? channelAccess : store.access(context, session, confirmed),
     unavailableReason: creationReason,
     canAct: isOwner,
-    send: (payload) => session ? store.send(context, sessionId, payload, confirmation) : missing(),
+    send: async (payload) => {
+      if (!session) return missing()
+      await store.send(context, sessionId, payload, confirmation)
+      if (!payload.relatesTo || payload.relatesTo.rel === 'reply' || payload.relatesTo.rel === 'thread') onSent?.(sessionId)
+    },
     stageOutgoing: (queued) => { if (session) store.stageOutgoing(context, sessionId, queued) },
     resend: (message) => session ? store.resend(context, sessionId, message, confirmation) : missing(),
     remove: isOwner ? (message) => store.deleteMessage(context, sessionId, message) : undefined,

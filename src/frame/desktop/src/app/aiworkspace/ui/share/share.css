@@ -1,0 +1,12 @@
+/* Receiving a share, and "接收分享…" (ui/share/). */
+
+.aiws-modal-backdrop > .aiws-dialog.aiws-share-dialog { width: min(520px, 100%); gap: 10px; }
+.aiws-share-files { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; max-height: 240px; overflow: auto; }
+.aiws-share-files li { display: flex; gap: 8px; justify-content: space-between; font-size: 13px; }
+.aiws-share-files li > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aiws-share-files li > span:last-child { flex: none; }
+.aiws-share-entry { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 8px 0; border-bottom: 1px solid var(--cp-border); }
+.aiws-root .aiws-share-entry input { flex: 1 1 160px; min-width: 0; min-height: 32px; }
+.aiws-share-entry > span { flex: 1 1 100%; font-size: 12px; order: 1; }
+.aiws-share-add { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: 8px 12px; }
+.aiws-root .aiws-share-add :is(select, input) { width: 100%; min-height: 32px; }

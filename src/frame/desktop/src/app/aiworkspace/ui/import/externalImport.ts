@@ -27,6 +27,8 @@ export interface ExternalHandover {
   items?: ZoneContent[]
   files?: File[]
   target?: HandoverTarget | null
+  /** It is over: whether the files were placed, uploads included. False too when the user decided against it. */
+  onEnd?: (placed: boolean) => void
 }
 
 export type ExternalImport = ExternalHandover & {
@@ -80,9 +82,14 @@ class ExternalImports {
     this.emitter.emit()
   }
 
+  /** Out of the list: the user decided against it, or the canvas that took it read it (and tells its end itself). */
   cancel(id: number) {
-    this.importing.delete(id)
-    if (this.pending.delete(id)) this.emitter.emit()
+    const taken = this.importing.delete(id)
+    const request = this.pending.get(id)
+    if (!request) return
+    this.pending.delete(id)
+    this.emitter.emit()
+    if (!taken) request.onEnd?.(false)
   }
 
   close(windowId: string) {

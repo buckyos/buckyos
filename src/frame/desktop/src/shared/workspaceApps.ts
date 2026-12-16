@@ -1,6 +1,15 @@
+import type { ContentSelector } from 'buckyos/content'
+
 export interface WorkspaceTarget {
   workspaceId: string
   zoneHost?: string
+}
+
+export interface WorkspaceShareTarget {
+  id: string
+  title: string
+  selectors: ContentSelector[]
+  to: 'table' | 'directory'
 }
 
 export interface WorkspaceAppItem {
@@ -10,6 +19,8 @@ export interface WorkspaceAppItem {
   owner_principal?: string | null
   cover_preview?: string | null
   cover?: { workspace_id: string; object_id: string; media_type: string } | null
+  opened_at?: string | null
+  share_targets?: WorkspaceShareTarget[]
 }
 
 export interface WorkspaceApp {

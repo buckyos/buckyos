@@ -876,6 +876,120 @@
                 "mime": "*/*"
               }
             ]
+          },
+          "system#share-aiws": {
+            "enabled": true,
+            "handler_id": "share-aiws",
+            "handler_version": 1,
+            "intents": {
+              "share": {
+                "entry": {
+                  "target": "aiworkspace",
+                  "type": "builtin"
+                },
+                "multiSource": true,
+                "priority": 75,
+                "window": "reuse"
+              }
+            },
+            "permissions": [],
+            "provider": "system",
+            "registered_at": 0,
+            "selectors": [
+              {
+                "objType": "cyfile"
+              }
+            ]
+          },
+          "system#share-message": {
+            "enabled": true,
+            "handler_id": "share-message",
+            "handler_version": 1,
+            "intents": {
+              "share": {
+                "entry": {
+                  "target": "messagehub",
+                  "type": "builtin"
+                },
+                "multiSource": true,
+                "priority": 90,
+                "window": "reuse"
+              }
+            },
+            "permissions": [],
+            "provider": "system",
+            "registered_at": 0,
+            "selectors": [
+              {
+                "mime": [
+                  "text/plain",
+                  "text/uri-list",
+                  "image/*",
+                  "video/*",
+                  "audio/*"
+                ]
+              },
+              {
+                "objType": "cyfile"
+              },
+              {
+                "mime": "*/*"
+              }
+            ]
+          },
+          "system#share-post": {
+            "enabled": true,
+            "handler_id": "share-post",
+            "handler_version": 1,
+            "intents": {
+              "share": {
+                "entry": {
+                  "target": "homestation",
+                  "type": "builtin"
+                },
+                "multiSource": true,
+                "priority": 85,
+                "window": "reuse"
+              }
+            },
+            "permissions": [],
+            "provider": "system",
+            "registered_at": 0,
+            "selectors": [
+              {
+                "mime": [
+                  "text/plain",
+                  "text/uri-list",
+                  "image/*",
+                  "video/*",
+                  "audio/*"
+                ]
+              }
+            ]
+          },
+          "system#share-save": {
+            "enabled": true,
+            "handler_id": "share-save",
+            "handler_version": 1,
+            "intents": {
+              "share": {
+                "entry": {
+                  "target": "files",
+                  "type": "builtin"
+                },
+                "multiSource": true,
+                "priority": 80,
+                "window": "reuse"
+              }
+            },
+            "permissions": [],
+            "provider": "system",
+            "registered_at": 0,
+            "selectors": [
+              {
+                "objType": "cyfile"
+              }
+            ]
           }
         },
         "schema_version": 1

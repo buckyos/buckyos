@@ -481,9 +481,8 @@ fn own_zone(state: &Arc<AppState>) -> Option<String> {
     probe.host_str()?.strip_prefix("aiws-x.").map(str::to_string)
 }
 
-/// One GET without credentials, bounded in time and size.
 /// Redirects one fetch follows, each hop checked like the first.
-const MAX_REDIRECTS: usize = 5;
+pub(crate) const MAX_REDIRECTS: usize = 5;
 
 /// Whether an address is on the public Internet: not loopback, private, link-local, shared (CGNAT), multicast,
 /// unspecified, broadcast or documentation space (权限需求 R38).
@@ -536,6 +535,27 @@ async fn public_address(state: &Arc<AppState>, url: &reqwest::Url) -> WsResult<s
     Ok(first)
 }
 
+/// One hop: a GET without credentials to a public address, pinned; a redirect is the caller's to follow.
+pub(crate) async fn get_hop(state: &Arc<AppState>, url: &reqwest::Url, accept: &'static str) -> WsResult<reqwest::Response> {
+    let addr = public_address(state, url).await?;
+    let mut builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(FETCH_TIMEOUT_SECS)).redirect(reqwest::redirect::Policy::none());
+    if let Some(url::Host::Domain(name)) = url.host() {
+        builder = builder.resolve(name, addr);
+    }
+    let client = builder.build().map_err(|e| WsError::io(e.to_string()))?;
+    client.get(url.clone()).header(header::ACCEPT, accept).send().await.map_err(|e| WsError::new(Code::DependencyUnavailable, format!("fetch failed: {e}")))
+}
+
+/// Where a redirect leads; `None` when the answer is not one.
+pub(crate) fn redirect_of(url: &reqwest::Url, resp: &reqwest::Response) -> WsResult<Option<reqwest::Url>> {
+    if !resp.status().is_redirection() {
+        return Ok(None);
+    }
+    let unavailable = |m: String| WsError::new(Code::DependencyUnavailable, m);
+    let location = resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()).ok_or_else(|| unavailable("a redirect without a location".into()))?;
+    url.join(location).map(Some).map_err(|e| unavailable(format!("invalid redirect: {e}")))
+}
+
 /// One GET without credentials, bounded in time and size, to public addresses only; redirects are followed by hand so
 /// that every hop is checked (R38).
 async fn http_get(state: &Arc<AppState>, url: &str) -> WsResult<(Vec<u8>, String)> {
@@ -543,22 +563,13 @@ async fn http_get(state: &Arc<AppState>, url: &str) -> WsResult<(Vec<u8>, String
     let mut current = reqwest::Url::parse(url).map_err(|e| unavailable(format!("invalid URL: {e}")))?;
     let mut hops = 0;
     let resp = loop {
-        let addr = public_address(state, &current).await?;
-        let mut builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(FETCH_TIMEOUT_SECS)).redirect(reqwest::redirect::Policy::none());
-        if let Some(url::Host::Domain(name)) = current.host() {
-            builder = builder.resolve(name, addr);
-        }
-        let client = builder.build().map_err(|e| WsError::io(e.to_string()))?;
-        let resp = client.get(current.clone()).header(header::ACCEPT, "application/json, text/csv, text/markdown, text/plain, image/*;q=0.9, */*;q=0.5").send().await.map_err(|e| unavailable(format!("fetch failed: {e}")))?;
-        if !resp.status().is_redirection() {
-            break resp;
-        }
+        let resp = get_hop(state, &current, "application/json, text/csv, text/markdown, text/plain, image/*;q=0.9, */*;q=0.5").await?;
+        let Some(next) = redirect_of(&current, &resp)? else { break resp };
         hops += 1;
         if hops > MAX_REDIRECTS {
             return Err(unavailable(format!("more than {MAX_REDIRECTS} redirects")));
         }
-        let location = resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()).ok_or_else(|| unavailable("a redirect without a location".into()))?;
-        current = current.join(location).map_err(|e| unavailable(format!("invalid redirect: {e}")))?;
+        current = next;
     };
     if !resp.status().is_success() {
         return Err(unavailable(format!("the source answered HTTP {}", resp.status().as_u16())));

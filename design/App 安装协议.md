@@ -28,9 +28,9 @@ AppDoc ObjectId + spec_generation -> DeploymentIdentity
 
 `content_handlers` 是可选的声明数组；空数组规范化后省略，非空数组参与 AppDoc ObjectId 与签名。Web App 保留 `permissions`，访问仍须满足用户与 App 的权限交集。
 
-P0 支持 Content Extension `open`：声明包含 App 内唯一的 `handler_id`、正整数 `version`、非空 `selectors` 和 `intents.open`。入口必须是当前 App Web host 内的安全绝对路径，优先级为 0–80，Handler 权限是 App 权限的子集。CLI 打包时校验；scheduler 派生时再次校验，失败时跳过该 App 的全部 Handler 并记录诊断，不阻断安装。具体契约见 [Text Editor §5–7](../src/apps/text_editor/readme.md)。
+P0 支持 Content Extension `open` 和 `share`：声明包含 App 内唯一的 `handler_id`、正整数 `version`、非空 `selectors` 和 `intents`，`intents` 至少有 `open`、`share` 中的一个，两者的字段和校验相同。每个意图的入口必须是当前 App Web host 内的安全绝对路径，优先级为 0–80，Handler 权限是 App 权限的子集。CLI 打包时校验；scheduler 派生时再次校验，失败时跳过该 App 的全部 Handler 并记录诊断，不阻断安装。`open` 的具体契约见 [Text Editor §5–7](../src/apps/text_editor/readme.md)，`share` 的见 [内容扩展机制 §9.5](<sdk/context ext.md>)。
 
-scheduler 从启用且未停止、未删除的 AppSpec 派生 `system/content_registry`，附加内建 Preview；投影不变则不写。注册表仅 scheduler 可写，用户和 App 可读；`users/{user}/content_defaults` 只允许该用户经系统 Shell 修改。卸载与停用通过 AppSpec 收敛移除 Handler。
+scheduler 从启用且未停止、未删除的 AppSpec 派生 `system/content_registry`，附加内建条目（Preview 的 `open`，以及四个 `share`：发消息、发动态、存到我的文件、导入到 AI 工作区）；投影不变则不写。注册表仅 scheduler 可写，用户和 App 可读；`users/{user}/content_defaults` 只允许该用户经系统 Shell 修改。卸载与停用通过 AppSpec 收敛移除 Handler。
 
 ### 2.1 完整 JSON Schema
 

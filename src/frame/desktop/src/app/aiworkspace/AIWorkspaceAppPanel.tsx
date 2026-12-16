@@ -8,7 +8,10 @@
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import './aiworkspace.css'
+import { useI18n } from '../../i18n/provider'
 import { desktopUIStore } from '../../models/DesktopUIDataModel'
+import { standaloneFrame } from '../standalone/frame'
+import { readShareFiles, shareErrorText, useReceivedShare } from '../standalone/share'
 import type { AppContentLoaderProps } from '../types'
 import { AiwsClient, ServiceFailure, unwrap } from './api/client'
 import { denialOf, describeDenial, describeError, OnlineWorkspaceSession, type WorkspaceSession } from './api/session'
@@ -32,6 +35,7 @@ import { LeaveDialog, NewDialog, type LeaveSummary } from './ui/shell/dialogs'
 import type { LaunchTarget } from './ui/shell/WorkspaceShell'
 import { WorkspaceList } from './ui/WorkspaceList'
 import { WorkspaceView, type OfflineActions } from './ui/WorkspaceView'
+import { WorkspaceShareContext } from './ui/share/shareContext'
 import { useAiwsText } from './useAiwsText'
 
 /** Asked by the identity menu: the Desktop runs its own sign-out flow (close guards included). */
@@ -63,6 +67,7 @@ function isGone(failure: unknown): boolean {
 
 export function AIWorkspaceAppPanel(props: Partial<AppContentLoaderProps> & { tab?: TabHost } = {}) {
   const { t, tNode, clauses } = useAiwsText()
+  const { t: desktopT } = useI18n()
   const tab = props.tab ?? null
   const windowId = props.windowId
   const appId = props.app?.id
@@ -110,6 +115,9 @@ export function AIWorkspaceAppPanel(props: Partial<AppContentLoaderProps> & { ta
     }
   }
   /** Files handed over to import ("Import to AI Workspace…"), waiting for the canvas they go to. */
+  const share = useReceivedShare()
+  const importShare = tab && !tab.workspaceId ? share : null
+  const takenShare = useRef<{ requestId: string; handover: number | null } | null>(null)
   const handedOver = useSyncExternalStore(externalImports.subscribe, () => externalImports.snapshot(windowId))
   const phone = usePhone()
 
@@ -227,15 +235,42 @@ export function AIWorkspaceAppPanel(props: Partial<AppContentLoaderProps> & { ta
     const target: HandoverTarget = 'id' in choice.surface
       ? { workspaceId, surfaceId: choice.surface.id }
       : { workspaceId, surfaceId: null, newSurface: { ...choice.surface.create, layout: phone ? 'flow' : 'free' } }
-    if (tab) {
+    if (tab?.workspaceId) {
       if (workspaceId !== tab.workspaceId) throw new Error(t('aiworkspace.handover.otherWorkspaceHere'))
+      externalImports.retarget(id, target)
+      return
+    }
+    // the files are in this page: the workspace opens here, not on its own address
+    if (tab) {
+      if (storeRef.current?.session.workspaceId !== workspaceId) {
+        if (!await confirmLeave(t('aiworkspace.core.app.leave.switch'))) return
+        dispose()
+        await open(workspaceId)
+        if (storeRef.current?.session.workspaceId !== workspaceId) return
+      }
       externalImports.retarget(id, target)
       return
     }
     const destination = await desktopUIStore.openWorkspace(workspaceId)
     if (!destination) throw new Error(t('aiworkspace.core.app.openLinkGone'))
     externalImports.retarget(id, target, null, destination)
-  }, [client, phone, tab, t])
+  }, [client, confirmLeave, dispose, open, phone, tab, t])
+
+  // files another App shared, for the canvas the user picks in the panel
+  useEffect(() => {
+    if (!importShare || takenShare.current?.requestId === importShare.requestId) return
+    if (takenShare.current?.handover) externalImports.cancel(takenShare.current.handover)
+    const taken: { requestId: string; handover: number | null } = { requestId: importShare.requestId, handover: null }
+    takenShare.current = taken
+    readShareFiles(importShare).then((files) => {
+      if (takenShare.current !== taken) return
+      taken.handover = externalImports.offer({ name: files[0]?.name ?? '', files, target: null, onEnd: (placed) => standaloneFrame.settleShare(taken.requestId, placed ? 'done' : 'canceled') }, windowId)
+    }, (failure) => {
+      if (takenShare.current !== taken) return
+      setError(shareErrorText(desktopT, failure) ?? describeError(failure))
+      standaloneFrame.settleShare(taken.requestId, 'canceled')
+    })
+  }, [importShare, desktopT, windowId])
 
   const started = useRef(false)
   useEffect(() => {
@@ -355,7 +390,7 @@ export function AIWorkspaceAppPanel(props: Partial<AppContentLoaderProps> & { ta
   }
 
   const showList = () => {
-    if (tab) { leaveThen(t('aiworkspace.core.app.leave.close'), tab.list); return }
+    if (tab) { leaveThen(t('aiworkspace.core.app.leave.close'), tab.workspaceId ? tab.list : dispose); return }
     desktopUIStore.openAppWindow('aiworkspace', {
       launch: { requestId: crypto.randomUUID(), payload: { action: 'workspace_list' } },
     })
@@ -417,10 +452,10 @@ export function AIWorkspaceAppPanel(props: Partial<AppContentLoaderProps> & { ta
         </div>
       )}
       {store
-        ? <WorkspaceView key={store.session.workspaceId + store.session.sessionId} store={store} client={client} offline={actions} target={target}
+        ? <WorkspaceShareContext.Provider value={tab?.workspaceId ? share : null}><WorkspaceView key={store.session.workspaceId + store.session.sessionId} store={store} client={client} offline={actions} target={target}
             onClose={closeWorkspace} onOpenWorkspaceList={showList} onOpenWorkspace={pick} onLogout={logout} onLogin={login} onHome={goHome}
             identity={{ principal: store.session.principal, dev: client.transport.mode === 'dev-override', guest: isGuestPrincipal(store.session.principal), restricted }}
-            devTools={import.meta.env.DEV || client.transport.mode === 'dev-override'} />
+            devTools={import.meta.env.DEV || client.transport.mode === 'dev-override'} /></WorkspaceShareContext.Provider>
         : (opening || checkingRecent) && !error
           ? <div className="aiws-opening" role="status" data-testid="aiws-opening">{t('aiworkspace.core.app.opening')}</div>
           : fixed ? <button type="button" className="aiws-link" onClick={() => void open(fixed)}>{t('aiworkspace.common.refresh')}</button>

@@ -167,5 +167,7 @@
   "conflictCopy": "競合コピー",
   "untitledFile": "無題.txt",
   "transferInsert": "カーソル位置に挿入",
-  "transferOpen": "テキストエディターで開く"
+  "transferOpen": "テキストエディターで開く",
+  "shareExpired": "この共有は終了しました。元のアプリからもう一度共有してください。",
+  "shareFailed": "共有されたファイルを読み取れませんでした。元のアプリからもう一度共有してください。"
 }

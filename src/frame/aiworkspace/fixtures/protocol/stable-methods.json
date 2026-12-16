@@ -80,6 +80,7 @@
             "owner_principal": "string",
             "public": "boolean",
             "published": "boolean",
+            "share_targets": [],
             "title": "string",
             "updated_at": "string",
             "workspace_id": "string"

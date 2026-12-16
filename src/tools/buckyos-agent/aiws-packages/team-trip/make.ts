@@ -41,6 +41,11 @@ const DATA = {
 
 type Op = Record<string, unknown>;
 type Field = Record<string, unknown>;
+export const shareTargets = [
+  { id: "place", title: "加到地点", selectors: [{ schema: "https://ndn.buckyos.org/schemas/place/v0.json" }], to: "table", target: { entity_id: "places" },
+    fields: { title: "/data/value/name", address: "/data/value/address", lat: "/data/value/geo/lat", lon: "/data/value/geo/lon", url: "/url" } },
+  { id: "photos", title: "传到照片", selectors: [{ mime: ["image/*", "video/*"] }], to: "directory", target: { entity_id: "photos-d" } },
+];
 const opt = (ids: string[]) => ids.map((id) => ({ option_id: id, label: id[0].toUpperCase() + id.slice(1).replace(/-/g, " ") }));
 
 // the standard tables' fields (schemas/standard-tables.md; websdk aiws_schedule.ts todoFields / calendarFields / placeFields)
@@ -421,7 +426,7 @@ function operations(theme: Op, assets: Op[], overview: { layout: Op; blocks: Op[
       name: "Travel illustrations", payload: { kind: "folder", title: "Travel illustrations" } },
     ...assets,
     ...pages,
-    { op: "entity.set_props", entity_id: "root", key: "config", props: { record_selection: { members: ref("plan"), groups: ref("choices"), group_field: "choice", selected_field: "selected" }, default_surface: OVERVIEW, tags: ["旅游"],
+    { op: "entity.set_props", entity_id: "root", key: "config", props: { record_selection: { members: ref("plan"), groups: ref("choices"), group_field: "choice", selected_field: "selected" }, default_surface: OVERVIEW, tags: ["旅游"], share_targets: shareTargets,
       theme: { ...theme, note_look: "sand", note_looks: { "buckyos.place@1": "placeGuide" }, styles: {
         placeGuide: { for: "note", title: "地点攻略", background: "#faf3df", color: "#34342d", inset: [16, 16, 16, 16], background_image: { asset: "art-guide", slice: [16, 16, 16, 16] } },
         sand: { for: "note", title: "旅途 · Travel", background: "#fff6d8", color: "#3a3000" } } } } },

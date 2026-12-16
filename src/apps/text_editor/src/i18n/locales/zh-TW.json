@@ -167,5 +167,7 @@
   "conflictCopy": "衝突副本",
   "untitledFile": "未命名.txt",
   "transferInsert": "插入到游標處",
-  "transferOpen": "在文字編輯器中開啟"
+  "transferOpen": "在文字編輯器中開啟",
+  "shareExpired": "這次分享已經結束，請回到原本的應用程式重新分享。",
+  "shareFailed": "無法讀取分享的檔案，請回到原本的應用程式重新分享。"
 }

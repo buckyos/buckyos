@@ -473,6 +473,12 @@ person and map is visible for 24 hours. It lives in the local block state under 
 the workspace epoch and map creation, outside commits, personal preferences, replicas and exports. Reads filter
 expired positions and the retention sweep removes them.
 
+**Map links.** `map.resolve_link { url }` answers the point a Google Maps link names, as `{ geo: { lat, lon } }`. A short
+link says it only in the address it redirects to (`!3d<lat>!4d<lon>`), so the service follows the redirects, each to a
+Google Maps host at a public address, and reads those addresses alone: a page shows the surroundings of whoever asks, and
+`@lat,lon` is the middle of a view. `geo` is null when the link does not say or 5 seconds pass; only a `url` that is no
+Google Maps link is an error.
+
 **The work log** `ws.work_log { workspace_id, before?, limit?, filter? }` is one timeline, newest first, read from what is
 recorded anyway — never a copy of its own (`store/src/worklog.rs`):
 
@@ -1678,6 +1684,20 @@ the same group. Moving or deleting the selected member clears the group's select
 has already been selected. Affected references need read access to both tables. An implicit clear needs update access to
 the group and carries the current cell revision. The resulting `table.unset_values` participates in undo and replay.
 
+`share_targets` (at most 8 entries) says what the Workspace takes when its user shares something with BuckyOS from
+another App of the device: `{ id, title, selectors, to, target: { entity_id }, fields? }`. `id` has letters, digits, `-`
+and `_` (at most 64) and is unique; `title` (at most 80 characters) names the action, as in “加到地点”. `selectors` (at
+most 8) are those of a content handler: `mime`, `objType`, `schema`, `ext`, `maxSize`. Text is `text/plain`, a link
+`text/uri-list`, a file its own media type and `cyfile`; a place is a link whose `data.schema` is
+`https://ndn.buckyos.org/schemas/place/v0.json`. `to: "table"` adds a row to the table, after the user confirmed it:
+`fields` maps its fields as a scene template's table binding does, the pointers starting at the shared item (`/url`,
+`/title`, `/text`, `/name`, `/data/value/name`) or `{ const }`. `to: "directory"` uploads the files into the directory and
+takes no `fields`. A table's entry is offered for one shared item, a directory's for several when each fits a selector.
+`ws.list` returns in `share_targets` the entries whose table or directory the caller may add to (`append` or `update` on
+that entity, not on the Workspace). An entry that is none of this, or whose target is gone, of another kind or read-only,
+is passed over. A clone, an import and a template keep the entries with the entities they name. The client leaves out an
+entry whose key `<aiws-id>#<id>` is in the user's `content_defaults.disabled`.
+
 **Personal preferences** are not: `user.get_prefs` / `user.set_prefs` keep one JSON object per principal in the service's
 `users.sqlite` (each Workspace has its own origin, so browser storage cannot carry a preference from one to another, nor
 to another device). They follow the person into every Workspace and are never exported, cloned or carried by a template.
@@ -2456,7 +2476,7 @@ browser-first execution and the three wish stages). The list is `server/src/meth
 | `availability.describe` | experimental | `did` → the subject's published `availability_ref` for a caller with a current sharing grant |
 | `availability.free_busy` | experimental | `did`, offset-bearing `from`, `to` → `intervals`, `coverage` after checking the current sharing grant |
 | `ws.time` | stable | none → `server_ms` (unix ms of the service clock); any session, guests included |
-| `ws.list`, `ws.get_info`, `ws.delete` | stable | (`ws.list` items and `ws.get_info` carry `name` when the Workspace has one and `owner: true` when the caller has effective owner access; `ws.get_info.owned_by_caller_user` reports whether the actual account or verified Agent owner owns this workspace; for that owner, an old copy explicitly deselected by `ws.select_name` retains its `former_name`; `ws.get_info.cloned_from` names the source of a clone or a `new` import. `ws.list` items also carry what the home page's cards show (UI 框架 PRD §9.2, K6): `owner_principal`, `updated_at` (the last accepted Commit, else the creation), `opened_at` (when the caller last opened it, or null), `public` (`anonymous` — anonymous access on and something granted to `@guest` — or `published` by path), `live_sessions` (live sessions of it as courseware) and `cover` (the picture chosen in the settings, `{ workspace_id, object_id, media_type }`, see “Covers”, or null). `ws.get_info` carries `settings` (the Workspace's shared settings, the root's `config`, see “Workspace settings”) and `settings_rev`; `record_open: true` records that the caller opened it now, for `opened_at`) |
+| `ws.list`, `ws.get_info`, `ws.delete` | stable | (`ws.list` items and `ws.get_info` carry `name` when the Workspace has one and `owner: true` when the caller has effective owner access; `ws.get_info.owned_by_caller_user` reports whether the actual account or verified Agent owner owns this workspace; for that owner, an old copy explicitly deselected by `ws.select_name` retains its `former_name`; `ws.get_info.cloned_from` names the source of a clone or a `new` import. `ws.list` items also carry what the home page's cards show (UI 框架 PRD §9.2, K6): `owner_principal`, `updated_at` (the last accepted Commit, else the creation), `opened_at` (when the caller last opened it, or null), `public` (`anonymous` — anonymous access on and something granted to `@guest` — or `published` by path), `live_sessions` (live sessions of it as courseware) and `cover` (the picture chosen in the settings, `{ workspace_id, object_id, media_type }`, see “Covers”, or null) and `share_targets` (see “Workspace settings”). `ws.get_info` carries `settings` (the Workspace's shared settings, the root's `config`, see “Workspace settings”) and `settings_rev`; `record_open: true` records that the caller opened it now, for `opened_at`) |
 | `ws.clone` | stable | none → `workspace_id`, `epoch`, `head_seq`, `content_root`, `cloned_from { workspace_id, snapshot }`, `excluded_entities` — a new Workspace the caller owns, copied from what the caller may read (workspace-level `export`; see “Workspace clone”) |
 | `acl.set` | stable | `changes: [{ subject, resource?, allow?, deny? }]` (≤ 500): each replaces the subject's entry on the resource (path or id, default `/`; both empty removes it), all or none, one record; `manage` on each resource, the owner's when `manage` is touched |
 | `acl.query` | stable | `by: entity` (`resource`, `expand?`: every subject with entries on its chain, their effective capabilities, each entry's source — direct, inherited, workspace — and what a denial overrides; macros bound to those groups and who may change them; managers), `by: subject` (`subject?`: its entries; for a group, its members; for a single caller, its judgment — groups and how, `@guest`, judged as), `by: explain` (`resource`, `principal?`: each capability allowed or refused and by which entry), `by: all` (every entry with who wrote it, `complete: true`, for a manager; otherwise the entries that apply to the caller — its own, its groups', `@all`, `@guest` while it is a guest — without who wrote them). Anyone may ask about itself; the rest is the managers' |
@@ -2538,6 +2558,7 @@ browser-first execution and the three wish stages). The list is `server/src/meth
 | `show.start` / `show.heartbeat` / `show.publish` / `show.command` / `show.watch` / `show.notes` / `show.end` | internal | see “Non-public shows” |
 | `presence.heartbeat` / `presence.leave` / `presence.list` | internal | `conn_id` (heartbeat, leave), `surface_id?`, `name?` (a guest's) — see “Presence and the work log” |
 | `map.locations` / `map.set_location` | internal | `entity_id` of a map, `location` on writes — see “Presence and the work log” |
+| `map.resolve_link` | internal | no `workspace_id`. `url`: a Google Maps link → `geo { lat, lon }` or null — see “Map links” |
 | `ws.work_log` | experimental | `before?`, `limit?` (≤ 200, default 50), `filter?: all \| mine \| automation` → `entries`, `next_before`, `more` — see “Presence and the work log” |
 | `session.create`, `session.list`, `session.list_mine`, `session.list_open`, `session.get`, `session.join`, `session.start`, `session.end`, `session.save`, `session.delete`, `session.set_access` | experimental | see “Presentation sessions” |
 | `session.invite`, `session.list_invites`, `session.revoke_invite`, `session.takeover`, `session.command`, `session.sample`, `session.notes`, `session.rtc`, `session.voice` | experimental | see “Presentation sessions” |
@@ -2634,6 +2655,7 @@ a capability on `/` or on a named entity) before the handler, which keeps its fi
 | `presence.list` | internal | may enter |
 | `map.locations` | internal | `read` on `entity_id` |
 | `map.set_location` | internal | `read` on `entity_id`; a signed-in person, own location only |
+| `map.resolve_link` | internal | a signed-in person |
 | `ws.work_log` | experimental | may enter; `read` on each entity; runs as `proc.get` shows them, sessions as `session.list`, the permission record to managers |
 | `diag.list_unretained` | internal | `manage` on `/` |
 | `diag.verify_refs` | internal | `manage` on `/` |

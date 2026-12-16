@@ -397,6 +397,24 @@ fn check_wizard(w: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// `fields { <field id>: <JSON Pointer into the item> | { const } }`: how an item becomes a row of a table.
+pub fn check_fields(v: Option<&Value>) -> Result<(), String> {
+    let fields = v.and_then(Value::as_object).filter(|f| !f.is_empty() && f.len() <= MAX_BINDING_FIELDS).ok_or_else(|| format!("fields: 1…{MAX_BINDING_FIELDS} {{ <field id>: <JSON Pointer into the item> | {{ const }} }}"))?;
+    for (fid, v) in fields {
+        let ok = !fid.is_empty()
+            && fid.len() <= 64
+            && match v {
+                Value::String(p) => is_pointer(p),
+                Value::Object(c) => c.len() == 1 && c.get("const").is_some_and(|x| !x.is_object() && !x.is_array()),
+                _ => false,
+            };
+        if !ok {
+            return Err(format!("fields.{fid}: a JSON Pointer into the item or {{ const: <a text, number, boolean or null> }}"));
+        }
+    }
+    Ok(())
+}
+
 fn check_binding(b: &Value, groups: &BTreeSet<String>) -> Result<(), String> {
     let o = b.as_object().ok_or("a binding is { from, to: group, group } or { from, to: table, table, fields }")?;
     if !o.get("from").and_then(Value::as_str).is_some_and(is_pointer) {
@@ -419,19 +437,7 @@ fn check_binding(b: &Value, groups: &BTreeSet<String>) -> Result<(), String> {
             if !o.get("table").and_then(Value::as_str).is_some_and(aiworkspace_core::id::is_valid_id) {
                 return Err("table is the entity id of a table of the template".into());
             }
-            let fields = o.get("fields").and_then(Value::as_object).filter(|f| !f.is_empty() && f.len() <= MAX_BINDING_FIELDS).ok_or_else(|| format!("fields: 1…{MAX_BINDING_FIELDS} {{ <field id>: <JSON Pointer into the item> | {{ const }} }}"))?;
-            for (fid, v) in fields {
-                let ok = !fid.is_empty()
-                    && fid.len() <= 64
-                    && match v {
-                        Value::String(p) => is_pointer(p),
-                        Value::Object(c) => c.len() == 1 && c.get("const").is_some_and(|x| !x.is_object() && !x.is_array()),
-                        _ => false,
-                    };
-                if !ok {
-                    return Err(format!("fields.{fid}: a JSON Pointer into the item or {{ const: <a text, number, boolean or null> }}"));
-                }
-            }
+            check_fields(o.get("fields"))?;
         }
         _ => return Err("to is group or table".into()),
     }

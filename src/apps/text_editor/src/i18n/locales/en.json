@@ -167,5 +167,7 @@
   "conflictCopy": "conflict copy",
   "untitledFile": "untitled.txt",
   "transferInsert": "Insert at the cursor",
-  "transferOpen": "Open in Text Editor"
+  "transferOpen": "Open in Text Editor",
+  "shareExpired": "This share has ended. Share it again from the other app.",
+  "shareFailed": "The shared files could not be read. Share them again from the other app."
 }
