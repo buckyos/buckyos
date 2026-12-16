@@ -233,10 +233,24 @@ test('UI-P05 insertion: one-shot placement (Esc writes nothing), the main menu, 
   const note = (await cells(api, ws.workspace_id, 'sf-p'))[0]
   expect(Math.abs(note.placement.x - 300)).toBeLessThan(3)
   expect(Math.abs(note.placement.y - 260)).toBeLessThan(3)
-  await expect(page.getByLabel('便签内容')).toBeFocused()
+  const paper = page.getByTestId(`aiws-note-${note.source_id}`)
+  const editor = paper.getByLabel('便签内容')
+  const body = async () => (await api.read(ALICE, ws.workspace_id, note.source_id)).content.payload.body
+  await expect(editor).toBeFocused()
+  expect(await body()).toBe('')
   await page.keyboard.type('放置后直接输入')
   await page.getByTestId('aiws-canvas').click({ position: { x: 900, y: 700 } })
-  await expect.poll(async () => (await api.read(ALICE, ws.workspace_id, note.source_id)).content.payload.body).toBe('放置后直接输入')
+  await expect.poll(body).toBe('放置后直接输入')
+  await paper.locator('.aiws-note-body').click()
+  await page.keyboard.press('Enter')
+  await expect(editor).toHaveValue('放置后直接输入')
+  await editor.fill('')
+  await editor.press('Escape')
+  await expect.poll(body).toBe('')
+  await expect(paper.locator('.aiws-note-body')).toHaveText('（空便签）')
+  await page.getByTestId('aiws-undo').click()
+  await expect.poll(body).toBe('放置后直接输入')
+  await expect(paper.locator('.aiws-note-body')).toHaveText('放置后直接输入')
   // main menu → 插入 → 布局 → 框: at the centre of the view, without asking for a title
   await mainMenu(page, 'aiws-menu-insert', 'aiws-menu-insert-group-layout')
   // the third level is not clipped by the second

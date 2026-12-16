@@ -36,6 +36,56 @@ fn set(id: &str, key: &str, value: Value, rev: u64) -> Value {
     json!({"op":"entity.set_keys","entity_id":id,"keys":[{"key":key,"value":value,"expect":{"rev":rev}}]})
 }
 
+fn canvas_note(source: &str) -> Value {
+    json!({"op":"entity.create","entity_id":"paper","type_id":TYPE_CELL,"parent_id":"page","order_key":"z",
+        "payload":{"view":{"type":"note","version":2},"source_ref":{"entity_id":source}}})
+}
+
+#[test]
+fn canvas_notes_can_be_placed_before_typing_and_cleared_again() {
+    let mut ws = MemWorkspace::new();
+    ws.ok(pages());
+    let blank = annotation("draft", json!({"body":"","style":{"look":"sticky"}}));
+    let inserted = ws.ok(json!([blank,canvas_note("draft")]));
+    let typed = ws.ok(json!([set("draft","body",json!("First line"),inserted)]));
+    let cleared = ws.ok(json!([set("draft","body",json!(""),typed)]));
+    assert_eq!(ws.store.entities["draft"].payload["body"], "");
+    assert!(ws.undo(cleared).is_ok());
+    assert_eq!(ws.store.entities["draft"].payload["body"], "First line");
+    assert!(ws.store.entities["paper"].alive());
+}
+
+#[test]
+fn offline_edits_can_depend_on_a_pending_blank_note() {
+    let mut ws = MemWorkspace::new();
+    ws.ok(pages());
+    let mut replica = Replica::new("alice", "ws_test", "ep_test", ws.store, ws.head_seq, 1);
+    let request = |key: &str, ops: Value| json!({"workspace_id":"ws_test","epoch":"ep_test",
+        "protocol_version":PROTOCOL_VERSION,"idempotency_key":key,"operations":ops});
+    let inserted = replica.submit_local(&request("place", json!([annotation("n",json!({"body":""})),canvas_note("n")])));
+    assert_eq!(inserted["status"], "saved_locally");
+    let rev = inserted["provisional_seq"].as_u64().unwrap();
+    let edited = replica.submit_local(&request("type", json!([set("n","body",json!("Offline"),rev)])));
+    assert_eq!(edited["status"], "saved_locally");
+    replica.rebuild();
+    assert_eq!(replica.working.entities["n"].payload["body"], "Offline");
+    assert!(!replica.confirmed.entities.contains_key("n"));
+}
+
+#[test]
+fn a_blank_canvas_display_cannot_bypass_wall_or_notification_validation() {
+    let mut ws = MemWorkspace::new();
+    ws.ok(pages());
+    let display = canvas_note("n");
+    let wall = card("post","n","wall","s0");
+    let blank = annotation("n",json!({"body":"  "}));
+    ws.fail(json!([blank,wall]));
+    ws.fail(json!([blank,display,wall]));
+    ws.fail(json!([annotation("n",json!({"body":"","notify_all":true})),display]));
+    let posted = ws.ok(json!([annotation("n",json!({"body":"Visible"})),display,wall]));
+    ws.fail(json!([set("n","body",json!(""),posted)]));
+}
+
 #[test]
 fn walls_only_hold_explicit_discussion_roots() {
     let mut ws = MemWorkspace::new();

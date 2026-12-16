@@ -1238,6 +1238,27 @@ fn wall_source(p: &Planner, e: &EntityRow) -> WsResult<()> {
     Ok(())
 }
 
+fn has_note_content(fields: &JsonMap) -> bool {
+    fields.contains_key("image_ref") || fields.get("body").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
+}
+
+// The canvas creates the annotation before its Cell and opens the editor after the Commit.
+// Check the final bindings so that placing, clearing and undoing a blank note all work.
+fn check_blank_note(p: &Planner, note: &EntityRow) -> WsResult<()> {
+    let mut placed = false;
+    for r in p.ov.refs_to(&note.entity_id)?.into_iter().filter(|r| r.kind == "bind" && r.src_selector.is_empty()) {
+        let Some(cell) = p.ov.entity(&r.src_entity_id)?.filter(EntityRow::alive) else { continue };
+        if cell.type_id != TYPE_CELL || !cell.payload.get("view").is_some_and(|v| v["type"] == "note") { continue; }
+        let Some(edge) = p.ov.edge(&cell.entity_id)? else { continue };
+        if p.ov.entity(&edge.parent_id)?.as_ref().is_some_and(is_wall) {
+            return Err(bad("a wall post needs text or a picture"));
+        }
+        placed = true;
+    }
+    if !placed { return Err(bad("a sticky note needs text or a picture")); }
+    Ok(())
+}
+
 pub(crate) fn check_note_walls(p: &Planner) -> WsResult<()> {
     if p.env.replay { return Ok(()); }
     let mut parents = BTreeSet::new();
@@ -1246,8 +1267,15 @@ pub(crate) fn check_note_walls(p: &Planner) -> WsResult<()> {
         if !row.alive() { continue; }
         if row.type_id == TYPE_CELL {
             changed.insert(id.clone());
-        } else if row.type_id == TYPE_ANNOTATION && ["kind", "target", "range"].iter().any(|k| row.key_rev(k) == p.seq()) && row.created_seq != p.seq() {
-            changed.extend(p.ov.refs_to(id)?.into_iter().filter(|r| r.kind == "bind").map(|r| r.src_entity_id));
+        } else if row.type_id == TYPE_ANNOTATION {
+            let created = row.created_seq == p.seq();
+            if !p.env.import && (created || row.key_rev("body") == p.seq() || row.key_rev("image_ref") == p.seq())
+                && row.payload.get("kind").is_some_and(|v| v == "note") && !row.payload.contains_key("target") && !has_note_content(&row.payload) {
+                check_blank_note(p, row)?;
+            }
+            if !created && ["kind", "target", "range"].iter().any(|k| row.key_rev(k) == p.seq()) {
+                changed.extend(p.ov.refs_to(id)?.into_iter().filter(|r| r.kind == "bind").map(|r| r.src_entity_id));
+            }
         } else if row.type_id == TYPE_CONTAINER && container_kind_of(row) == "surface" && !p.env.import {
             if let Some(r) = row.payload.get("config").and_then(|c| c.get("default_note_wall")) {
                 if p.ov.base.entity(id)?.as_ref().and_then(|e| e.payload.get("config")?.get("default_note_wall")) == Some(r) { continue; }
@@ -1991,20 +2019,13 @@ fn check_note_fields(p: &Planner, e: &mut EntityRow, before: Option<&EntityRow>)
     if before.is_none() && fields.contains_key("reaction_order") {
         return Err(bad("reaction_order is set by the backend"));
     }
-    if fields.get("kind").and_then(Value::as_str) == Some("note")
-        && fields.get("target").is_none_or(Value::is_null)
-        && (before.is_none() || fields.get("body") != old("body") || fields.get("image_ref") != old("image_ref"))
-        && !fields.contains_key("image_ref") && fields.get("body").and_then(Value::as_str).is_none_or(|s| s.trim().is_empty()) {
-        return Err(bad("a sticky note needs text or a picture"));
-    }
     if !["image_ref", "checklist", "like", "check", "notify_all"].iter().any(|k| fields.contains_key(*k)) {
         return Ok(());
     }
     if fields.get("kind").and_then(Value::as_str) != Some("note") {
         return Err(bad("discussion fields require a note"));
     }
-    if fields.get("notify_all") == Some(&Value::Bool(true)) && !fields.contains_key("image_ref")
-        && fields.get("body").and_then(Value::as_str).is_none_or(|s| s.trim().is_empty()) {
+    if fields.get("notify_all") == Some(&Value::Bool(true)) && !has_note_content(fields) {
         return Err(bad("notify_all requires text or a picture"));
     }
     if fields.get("notify_all").is_some_and(|v| !v.is_boolean()) {

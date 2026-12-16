@@ -30,6 +30,9 @@ buckyos aiws template create "$TEMPLATE_PKG_ID#team-board" --workspace "$WS" --p
 
 #### Place a sticky note wall
 
+On a regular canvas, create a blank sticky note and its `note` Cell together so the user can type after
+placing it. Supply text or a picture when posting to a wall or setting `notify_all: true`.
+
 Use `buckyos aiws controls describe sticky-note-wall` for the layout rules. Create a `buckyos.container` under
 the surface with `{"kind":"sticky-note-wall","layout":{"mode":"free"}}`. To make this the target of the general
 note shortcut, set the surface’s `config.default_note_wall` to the wall reference. Keep `action:"note"` targeted

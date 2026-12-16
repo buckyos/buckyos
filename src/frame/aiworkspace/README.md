@@ -154,8 +154,10 @@ AssetRef with the caller's permissions and use the existing asset preview routes
 of the discussion readable. With only `comment`, an author may create an image AssetRef in the same folder and
 Commit as the new shared note that uses it. The service checks that the caller staged the object or can already
 read it. The AssetRef can carry `object_id`, `file_name`, `image`, `media_type` and `size`. Content determines its
-media type and size. A free note needs text or a picture. Use an empty body for a picture-only note. Text is
-limited to 4000 characters.
+media type and size. Text is limited to 4000 characters. A picture-only note can have an empty body.
+On a regular canvas, place a blank sticky note by creating its annotation and its `note` Cell in the same
+Commit. The user can then type, clear the text or undo the edit. An unanchored note without a display,
+a new wall post and a note with `notify_all: true` need text or a picture.
 
 `checklist` contains 1 to 50 items with unique, stable `id` and nonempty `text` of up to 200 characters. Record each
 reaction as a shared note in the thread's folder with a plain `target: { entity_id }` and either `like: boolean`

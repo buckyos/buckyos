@@ -393,6 +393,8 @@ async function openSession(number) {
 
 ## 便签墙与讨论
 
+普通画布可以先放置空便签，再输入文字。在同一次 `doc.commit` 中创建 `kind: "note"`、`body: ""` 的注释和通过 `source_ref` 指向它的 `note` Cell。便签墙发帖或设置 `notify_all: true` 时需提供正文或配图。
+
 便签墙是内置布局控件。将 `buckyos.container` 的 `kind` 设为 `sticky-note-wall`，`layout.mode` 设为 `free`。画布可用 `config.default_note_wall: {"entity_id":"wall-id"}` 指定默认墙，快捷发帖的 `target` 仍指向画布。手机全屏需给墙设置 `placement.viewport.device: "phone"` 和 `fill: "primary"`，并将画布的 `config.extend_to_edges` 指向墙。
 
 每个直接子级都是 `view.type: "note"` 的 Cell，同一面墙内 `source_ref` 指向的主帖唯一。主帖放在内容文件夹。自动位置用 `payload.slot` 的 `s0`、`s1` 等编号，`placement.x/y` 都填 `"auto"`，宽高为正数。首次固定通过 `tree.move` 同时写入同一父级、`slot: null`、顺序和固定位置，`expect.rev` 填 Cell 的 `struct_rev`。横坐标是可移动宽度中的比例，纵坐标以行距为单位。`placement.slot_hint` 可记录原槽号。后续移动用 `tree.place`。恢复时重新选择可用槽位。遇到 `SLOT_CONFLICT` 先重读再分配。
