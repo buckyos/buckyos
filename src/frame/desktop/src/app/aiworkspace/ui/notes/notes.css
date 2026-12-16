@@ -132,7 +132,7 @@
 .aiws-root .aiws-reply button[type=submit]:hover:not(:disabled) { background: color-mix(in srgb, var(--cp-message-self-bg), var(--cp-text) 14%) }
 .aiws-reply .aiws-note-mentions { position: absolute; inset: auto 0 calc(100% + 8px); padding: 8px; border: 1px solid var(--cp-border); border-radius: 14px; background: var(--cp-surface-opaque); box-shadow: var(--cp-panel-shadow); z-index: 1 }
 @media (hover: hover) and (pointer: fine) {
-  .aiws-message:not(:hover):not(:focus-within) .aiws-message-tools { opacity: 0 }
+  .aiws-message:not(:hover):not(:focus-within) .aiws-message-meta .aiws-message-tools { opacity: 0 }
 }
 @container (max-width: 460px) {
   .aiws-thread-scroll { padding: 14px 12px 20px }

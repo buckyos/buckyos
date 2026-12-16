@@ -33,6 +33,7 @@ BuckyOS 本身是怎么设计的，见[架构设计](../../doc/zh_CN/README.md)�
 | --- | --- |
 | [在应用里嵌入和 Agent 的对话](app-conversation-embed.md) | 在自己的页面里嵌入系统的会话界面 |
 | [给用户发通知](app-notify.md) | 应用怎么给用户发通知、用户在哪里看到 |
+| [可复用的能力：开发应用](../../doc/zh_CN/reuse-for-apps.md) | 对照表：常见的需求用 SDK 的哪个接口或哪个系统服务。写通用功能之前先查 |
 
 ## 企业版与运维
 

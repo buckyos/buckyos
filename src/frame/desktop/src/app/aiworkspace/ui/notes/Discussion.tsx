@@ -1,5 +1,5 @@
 import { ContextAction } from '../extensions/ContextAction'
-import { useCallback, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useContext, useLayoutEffect, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import { ArrowLeft, ChartNoAxesColumn, CheckCheck, CircleCheck, CircleStop, CornerDownLeft, Pencil, Pin, PinOff, RotateCcw, Send, StickyNote, Trash2, X } from 'lucide-react'
 import { bubbleStyle } from '../../../../components/conversation/history/bubble'
 import type { NotePoll, NoteResolution, Operation } from '../../api/types'
@@ -26,7 +26,14 @@ function useSaveNote() {
   }
 }
 
-export function Reply({ reply, poll, continued }: { reply: AnnotationMark; poll?: NotePoll; continued: boolean }) {
+export type ReplyBubbleProps = { note: AnnotationMark; self: boolean; continued: boolean; tools: ReactNode; children: ReactNode }
+
+export function Reply({ reply, poll, continued, Bubble }: {
+  reply: AnnotationMark
+  poll?: NotePoll
+  continued: boolean
+  Bubble?: ComponentType<ReplyBubbleProps>
+}) {
   const { t, list } = useAiwsText()
   const store = useStore()
   const save = useSaveNote()
@@ -34,18 +41,24 @@ export function Reply({ reply, poll, continued }: { reply: AnnotationMark; poll?
   const { entityId, payload: p } = reply
   const self = who(reply) === store.session.principal
   const editable = self && reply.envelope.capabilities.includes('comment')
+  const tools = draft === undefined && (editable || reply.envelope.capabilities.includes('manage')) && <div className="aiws-message-tools">
+    {editable && !!p.body && <button type="button" aria-label={t('aiworkspace.common.edit')} title={t('aiworkspace.common.edit')} onClick={() => edit(p.body)}><Pencil size={14} /></button>}
+    <button type="button" aria-label={t('aiworkspace.common.delete')} title={t('aiworkspace.common.delete')} onClick={() => void save(entityId, t('aiworkspace.common.delete'), { op: 'entity.delete', entity_id: entityId, expect: { rev: reply.envelope.life_rev } })}><Trash2 size={14} /></button>
+  </div>
+  const Body = Bubble ? 'span' : 'div'
+  const content = <>
+    {p.vote && <small><CheckCheck size={15} />{p.vote.length ? t('aiworkspace.blocks.note.chose', { names: list(poll?.options.filter((o) => p.vote?.includes(o.id)).map((o) => o.text) ?? []) }) : t('aiworkspace.blocks.note.withdrew')}</small>}
+    {p.body && <Body className="aiws-note-body">{p.body}</Body>}
+  </>
+  const message = Bubble
+    ? <Bubble note={reply} self={self} continued={continued} tools={tools}>{content}</Bubble>
+    : <div className="aiws-message-bubble" style={bubbleStyle(self, continued)}>{content}</div>
   return <article className="aiws-message" data-self={self} data-testid="aiws-annotation" data-annotation-id={entityId}>
-    <div className="aiws-message-meta">
+    {!Bubble && <div className="aiws-message-meta">
       <Signature note={reply} full />
-      {draft === undefined && <div className="aiws-message-tools">
-        {editable && !!p.body && <button type="button" aria-label={t('aiworkspace.common.edit')} title={t('aiworkspace.common.edit')} onClick={() => edit(p.body)}><Pencil size={14} /></button>}
-        {(editable || reply.envelope.capabilities.includes('manage')) && <button type="button" aria-label={t('aiworkspace.common.delete')} title={t('aiworkspace.common.delete')} onClick={() => void save(entityId, t('aiworkspace.common.delete'), { op: 'entity.delete', entity_id: entityId, expect: { rev: reply.envelope.life_rev } })}><Trash2 size={14} /></button>}
-      </div>}
-    </div>
-    {draft === undefined ? <div className="aiws-message-bubble" style={bubbleStyle(self, continued)}>
-      {p.vote && <small><CheckCheck size={15} />{p.vote.length ? t('aiworkspace.blocks.note.chose', { names: list(poll?.options.filter((o) => p.vote?.includes(o.id)).map((o) => o.text) ?? []) }) : t('aiworkspace.blocks.note.withdrew')}</small>}
-      {p.body && <div className="aiws-note-body">{p.body}</div>}
-    </div> : <div className="aiws-note-fields aiws-message-edit">
+      {tools}
+    </div>}
+    {draft === undefined ? message : <div className="aiws-note-fields aiws-message-edit">
       <MessageInput value={draft} onChange={edit} label={t('aiworkspace.shell.annotations.body')} focus />
       <div className="aiws-note-row">
         <button type="button" onClick={() => edit(undefined)}>{t('aiworkspace.common.cancel')}</button>

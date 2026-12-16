@@ -685,7 +685,7 @@ test('phone album shares its drawer with canvas objects and releases its header 
   await pill.getByTestId('aiws-album-switch').tap()
   await row.evaluate(el => el.removeAttribute('style'))
   await expect(title).toHaveText('全部照片')
-  await expect(pill.getByTestId('aiws-directory-device')).toHaveCount(0)
+  await expect(album.getByTestId('aiws-directory-device')).toHaveCount(0)
   await page.setViewportSize({ width: 844, height: 390 })
   const insets = await page.addStyleTag({ content: `
     .aiws-canvas-main { --aiws-inset-top: 83px; --aiws-inset-bottom: 21px; }

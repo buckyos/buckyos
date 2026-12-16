@@ -10,7 +10,8 @@
 .aiws-quick-menu button { cursor: pointer; color: var(--cp-accent); }
 .aiws-quick-menu { width: min(340px, 90%); position: absolute; right: 12px; bottom: 84px; z-index: 120; box-shadow: 0 5px 28px #0003; }
 
-.aiws-root .aiws-workspace[data-phone=true] .aiws-canvas-main[data-edge-to-edge] > .aiws-note-start {
+.aiws-root .aiws-workspace[data-phone=true] .aiws-canvas-main[data-edge-to-edge] > .aiws-note-start,
+.aiws-root .aiws-album > .aiws-album-upload {
   bottom: calc(64px + var(--aiws-inset-bottom)); right: calc(18px + env(safe-area-inset-right));
 }
 .aiws-workspace[data-phone=true] .aiws-canvas-main[data-edge-to-edge] > .aiws-quick-menu {

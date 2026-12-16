@@ -2207,7 +2207,8 @@ test.describe('Phone album', () => {
     }
     const checkFrame = async (width: number, height: number) => {
       await expect.poll(() => album.boundingBox()).toEqual({ x: 0, y: 0, width, height })
-      for (const button of await album.locator('.aiws-album-pill button').all()) {
+      await expect(album.getByTestId('aiws-directory-device')).toHaveCount(1)
+      for (const button of await album.locator('.aiws-album-pill button, .aiws-album-upload').all()) {
         await expect(button).toBeInViewport({ ratio: .99 })
         await expect.poll(() => button.evaluate(el => {
           const { x, y, width, height } = el.getBoundingClientRect()
@@ -2224,13 +2225,13 @@ test.describe('Phone album', () => {
     for (const [width, height] of [[320, 568], [844, 390], [390, 844]]) {
       await page.setViewportSize({ width, height })
       await checkFrame(width, height)
-      await expect(album.getByTestId('aiws-directory-device')).toHaveCount(0)
+      const upload = await album.getByTestId('aiws-directory-device').boundingBox()
       await capture('wall-' + width)
       await page.getByTestId('aiws-album-switch').tap()
       await expect(cards).toHaveCount(32)
       await expect.poll(counts).toEqual([6, 13, 7, 6])
-      await expect(album.getByTestId('aiws-directory-device')).toHaveCount(1)
       await checkFrame(width, height)
+      await expect.poll(() => album.getByTestId('aiws-directory-device').boundingBox()).toEqual(upload)
       await expect(cards.first().locator('img').first()).toBeVisible()
       await capture('all-' + width)
       await page.getByTestId('aiws-album-switch').tap()
