@@ -14,6 +14,7 @@ test('UI-SSO1 entry links: create with chosen ways in, Zone-closed ways marked, 
   const ws = await api.demo(ALICE, 'quarterly', `sso1 ${Date.now()}`)
   await openCanvas(page, ALICE, ws.workspace_id)
   await page.getByTestId('aiws-share').click()
+  await page.getByTestId('aiws-share-scope-workspace').check()
   await page.getByTestId('aiws-share-tab-entries').click()
   const entries = page.getByTestId('aiws-share-entries')
   await expect(entries.getByTestId('aiws-share-entry-none')).toBeVisible()

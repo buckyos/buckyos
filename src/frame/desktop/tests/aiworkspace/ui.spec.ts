@@ -478,10 +478,13 @@ test('UI-P16 one-click public link: a guest opens it without signing in, reads a
   await expect(page.getByTestId('aiws-share-panel')).toContainText('无需登录')
   const link = await page.getByTestId('aiws-share-link').inputValue()
   expect(link).not.toMatch(/tok-|gt_/)
-  // what the click wrote: anonymous access on and `@guest` with read + comment, nothing more; the link itself is unchanged
+  // what the click wrote: anonymous access on and `@guest` with read + comment on the canvas, read on what it shows from
+  // elsewhere, nothing on the Workspace; the link itself is unchanged
   const all = await api.rpc(ALICE, 'acl.query', { workspace_id: ws.workspace_id, by: 'all' })
   expect(all.anonymous).toBe(true)
-  expect(all.entries.find((e: { subject: string }) => e.subject === '@guest')?.allow).toEqual(['read', 'comment'])
+  const opened = new Map(all.entries.filter((e: { subject: string }) => e.subject === '@guest').map((e: { resource: { entity_id: string | null }; allow: string[] }) => [e.resource.entity_id, e.allow]))
+  expect(opened.get('sf-analysis')).toEqual(['read', 'comment'])
+  expect(opened.has(null)).toBe(false)
   await page.keyboard.press('Escape')
   await openPermissions(page)
   await expect(page.getByTestId('aiws-perm-anonymous')).toHaveAttribute('data-on', 'true')

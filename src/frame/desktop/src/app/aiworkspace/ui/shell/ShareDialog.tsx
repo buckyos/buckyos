@@ -1,21 +1,23 @@
 import { useWorkspaceEvent } from '../window'
-import { useEffect, useId, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { useCallback, useEffect, useId, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import FocusTrap from '@mui/material/Unstable_TrapFocus'
 import { Check, Copy, Globe, Home, Link2, LockKeyhole, Users, X } from 'lucide-react'
 import { describeError } from '../../api/session'
-import type { Capability } from '../../api/types'
-import { useStore } from '../../state/hooks'
+import { useLoad, useStore } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
+import { entityLabel } from '../sources/dataOps'
 import { Modal } from './dialogs'
-import { useAcl, useAclRead } from '../permissions/aclData'
+import { useAcl, useAclRead, useAclRev } from '../permissions/aclData'
+import { GUEST } from '../permissions/model'
 import { PUBLIC_LINK_CAPABILITIES, shareLink, useShell } from './shellContext'
 import { ShareEntries } from './ShareEntries'
+import { applied, closingCanvas, closingWorkspace, missing, openedApart, openingCanvas, openingWorkspace, showing, visitorsRead } from './shareScope'
 import { publishToHomeStation } from '../homestation/publish'
 
 export function ShareDialog({ onClose }: { onClose: () => void }) {
   const store = useStore()
   const shell = useShell()
-  const { t } = useAiwsText()
+  const { t, list } = useAiwsText()
   const id = useId()
   const [tab, setTab] = useState('link')
   const [copied, setCopied] = useState<'copied' | 'manual' | null>(null)
@@ -33,22 +35,57 @@ export function ShareDialog({ onClose }: { onClose: () => void }) {
     document.addEventListener('keydown', onKey, true)
     return () => document.removeEventListener('keydown', onKey, true)
   }, [ownsEvent, onClose])
-  const link = shareLink(store.session.info(), shell.topMode === 'canvas' ? shell.activeSurface : null)
-  const where = shell.topMode === 'canvas' && shell.activeSurface ? t('aiworkspace.shell.share.whereCanvas', { name: shell.activeSurface.title ?? shell.activeSurface.name ?? '' }) : t('aiworkspace.shell.share.whereWorkspace')
+  // what is shared: the canvas shown, or the whole Workspace (a manager chooses; a link of anyone else's names the canvas)
+  const shownCanvas = shell.topMode === 'canvas' ? shell.activeSurface : null
+  const [whole, setWhole] = useState(false)
+  const canvas = whole ? null : shownCanvas
+  const link = shareLink(store.session.info(), canvas)
+  const canvasName = shownCanvas?.title ?? shownCanvas?.name ?? ''
+  const where = canvas ? t('aiworkspace.shell.share.whereCanvas', { name: canvasName }) : t('aiworkspace.shell.share.whereWorkspace')
   const canManage = store.session.info().capabilities.includes('manage')
-  // the one-click public link (§8.3, 权限需求 §4.2): anonymous access on and `@guest` allowed to read and comment on `/`
+  // the public link (§8.3, 权限需求 §4.2): anonymous access on, and `@guest` allowed to read and comment — on the canvas
+  // with what it shows, or on `/`
   const { api } = useAcl()
   const grants = useAclRead('all', api.all)
-  const guestRoot = grants.data?.entries.find((e) => e.subject === '@guest' && e.resource.entity_id === null)
-  const isPublic = Boolean(grants.data?.anonymous && (guestRoot ? guestRoot.allow.length > 0 : !grants.data.complete))
-  const publicCaps: readonly Capability[] = PUBLIC_LINK_CAPABILITIES
-  // a refusal written for `@guest` elsewhere stays; only what the link needs is no longer refused on `/`
-  const publish = async () => {
-    await api.set([{ subject: '@guest', resource: '/', allow: [...new Set([...(guestRoot?.allow ?? []), ...publicCaps])], deny: (guestRoot?.deny ?? []).filter((c) => !publicCaps.includes(c)) }])
-    await api.setAnonymous(true)
+  const rules = grants.data?.entries ?? []
+  const anonymous = grants.data?.anonymous === true
+  const { outline } = store
+  const workspaceOpen = anonymous && visitorsRead(rules, outline, null)
+  const open = anonymous && visitorsRead(rules, outline, canvas?.entity_id ?? null)
+  const shownId = canManage ? shownCanvas?.entity_id ?? null : null
+  const parts = useLoad(useCallback(() => (shownId ? api.canvas(shownId) : Promise.resolve(null)), [shownId, api]), useAclRev())
+  const shown = canvas ? parts.data?.shown ?? [] : []
+  const unreadable = open && !workspaceOpen ? missing(rules, outline, GUEST, shown) : []
+  // open to anyone by a rule of its own: still so whatever is done here, or (anonymous access off) as soon as it is on
+  const apart = workspaceOpen || (!canvas && !anonymous) ? []
+    : openedApart(applied(rules, closingWorkspace(rules, outline)), outline).filter((e) => !canvas || (e !== canvas.entity_id && e !== parts.data?.content && !shown.includes(e)))
+  const names = (ids: readonly string[]) => {
+    const labels = ids.map((e) => outline.get(e)).filter((e) => e && !e.deleted && !(e.system === 'surface_content' && e.surface_id && ids.includes(e.surface_id))).map((e) => entityLabel(e!))
+    return labels.length > 6 ? `${list(labels.slice(0, 5))} +${labels.length - 5}` : list(labels)
   }
-  // withdrawn: `@guest` stops existing; its entries stay part of the permission design
-  const unpublish = async () => { await api.setAnonymous(false) }
+  const shownNames = names(shown.filter((e) => !unreadable.includes(e) && (!open || visitorsRead(rules, outline, e))))
+  // the canvases first: what they show follows
+  const isCanvas = (e: string) => outline.get(e)?.kind === 'surface'
+  const apartNames = names([...apart.filter(isCanvas), ...apart.filter((e) => !isCanvas(e))])
+  const publish = async () => {
+    await api.setAll(canvas
+      ? [...closingWorkspace(rules, outline), ...openingCanvas(rules, outline, GUEST, await api.canvas(canvas.entity_id), PUBLIC_LINK_CAPABILITIES)]
+      : openingWorkspace(rules, PUBLIC_LINK_CAPABILITIES))
+    if (!anonymous) await api.setAnonymous(true)
+  }
+  const include = async () => { if (canvas) await api.setAll(showing(rules, outline, GUEST, (await api.canvas(canvas.entity_id)).shown)) }
+  // withdrawn: the canvas alone, while visitors still read something else; otherwise `@guest` stops existing (its
+  // entries on the Workspace stay part of the permission design)
+  const unpublish = async () => {
+    if (canvas && !workspaceOpen) {
+      const others = apart.filter((e) => isCanvas(e) && !outline.get(e)?.deleted)
+      const elsewhere = new Set((await Promise.all(others.map(api.canvas))).flatMap((other) => other.shown))
+      const changes = closingCanvas(rules, outline, await api.canvas(canvas.entity_id), elsewhere)
+      const left = openedApart(applied(rules, changes), outline).some((e) => outline.get(e)?.deleted === false)
+      if (!left) await api.setAnonymous(false)
+      await api.setAll(changes)
+    } else await api.setAnonymous(false)
+  }
   const copy = async () => {
     try { await navigator.clipboard.writeText(link); setCopied('copied') } catch { setCopied('manual') }
   }
@@ -81,6 +118,20 @@ export function ShareDialog({ onClose }: { onClose: () => void }) {
             </div>
             <button type="button" className="aiws-tool" aria-label={t('aiworkspace.common.close')} data-testid="aiws-share-close" onClick={onClose}><X size={20} /></button>
           </div>
+          {canManage && shownCanvas && (
+            <fieldset className="aiws-share-scope" disabled={busy}>
+              <legend>{t('aiworkspace.shell.share.scope')}</legend>
+              {[
+                { key: 'canvas', checked: !whole, label: t('aiworkspace.shell.share.scopeCanvas'), note: canvasName },
+                { key: 'workspace', checked: whole, label: t('aiworkspace.shell.share.scopeWorkspace'), note: t('aiworkspace.shell.share.scopeWorkspaceNote') },
+              ].map((option) => (
+                <label key={option.key} className="aiws-share-entry-option">
+                  <input type="radio" name={`${id}-scope`} checked={option.checked} data-testid={`aiws-share-scope-${option.key}`} onChange={() => { setWhole(option.key === 'workspace'); setCopied(null); setFailure(null) }} />
+                  <span>{option.label}<small className="aiws-muted">{option.note}</small></span>
+                </label>
+              ))}
+            </fieldset>
+          )}
           {canManage && (
             <div className="aiws-share-tabs" role="tablist" aria-label={t('aiworkspace.shell.share.label')}>
               {tabs.map(({ key, label, icon: Icon }, index) => (
@@ -101,24 +152,35 @@ export function ShareDialog({ onClose }: { onClose: () => void }) {
                       {copied === 'copied' ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}{t('aiworkspace.shell.share.copyTitle')}
                     </button>
                   </div>
-                  {copied && <div className="aiws-muted" role="status">{copied === 'manual' ? t('aiworkspace.shell.share.copyManually') : t(isPublic ? 'aiworkspace.shell.share.copiedPublic' : 'aiworkspace.shell.share.copied')}</div>}
+                  {copied && <div className="aiws-muted" role="status">{copied === 'manual' ? t('aiworkspace.shell.share.copyManually') : t(open ? 'aiworkspace.shell.share.copiedPublic' : 'aiworkspace.shell.share.copied')}</div>}
                 </section>
                 {grants.data && (
-                  <section className={`aiws-share-access${isPublic ? ' is-public' : ''}`} data-testid="aiws-share-public-state" data-public={isPublic ? 'true' : 'false'}>
+                  <section className={`aiws-share-access${open ? ' is-public' : ''}`} data-testid="aiws-share-public-state" data-public={open ? 'true' : 'false'} data-scope={workspaceOpen ? 'workspace' : open ? 'canvas' : 'none'}>
                     <div className="aiws-share-access-title">
-                      {isPublic ? <Globe size={18} aria-hidden="true" /> : <LockKeyhole size={18} aria-hidden="true" />}
-                      <h3>{t(isPublic ? 'aiworkspace.shell.share.publicTitle' : 'aiworkspace.shell.share.privateTitle')}</h3>
+                      {open ? <Globe size={18} aria-hidden="true" /> : <LockKeyhole size={18} aria-hidden="true" />}
+                      <h3>{t(open ? 'aiworkspace.shell.share.publicTitle' : 'aiworkspace.shell.share.privateTitle')}</h3>
                     </div>
-                    <p className="aiws-muted">{t(isPublic ? 'aiworkspace.shell.share.publicOn' : 'aiworkspace.shell.share.privateNote', { where })}</p>
-                    {canManage && (isPublic
-                      ? <button type="button" data-testid="aiws-share-unpublish" disabled={busy || grants.loading} onClick={() => change('aiworkspace.shell.share.unpublishFailed', unpublish)}>{t('aiworkspace.shell.share.unpublish')}</button>
-                      : <button type="button" data-testid="aiws-share-publish" disabled={busy || grants.loading} title={t('aiworkspace.shell.share.publishHint')} onClick={() => change('aiworkspace.shell.share.publishFailed', publish)}><Globe size={16} aria-hidden="true" />{t('aiworkspace.shell.share.publish')}</button>)}
+                    <p className="aiws-muted">{t(!open ? 'aiworkspace.shell.share.privateNote' : canvas && workspaceOpen ? 'aiworkspace.shell.share.publicWhole' : 'aiworkspace.shell.share.publicOn', { where })}</p>
+                    {canManage && !workspaceOpen && shownNames && <p className="aiws-muted" data-testid="aiws-share-shown">{t('aiworkspace.shell.share.shown', { names: shownNames })}</p>}
+                    {unreadable.length > 0 && <p data-testid="aiws-share-missing">{t('aiworkspace.shell.share.missing', { names: names(unreadable) })}</p>}
+                    {canManage && apartNames && <p className="aiws-muted" data-testid="aiws-share-apart">{t(anonymous ? 'aiworkspace.shell.share.apart' : 'aiworkspace.shell.share.apartNext', { names: apartNames })}</p>}
+                    {canManage && (
+                      <div className="aiws-share-access-actions">
+                        {unreadable.length > 0 && <button type="button" data-testid="aiws-share-include" disabled={busy || grants.loading} onClick={() => change('aiworkspace.shell.share.publishFailed', include)}>{t('aiworkspace.shell.share.include')}</button>}
+                        {(!open || (canvas && workspaceOpen)) && (
+                          <button type="button" data-testid="aiws-share-publish" disabled={busy || grants.loading} title={t('aiworkspace.shell.share.publishHint')} onClick={() => change('aiworkspace.shell.share.publishFailed', publish)}>
+                            <Globe size={16} aria-hidden="true" />{t(!canvas ? 'aiworkspace.shell.share.publishWorkspace' : open ? 'aiworkspace.shell.share.onlyCanvas' : 'aiworkspace.shell.share.publishCanvas')}
+                          </button>
+                        )}
+                        {(open || (!canvas && apart.length > 0)) && <button type="button" data-testid="aiws-share-unpublish" disabled={busy || grants.loading} onClick={() => change('aiworkspace.shell.share.unpublishFailed', unpublish)}>{t('aiworkspace.shell.share.unpublish')}</button>}
+                      </div>
+                    )}
                   </section>
                 )}
                 {!shell.identity.guest && !shell.identity.restricted && (
                   <section className="aiws-share-section" data-testid="aiws-share-homestation">
                     <button type="button" data-testid="aiws-share-homestation-publish" disabled={!store.session.info().public_base} title={store.session.info().public_base ? undefined : t('aiworkspace.home.noPage')}
-                      onClick={() => { if (publishToHomeStation(store.session.info(), shell.topMode === 'canvas' ? shell.activeSurface : null, shell.home === null)) onClose() }}>
+                      onClick={() => { if (publishToHomeStation(store.session.info(), canvas, shell.home === null)) onClose() }}>
                       <Home size={16} aria-hidden="true" />{t('aiworkspace.shell.homestation.publish')}
                     </button>
                     <p className="aiws-muted">{t('aiworkspace.shell.homestation.note', { where })}</p>
@@ -130,7 +192,7 @@ export function ShareDialog({ onClose }: { onClose: () => void }) {
                 {canManage && <button type="button" className="aiws-share-collab" data-testid="aiws-share-collab" onClick={() => { onClose(); shell.openPermissions() }}><Users size={16} aria-hidden="true" />{t('aiworkspace.shell.share.grantInCollab')}</button>}
               </div>
             </div>
-            {canManage && <div id={`${id}-entries-panel`} role="tabpanel" aria-labelledby={`${id}-entries-tab`} hidden={tab !== 'entries'}><ShareEntries client={shell.client} workspaceId={store.session.workspaceId} /></div>}
+            {canManage && <div id={`${id}-entries-panel`} role="tabpanel" aria-labelledby={`${id}-entries-tab`} hidden={tab !== 'entries'}><ShareEntries client={shell.client} workspaceId={store.session.workspaceId} canvas={canvas} shown={names(shown)} /></div>}
           </div>
           {!shell.identity.guest && <div className="aiws-share-dialog-foot aiws-muted">{t('aiworkspace.shell.share.exportHint')}</div>}
         </div>

@@ -12,6 +12,7 @@ import type { WorkspaceSession } from '../../api/session'
 import type { AclAuditItem, AclChange, Json, Result, ShareEntry, Subject } from '../../api/types'
 import { useLoad, useSessionStatus, useStore, type Loaded } from '../../state/hooks'
 import { useShell } from '../shell/shellContext'
+import type { CanvasParts } from '../shell/shareScope'
 
 // ---- the permissions' revision
 
@@ -79,6 +80,9 @@ export function useAclRead<T>(key: string | null, load: () => Promise<T>): Loade
 
 // ---- the calls
 
+/** Changes one `acl.set` takes. */
+const MAX_CHANGES = 500
+
 export type AclApi = ReturnType<typeof makeApi>
 
 function makeApi(shell: ReturnType<typeof useShell>, session: WorkspaceSession) {
@@ -94,6 +98,11 @@ function makeApi(shell: ReturnType<typeof useShell>, session: WorkspaceSession) 
     entity: async (resource: string) => unwrap(await client.aclQueryEntity(ws, resource)),
     subject: async (subject?: string) => unwrap(await client.aclQuerySubject(ws, subject)),
     explain: async (resource: string, principal?: string) => unwrap(await client.aclExplain(ws, resource, principal)),
+    /** A canvas, its content folder, and what it shows from elsewhere: what sharing it opens. */
+    canvas: async (id: string): Promise<CanvasParts> => {
+      const { content, shown } = unwrap(await client.aclQueryCanvas(ws, id))
+      return { id, content: content?.entity_id ?? null, shown: shown.flatMap((r) => r.entity_id ?? []) }
+    },
     entries: async (): Promise<ShareEntry[]> => unwrap(await client.wsListEntries(ws)).entries,
     /** The whole operation record, oldest first (at most `max` records). */
     audit: async (max = 5000): Promise<AclAuditItem[]> => {
@@ -108,6 +117,8 @@ function makeApi(shell: ReturnType<typeof useShell>, session: WorkspaceSession) 
     },
     // writes (each answers the new revision)
     set: async (changes: AclChange[]) => wrote(await client.aclSet(ws, changes)),
+    /** Any number of changes, none included: more than the service takes at once go in turn. */
+    setAll: async (changes: AclChange[]) => { for (let i = 0; i < changes.length; i += MAX_CHANGES) wrote(await client.aclSet(ws, changes.slice(i, i + MAX_CHANGES))) },
     setGroup: async (groupId: string, title?: string, description?: string) => wrote(await client.aclSetGroup(ws, groupId, title, description)),
     deleteGroup: async (groupId: string) => wrote(await client.aclDeleteGroup(ws, groupId)),
     members: async (groupId: string, add: string[], remove: string[] = []) => wrote(await client.aclMembers(ws, groupId, add, remove)),

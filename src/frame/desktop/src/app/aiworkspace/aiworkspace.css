@@ -804,6 +804,10 @@
 .aiws-share-heading { flex: 1; min-width: 0; }
 .aiws-share-heading h2 { margin: 0 0 4px; font-size: 18px; font-weight: 600; line-height: 1.4; }
 .aiws-share-heading p { margin: 0; overflow-wrap: anywhere; }
+.aiws-share-scope { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr)); gap: 8px; margin: 0; padding: 0 24px 12px; border: 0; min-width: 0; }
+.aiws-share-scope legend { padding: 0 0 8px; font-size: 13px; font-weight: 600; }
+.aiws-share-scope input[type='radio'] { flex: 0 0 16px; width: 16px; height: 16px; margin: 0; }
+.aiws-share-scope small { display: block; font-size: 12px; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .aiws-share-tabs { display: flex; gap: 20px; padding: 0 24px; border-bottom: 1px solid var(--cp-border); }
 .aiws-root .aiws-share-tabs button { display: flex; align-items: center; gap: 8px; border: none; border-bottom: 2px solid transparent; border-radius: 0; padding: 10px 2px; background: transparent; color: var(--cp-muted); }
 .aiws-root .aiws-share-tabs button[aria-selected='true'] { color: var(--cp-accent); border-bottom-color: var(--cp-accent); font-weight: 600; }
@@ -820,7 +824,8 @@
 .aiws-share-access-title { display: flex; align-items: center; gap: 8px; }
 .aiws-share-access-title svg { flex: none; color: var(--cp-muted); }
 .aiws-share-access.is-public .aiws-share-access-title svg { color: var(--cp-accent); }
-.aiws-share-access p { margin: 0; }
+.aiws-share-access p { margin: 0; overflow-wrap: anywhere; }
+.aiws-share-access-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .aiws-share-collab { align-self: flex-start; }
 .aiws-share-dialog-foot { flex-shrink: 0; border-top: 1px solid var(--cp-border); padding: 12px 24px; font-size: 12px; }
 .aiws-share-entry-form { display: flex; flex-direction: column; gap: 16px; }
@@ -951,6 +956,7 @@
 .aiws-modal-backdrop:has(> .aiws-share-dialog) { align-items: center; padding: 16px; }
 .aiws-modal-backdrop > .aiws-share-dialog { width: min(600px, 100%); max-height: 100%; padding: 0; gap: 0; overflow: hidden; border-radius: 16px; }
 .aiws-workspace[data-size='narrow'] .aiws-share-dialog-head { padding: 16px 16px 12px; }
+.aiws-workspace[data-size='narrow'] .aiws-share-scope { padding-inline: 16px; }
 .aiws-workspace[data-size='narrow'] .aiws-share-tabs { padding-inline: 16px; gap: 16px; }
 .aiws-workspace[data-size='narrow'] .aiws-share-dialog-body { padding: 16px; }
 .aiws-workspace[data-size='narrow'] .aiws-share-dialog-foot { padding: 12px 16px; }

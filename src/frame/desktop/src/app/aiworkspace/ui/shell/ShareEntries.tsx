@@ -2,21 +2,25 @@
  * account of this Zone, self-registration, DID sign-in — and the logical group whoever comes through joins (an existing
  * group, or one made from a preset), with an optional expiry and a limit on how many may join (UI 框架 PRD §8.5). The
  * link goes to the Zone's entry page (`/sso/entry?service=aiworkspace&entry=<id>`), which signs the visitor in and joins
- * the entry. Ways the Zone switched off stay on the entry but are marked; the Control Panel says which
- * (`auth.entry.describe`), and when it cannot be asked the marks are simply missing. */
+ * the entry. A preset's group covers what the panel shares: the canvas, or the whole Workspace. Ways the Zone switched
+ * off stay on the entry but are marked; the Control Panel says which (`auth.entry.describe`), and when it cannot be
+ * asked the marks are simply missing. */
 
 import { useCallback, useRef, useState } from 'react'
 import type { EntryMethod } from 'buckyos'
 import { describeEntry } from '../../../../api/sso'
 import { unwrap, type AiwsClient } from '../../api/client'
 import { describeError } from '../../api/session'
-import type { Capability, ShareEntry } from '../../api/types'
+import { randomId } from '../../api/ids'
+import type { Capability, EntityEnvelope, ShareEntry } from '../../api/types'
 import { entryUrl, workspaceIdOfHost } from '../../links'
-import { useLoad } from '../../state/hooks'
+import { useLoad, useStore } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
 import { useAcl, useAclRead } from '../permissions/aclData'
-import { CAPS } from '../permissions/model'
+import { CAPS, isGroupId } from '../permissions/model'
+import { entityLabel } from '../sources/dataOps'
 import { PRESETS } from '../sources/presets'
+import { openingCanvas, showing } from './shareScope'
 
 type Methods = ShareEntry['methods']
 
@@ -37,6 +41,12 @@ function presetGroup(caps: readonly Capability[]): string {
   return `share-${CAPS.filter((c) => caps.includes(c)).join('-')}`
 }
 
+/** The group a preset's entries lead into when only a canvas is shared. */
+function canvasGroup(preset: string, canvasId: string): string {
+  const groupId = `canvas-${preset}-${canvasId}`
+  return isGroupId(groupId) ? groupId : `canvas-${preset}-${randomId()}`
+}
+
 /** The ways in the Zone switched off, per entry; an entry the Control Panel could not describe has none listed. */
 async function zoneDisabled(entries: ShareEntry[]): Promise<Record<string, EntryMethod[]>> {
   const out: Record<string, EntryMethod[]> = {}
@@ -52,8 +62,10 @@ async function copyLink(link: string): Promise<boolean> {
   try { await navigator.clipboard.writeText(link); return true } catch { return false }
 }
 
-export function ShareEntries({ client, workspaceId }: { client: AiwsClient; workspaceId: string }) {
+/** `canvas`: what the panel shares; null: the whole Workspace. `shown`: the names of what the canvas shows from elsewhere. */
+export function ShareEntries({ client, workspaceId, canvas, shown }: { client: AiwsClient; workspaceId: string; canvas: EntityEnvelope | null; shown: string }) {
   const { t, dateTime } = useAiwsText()
+  const { outline } = useStore()
   const { api } = useAcl()
   const [tick, setTick] = useState(0)
   const [methods, setMethods] = useState<Methods>({ guest: false, password: true, self_register: false, did_login: true, oauth: true })
@@ -97,11 +109,15 @@ export function ShareEntries({ client, workspaceId }: { client: AiwsClient; work
     else {
       // a preset's group is made once; its entries are then the group's own, edited in the permission editor
       const preset = ENTRY_PRESETS.find((p) => p.id === target) ?? ENTRY_PRESETS[0]
-      groupId = presetGroup(preset.caps)
-      if (!(groups.data?.groups ?? []).some((g) => g.group_id === groupId)) {
-        await api.setGroup(groupId, t('aiworkspace.perm.share.presetGroupTitle', { label: preset.label }))
-        await api.set([{ subject: `@${groupId}`, resource: '/', allow: preset.caps }])
-      }
+      groupId = canvas ? canvasGroup(preset.id, canvas.entity_id) : presetGroup(preset.caps)
+      const made = (groups.data?.groups ?? []).some((g) => g.group_id === groupId)
+      if (!made) await api.setGroup(groupId, t('aiworkspace.perm.share.presetGroupTitle', { label: canvas ? `${[...entityLabel(canvas)].slice(0, 60).join('')} · ${preset.label}` : preset.label }))
+      if (canvas) {
+        // what the canvas came to show since the group was made is added; the rest of its rules is left alone
+        const rules = (await api.all()).entries
+        const parts = await api.canvas(canvas.entity_id)
+        await api.setAll(made ? showing(rules, outline, `@${groupId}`, parts.shown) : openingCanvas(rules, outline, `@${groupId}`, parts, preset.caps))
+      } else if (!made) await api.set([{ subject: `@${groupId}`, resource: '/', allow: preset.caps }])
     }
     const days = Number(expiry)
     const expires_at = expiry ? Math.floor(Date.now() / 1000) + days * 86400 : undefined
@@ -179,7 +195,11 @@ export function ShareEntries({ client, workspaceId }: { client: AiwsClient; work
           </label>
           <button type="submit" className="is-primary" data-testid="aiws-share-entry-create" disabled={busy || !offered || !maxOk}>{t('aiworkspace.shell.share.entryCreate')}</button>
         </div>
-        <div className="aiws-muted">{t('aiworkspace.perm.share.targetHint')}</div>
+        <div className="aiws-muted">
+          {!target.startsWith('@') && <span data-testid="aiws-share-entry-where">{t('aiworkspace.shell.share.entriesWhere', { where: canvas ? t('aiworkspace.shell.share.whereCanvas', { name: entityLabel(canvas) }) : t('aiworkspace.shell.share.whereWorkspace') })} </span>}
+          {t('aiworkspace.perm.share.targetHint')}
+          {!target.startsWith('@') && shown && <p data-testid="aiws-share-entry-shown">{t('aiworkspace.shell.share.entriesShown', { names: shown })}</p>}
+        </div>
       </form>
       {message && <div className={message.kind === 'error' ? 'aiws-error' : 'aiws-muted'} role={message.kind === 'error' ? 'alert' : 'status'} data-testid="aiws-share-entry-message">{message.text}</div>}
       <div className="aiws-share-entry-list">

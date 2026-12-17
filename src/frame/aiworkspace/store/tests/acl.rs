@@ -412,3 +412,62 @@ fn macro_identity_is_the_trigger_bounded_by_an_intersection_group() {
     let q = ws.acl_query(&alice(), &json!({ "by": "entity", "resource": "/data/任务" }), None).unwrap();
     assert_eq!((q["macros"][0]["group_id"].as_str(), q["macros"][0]["editors"][0].as_str()), (Some("signup"), Some("@owner")), "{q}");
 }
+
+/// Sharing one canvas: `acl.query by canvas` names what it shows from elsewhere; entries on just those let a visitor see
+/// the canvas whole and nothing else.
+#[test]
+fn a_canvas_is_shared_without_the_rest_of_the_workspace() {
+    let env = env();
+    let id = project(&env);
+    let h = env.svc.workspace(&id).unwrap();
+    let mut ws = h.lock().unwrap();
+    let canvas = |id: &str, key: &str| [
+        json!({ "op": "entity.create", "entity_id": format!("{id}-content"), "type_id": "buckyos.container", "parent_id": "canvas-content", "order_key": key,
+                "payload": { "kind": "folder", "title": id, "system": "surface_content", "surface_id": id } }),
+        json!({ "op": "entity.create", "entity_id": id, "type_id": "buckyos.container", "parent_id": "surfaces", "order_key": key,
+                "payload": { "kind": "surface", "layout": { "mode": "flow" }, "title": id, "content_folder_id": format!("{id}-content") } }),
+    ];
+    let table = |id: &str, parent: &str, config: Value| json!({ "op": "entity.create", "entity_id": id, "type_id": "buckyos.table-source", "parent_id": parent, "order_key": "y", "name": id,
+        "payload": { "fields": [{ "field_id": "f", "name": "f", "type": "text" }], "config": config } });
+    let cell = |id: &str, parent: &str, source: &str, extra: Value| {
+        let mut payload = json!({ "view": { "type": "table" }, "source_ref": { "entity_id": source } });
+        payload.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        json!({ "op": "entity.create", "entity_id": id, "type_id": "buckyos.cell", "parent_id": parent, "order_key": id, "payload": payload })
+    };
+    let def = |id: &str| json!({ "op": "entity.create", "entity_id": id, "type_id": "buckyos.block-def", "parent_id": "data", "order_key": "x", "name": id,
+        "payload": { "def_id": format!("acme.{id}"), "version": 1, "kind": "html", "title": id, "html": { "html": "<i></i>", "js": "1", "api_version": 1 } } });
+    let mut ops = Vec::from(canvas("one", "x"));
+    ops.extend(canvas("two", "y"));
+    ops.extend([
+        def("cards"), table("shared-table", "data", json!({})), table("other-table", "data", json!({})), table("own-table", "one-content", json!({})), table("two-table", "two-content", json!({})),
+        cell("a", "one", "own-table", json!({})),
+        cell("b", "one", "shared-table", json!({ "config": { "card": { "renderer": { "entity_id": "cards", "version": 1 } } } })),
+        cell("c", "two", "two-table", json!({})),
+        cell("d", "two", "other-table", json!({})),
+    ]);
+    ok(&mut ws, &alice(), Value::Array(ops));
+    let parts = ws.acl_query(&alice(), &json!({ "by": "canvas", "resource": "one" }), None).unwrap();
+    assert_eq!((&parts["resource"]["entity_id"], &parts["content"]["entity_id"]), (&json!("one"), &json!("one-content")), "{parts}");
+    let shown: Vec<&str> = parts["shown"].as_array().unwrap().iter().map(|r| r["entity_id"].as_str().unwrap()).collect();
+    assert_eq!(shown, ["cards", "shared-table"], "{parts}");
+    assert_eq!(ws.acl_query(&alice(), &json!({ "by": "canvas", "resource": "shared-table" }), None).unwrap_err().code, Code::InvalidOperation);
+
+    let mut changes: Vec<Value> = ["one", "one-content"].iter().map(|r| json!({ "subject": "@guest", "resource": r, "allow": ["read", "comment"] })).collect();
+    changes.extend(shown.iter().map(|r| json!({ "subject": "@guest", "resource": r, "allow": ["read"] })));
+    set(&mut ws, Value::Array(changes));
+    ws.acl_set_anonymous(&alice(), true).unwrap();
+    let guest = Caller::guest("gt_YWl3cy1ndWVzdC10b2tlbi1maXh0dXJlLTMyYnl0ZXM").unwrap();
+    for e in ["one", "a", "b", "own-table", "shared-table", "cards"] {
+        assert!(sees(&ws, &guest, e), "{e}");
+    }
+    for e in ["two", "c", "d", "two-table", "other-table", "tasks", "notes", "root"] {
+        assert!(!sees(&ws, &guest, e), "{e}");
+    }
+    assert!(ws.acl_query(&guest, &json!({ "by": "canvas", "resource": "one" }), None).is_err(), "a manager's question");
+    // someone with rights of their own learns what is open to anyone, and only while it is
+    set(&mut ws, json!([{ "subject": "bob", "resource": "/", "allow": ["read"] }]));
+    let seen = |ws: &Workspace| ws.acl_query(&bob(), &json!({ "by": "all" }), None).unwrap()["entries"].as_array().unwrap().iter().filter(|e| e["subject"] == "@guest").count();
+    assert_eq!(seen(&ws), 4);
+    ws.acl_set_anonymous(&alice(), false).unwrap();
+    assert_eq!(seen(&ws), 0);
+}

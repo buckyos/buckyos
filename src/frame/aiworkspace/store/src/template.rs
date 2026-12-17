@@ -558,19 +558,7 @@ impl Workspace {
             if let Some(t) = theme::theme(&e) {
                 add_art(t, &mut queue)?;
             }
-            if matches!(e.type_id.as_str(), TYPE_TABLE | TYPE_CELL) {
-                if let Some(config) = e.payload.get("config") {
-                    let displays = config["displays"].as_array().into_iter().flatten().map(|d| &d["config"]);
-                    for definition in std::iter::once(config).chain(displays) {
-                        let renderer = &definition["card"]["renderer"];
-                        if let Some(id) = renderer["entity_id"].as_str().filter(|_| renderer["version"] == 1 && renderer.get("workspace_id").is_none()) {
-                            if ctx.entity(id)?.is_some_and(|d| d.type_id == TYPE_BLOCK_DEF && d.payload.get("kind").and_then(Value::as_str) == Some("html")) {
-                                queue.push(id.to_string());
-                            }
-                        }
-                    }
-                }
-            }
+            queue.extend(card_renderers(&ctx, &e)?);
             set.insert(cur.clone());
             for edge in ctx.children(&cur)? {
                 queue.push(edge.child_id);
@@ -1185,6 +1173,22 @@ pub(crate) fn can_export_art(ctx: &dyn ReadCtx, access: &Access, e: &EntityRow) 
         return Ok(true);
     }
     Ok(!ctx.refs_to(&e.entity_id)?.iter().any(|r| matches!(r.src_selector.as_str(), theme::SELECTOR | CHECKIN_IMAGE | "image_ref")))
+}
+
+/// The definitions drawing the cards of a table or of a Block showing one (`config.card.renderer`, no reference edge).
+pub(crate) fn card_renderers(ctx: &dyn ReadCtx, e: &EntityRow) -> WsResult<Vec<String>> {
+    let mut out = Vec::new();
+    let Some(config) = e.payload.get("config").filter(|_| matches!(e.type_id.as_str(), TYPE_TABLE | TYPE_CELL)) else { return Ok(out) };
+    let displays = config["displays"].as_array().into_iter().flatten().map(|d| &d["config"]);
+    for definition in std::iter::once(config).chain(displays) {
+        let renderer = &definition["card"]["renderer"];
+        if let Some(id) = renderer["entity_id"].as_str().filter(|_| renderer["version"] == 1 && renderer.get("workspace_id").is_none()) {
+            if ctx.entity(id)?.is_some_and(|d| d.type_id == TYPE_BLOCK_DEF && d.payload.get("kind").and_then(Value::as_str) == Some("html")) {
+                out.push(id.to_string());
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn theme_assets(t: &Value) -> impl Iterator<Item = &str> {

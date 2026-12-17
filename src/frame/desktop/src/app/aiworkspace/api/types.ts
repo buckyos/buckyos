@@ -1228,7 +1228,8 @@ export type AclSubjectKind = 'single' | 'group' | 'fixed' | 'publication'
 export interface AclResource { entity_id: string | null; path: string }
 /** An entry as `acl.query { by: all }` lists it (`updated_*` for managers only). */
 export interface AclEntry { subject: string; kind: AclSubjectKind; resource: AclResource; allow: Capability[]; deny: Capability[]; updated_by?: string; updated_at?: string }
-/** `complete`: the caller is a manager and saw every entry; otherwise only those that apply to it. */
+/** `complete`: the caller is a manager and saw every entry; otherwise only those that apply to it, and what `@guest` is
+ * allowed while anonymous access is on. */
 export interface AclEntryList { entries: AclEntry[]; complete: boolean; owner: string | null; principal: string; anonymous: boolean }
 /** A member spec of a logical group: a principal, `group:<id>`, `contact:<did>#<tag>`, `*`; `via_entry` names the share entry it came through. */
 export interface AclMember { member: string; via_entry: string | null; added_by?: string; added_at?: string }
@@ -1255,6 +1256,8 @@ export interface AclEntitySubject { subject: string; kind: AclSubjectKind; princ
 /** A macro bound to a group with entries on the chain: whoever may change the macro (`editors`) holds the group's capabilities through it (Q10). */
 export interface AclMacroSource { wish: AclResource; group_id: string; mode: 'union' | 'intersection'; capabilities: Capability[]; editors: string[] }
 export interface AclEntityView { by: 'entity'; resource: AclResource; subjects: AclEntitySubject[]; macros: AclMacroSource[]; anonymous: boolean }
+/** `shown`: what the canvas shows that lives outside it and its content folder — a reader of only the canvas needs `read` there. */
+export interface AclCanvasView { by: 'canvas'; resource: AclResource; content: AclResource | null; shown: AclResource[] }
 export interface AclSubjectView {
   by: 'subject'
   subject: string

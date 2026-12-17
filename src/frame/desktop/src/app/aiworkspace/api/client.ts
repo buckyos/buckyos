@@ -8,7 +8,7 @@ import type {
   DerivedRecord, FreshnessInfo, Operation, RelationsInfo, Subject, VersionInfo, WishRollbackResult, WishRunView,
   ShowCommand, ShowLockInfo, ShowNotes, ShowStart, ShowState, ShowWatch, ShareEntry, EntryJoin, WishClaim, WishToolAnswer, WishStageFiles, Publication, Referrer,
   ExtAddFromTemplateResult, TemplateThemeRequest, TemplateThemeResult, ExtBuildResult, ExtExportResult, ExtMigration, ExtPackResult, LibraryPackage, TemplateSchemaInfo, TemplateSpec,
-  AclAuditItem, AclEntityView, AclExplain, AclSubjectView,
+  AclAuditItem, AclCanvasView, AclEntityView, AclExplain, AclSubjectView,
   MapLocation, MapLocations, PresenceList, WorkLogFilter, WorkLogPage,
 } from './types'
 import { commitWithParts, parseAccessDenial, type AccessDenial } from 'buckyos'
@@ -62,6 +62,8 @@ export class AiwsClient {
   aclQuerySubject(ws: Ws, subject?: string) { return this.call<Result<AclSubjectView>>('acl.query', { ...ws, by: 'subject', ...(subject ? { subject } : {}) }) }
   /** §4.4 explain: each capability of `principal` (default: the caller) on the resource and the entry deciding it. */
   aclExplain(ws: Ws, resource: string, principal?: string) { return this.call<Result<AclExplain>>('acl.query', { ...ws, by: 'explain', resource, ...(principal ? { principal } : {}) }) }
+  /** What sharing only a canvas takes (`manage` on it): its content folder and what it shows from elsewhere. */
+  aclQueryCanvas(ws: Ws, resource: string) { return this.call<Result<AclCanvasView>>('acl.query', { ...ws, by: 'canvas', resource }) }
   aclGroups(ws: Ws) { return this.call<Result<{ groups: AclGroup[]; complete: boolean; anonymous: boolean }>>('acl.groups', ws) }
   aclSetGroup(ws: Ws, group_id: string, title?: string, description?: string) {
     return this.call<Result<{ group: { group_id: string; title: string; description: string }; created: boolean; acl_rev: number }>>('acl.set_group', { ...ws, group_id, ...(title !== undefined ? { title } : {}), ...(description !== undefined ? { description } : {}) })

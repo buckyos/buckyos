@@ -899,7 +899,7 @@ impl Workspace {
         Ok(out)
     }
 
-    /// `acl.query { by: entity | subject | explain, … }` (§4.4, R3). `principal`: for `subject` and `explain` about
+    /// `acl.query { by: entity | subject | explain | canvas | all, … }` (§4.4, R3). `principal`: for `subject` and `explain` about
     /// someone else, that caller with its memberships settled by the service (managers only).
     pub fn acl_query(&self, caller: &Caller, p: &Value, other: Option<&Caller>) -> WsResult<Value> {
         let access = self.require_ws_any(caller)?;
@@ -960,15 +960,33 @@ impl Workspace {
                 v["judgment"] = j.to_json(&data);
                 Ok(v)
             }
+            // what sharing only this canvas takes: its content folder, and what it shows from elsewhere in the Workspace
+            "canvas" => {
+                let resource = p.get("resource").and_then(Value::as_str).unwrap_or("/");
+                let scope = self.resolve_resource(&access, resource)?;
+                let now = self.now();
+                let ctx = self.ctx(&now);
+                let canvas = ctx.entity(&scope)?.filter(|e| e.alive() && e.payload.get("kind").and_then(Value::as_str) == Some("surface"))
+                    .ok_or_else(|| WsError::invalid_op(format!("{resource} is not a canvas")))?;
+                if !access.can(&ctx, &scope, Cap::Manage)? {
+                    return Err(WsError::denied("manage capability required on the canvas"));
+                }
+                let content = canvas.payload.get("content_folder_id").and_then(Value::as_str);
+                let shown: Vec<Value> = self.shown_outside(&access, &scope, content)?.iter().map(|id| self.resource_json(&access, id)).collect();
+                Ok(json!({ "ok": true, "by": "canvas", "resource": self.resource_json(&access, &scope),
+                           "content": content.map(|c| self.resource_json(&access, c)), "shown": shown }))
+            }
             // every entry (a manager), or the caller's own: what a client lists before it edits
             "all" => {
                 // a manager sees every entry; anyone else the entries that apply to it — its own, its groups', `@all`, and
-                // `@guest` while it is a guest (Q6: one's own groups, never their members)
+                // `@guest` while it is a guest (Q6: one's own groups, never their members) — and, while anonymous access
+                // is on, what `@guest` is allowed: anyone can see that by signing out
+                let open = |e: &EntryRow| data.anonymous && e.subject == SUBJECT_GUEST && !e.allow.is_empty();
                 let mine = if manage { BTreeSet::new() } else { judge(&data, caller)?.subjects() };
                 let entries: Vec<Value> = data
                     .entries
                     .iter()
-                    .filter(|e| manage || mine.contains(&e.subject))
+                    .filter(|e| manage || mine.contains(&e.subject) || open(e))
                     .map(|e| {
                         let mut v = json!({ "subject": e.subject, "kind": subject_kind(&e.subject), "resource": self.resource_json(&access, &e.scope),
                                             "allow": caps_json(e.allow), "deny": caps_json(e.deny) });
@@ -983,7 +1001,7 @@ impl Workspace {
                 Ok(json!({ "ok": true, "by": "all", "entries": entries, "complete": manage, "owner": if manage { json!(data.owner) } else { Value::Null },
                            "principal": caller.principal, "anonymous": data.anonymous }))
             }
-            other => Err(WsError::invalid_op(format!("by must be entity, subject, explain or all, not {other}"))),
+            other => Err(WsError::invalid_op(format!("by must be entity, subject, explain, canvas or all, not {other}"))),
         }
     }
 

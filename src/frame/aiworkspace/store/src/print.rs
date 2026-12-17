@@ -282,6 +282,8 @@ fn resolve_step(ctx: &SqlCtx, step: &Value) -> WsResult<Result<(EntityRow, Entit
 struct Scope<'a> {
     ctx: &'a SqlCtx<'a>,
     access: &'a Access,
+    /// On a screen: the Blocks pinned to the window and the cards' own drawing too, which paper leaves out.
+    screen: bool,
     content: BTreeSet<String>,
     expanded: BTreeSet<String>,
     denied: BTreeSet<String>,
@@ -290,6 +292,10 @@ struct Scope<'a> {
 }
 
 impl<'a> Scope<'a> {
+    fn new(ctx: &'a SqlCtx<'a>, access: &'a Access, screen: bool) -> Scope<'a> {
+        Scope { ctx, access, screen, content: BTreeSet::new(), expanded: BTreeSet::new(), denied: BTreeSet::new(), unreadable: BTreeMap::new() }
+    }
+
     fn walk(&mut self, root: &str, subtree: bool, at: (&'static str, &str)) -> WsResult<()> {
         let mut queue = vec![(root.to_string(), subtree)];
         while let Some((id, subtree)) = queue.pop() {
@@ -305,6 +311,9 @@ impl<'a> Scope<'a> {
                     continue;
                 }
                 self.content.insert(id.clone());
+                if self.screen {
+                    queue.extend(crate::template::card_renderers(self.ctx, &e)?.into_iter().map(|d| (d, false)));
+                }
                 for r in self.ctx.refs_from(&id)? {
                     if r.src_selector != theme::SELECTOR && SHOWN.contains(&r.kind.as_str()) && r.dst_workspace_id.is_empty() && !r.dst_entity_id.is_empty() {
                         queue.push((r.dst_entity_id.clone(), false));
@@ -314,13 +323,54 @@ impl<'a> Scope<'a> {
             if subtree && self.expanded.insert(id.clone()) {
                 for edge in self.ctx.children(&id)? {
                     let viewport = edge.placement.as_ref().and_then(|p| p.get("viewport"));
-                    if viewport.is_none_or(|v| v["role"] != "toolbar" && (v.get("device").is_some() || v.get("fill").is_some())) {
+                    if self.screen || viewport.is_none_or(|v| v["role"] != "toolbar" && (v.get("device").is_some() || v.get("fill").is_some())) {
                         queue.push((edge.child_id, true));
                     }
                 }
             }
         }
         Ok(())
+    }
+
+    fn walk_art(&mut self, asset: &str, at: (&'static str, &str)) -> WsResult<()> {
+        if self.ctx.entity(asset)?.is_some_and(|e| e.type_id == TYPE_ASSET) && self.access.can(self.ctx, asset, Cap::Export)? {
+            self.walk(asset, false, at)?;
+        }
+        Ok(())
+    }
+
+    /// The theme pictures the canvas `id` shows: its variant's slots, its own over the Workspace's.
+    fn walk_theme(&mut self, root_theme: &Value, id: &str) -> WsResult<()> {
+        let Some(page) = self.ctx.entity(id)? else { return Ok(()) };
+        let local = theme::theme(&page).unwrap_or(&Value::Null);
+        let Some(variant) = local["variant"].as_str().or_else(|| root_theme["variant"].as_str()) else { return Ok(()) };
+        if variant == "plain" || local["images"].as_bool().or_else(|| root_theme["images"].as_bool()) == Some(false) {
+            return Ok(());
+        }
+        let mut slots = root_theme["art"][variant].as_object().cloned().unwrap_or_default();
+        if let Some(overrides) = local["art"][variant].as_object() {
+            slots.extend(overrides.clone());
+        }
+        for asset in slots.values().filter_map(|image| image["entity_id"].as_str()) {
+            self.walk_art(asset, ("surface_id", id))?;
+        }
+        Ok(())
+    }
+
+    /// The Workspace's note styles the notes walked so far use, by look, with their pictures.
+    fn walk_note_styles(&mut self, settings: &Value) -> WsResult<Value> {
+        let mut note_styles = json!({});
+        for id in self.content.clone() {
+            let Some(note) = self.ctx.entity(&id)?.filter(|e| e.type_id == TYPE_ANNOTATION) else { continue };
+            let Some(look) = note.payload.get("style").and_then(|s| s["look"].as_str()) else { continue };
+            let style = &settings["theme"]["styles"][look];
+            if style["for"] != "note" || note_styles.get(look).is_some() { continue; }
+            note_styles[look] = style.clone();
+            for asset in crate::template::note_assets(style) {
+                self.walk_art(asset, ("entity_id", &id))?;
+            }
+        }
+        Ok(note_styles)
     }
 }
 
@@ -362,6 +412,35 @@ fn strip_fields(row: &mut Value, dead: &[String]) {
 }
 
 impl Workspace {
+    /// What the canvas `surface_id` shows that lives outside it and its content `folder`: data, pictures, control
+    /// definitions and what they build on — each of which a reader of only this canvas needs `read` on. Never a
+    /// container (an entry there covers all it holds), nothing private, only what `access` manages.
+    pub(crate) fn shown_outside(&self, access: &Access, surface_id: &str, folder: Option<&str>) -> WsResult<BTreeSet<String>> {
+        let access = access.clone().without_private();
+        let now = self.now();
+        let ctx = self.ctx(&now);
+        let settings = self.settings()?.0;
+        let mut scope = Scope::new(&ctx, &access, true);
+        scope.walk(surface_id, true, ("surface_id", surface_id))?;
+        scope.walk_theme(&settings["theme"], surface_id)?;
+        scope.walk_note_styles(&settings)?;
+        let mut out = BTreeSet::new();
+        'shown: for id in scope.content {
+            if ctx.entity(&id)?.is_none_or(|e| e.type_id == TYPE_CONTAINER) || !access.can(&ctx, &id, Cap::Manage)? {
+                continue;
+            }
+            let mut cur = id.clone();
+            while let Some(edge) = ctx.edge(&cur)? {
+                if edge.parent_id == surface_id || Some(edge.parent_id.as_str()) == folder {
+                    continue 'shown;
+                }
+                cur = edge.parent_id;
+            }
+            out.insert(id);
+        }
+        Ok(out)
+    }
+
     /// What one print of `req.surface_id` holds (README “Printing”), at the current head: nothing is written.
     pub fn print_contents(&self, caller: &Caller, req: &PrintRequest) -> WsResult<PrintContents> {
         let access = self.require_ws_any(caller)?.without_private();
@@ -433,7 +512,7 @@ impl Workspace {
                 Some(f.entity_id)
             }
         };
-        let mut scope = Scope { ctx: &ctx, access: &access, content: BTreeSet::new(), expanded: BTreeSet::new(), denied: BTreeSet::new(), unreadable: BTreeMap::new() };
+        let mut scope = Scope::new(&ctx, &access, false);
         for s in &surfaces {
             scope.walk(s, true, ("surface_id", s))?;
         }
@@ -449,39 +528,13 @@ impl Workspace {
         let settings = self.settings()?.0;
         let mut root_theme = settings.get("theme").filter(|v| v.is_object()).cloned().unwrap_or_else(|| json!({}));
         for id in &surfaces {
-            let Some(page) = ctx.entity(id)? else { continue };
-            let local = theme::theme(&page).unwrap_or(&Value::Null);
-            let Some(variant) = local["variant"].as_str().or_else(|| root_theme["variant"].as_str()) else { continue };
-            if variant == "plain" || local["images"].as_bool().or_else(|| root_theme["images"].as_bool()) == Some(false) {
-                continue;
-            }
-            let mut slots = root_theme["art"][variant].as_object().cloned().unwrap_or_default();
-            if let Some(overrides) = local["art"][variant].as_object() {
-                slots.extend(overrides.clone());
-            }
-            for asset in slots.values().filter_map(|image| image["entity_id"].as_str()) {
-                if ctx.entity(asset)?.is_some_and(|e| e.type_id == TYPE_ASSET) && access.can(&ctx, asset, Cap::Export)? {
-                    scope.walk(asset, false, ("surface_id", id))?;
-                }
-            }
+            scope.walk_theme(&root_theme, id)?;
         }
         theme::retain_art(&mut root_theme, |id| scope.content.contains(id));
         if let Some(styles) = root_theme.get_mut("styles").and_then(Value::as_object_mut) {
             styles.retain(|_, style| style["for"] != "note");
         }
-        let mut note_styles = json!({});
-        for id in scope.content.clone() {
-            let Some(note) = ctx.entity(&id)?.filter(|e| e.type_id == TYPE_ANNOTATION) else { continue };
-            let Some(look) = note.payload.get("style").and_then(|s| s["look"].as_str()) else { continue };
-            let style = &settings["theme"]["styles"][look];
-            if style["for"] != "note" || note_styles.get(look).is_some() { continue; }
-            note_styles[look] = style.clone();
-            for asset in crate::template::note_assets(style) {
-                if ctx.entity(asset)?.is_some_and(|e| e.type_id == TYPE_ASSET) && access.can(&ctx, asset, Cap::Export)? {
-                    scope.walk(asset, false, ("entity_id", &id))?;
-                }
-            }
-        }
+        let note_styles = scope.walk_note_styles(&settings)?;
         for ((key, id), n) in &scope.unreadable {
             issues.push(issue("content_unreadable", &[(key, id), ("detail", &n.to_string())]));
         }
