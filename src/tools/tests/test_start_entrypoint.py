@@ -91,17 +91,43 @@ class BuckyosStartLinuxRootTests(unittest.TestCase):
             self.assertEqual(calls[4][-1], "import start; start.start_system()")
             self.assertEqual(len(calls), 5)
 
-    def test_fresh_install_takes_back_the_whole_tree_and_generates_config_as_the_developer(self) -> None:
+    def test_fresh_install_does_not_chown_migration_state_or_backups(self) -> None:
+        for args, group in (
+            (["--all"], "dev"),
+            (["--all", "--wipe-data"], "dev"),
+            (["--reinstall", "release"], "release"),
+        ):
+            with self.subTest(args=args), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                installed = ("bin", "libexec", "licenses", "etc", "local", "security", "logs", "data", "storage")
+                for name in (*installed, ".node-updater", "migrate-backups", "tools"):
+                    (root / name).mkdir()
+                result, calls, _ = self._run_as_linux_developer(args, root)
+
+                self.assertEqual(result, 0)
+                self.assertEqual(calls[2][:3], ["sudo", "chown", "-R"])
+                self.assertCountEqual(calls[2][4:], [str(root / name) for name in installed])
+                self.assertEqual(calls[3], ["buckyos-update", "--app=buckyos", "--all"])
+                self.assertEqual(calls[4], ["make_config", group])
+                self.assertEqual(calls[5][-1], "import start; start.start_system()")
+
+    def test_fresh_install_takes_back_the_root_nonrecursively(self) -> None:
+        import pwd
+
+        module = _load_start_script()
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            result, calls, _ = self._run_as_linux_developer(["--all"], root)
-
-            self.assertEqual(result, 0)
-            self.assertEqual(calls[2][:3], ["sudo", "chown", "-R"])
-            self.assertEqual(calls[2][4:], [str(root / ".")])
-            self.assertEqual(calls[3], ["buckyos-update", "--app=buckyos", "--all"])
-            self.assertEqual(calls[4], ["make_config", "dev"])
-            self.assertEqual(calls[5][-1], "import start; start.start_system()")
+            (root / ".node-updater").mkdir()
+            with (
+                patch.object(stop, "needs_root", return_value=True),
+                patch.object(pwd, "getpwuid") as user,
+                patch.object(subprocess, "run") as run,
+            ):
+                user.return_value.pw_uid = os.getuid() + 1
+                user.return_value.pw_gid = os.getgid()
+                module.take_back_install_tree(root, install_all=True)
+            owner = f"{os.getuid() + 1}:{os.getgid()}"
+            run.assert_called_once_with(["sudo", "chown", "-h", owner, str(root)], check=True)
 
     def test_skip_update_only_restarts_as_root(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

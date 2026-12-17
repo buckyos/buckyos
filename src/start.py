@@ -362,11 +362,17 @@ def take_back_install_tree(buckyos_root: Path, install_all: bool) -> None:
         return
     import pwd
 
-    names = (".",) if install_all else ("bin", "libexec", "etc", "data/cache")
+    user = pwd.getpwuid(os.getuid())
+    owner = f"{user.pw_uid}:{user.pw_gid}"
+    if install_all:
+        if buckyos_root.exists() and buckyos_root.stat().st_uid != user.pw_uid:
+            subprocess.run(["sudo", "chown", "-h", owner, str(buckyos_root)], check=True)
+        names = ("bin", "libexec", "licenses", "etc", "local", "security", "logs", "data", "storage")
+    else:
+        names = ("bin", "libexec", "etc", "data/cache")
     paths = [str(buckyos_root / name) for name in names if (buckyos_root / name).exists()]
     if paths:
-        user = pwd.getpwuid(os.getuid())
-        subprocess.run(["sudo", "chown", "-R", f"{user.pw_uid}:{user.pw_gid}", *paths], check=True)
+        subprocess.run(["sudo", "chown", "-R", owner, *paths], check=True)
 
 
 def wipe_zone_data(buckyos_root: Path) -> None:
