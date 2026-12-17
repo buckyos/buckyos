@@ -487,3 +487,6 @@ fn internal_meta_key_accepts_config_uri() {
     assert!(is_internal_meta_key("/__meta/revision"));
     assert!(!is_internal_meta_key("obj://config/users/__meta/revision"));
 }
+
+#[path = "trust_keys_tests.rs"]
+mod trust_keys_tests;

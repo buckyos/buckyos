@@ -129,23 +129,16 @@ service_handle(req):
 
 ## trust keys：为什么 boot/config 变化会影响验证结果
 
-trust keys 的核心作用是：把 JWT header 的 `kid` 映射到可用于验签的 `DecodingKey`。
+system-config 验签时先按 JWT 的 `iss` 选公钥，缺失时依次尝试头部的 `kid` 和 `$default`。`verify-hub` 的公钥只来自 `boot/config`，缺失时直接拒绝，避免误查同名用户或设备。
 
 ### system-config 如何初始化与刷新 trust keys
-`src/kernel/sys_config_service/src/main.rs` 里存在一个显式的刷新入口：`handle_refresh_trust_keys()`，其行为（按代码路径）包括：
-- 清空：`TRUST_KEYS.lock().await.clear()`（`src/kernel/sys_config_service/src/main.rs`）
-- 从 `boot/config` 读取 `ZoneConfig` 并导入：
-  - `verify-hub` 的 public key（插入 key `"verify-hub"`）
-  - owner 的 public key（插入 key `"root"`、`"$default"`、以及 `owner_did.to_string()`）
-- 从环境变量 `BUCKYOS_THIS_DEVICE` 读取本机 `DeviceConfig`，并把设备默认 key 同时插入两种 kid：
-  - `device_doc.name`
-  - `device_doc.id.to_string()`
 
-同时：
-- service 启动时会调用 `init_by_boot_config()`，其中第一步就是 `handle_refresh_trust_keys()`（`src/kernel/sys_config_service/src/main.rs`）。
-- system-config 暴露了 rpc 方法 `sys_refresh_trust_keys` 来触发刷新（`src/kernel/sys_config_service/src/main.rs`）。
+`src/kernel/sys_config_service/src/main.rs` 的 `handle_refresh_trust_keys` 处理启动、安全配置写入和显式 `sys_refresh_trust_keys` 请求。它从一次加锁读取的配置构建新表，应用 RBAC 策略后一次替换 `TRUST_KEYS`，同时丢弃动态缓存。表里有以下公钥。
 
-这解释了一个现象：当 `boot/config`（ZoneConfig）发生变化（例如 verify-hub public key 或 owner key 更新）时，旧的 trust keys 会让 token 验签失败或产生不一致行为，必须刷新。
+- `boot/config` 提供 `verify-hub` 的公钥，以及所有者 DID 有效时的所有者公钥，后者以所有者 DID、`root` 和 `$default` 索引。
+- `BUCKYOS_THIS_DEVICE` 提供本机公钥，以设备名和设备 DID 索引。新 Zone 尚无 `boot/config` 时只加载本机公钥，允许引导调度先创建权限策略。显式刷新成功结束引导前必须已有启动配置。
+
+`process_request` 让普通请求共享读锁，覆盖验签、动态公钥回填、鉴权和存储操作。安全配置写入与显式重载独占写锁，防止请求跨越撤权提交。若数据已提交而重载中断或失败，`SECURITY_RELOAD_PENDING` 保持为真，下次请求必须先成功重载。
 
 ### 服务侧 trust keys 的更新时机
 runtime 内部也维护 trust keys，并提供刷新逻辑（`src/kernel/buckyos-api/src/runtime.rs` 的 `refresh_trust_keys()`）。另外其 keep-alive 会周期执行：

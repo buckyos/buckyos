@@ -9,7 +9,7 @@
   - node-daemon 启动阶段反复失败/退出；常见日志包括：
     - `resolve zone did failed! ...` / `parse zone config failed! ...`
     - `zone boot config's owner is not match node_identity's owner_did!`
-  - system-config 启动后无法正确刷新 trust_keys；常见日志包括：
+  - system-config 启动或刷新信任公钥失败时，检查日志与 RPC 错误。
     - `Failed to parse zone config from boot/config: ...`
     - `Missing verify_hub_info from zone_config`
 - Likely cause：
@@ -19,7 +19,7 @@
 - Where to look in code/KV：
   - code: `src/kernel/node_daemon/src/node_daemon.rs`（`looking_zone_boot_config()`；本地 `*.zone.json` 覆盖逻辑 + owner 校验）
   - code: `src/kernel/scheduler/src/main.rs`（boot 期写入 `boot/config`；以及 boot 后调用 `system_config_client.refresh_trust_keys()`）
-  - code: `src/kernel/sys_config_service/src/main.rs`（`handle_refresh_trust_keys()`；日志：`TRUST_KEYS cleared,refresh_trust_keys`、`update owner_public_key ... to trust keys`）
+  - code: `src/kernel/sys_config_service/src/main.rs`（`handle_refresh_trust_keys()`；日志：`published trust keys`、`security config committed but reload failed`）
   - KV: `boot/config`
   - (辅助) did-doc 本地缓存线索：`src/kernel/scheduler/src/system_config_builder.rs`（`local/did_docs/*.doc.json` 缓存命中/缺失提示）
 - Quick confirm steps：

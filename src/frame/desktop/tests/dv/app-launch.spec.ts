@@ -183,6 +183,32 @@ test('two windows of one App keep their sign-in through concurrent refreshes', a
   await context.close()
 })
 
+test('auth.prepare_app_launch stays ready during trust key reloads', async ({ request }) => {
+  test.skip(process.env.BUCKYOS_DV_TRUST_RELOAD !== '1' || !process.env.BUCKYOS_TEST_ZONE_HOST,
+    'Set BUCKYOS_DV_TRUST_RELOAD=1 and BUCKYOS_TEST_ZONE_HOST for an isolated Zone')
+  const { token, refresh } = await apiLogin(request, owner, ownerPassword)
+  try {
+    for (let round = 0; round < 12; round++) {
+      const [launch, reload] = await Promise.all([
+        prepare(request, token, launchApp, `${appOrigin}/`),
+        call(request, 'system_config', 'sys_refresh_trust_keys', {}, token),
+      ])
+      expect(launch.body.error).toBeUndefined()
+      expect(launch.body.result?.status).toBe('ready')
+      const callback = new URL(String(launch.body.result!.callback_url))
+      expect(callback.origin).toBe(appOrigin)
+      const delivered = await request.get(callback.href, { maxRedirects: 0 })
+      expect(delivered.status()).toBe(302)
+      expect((await request.post(`${appOrigin}/sso_logout`)).status()).toBe(200)
+      expect(reload.body).toMatchObject({ result: null })
+    }
+  } finally {
+    const logout = await call(request, 'verify-hub', 'logout', { refresh_token: refresh })
+    expect(logout.body.result).toBe(true)
+  }
+  expect((await prepare(request, token, launchApp, `${appOrigin}/`)).body.result).toEqual({ status: 'source_session_inactive' })
+})
+
 test('prepare_app_launch answers expected failures as statuses and stays protected', async ({ request }) => {
   const { token, refresh } = await apiLogin(request, owner, ownerPassword)
 

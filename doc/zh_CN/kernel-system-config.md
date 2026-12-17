@@ -117,7 +117,9 @@ system-config 只有一个服务进程和一个数据库，服务端对存储加
 
 调度器每一轮的全部决策也是合成一笔 `exec_tx` 写回的，所以节点不会读到“只写了一半”的调度结果。
 
-写入（`set`、`create`、`delete`、`set_by_json_path` 和 `exec_tx`，不含 `append`）涉及 `boot/config` 或 `system/rbac/` 下的键时，system-config 在提交后立即重新加载信任公钥和权限策略。
+任何写操作（含 `append` 和 `exec_tx`）涉及 `boot/config` 或 `system/rbac/` 下的键时，system-config 在提交后立即重新加载信任公钥和权限策略。服务先校验待写入的启动公钥和策略规则的字段数量，拒绝删除 `boot/config`。重载时先构建完整公钥表，权限策略应用成功后再一次替换。其他 kRPC 请求等待安全配置写入和重载完成后再验签、鉴权。
+
+显式调用 `sys_refresh_trust_keys` 失败时，原有公钥表保留。若安全配置已提交而重载失败，写请求会报告这一状态。后续请求先重试重载，成功后再处理请求，避免已撤销的权限继续生效。
 
 客户端有一层缓存：`SystemConfigClient` 只缓存 `services/` 和 `system/rbac/` 下的键，有效期 10 秒；通过同一个客户端写入会让对应缓存失效。所以别的进程改了服务信息或权限策略，最多要过 10 秒才能被看到。权限策略有一个例外：其他服务通过 runtime 做鉴权时，判定为拒绝会绕过缓存重读一次策略再判断（每个进程每秒最多一次），让刚授予的权限尽快生效。system-config 自己则在策略写入后立即重新加载。
 
@@ -131,7 +133,7 @@ system-config 只有一个服务进程和一个数据库，服务端对存储加
 
 每个请求都带一个由 verify-hub（统一登录和签发会话令牌的服务）签发的会话令牌，system-config 先验证令牌，再按 RBAC 策略同时检查用户和应用两侧的身份。会话令牌、角色和策略的来源都在 [权限与隐私](permission-and-privacy.md) 里讲，这里只写 system-config 特有的部分。
 
-信任公钥来自 `boot/config` 里的 verify-hub 公钥和所有者公钥，以及本设备的公钥。遇到不在其中的签发人时，如果它是管理员级的账号（root 或管理员类型），或是已登记的 OOD、普通节点，system-config 从自己的库里读出它的 DID 文档取得公钥，并缓存下来。
+信任公钥来自 `boot/config` 里的 verify-hub 公钥和所有者公钥，以及本设备的公钥。`verify-hub` 只能使用启动配置里的公钥。遇到其他未缓存的签发人时，如果它是管理员级的账号（root 或管理员类型），或是已登记的 OOD、普通节点，system-config 从自己的库里读出它的 DID 文档取得公钥，并缓存下来。
 
 键 `k` 对应的资源路径是 `obj://config/<k>`；读和列目录检查 `read`，各种写操作检查 `write`，`exec_tx` 里的每个键都单独检查。规则可以用和角色同名的占位符指代请求者自己，例如 `users` 角色的 `obj://config/users/{users}/*` 只允许用户读自己名下的键，`app` 角色的 `obj://config/users/{user}/apps/{app}/settings` 只允许应用读写自己的设置。按默认策略，普通用户和应用只能读写自己名下的键，读启动配置和各服务的 `info`；`services/` 下的系统服务目前都在 `kernel` 角色里，可以读写全部键。
 
