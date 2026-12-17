@@ -23,6 +23,7 @@ struct DirectoryData {
     zone_owner: Option<String>,
     users: HashMap<String, UserSettings>,
     docs: HashMap<String, UserDoc>,
+    user_keys: HashMap<String, jsonwebtoken::jwk::Jwk>,
     invites: HashMap<String, ExclusiveInvite>,
     sso: SsoSettings,
     apps: HashSet<(String, String)>,
@@ -127,6 +128,14 @@ impl ZoneDirectory for MemoryDirectory {
 
     async fn user_doc(&self, user_id: &str) -> Result<Option<UserDoc>> {
         Ok(self.data().docs.get(user_id).cloned())
+    }
+
+    async fn user_auth_key(&self, user_id: &str) -> Result<Option<DecodingKey>> {
+        Ok(self
+            .data()
+            .user_keys
+            .get(user_id)
+            .map(|jwk| DecodingKey::from_jwk(jwk).unwrap()))
     }
 
     async fn zone_owner_user_id(&self) -> Result<Option<String>> {
@@ -3528,4 +3537,373 @@ async fn login_by_jwt_refuses_an_owner_sudo_statement() {
     hub.handle_sudo_by_jwt(&statement, &system_target("control-panel"), None, None)
         .await
         .expect("the refused login does not consume the statement");
+}
+
+/// A key pair registered for nobody yet.
+fn new_key() -> (EncodingKey, jsonwebtoken::jwk::Jwk) {
+    let (pem, jwk) = generate_ed25519_key_pair();
+    (
+        EncodingKey::from_ed_pem(pem.as_bytes()).unwrap(),
+        serde_json::from_value(jwk).unwrap(),
+    )
+}
+
+/// Registers `jwk` for the account, as the hub would have read and cached it.
+async fn register_user_key(zone: &MemoryDirectory, user: &str, jwk: &jsonwebtoken::jwk::Jwk) {
+    zone.data().user_keys.insert(user.to_string(), jwk.clone());
+    cache_trustkey(
+        user,
+        DecodingKey::from_jwk(jwk).unwrap(),
+        TrustedIssuerKind::User,
+    )
+    .await;
+}
+
+/// An active account with its own key.
+async fn add_key_user(zone: &MemoryDirectory, prefix: &str, user_type: UserType) -> (String, EncodingKey) {
+    let user = unique_user(prefix);
+    zone.add_user(&user, user_type, Some("stored"));
+    let (private_key, jwk) = new_key();
+    register_user_key(zone, &user, &jwk).await;
+    (user, private_key)
+}
+
+fn cli_assertion(
+    private_key: &EncodingKey,
+    iss: &str,
+    sub: &str,
+    mutate: impl FnOnce(&mut serde_json::Map<String, Value>),
+) -> String {
+    let now = buckyos_get_unix_timestamp();
+    let mut claims = json!({
+        "iss": iss,
+        "sub": sub,
+        "appid": "buckycli",
+        "jti": rand::thread_rng().gen::<u64>().to_string(),
+        "iat": now,
+        "exp": now + 60,
+    });
+    mutate(claims.as_object_mut().unwrap());
+    jsonwebtoken::encode(
+        &jsonwebtoken::Header::new(Algorithm::EdDSA),
+        &claims,
+        private_key,
+    )
+    .unwrap()
+}
+
+async fn cli_denial(hub: &VerifyHubServer, jwt: &str) -> Option<(DenyReason, Option<String>)> {
+    denial_reason(
+        &hub.handle_login_by_jwt(jwt, &system_target("buckycli"))
+            .await
+            .unwrap_err(),
+    )
+}
+
+#[tokio::test]
+async fn an_account_key_opens_one_short_cli_session_without_refresh() {
+    setup_test_environment().await;
+    let (hub, zone) = test_hub();
+    let target = system_target("buckycli");
+    for user_type in [UserType::User, UserType::Admin] {
+        let (user, private_key) = add_key_user(&zone, "cli", user_type).await;
+        let before = buckyos_get_unix_timestamp();
+        // The claimed sudo is the client's word and is not signed into the session.
+        let jwt = cli_assertion(&private_key, &user, &user, |c| {
+            c.insert("sudo".into(), json!(true));
+        });
+        let pair = hub.handle_login_by_jwt(&jwt, &target).await.unwrap();
+        let after = buckyos_get_unix_timestamp();
+        assert_eq!(pair.refresh_token, "");
+        let token = decoded(&pair.session_token);
+        let claims = validate_verify_hub_token_claims(&token, TokenUse::Session).unwrap();
+        assert_eq!(claims.principal_kind, SessionPrincipalKind::User);
+        assert_eq!(claims.target, target);
+        assert_eq!(token.sub.as_deref(), Some(user.as_str()));
+        assert_eq!(token_auth_method(&token), Some(AuthMethod::Assertion));
+        assert!(!token.sudo);
+        assert!((before + 180..=after + 180).contains(&token.exp.unwrap()));
+        assert!(!ceiling_of(&pair.session_token).restricted);
+        let key = session_key_of(&pair.session_token);
+        assert!(hub.families().get(&key).await.unwrap().is_none());
+        assert!(hub
+            .handle_verify_token(&pair.session_token, Some(target.clone()))
+            .await
+            .unwrap());
+
+        let again = cli_assertion(&private_key, &user, &user, |_| {});
+        let next = hub.handle_login_by_jwt(&again, &target).await.unwrap();
+        assert_ne!(session_key_of(&next.session_token), key);
+        assert_ne!(decoded(&next.session_token).jti, token.jti);
+
+        let mut expired = token.clone();
+        expired.exp = Some(after - 120);
+        let expired = signed_verify_hub_token(expired).await;
+        assert!(hub
+            .handle_verify_token(&expired, Some(target.clone()))
+            .await
+            .is_err());
+    }
+}
+
+#[tokio::test]
+async fn cli_login_refuses_everyone_but_the_account_itself() {
+    let owner_key = setup_test_environment().await;
+    let (hub, zone) = test_hub();
+    let (alice, alice_key) = add_key_user(&zone, "alice", UserType::Admin).await;
+    let (bob, bob_key) = add_key_user(&zone, "bob", UserType::User).await;
+    let state = |detail: &str| Some((DenyReason::CredentialState, Some(detail.to_string())));
+
+    let jwt = cli_assertion(&bob_key, &bob, &alice, |_| {});
+    assert_eq!(cli_denial(&hub, &jwt).await, state("login_assertion_subject_mismatch"));
+    let jwt = cli_assertion(&alice_key, &alice, &alice, |c| {
+        c.insert("exp".into(), json!(buckyos_get_unix_timestamp() - 120));
+    });
+    assert_eq!(cli_denial(&hub, &jwt).await, state("login_assertion_expired"));
+    let jwt = cli_assertion(&alice_key, &alice, &alice, |c| {
+        c.insert("jti".into(), json!(" "));
+    });
+    assert_eq!(cli_denial(&hub, &jwt).await, state("login_assertion_invalid"));
+    let jwt = cli_assertion(&alice_key, &alice, &alice, |c| {
+        c.insert("purpose".into(), json!("sudo"));
+    });
+    assert_eq!(cli_denial(&hub, &jwt).await, state("login_assertion_is_sudo_statement"));
+    let target = system_target("buckycli");
+    type Claims = serde_json::Map<String, Value>;
+    let malformed: [fn(&mut Claims); 4] = [
+        |c| {
+            c.remove("jti");
+        },
+        |c| {
+            c.insert("appid".into(), json!("control-panel"));
+        },
+        |c| {
+            c.insert("target_kind".into(), json!("system"));
+        },
+        |c| {
+            c.insert("token_use".into(), json!("session"));
+        },
+    ];
+    for mutate in malformed {
+        let jwt = cli_assertion(&alice_key, &alice, &alice, mutate);
+        assert!(hub.handle_login_by_jwt(&jwt, &target).await.is_err());
+    }
+    // The assertion names the target: it opens no other one.
+    let jwt = cli_assertion(&alice_key, &alice, &alice, |_| {});
+    assert!(hub
+        .handle_login_by_jwt(&jwt, &system_target("control-panel"))
+        .await
+        .is_err());
+
+    // The owner key signs in the Zone owner's own account only.
+    let jwt = cli_assertion(&owner_key, "root", &alice, |_| {});
+    assert_eq!(cli_denial(&hub, &jwt).await, state("login_assertion_subject_mismatch"));
+    zone.data().zone_owner = Some(alice.clone());
+    let jwt = cli_assertion(&owner_key, "root", &alice, |_| {});
+    let pair = hub.handle_login_by_jwt(&jwt, &target).await.unwrap();
+    assert_eq!(pair.refresh_token, "");
+    assert_eq!(decoded(&pair.session_token).sub.as_deref(), Some(alice.as_str()));
+    let jwt = cli_assertion(&owner_key, "root", &bob, |_| {});
+    assert_eq!(cli_denial(&hub, &jwt).await, state("login_assertion_subject_mismatch"));
+    let jwt = cli_assertion(&owner_key, "root", "root", |_| {});
+    assert!(hub.handle_login_by_jwt(&jwt, &target).await.is_err());
+
+    let (limited, limited_key) = add_key_user(&zone, "limited", UserType::Limited).await;
+    let jwt = cli_assertion(&limited_key, &limited, &limited, |_| {});
+    assert_eq!(
+        cli_denial(&hub, &jwt).await.map(|(reason, _)| reason),
+        Some(DenyReason::SessionKindNotAllowed)
+    );
+    zone.update_user(&bob, |user| user.state = UserState::Suspended("test".into()));
+    let jwt = cli_assertion(&bob_key, &bob, &bob, |_| {});
+    assert_eq!(cli_denial(&hub, &jwt).await, Some((DenyReason::AccountState, None)));
+    zone.data().users.remove(&alice);
+    let jwt = cli_assertion(&alice_key, &alice, &alice, |_| {});
+    assert!(hub.handle_login_by_jwt(&jwt, &target).await.is_err());
+}
+
+#[tokio::test]
+async fn cli_login_follows_the_registered_key() {
+    setup_test_environment().await;
+    let (hub, zone) = test_hub();
+    let target = system_target("buckycli");
+    let (user, old_key) = add_key_user(&zone, "rotate", UserType::Admin).await;
+    let jwt = cli_assertion(&old_key, &user, &user, |_| {});
+    hub.handle_login_by_jwt(&jwt, &target).await.unwrap();
+
+    // The account's document now names another key; the hub still has the old one cached.
+    let (new_private, new_jwk) = new_key();
+    zone.data().user_keys.insert(user.clone(), new_jwk.clone());
+    let jwt = cli_assertion(&old_key, &user, &user, |_| {});
+    assert_eq!(
+        cli_denial(&hub, &jwt).await,
+        Some((DenyReason::CredentialState, Some("login_assertion_invalid".into())))
+    );
+    assert!(load_trustkey_from_cache(&user).await.is_none());
+
+    register_user_key(&zone, &user, &new_jwk).await;
+    let jwt = cli_assertion(&new_private, &user, &user, |_| {});
+    hub.handle_login_by_jwt(&jwt, &target).await.unwrap();
+    zone.data().user_keys.remove(&user);
+    let jwt = cli_assertion(&new_private, &user, &user, |_| {});
+    assert!(hub.handle_login_by_jwt(&jwt, &target).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cli_assertion_signs_in_once_even_concurrently() {
+    setup_test_environment().await;
+    let (hub, zone) = test_hub();
+    let (user, private_key) = add_key_user(&zone, "replay", UserType::User).await;
+    let jwt = cli_assertion(&private_key, &user, &user, |_| {});
+    let logins = (0..16).map(|_| {
+        let (hub, jwt) = (hub.clone(), jwt.clone());
+        tokio::spawn(async move {
+            hub.handle_login_by_jwt(&jwt, &system_target("buckycli")).await
+        })
+    });
+    let mut issued = 0;
+    for login in logins.collect::<Vec<_>>() {
+        match login.await.unwrap() {
+            Ok(_) => issued += 1,
+            Err(error) => assert_eq!(
+                denial_reason(&error),
+                Some((DenyReason::CredentialState, Some("login_assertion_used".into())))
+            ),
+        }
+    }
+    assert_eq!(issued, 1);
+}
+
+#[tokio::test]
+async fn a_cli_session_cannot_be_refreshed_or_delegated() {
+    setup_test_environment().await;
+    let (hub, zone) = test_hub();
+    let (user, private_key) = add_key_user(&zone, "norefresh", UserType::Admin).await;
+    let jwt = cli_assertion(&private_key, &user, &user, |_| {});
+    let pair = hub
+        .handle_login_by_jwt(&jwt, &system_target("buckycli"))
+        .await
+        .unwrap();
+    for presented in ["", pair.session_token.as_str()] {
+        assert_eq!(
+            denial_reason(&hub.handle_refresh_token(presented).await.unwrap_err()),
+            Some((DenyReason::CredentialState, Some("refresh_token_invalid".into())))
+        );
+    }
+    assert!(hub
+        .handle_delegate_user_session(
+            Some(&cp_caller().await),
+            &pair.session_token,
+            &system_target("aiworkspace"),
+        )
+        .await
+        .is_err());
+
+    // A family another build may have stored answers neither its current nor its previous token.
+    let session = |user: &str| SessionSubject {
+        subject: user.to_string(),
+        principal_kind: SessionPrincipalKind::User,
+        target: system_target("buckycli"),
+        session_id: rand::thread_rng().gen(),
+        claims: FamilyClaims::account(AuthMethod::Assertion, UserType::Admin),
+    };
+    let ended = Some((
+        DenyReason::CredentialState,
+        Some("refresh_session_invalidated".to_string()),
+    ));
+    let current = hub.issue_family(session(&user), None, None).await.unwrap();
+    assert_eq!(
+        denial_reason(&hub.handle_refresh_token(&current.refresh_token).await.unwrap_err()),
+        ended
+    );
+    let key = session_key_of(&current.refresh_token);
+    assert!(hub.families().get(&key).await.unwrap().is_none());
+
+    let now = buckyos_get_unix_timestamp();
+    let grace = session(&user);
+    let claims = grace.claims.clone();
+    let previous = hub.issue_family(grace, None, None).await.unwrap();
+    let key = session_key_of(&previous.refresh_token);
+    let jti = decoded(&previous.refresh_token).jti.unwrap();
+    assert!(matches!(
+        hub.families()
+            .rotate(&key, &jti, &fresh_stamp(now, None), &claims, now)
+            .await
+            .unwrap(),
+        RefreshCommit::Committed
+    ));
+    assert_eq!(
+        denial_reason(&hub.handle_refresh_token(&previous.refresh_token).await.unwrap_err()),
+        ended
+    );
+    assert!(hub.families().get(&key).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_device_keeps_its_refreshable_cli_session() {
+    let private_key = setup_test_environment().await;
+    let hub = test_server();
+    let jwt = cli_assertion(&private_key, "ood1", "ood1", |_| {});
+    let pair = hub
+        .handle_login_by_jwt(&jwt, &system_target("buckycli"))
+        .await
+        .unwrap();
+    let token = decoded(&pair.session_token);
+    assert_eq!(token_principal_kind(&token).unwrap(), SessionPrincipalKind::Device);
+    let refreshed = hub.handle_refresh_token(&pair.refresh_token).await.unwrap();
+    assert_ne!(refreshed.refresh_token, pair.refresh_token);
+    let grace = hub.handle_refresh_token(&pair.refresh_token).await.unwrap();
+    assert_eq!(grace.refresh_token, refreshed.refresh_token);
+}
+
+#[tokio::test]
+async fn no_other_login_opens_an_account_cli_session() {
+    let private_key = setup_test_environment().await;
+    let (hub, zone) = test_hub();
+    let (user, user_key) = add_key_user(&zone, "others", UserType::Admin).await;
+    zone.data().zone_owner = Some(user.clone());
+    let cli = system_target("buckycli");
+    let control_panel = system_target("control-panel");
+
+    let nonce = login_nonce();
+    let proof = password_proof("stored", nonce);
+    assert!(hub.handle_login_by_password(&user, &proof, &cli, nonce).await.is_err());
+    let nonce = login_nonce();
+    let proof = password_proof("stored", nonce);
+    assert!(hub
+        .handle_sudo_by_password(&user, &proof, &cli, None, nonce, Some(180))
+        .await
+        .is_err());
+    let statement = owner_sudo_statement(&private_key, &user, |c| {
+        c.insert("appid".into(), json!("buckycli"));
+    });
+    assert!(hub.handle_sudo_by_jwt(&statement, &cli, None, None).await.is_err());
+
+    let nonce = login_nonce();
+    let wrong = password_proof("wrong", nonce);
+    assert!(matches!(
+        hub.handle_login_by_password(&user, &wrong, &control_panel, nonce).await,
+        Err(RPCErrors::InvalidPassword)
+    ));
+    let nonce = login_nonce();
+    let proof = password_proof("stored", nonce);
+    let login = hub
+        .handle_login_by_password(&user, &proof, &control_panel, nonce)
+        .await
+        .unwrap();
+    assert!(hub
+        .handle_delegate_user_session(Some(&cp_caller().await), &login.session_token, &cli)
+        .await
+        .is_err());
+    let refreshed = hub.handle_refresh_token(&login.refresh_token).await.unwrap();
+    let token = decoded(&refreshed.session_token);
+    let claims = validate_verify_hub_token_claims(&token, TokenUse::Session).unwrap();
+    assert_eq!(claims.target, control_panel);
+    assert_eq!(token_auth_method(&token), Some(AuthMethod::Password));
+    assert!(!token.sudo);
+
+    // An App the account has no installation of still needs one, whoever signs.
+    let app = format!("buckycli@{user}");
+    let jwt = cli_assertion(&user_key, &user, &user, |_| {});
+    assert!(hub.handle_login_by_jwt(&jwt, &app_target(&app)).await.is_err());
 }

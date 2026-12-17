@@ -295,7 +295,7 @@ buckyos app status hello-script.alice.bns.did
 
 安装前命令会打印预检结果并要求确认，在脚本里执行时加 `--yes`。`app status` 显示 `READY` 后，用 `web_hosts` 里的子域名访问 `https://<子域名>.<Zone 域名>/`。
 
-只有 Zone 管理员或管理员的读写模式 Agent 能安装应用。用控制面板登录得到的会话安装时，需要 sudo 会话（输入密码确认）。包的风险等级高时（例如未签名，或来自不认识的发布者），Agent 不能直接安装，需要管理员的密码。
+只有 Zone 管理员或管理员的读写模式 Agent 能安装应用。用私钥登录的管理员直接安装；用密码登录时，提交前再输一次密码。包的风险等级高时（例如未签名，或来自不认识的发布者），Agent 不能直接安装，需要管理员的密码。
 
 ### 5. 调试
 
@@ -303,7 +303,7 @@ buckyos app status hello-script.alice.bns.did
 - 看日志：容器模式 `docker logs buckyos-app-<子域名>`，原生模式看 `native.log`。
 - 改代码后：升版本号，重新打包，再 `buckyos --yes app install <新的 .pikg>` 升级。同一个版本号的内容变了会被拒绝。
 
-`app install` 的 `--policy local-developer` 允许同版本覆盖，但只在管理员自己的命令行会话（`app:buckycli@<用户>`）里有效；用[搭建开发环境](dev-environment.md)里的控制面板 sudo 会话时，这个参数会被忽略，所以开发时升版本号最可靠。
+`app install` 的 `--policy local-developer` 允许同版本覆盖，但只接受管理员用私钥登录的命令行会话（见[搭建开发环境](dev-environment.md)）；用密码登录或控制面板的 sudo 会话时，以 `POLICY_NOT_ALLOWED` 拒绝。没有私钥就升版本号。
 
 一个更完整的参照是系统自带的 `buckyos-systest`（源码 `src/apps/sys_test/`）：它是脚本应用，用 SDK 以 AppService 身份登录，后台在 `/sdk/appservice/` 下提供接口，前端页面在 `web/` 里构建后随包提供。
 
@@ -322,7 +322,7 @@ buckyos app status hello-script.alice.bns.did
 - `src/product/full.json`、`src/product/lite.json`：两种产品版本的清单
 - `src/kernel/scheduler/src/app.rs`：脚本应用的运行方式（容器或原生）
 - `src/kernel/scheduler/src/install_plan_executor.rs`：安装时分配子域名
-- `src/frame/control_panel/src/app_install_frontdoor.rs`：谁能安装、sudo 与 Agent 的限制、`--policy` 只对命令行会话生效
+- `src/frame/control_panel/src/app_install_frontdoor.rs`：谁能安装、sudo 与 Agent 的限制、`--policy` 只接受管理员用私钥登录的命令行会话
 - `src/apps/sys_test/`：内置的脚本应用示例（AppService 登录、打包、依赖随包）
 - `test/app_installer_test/pikg_samples/script-host/`：最小的 Python 脚本应用样例
 - `../buckyos-websdk/src/runtime.ts`：SDK 的 AppService 运行时（身份环境变量、服务地址、令牌校验）

@@ -17,7 +17,8 @@ use buckyos_api::{
     InstallSource, PikgHighRiskParams, PikgInspectSummary, PikgInstalledVersion, PikgLanding,
     PikgLandingKind, PikgPackageCheck, PikgSizeCheck, PikgStagingPurpose, PikgStandardCheck,
     SystemConfigError, AIWS_SUB_PKG, PIKG_BLOCKER_ADMIN_REQUIRED, PIKG_BLOCKER_PACKAGE_CHECK_FAILED,
-    PIKG_BLOCKER_PASSWORD_REQUIRED, PIKG_BLOCKER_SIZE_EXCEEDED, PIKG_BLOCKER_VERSION_REJECTED,
+    PIKG_BLOCKER_PASSWORD_REQUIRED, PIKG_BLOCKER_SESSION_NOT_ALLOWED, PIKG_BLOCKER_SIZE_EXCEEDED,
+    PIKG_BLOCKER_VERSION_REJECTED,
 };
 use buckyos_kit::buckyos_get_unix_timestamp;
 use ndn_lib::ObjId;
@@ -31,11 +32,14 @@ fn denied(code: &str, message: &str) -> RPCErrors {
     RPCErrors::NoPermission(format!("[install:{code}] {message}"))
 }
 
-/// The command line's session: a user session of `app:buckycli@<user>`. It is opened with the user's password or
-/// private key on every run and is not refreshed, so it stands where the Desktop asks for a sudo password.
+/// The command line's session: opened with the user's private key and never refreshed, so it stands where the
+/// Desktop asks for a sudo password.
 pub(crate) fn is_cli_user_session(principal: &RpcAuthPrincipal) -> bool {
-    principal.is_user_session
-        && principal.authenticated_app_id == format!("app:buckycli@{}", principal.owner_user_id)
+    buckyos_api::is_user_cli_session(
+        principal.is_user_session && !principal.is_restricted(),
+        &principal.authenticated_app_id,
+        principal.session.auth_method,
+    )
 }
 
 /// The Agent a session acts as (rule A), as its DID: an Agent's own session, or the App session of its runtime
@@ -188,7 +192,7 @@ pub(crate) fn require_package_actor(
     if principal.is_restricted() {
         return Err(denied(
             "session_not_allowed",
-            "installing needs the administrator's Control Panel session, the command line or one of the administrator's Agents",
+            "installing needs the administrator's own sign-in (Control Panel, or the command line with their password or private key) or one of the administrator's Agents",
         ));
     }
     let owner = principal.owner_user_id.as_str();
@@ -204,7 +208,7 @@ pub(crate) fn require_package_actor(
     if !(principal.is_control_panel_session || cli) {
         return Err(denied(
             "session_not_allowed",
-            "installing needs the administrator's Control Panel session, the command line or one of the administrator's Agents",
+            "installing needs the administrator's own sign-in (Control Panel, or the command line with their password or private key) or one of the administrator's Agents",
         ));
     }
     if change.sudo && !cli && !principal.session.is_sudo {
@@ -275,6 +279,19 @@ pub(crate) fn inspect_actor(principal: &RpcAuthPrincipal, risk: PikgRiskLevel) -
         needs_password,
         owner_user_id: principal.owner_user_id.clone(),
         acting_agent,
+    }
+}
+
+/// Why the caller cannot install the package whatever they confirm. A password a Control Panel session can still
+/// ask for is not such a reason (`actor.needs_password` says it).
+fn actor_blocker(principal: &RpcAuthPrincipal, actor: &PikgInspectActor) -> Option<&'static str> {
+    if !principal.user_type.is_privileged() {
+        return Some(PIKG_BLOCKER_ADMIN_REQUIRED);
+    }
+    match actor.kind {
+        PikgActorKind::None => Some(PIKG_BLOCKER_SESSION_NOT_ALLOWED),
+        PikgActorKind::Agent if actor.needs_password => Some(PIKG_BLOCKER_PASSWORD_REQUIRED),
+        _ => None,
     }
 }
 
@@ -533,8 +550,9 @@ fn parse_policy(raw: &str) -> Result<InstallPolicy, RPCErrors> {
 }
 
 impl ControlPanelServer {
-    /// `options.policy` the caller asked for: kept for debugging from the command line only (S5).
-    fn requested_policy(
+    /// `options.policy` the caller asked for: only an administrator's command line chooses it, for debugging (S5);
+    /// anyone else is refused instead of installing by another policy than they named.
+    pub(crate) fn requested_policy(
         req: &RPCRequest,
         principal: &RpcAuthPrincipal,
     ) -> Result<Option<InstallPolicy>, RPCErrors> {
@@ -542,17 +560,25 @@ impl ControlPanelServer {
             .params
             .get("options")
             .and_then(|options| options.get("policy"))
-            .and_then(Value::as_str);
+            .filter(|policy| !policy.is_null());
         let Some(raw) = raw else {
             return Ok(None);
         };
-        let policy = parse_policy(raw)?;
+        let policy = parse_policy(raw.as_str().ok_or_else(|| {
+            RPCErrors::ParseRequestError("options.policy must be a string".to_string())
+        })?)?;
         if policy == InstallPolicy::SystemInternal {
             return Err(RPCErrors::ReasonError(
                 "SYSTEM_INTERNAL is the system's own install policy".to_string(),
             ));
         }
-        Ok(is_cli_user_session(principal).then_some(policy))
+        if !(is_cli_user_session(principal) && principal.user_type.is_privileged()) {
+            return Err(denied(
+                "policy_not_allowed",
+                "only an administrator's command line signed in with their private key chooses the install policy; without one the package's signature decides it",
+            ));
+        }
+        Ok(Some(policy))
     }
 
     /// The levels and the install policy of the package a request names (S5, rule 6). Internal installs
@@ -779,13 +805,10 @@ impl ControlPanelServer {
         };
         let caller_is_admin = principal.user_type.is_privileged();
         let actor = inspect_actor(principal, facts.trust.risk_level);
-        let mut blockers = Vec::new();
-        if !caller_is_admin {
-            blockers.push(PIKG_BLOCKER_ADMIN_REQUIRED.to_string());
-        }
-        if actor.kind == PikgActorKind::Agent && actor.needs_password {
-            blockers.push(PIKG_BLOCKER_PASSWORD_REQUIRED.to_string());
-        }
+        let mut blockers: Vec<String> = actor_blocker(principal, &actor)
+            .map(str::to_string)
+            .into_iter()
+            .collect();
         if size.exceeded {
             blockers.push(PIKG_BLOCKER_SIZE_EXCEEDED.to_string());
         }
@@ -1174,6 +1197,22 @@ mod tests {
         }
     }
 
+    /// alice's command line, signed in with her private key.
+    fn cli(user_type: UserType) -> RpcAuthPrincipal {
+        let mut cli = principal(user_type, "system:buckycli", false, false);
+        cli.session.auth_method = Some(buckyos_api::AuthMethod::Assertion);
+        cli
+    }
+
+    /// A device's session on the same target (`TokenPrincipalKind::Device` reads as Root).
+    fn device() -> RpcAuthPrincipal {
+        let mut device = cli(UserType::Root);
+        device.username = "ood1".to_string();
+        device.is_user_session = false;
+        device.principal_kind = TokenPrincipalKind::Device;
+        device
+    }
+
     fn code(result: Result<(), RPCErrors>) -> Option<String> {
         result.err().map(|error| {
             let text = error.to_string();
@@ -1221,15 +1260,113 @@ mod tests {
         );
         let delete = PackageChange { sudo: true, agent: AgentGate::Password("deleting an App's data") };
         assert_eq!(check(&desktop(UserType::Admin, true), delete), None);
-        let cli = principal(UserType::Admin, "app:buckycli@alice", false, false);
-        assert!(is_cli_user_session(&cli));
-        assert_eq!(require_package_actor(&cli, high).unwrap().kind, PikgActorKind::Cli);
-        assert_eq!(check(&cli, delete), None);
+        let admin_cli = cli(UserType::Admin);
+        assert!(is_cli_user_session(&admin_cli));
+        assert_eq!(require_package_actor(&admin_cli, high).unwrap().kind, PikgActorKind::Cli);
+        assert_eq!(check(&admin_cli, delete), None);
+        assert!(is_cli_user_session(&cli(UserType::User)));
+        assert_eq!(check(&cli(UserType::User), high).as_deref(), Some("admin_required"));
         let app = principal(UserType::Admin, "app:notes@alice", false, true);
         assert_eq!(check(&app, high).as_deref(), Some("session_not_allowed"));
-        let mut other_user_cli = principal(UserType::Admin, "app:buckycli@bob", false, false);
-        other_user_cli.owner_user_id = "alice".to_string();
-        assert!(!is_cli_user_session(&other_user_cli));
+        assert_eq!(check(&device(), high).as_deref(), Some("session_not_allowed"));
+        let mut old_target = cli(UserType::Admin);
+        old_target.authenticated_app_id = "app:buckycli@alice".to_string();
+        let mut password = cli(UserType::Admin);
+        password.session.auth_method = Some(buckyos_api::AuthMethod::Password);
+        let mut unknown_method = cli(UserType::Admin);
+        unknown_method.session.auth_method = None;
+        let mut external = cli(UserType::Admin);
+        external.session.is_external = true;
+        for (case, other) in [
+            ("old App target", old_target),
+            ("password", password),
+            ("no auth method", unknown_method),
+            ("external", external),
+            ("device", device()),
+        ] {
+            assert!(!is_cli_user_session(&other), "{case}");
+            assert_eq!(check(&other, high).as_deref(), Some("session_not_allowed"), "{case}");
+        }
+    }
+
+    #[test]
+    fn only_an_administrators_command_line_names_the_install_policy() {
+        let ask = |principal: &RpcAuthPrincipal, options: Value| {
+            let request = RPCRequest::new("apps.submit", serde_json::json!({ "options": options }));
+            ControlPanelServer::requested_policy(&request, principal)
+        };
+        let policy = |name: &str| serde_json::json!({ "policy": name });
+        let admin_cli = cli(UserType::Admin);
+        for (name, expected) in [
+            ("LOCAL_DEVELOPER", InstallPolicy::LocalDeveloper),
+            ("NORMAL", InstallPolicy::Normal),
+        ] {
+            assert_eq!(ask(&admin_cli, policy(name)).unwrap(), Some(expected));
+        }
+        let desktop = |sudo| principal(UserType::Admin, "system:control-panel", true, sudo);
+        for caller in [
+            desktop(false),
+            desktop(true),
+            cli(UserType::User),
+            device(),
+            agent(TokenPrincipalKind::App, UserType::Admin, AgentPermissionMode::ReadWrite),
+        ] {
+            for name in ["LOCAL_DEVELOPER", "NORMAL"] {
+                assert_eq!(
+                    code(ask(&caller, policy(name)).map(|_| ())).as_deref(),
+                    Some("policy_not_allowed"),
+                    "{caller:?}"
+                );
+            }
+            assert_eq!(ask(&caller, serde_json::json!({})).unwrap(), None);
+            assert_eq!(ask(&caller, serde_json::json!({ "offline": true, "policy": null })).unwrap(), None);
+        }
+        for caller in [&admin_cli, &desktop(true)] {
+            for bad in [policy("WHATEVER"), serde_json::json!({ "policy": 1 })] {
+                assert!(matches!(ask(caller, bad), Err(RPCErrors::ParseRequestError(_))));
+            }
+            assert!(matches!(ask(caller, policy("SYSTEM_INTERNAL")), Err(RPCErrors::ReasonError(_))));
+        }
+    }
+
+    #[tokio::test]
+    async fn submit_refuses_the_policy_before_it_asks_for_a_password() {
+        let server = ControlPanelServer::new();
+        for sudo in [false, true] {
+            let desktop = principal(UserType::Admin, "system:control-panel", true, sudo);
+            let submit = |params: Value| {
+                server.submit_app(RPCRequest::new("apps.submit", params), Some(&desktop), AppSubmitOrigin::Rpc)
+            };
+            let refused = submit(serde_json::json!({ "options": { "policy": "LOCAL_DEVELOPER" } })).await;
+            assert_eq!(code(refused.map(|_| ())).as_deref(), Some("policy_not_allowed"), "sudo: {sudo}");
+            if !sudo {
+                let refused = submit(serde_json::json!({})).await;
+                assert_eq!(code(refused.map(|_| ())).as_deref(), Some("sudo_required"));
+            }
+        }
+    }
+
+    #[test]
+    fn inspect_says_why_the_caller_cannot_install() {
+        let blocker = |principal: &RpcAuthPrincipal, risk| actor_blocker(principal, &inspect_actor(principal, risk));
+        let low = PikgRiskLevel::Low;
+        let desktop = |user_type, sudo| principal(user_type, "system:control-panel", true, sudo);
+        assert_eq!(blocker(&desktop(UserType::Admin, false), low), None, "a password away");
+        assert_eq!(blocker(&desktop(UserType::Admin, true), low), None);
+        assert_eq!(blocker(&cli(UserType::Admin), PikgRiskLevel::High), None);
+        assert_eq!(blocker(&desktop(UserType::User, true), low), Some("admin_required"));
+        assert_eq!(blocker(&cli(UserType::User), low), Some("admin_required"));
+        assert_eq!(blocker(&device(), low), Some("session_not_allowed"));
+        assert!(!inspect_actor(&device(), low).needs_password);
+        assert_eq!(blocker(&principal(UserType::Admin, "app:notes@alice", false, true), low), Some("session_not_allowed"));
+        let mut external = desktop(UserType::Admin, false);
+        external.session.is_external = true;
+        assert_eq!(blocker(&external, low), Some("session_not_allowed"));
+        let rw = agent(TokenPrincipalKind::App, UserType::Admin, AgentPermissionMode::ReadWrite);
+        assert_eq!(blocker(&rw, PikgRiskLevel::Medium), None);
+        assert_eq!(blocker(&rw, PikgRiskLevel::High), Some("password_required"));
+        let ro = agent(TokenPrincipalKind::App, UserType::Admin, AgentPermissionMode::ReadOnly);
+        assert_eq!(blocker(&ro, low), Some("session_not_allowed"));
     }
 
     #[test]
@@ -1281,7 +1418,7 @@ mod tests {
         assert_eq!((desktop.kind, desktop.needs_password), (PikgActorKind::Admin, true));
         let sudo = inspect_actor(&principal(UserType::Admin, "system:control-panel", true, true), PikgRiskLevel::High);
         assert!(!sudo.needs_password);
-        let cli = inspect_actor(&principal(UserType::Admin, "app:buckycli@alice", false, false), PikgRiskLevel::High);
+        let cli = inspect_actor(&cli(UserType::Admin), PikgRiskLevel::High);
         assert_eq!((cli.kind, cli.needs_password), (PikgActorKind::Cli, false));
         let user = inspect_actor(&principal(UserType::User, "system:control-panel", true, true), PikgRiskLevel::Low);
         assert_eq!(user.kind, PikgActorKind::None);
@@ -1330,7 +1467,7 @@ mod tests {
         assert_eq!(actor_kind(&desktop), PikgActorKind::Admin);
         assert_eq!(web.clone().for_actor(actor_kind(&desktop)).risk_level, PikgRiskLevel::Medium);
         assert!(commit(&desktop, &web).is_ok());
-        let cli = principal(UserType::Admin, "app:buckycli@alice", false, false);
+        let cli = cli(UserType::Admin);
         assert_eq!(actor_kind(&cli), PikgActorKind::Cli);
         assert!(!web.clone().for_actor(actor_kind(&cli)).counted_as_outside);
         assert_eq!(actor_kind(&principal(UserType::User, "system:control-panel", true, true)), PikgActorKind::None);

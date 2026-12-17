@@ -17,6 +17,33 @@ fn principal(user: &str) -> RpcAuthPrincipal {
     }
 }
 
+#[test]
+fn aliases_and_bindings_are_managed_from_the_control_panel_or_the_users_command_line() {
+    assert!(manager(&principal("alice")));
+    let mut cli = principal("alice");
+    cli.is_control_panel_session = false;
+    cli.authenticated_app_id = "system:buckycli".into();
+    cli.session.auth_method = Some(buckyos_api::AuthMethod::Assertion);
+    assert!(manager(&cli), "any account, not only an administrator");
+    let mut old_target = cli.clone();
+    old_target.authenticated_app_id = "app:buckycli@alice".into();
+    let mut password = cli.clone();
+    password.session.auth_method = Some(buckyos_api::AuthMethod::Password);
+    let mut device = cli.clone();
+    device.is_user_session = false;
+    device.principal_kind = TokenPrincipalKind::Device;
+    let mut app = cli;
+    app.authenticated_app_id = "app:notes@alice".into();
+    for (case, other) in [
+        ("old App target", old_target),
+        ("password", password),
+        ("device", device),
+        ("App", app),
+    ] {
+        assert!(!manager(&other), "{case}");
+    }
+}
+
 #[tokio::test]
 async fn availability_discovers_only_active_local_grants_and_revokes_immediately() {
     let kv = MemoryKv::default();

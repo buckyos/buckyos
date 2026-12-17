@@ -378,7 +378,7 @@ mod tests {
             AgentPermissionMode::ReadWrite,
         );
         user.agent_permission_mode = None;
-        user.authenticated_app_id = "app:buckycli@alice".to_string();
+        user.authenticated_app_id = "system:buckycli".to_string();
         user.is_user_session = true;
         let error = signing_agent(&user).unwrap_err().to_string();
         assert!(error.contains("not an Agent's"), "{error}");

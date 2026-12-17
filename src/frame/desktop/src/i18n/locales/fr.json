@@ -7946,6 +7946,7 @@
   "appInstaller.version.devOverwrite": "Même version, contenu différent",
   "appInstaller.version.devOverwriteHint": "Un paquet de développement local remplace la copie installée de la même version ; l’historique l’indique.",
   "appInstaller.version.rollback": "Retour à la version précédente",
+  "appInstaller.blocker.session_not_allowed": "Cette session ne permet pas d’installer des paquets. Connectez-vous avec un compte administrateur et son mot de passe.",
   "appInstaller.blocker.size_exceeded": "Le paquet est trop volumineux pour ce type",
   "appInstaller.blocker.sizeDetail": "{{size}} sur {{limit}} maximum",
   "appInstaller.blocker.version_same_version_different_content": "La copie installée a la même version mais un contenu différent. Le paquet a besoin d’un nouveau numéro de version.",

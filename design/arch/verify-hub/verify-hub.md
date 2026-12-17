@@ -52,6 +52,23 @@ Zone 所有者忘了口令时，钱包不靠口令拿 sudo（buckyos 仓库 `not
 
 
 
+## 命令行登录（login_by_jwt → system:buckycli）
+
+`buckyos` 命令行用私钥登录时，用户和设备都以 `{kind:"system", service_id:"buckycli"}` 为目标，但得到的会话不同：
+
+| 主体 | 签发结果 | 过期后 |
+| --- | --- | --- |
+| 用户本人私钥 | 单个 180 秒 session，`principal_kind=user`、`auth_method=assertion`、`sudo=false`；`TokenPair.refresh_token` 是空串 | 签一份新声明重新登录 |
+| OOD 设备私钥 | 设备的普通 token pair | 照常刷新 |
+
+- 用户声明：`iss` 和 `sub` 都是 Zone 里的用户名，用 `users/<user>/doc` 当前登记的默认公钥验签（换钥后旧钥立即失效，不看缓存）。`iss=root` 只能登录 Zone 所有者自己的账号。要有非空 `jti`，同一份声明只能用一次，占用到 `exp` 加验签宽限的 60 秒；记录只在本次进程里。
+- 只给本 Zone 活跃的非受限账号。停用、受限、外部身份、账号不匹配都拒绝，不降级成别的主体。声明里的 `sudo` 不起作用。
+- 这张会话没有家族记录，所以不能刷新，也不能作为 `delegate_user_session` 的来源。库里万一有用户 `system:buckycli` 的记录，刷新时（包括宽限期）直接失效并清理。
+- 只有 `login_by_jwt` 能签发它。密码、两种 sudo、委托、邀请、App 登录、分享和跨 Zone 都不能取得这个目标；`buckycli` 不是安装在用户名下的 App，Zone 里没有它的 spec。
+- 服务认出“用户私钥命令行”要三个条件同时成立：本 Zone 非受限用户、目标 `system:buckycli`、`auth_method=assertion`（`buckyos-api` 的 `is_user_cli_session`）。它只说明是本人，管理员资格由各服务按账号再查。
+- 命令行用密码登录时走 `login_by_password`，目标 `system:control-panel`，是普通的控制面板会话；要 sudo 的操作由命令行当场再问一次密码，用 `sudo_by_password` 换 180 秒的 sudo 会话，只发一次请求。
+- 各服务验 session token 时都有 60 秒时钟宽限（验签库的默认值，对所有 token 一样），所以 180 秒的会话最晚在签发后 240 秒被拒绝。
+
 ## 会话持久化与混合 SSO 方法
 
 - refresh family 存在本地 SQLite `data/var/verify-hub/sessions.db`（不存 token 明文，宽限答复按记录重签）；单实例，迁移或恢复后全部重新登录。

@@ -1,4 +1,4 @@
-<!-- source: sdk/zh_CN/app-script-host.md blob: 4811ca8d2edd0e2f4499cacfa48e34df4cd39753 -->
+<!-- source: sdk/zh_CN/app-script-host.md blob: e23d6b46152940e6fe66c9ead3f11d776fe37e53 -->
 # Applications de script
 
 Une application de script est une application exécutée par le runtime de script que fournit le système : vous livrez du code source TypeScript (ou Python), et le système prépare l’environnement d’exécution, démarre le processus et le relance après un plantage, sans que vous ayez à construire vous-même une image de conteneur. Cet article s’adresse aux développeurs qui veulent créer sur BuckyOS des applications dotées d’une logique backend. Après l’avoir lu, vous saurez qui exécute une application de script, dans quel environnement elle tourne, comment son point d’entrée est déterminé, ce que le processus peut voir et atteindre, son cycle de vie et ses journaux, ainsi que toutes les étapes de l’écriture du code jusqu’à l’empaquetage et l’installation.
@@ -162,6 +162,8 @@ L’application n’a qu’à écouter sur `BUCKYOS_SERVICE_PORT` sur `0.0.0.0`�
 - En mode conteneur, c’est l’`inner_port` (par exemple 3000), et l’hôte y fait correspondre le port attribué à l’instance. Cette correspondance porte sur toutes les adresses de l’hôte : les appareils qui peuvent joindre ce nœud peuvent donc accéder directement à l’application par `http://<adresse du nœud>:<port de l’instance>/`, sans passer par le contrôle de connexion de la passerelle. Si les interfaces de l’application ne doivent pas être publiques, vérifiez vous-même les appelants, ou bloquez ces ports avec un pare-feu (pour la plage de ports, voir [Chemins et ports](enterprise/paths-and-ports.md#les-ports-des-applications)).
 - En mode natif, c’est directement le port attribué à l’instance. Le chargeur vérifie que l’application est prête par `127.0.0.1:<port>` : si, 120 secondes après le démarrage, elle n’accepte toujours aucune connexion sur ce port, l’état de l’instance signale une erreur `not_listening`.
 
+Ne commencez à écouter qu’une fois l’application prête à traiter des requêtes. Quand un utilisateur ouvre l’application depuis le bureau, celui-ci attend que ce port réponde à une requête HTTP (n’importe quel code d’état convient) avant d’entrer dans l’application, pendant 30 secondes au plus. Si les tâches de démarrage, comme la connexion aux services ou l’initialisation de la base de données, sont faites avant l’écoute, l’utilisateur ne voit pas d’erreur de passerelle ; mais si l’application n’écoute toujours pas après 30 secondes, il voit qu’elle « n’a pas fini de démarrer ».
+
 La passerelle transmet à ce port les requêtes adressées à `https://<sous-domaine>.<domaine de la Zone>/`. L’application n’a pas à gérer elle-même TLS ni les certificats.
 
 Les services système s’atteignent par la NodeGateway du nœud : `http://$BUCKYOS_HOST_GATEWAY:3180/kapi/<nom du service>`. Les services système communiquent entre eux par le protocole kRPC, montés sous `/kapi/<service_name>` ; pour le déroulement, voir [kRPC de bout en bout](../../doc/fr/flow-krpc.md).
@@ -294,7 +296,7 @@ buckyos app status hello-script.alice.bns.did
 
 Avant l’installation, la commande affiche le résultat des vérifications préalables et demande une confirmation ; dans un script, ajoutez `--yes`. Quand `app status` affiche `READY`, ouvrez `https://<sous-domaine>.<domaine de la Zone>/` avec le sous-domaine de `web_hosts`.
 
-Seuls l’administrateur de la Zone ou l’Agent de l’administrateur en mode lecture-écriture peuvent installer des applications. Une installation avec une session obtenue en se connectant au panneau de configuration nécessite une session sudo (confirmation par saisie du mot de passe). Quand le niveau de risque du paquet est élevé (par exemple, paquet non signé ou d’un éditeur inconnu), un Agent ne peut pas l’installer directement : il faut le mot de passe de l’administrateur.
+Seuls l’administrateur de la Zone ou l’Agent de l’administrateur en mode lecture-écriture peuvent installer des applications. Un administrateur connecté avec une clé privée installe directement ; s’il est connecté par mot de passe, il le saisit une nouvelle fois avant la soumission. Quand le niveau de risque du paquet est élevé (par exemple, paquet non signé ou d’un éditeur inconnu), un Agent ne peut pas l’installer directement : il faut le mot de passe de l’administrateur.
 
 ### 5. Déboguer
 
@@ -302,7 +304,7 @@ Seuls l’administrateur de la Zone ou l’Agent de l’administrateur en mode l
 - Voir les journaux : `docker logs buckyos-app-<sous-domaine>` en mode conteneur, `native.log` en mode natif.
 - Après une modification du code : augmentez le numéro de version, réempaquetez, puis mettez à niveau avec `buckyos --yes app install <nouveau .pikg>`. Un contenu modifié sous le même numéro de version est refusé.
 
-L’option `--policy local-developer` de `app install` permet d’écraser une même version, mais elle n’a d’effet que dans la session en ligne de commande de l’administrateur lui-même (`app:buckycli@<utilisateur>`) ; avec la session sudo du panneau de configuration décrite dans [Mettre en place l’environnement de développement](dev-environment.md), cette option est ignorée. Pendant le développement, augmenter le numéro de version reste donc le plus fiable.
+L’option `--policy local-developer` de `app install` permet d’écraser une même version, mais elle n’est acceptée que d’une session en ligne de commande que l’administrateur a ouverte avec une clé privée (voir [Mettre en place l’environnement de développement](dev-environment.md)) ; avec une connexion par mot de passe ou une session sudo du panneau de configuration, elle est refusée avec `POLICY_NOT_ALLOWED`. Sans clé privée, augmentez le numéro de version.
 
 Une référence plus complète est l’application intégrée `buckyos-systest` (source `src/apps/sys_test/`) : c’est une application de script qui se connecte en tant qu’AppService avec le SDK, fournit des interfaces sous `/sdk/appservice/` dans son backend, et livre avec le paquet une page frontend construite dans `web/`.
 
@@ -321,7 +323,7 @@ Une référence plus complète est l’application intégrée `buckyos-systest` 
 - `src/product/full.json`, `src/product/lite.json` : les manifestes des deux éditions du produit
 - `src/kernel/scheduler/src/app.rs` : le mode d’exécution d’une application de script (conteneur ou natif)
 - `src/kernel/scheduler/src/install_plan_executor.rs` : attribution du sous-domaine à l’installation
-- `src/frame/control_panel/src/app_install_frontdoor.rs` : qui peut installer, restrictions liées à sudo et aux Agents, `--policy` effectif seulement pour les sessions en ligne de commande
+- `src/frame/control_panel/src/app_install_frontdoor.rs` : qui peut installer, restrictions liées à sudo et aux Agents, `--policy` accepté seulement d’une session en ligne de commande que l’administrateur a ouverte avec une clé privée
 - `src/apps/sys_test/` : l’exemple intégré d’application de script (connexion AppService, empaquetage, dépendances embarquées)
 - `test/app_installer_test/pikg_samples/script-host/` : un exemple minimal d’application de script en Python
 - `../buckyos-websdk/src/runtime.ts` : le runtime AppService du SDK (variables d’environnement d’identité, adresses des services, vérification des jetons)

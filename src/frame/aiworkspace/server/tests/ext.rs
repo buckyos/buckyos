@@ -238,7 +238,13 @@ fn pikg(files: &[(&str, Vec<u8>)], tamper: bool) -> Vec<u8> {
 fn install_a_pikg_and_refuse_a_tampered_one() {
     run_test(|| async move {
         let tokens = json!({ "tok-alice": { "principal": "alice" }, "tok-cli": cli_identity(),
-                             "tok-bob-cli": { "principal": "bob", "app_id": "app:buckycli@bob" },
+                             "tok-bob-cli": { "principal": "bob", "app_id": "system:buckycli", "auth_method": "assertion" },
+                             "tok-desktop": { "principal": "alice", "app_id": "system:control-panel", "auth_method": "password", "admin": true },
+                             "tok-cli-password": { "principal": "alice", "app_id": "system:buckycli", "auth_method": "password", "admin": true },
+                             "tok-cli-unknown": { "principal": "alice", "app_id": "system:buckycli", "admin": true },
+                             "tok-cli-app": { "principal": "alice", "app_id": "app:buckycli@alice", "auth_method": "assertion", "admin": true },
+                             "tok-cli-limited": { "principal": "alice", "app_id": "system:buckycli", "auth_method": "assertion", "restricted": true, "admin": true },
+                             "tok-device": { "principal": "ood1", "class": "service", "app_id": "system:buckycli", "auth_method": "assertion" },
                              "tok-cp": { "principal": "control-panel", "class": "service" } });
         let mut srv = Srv::start_with(tempfile::tempdir().unwrap(), model(), tokens).await;
         workspace(&mut srv, "Pkg").await;
@@ -255,7 +261,13 @@ fn install_a_pikg_and_refuse_a_tampered_one() {
         let r = srv.rpc("ext.install", json!({ "pikg": { "obj_id": good["obj_id"] } })).await;
         assert_eq!(r["error"]["code"], "PERMISSION_DENIED", "not from the command line: {r}");
         let r = srv.call_as("tok-bob-cli", "ext.install", json!({ "pikg": { "obj_id": good["obj_id"] } })).await;
-        assert_eq!(r["result"]["error"]["code"], "PERMISSION_DENIED", "not an administrator: {r}");
+        assert_eq!((r["result"]["error"]["code"].as_str(), r["result"]["error"]["data"]["install"].as_str()), (Some("PERMISSION_DENIED"), Some("admin_required")), "{r}");
+        let r = srv.call_as("tok-cli-limited", "ext.install", json!({ "pikg": { "obj_id": good["obj_id"] } })).await;
+        assert_eq!(r["result"]["error"]["code"], "PERMISSION_DENIED", "a restricted session: {r}");
+        for token in ["tok-desktop", "tok-cli-password", "tok-cli-unknown", "tok-cli-app", "tok-device"] {
+            let r = srv.call_as(token, "ext.install", json!({ "pikg": { "obj_id": good["obj_id"] } })).await;
+            assert_eq!((r["result"]["error"]["code"].as_str(), r["result"]["error"]["data"]["install"].as_str()), (Some("PERMISSION_DENIED"), Some("session_not_allowed")), "{token}: {r}");
+        }
         let r = srv.cli("ext.install", json!({ "pikg": { "obj_id": good["obj_id"] } })).await;
         assert_eq!((r["action"].as_str(), r["pkg_id"].as_str(), r["version"].as_str(), r["origin"].as_str()), (Some("installed"), Some("kpi-pack.alice.bns.did"), Some("2.0.0"), Some("pikg")), "{r}");
         // what rule 3 records: the AppDoc's object id, the file's digest, the levels, who approved it and from where

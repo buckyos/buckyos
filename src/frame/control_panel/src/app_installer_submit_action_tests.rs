@@ -107,7 +107,7 @@ fn device_principal() -> RpcAuthPrincipal {
         owner_did: "did:bns:devtest".to_string(),
         is_user_session: false,
         is_control_panel_session: false,
-        principal_kind: buckyos_api::TokenPrincipalKind::User,
+        principal_kind: buckyos_api::TokenPrincipalKind::Device,
         agent_permission_mode: None,
         session: crate::PrincipalSession::default(),
     }

@@ -6,6 +6,7 @@ use rand::prelude::*;
 use async_trait::async_trait;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::env;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -42,6 +43,8 @@ const OWNER_SUDO_STATEMENT_LEEWAY_SECONDS: u64 = 30;
 const OWNER_SUDO_PURPOSE: &str = "sudo";
 const MAX_LOGIN_NONCE_AGE_SECONDS: u64 = 3600 * 8; // 8 hours
 const FAMILY_GC_INTERVAL_SECONDS: u64 = 60;
+/// Clock skew allowed on a trusted JWT's `exp`.
+const TRUSTED_JWT_LEEWAY_SECONDS: u64 = 60;
 /// Resolving the canonical zone and exchanging the code; a slower peer reads
 /// as `canonical_unavailable`, well before Control Panel's own call times out.
 const FEDERATION_PEER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
@@ -197,6 +200,11 @@ fn login_assertion_denied(detail: &str) -> RPCErrors {
         .at(VERIFY_HUB_UNIQUE_ID, "login_by_jwt")
         .with_detail(detail)
         .into_rpc_error()
+}
+
+/// An account's command line session: opened with the account's own private key, never refreshed.
+fn is_account_cli(principal_kind: SessionPrincipalKind, target: &AuthTarget) -> bool {
+    principal_kind == SessionPrincipalKind::User && target.canonical_key() == CLI_SESSION_TARGET
 }
 
 fn owner_sudo_denied(detail: &str) -> RPCErrors {
@@ -752,6 +760,14 @@ async fn get_trust_public_key(iss: &str, _kid: &Option<String>) -> Result<Truste
     load_trust_public_key_from_source(iss).await
 }
 
+fn trusted_jwt_validation() -> Validation {
+    let mut validation = Validation::new(Algorithm::EdDSA);
+    // We don't have an expected audience for generic trusted JWTs.
+    validation.validate_aud = false;
+    validation.leeway = TRUSTED_JWT_LEEWAY_SECONDS;
+    validation
+}
+
 // return (kid, payload)
 async fn verify_trusted_jwt(jwt: &str) -> Result<(Value, TrustedIssuerKind)> {
     let header: jsonwebtoken::Header = jsonwebtoken::decode_header(jwt).map_err(|error| {
@@ -763,9 +779,7 @@ async fn verify_trusted_jwt(jwt: &str) -> Result<(Value, TrustedIssuerKind)> {
         return Err(login_assertion_denied("login_assertion_invalid"));
     }
 
-    let mut validation = Validation::new(Algorithm::EdDSA);
-    // We don't have an expected audience for generic trusted JWTs.
-    validation.validate_aud = false;
+    let validation = trusted_jwt_validation();
 
     // Get iss from claims by decoding the payload part (without signature verification)
     // JWT format: header.payload.signature
@@ -885,6 +899,17 @@ async fn mark_used(key: &str, until: u64) {
 
 async fn is_used(key: &str) -> bool {
     TOKEN_CACHE.lock().await.contains_key(key)
+}
+
+/// Marks `key` used; `false` when it already was, so of concurrent callers only one gets `true`.
+async fn claim_unused(key: String, until: u64) -> bool {
+    match TOKEN_CACHE.lock().await.entry(key) {
+        Entry::Occupied(_) => false,
+        Entry::Vacant(entry) => {
+            entry.insert(until);
+            true
+        }
+    }
 }
 
 /**
@@ -1187,6 +1212,11 @@ impl VerifyHubServer {
             self.revoke_family(&key).await;
             return Ok(FamilyRecheck::Ended(family_invalidated()));
         }
+        if is_account_cli(family.session.principal_kind, &family.session.target) {
+            warn!("session family {} is an account's command line, which never has one", key);
+            self.revoke_family(&key).await;
+            return Ok(FamilyRecheck::Ended(family_invalidated()));
+        }
         match self.recheck_principal(family).await {
             Ok(claims) => Ok(FamilyRecheck::Allowed(claims)),
             Err(error) if AccessDenial::from_rpc_error(&error).is_some() => {
@@ -1267,6 +1297,45 @@ impl VerifyHubServer {
             _ => {}
         }
         Ok(claims)
+    }
+
+    /// Who may open an account's command line session: the account with its registered key, or the
+    /// Zone owner with the owner key for their own account.
+    async fn authorize_account_cli(
+        &self,
+        jwt: &str,
+        assertion: &RPCSessionToken,
+        issuer_kind: TrustedIssuerKind,
+        claims: &FamilyClaims,
+    ) -> Result<()> {
+        let user_id = assertion.sub.as_deref().unwrap_or_default();
+        if assertion.jti.as_deref().is_none_or(|jti| jti.trim().is_empty()) {
+            return Err(login_assertion_denied("login_assertion_invalid"));
+        }
+        if claims.restricted {
+            return Err(AccessDenial::new(DenyReason::SessionKindNotAllowed)
+                .with_detail("buckycli")
+                .into_rpc_error());
+        }
+        match issuer_kind {
+            TrustedIssuerKind::User if assertion.iss.as_deref() == Some(user_id) => {
+                // The trust key cache never expires: a replaced key must not sign in again.
+                let current = self.state.zone.user_auth_key(user_id).await?;
+                if !current.is_some_and(|key| {
+                    jsonwebtoken::decode::<Value>(jwt, &key, &trusted_jwt_validation()).is_ok()
+                }) {
+                    remove_trustkey_from_cache(user_id).await;
+                    return Err(login_assertion_denied("login_assertion_invalid"));
+                }
+                Ok(())
+            }
+            TrustedIssuerKind::Root
+                if self.state.zone.zone_owner_user_id().await?.as_deref() == Some(user_id) =>
+            {
+                Ok(())
+            }
+            _ => Err(login_assertion_denied("login_assertion_subject_mismatch")),
+        }
     }
 
     /// Devices log in again by themselves: one the Zone removed is refused
@@ -1513,7 +1582,12 @@ impl VerifyHubApiHandler for VerifyHubServer {
         } else {
             FamilyClaims::default()
         };
-        let target = if principal_kind == SessionPrincipalKind::User {
+        let account_cli = is_account_cli(principal_kind, target);
+        let target = if account_cli {
+            self.authorize_account_cli(jwt, &rpc_session_token, issuer_kind, &claims)
+                .await?;
+            target.clone()
+        } else if principal_kind == SessionPrincipalKind::User {
             self.resolve_user_auth_target(&userid, target).await?
         } else {
             target.clone()
@@ -1540,8 +1614,14 @@ impl VerifyHubApiHandler for VerifyHubServer {
             .ok_or_else(|| RPCErrors::InvalidToken("LoginAssertion missing issuer".to_string()))?;
         let assertion_key = format!("assertion:{assertion_issuer}:{userid}:{token_jti}");
 
-        // Step 4: Check if this login JWT has already been used (replay protection)
-        if is_used(assertion_key.as_str()).await {
+        // Step 4: Mark this login JWT used, refusing one that already was (replay protection)
+        let now = buckyos_get_unix_timestamp();
+        let used_until = rpc_session_token
+            .exp
+            .unwrap_or(0)
+            .saturating_add(TRUSTED_JWT_LEEWAY_SECONDS)
+            .max(now + SESSION_TOKEN_EXPIRE_SECONDS);
+        if !claim_unused(assertion_key, used_until).await {
             return Err(login_assertion_denied("login_assertion_used"));
         }
 
@@ -1556,17 +1636,25 @@ impl VerifyHubApiHandler for VerifyHubServer {
         };
         let session_key = session.family_key();
 
-        // Step 6: Mark the assertion used, then open the family
-        let now = buckyos_get_unix_timestamp();
-        mark_used(
-            assertion_key.as_str(),
-            rpc_session_token
-                .exp
-                .unwrap_or(0)
-                .max(now + SESSION_TOKEN_EXPIRE_SECONDS),
-        )
-        .await;
-        let token_pair = self.issue_family(session, None, None).await?;
+        // Step 6: Open the family; an account's command line gets one short session and no family
+        let token_pair = if account_cli {
+            let jti = rand::thread_rng().gen::<u64>().to_string();
+            let session_token = sign_session_token(
+                &session,
+                TokenUse::Session,
+                &jti,
+                now + SUDO_SESSION_TOKEN_EXPIRE_SECONDS,
+                None,
+                false,
+            )
+            .await?;
+            TokenPair {
+                session_token: session_token.to_string(),
+                refresh_token: String::new(),
+            }
+        } else {
+            self.issue_family(session, None, None).await?
+        };
 
         info!(
             "Login successful for user: {}. Session: {}. Token pair generated.",

@@ -74,8 +74,8 @@ export interface PikgStandard {
   subject?: string
 }
 
-/** `admin_required` stops the caller only; the others stop everyone. */
-export type PikgBlocker = 'admin_required' | 'size_exceeded' | 'version_rejected' | 'package_check_failed'
+/** `admin_required` and `session_not_allowed` stop the caller only; the others stop everyone. */
+export type PikgBlocker = 'admin_required' | 'session_not_allowed' | 'size_exceeded' | 'version_rejected' | 'package_check_failed'
 
 /** M8: an Agent template package run through the Loader's own checks (`skipped`: the check could not run; not a blocker). */
 export interface PikgPackageCheck {

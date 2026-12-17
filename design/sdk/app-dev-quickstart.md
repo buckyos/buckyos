@@ -94,7 +94,7 @@ npx buckyos config set zone --value test.buckyos.io --profile-name dv
 npx buckyos config set default_protocol --value http:// --profile-name dv
 ```
 
-装包只有 Zone 管理员能做，改变安装状态的调用（提交、确认、卸载、上架）还要 sudo 会话。下面的 Node 片段用源码 `dev` 配置的预设管理员 `devtest` / `bucky2025` 向 verify-hub 申请一个 Control Panel 的 sudo 会话，保存到本机文件；将 `.dv-session-token` 加入 `.gitignore`。只用于本地 DV；sudo 会话约 10 分钟过期，过期或环境重建后重新执行。CLI 自带的交互式密码登录和 verify-hub 的 `buckycli` 应用目标在 DV 上会被拒绝（`AppAccessDenied`），所以这里不用它。
+装包只有 Zone 管理员能做，改变安装状态的调用（提交、确认、卸载、上架）还要 sudo 会话。下面的 Node 片段用源码 `dev` 配置的预设管理员 `devtest` / `bucky2025` 向 verify-hub 申请一个 Control Panel 的 sudo 会话，保存到本机文件；将 `.dv-session-token` 加入 `.gitignore`。只用于本地 DV；sudo 会话约 10 分钟过期，过期或环境重建后重新执行。在终端里手工执行时不需要这段：直接输密码登录，安装提交时再确认一次，见[搭建开发环境](../../sdk/zh_CN/dev-environment.md)。
 
 ```bash
 node --input-type=module <<'JS'
@@ -135,7 +135,7 @@ npx buckyos --profile dv --session-token-file ./.dv-session-token --non-interact
 npx buckyos --profile dv --session-token-file ./.dv-session-token app status did:bns:app1.devtest
 ```
 
-**本地新包升级使用 `app install <新 PIKG>`，不带首次安装的 `--plan`。** 可先加 `--dry-run` 确认 `plan_use` 为 `UPGRADE`。`app upgrade` 经 BNS 解析 App DID 检查已发布版本，不接收本地 PIKG；本地开发包没有 BNS 记录，会返回 `TRUST_RESOLUTION_REQUIRED`。同一版本、同样内容的包返回已满足；同一版本、内容不同的包被拒（`CONFLICT`），每次测试新包都要递增版本号。（`--policy local-developer` 覆盖同一版本只对 CLI 自己的登录会话有效，这里的 Control Panel sudo 会话传了也不生效。）升级保留当前安装设置和 `$BUCKYOS_DATA_DIR`（宿主机 `$BUCKYOS_ROOT/data/home/<owner>/.local/share/<app_id>/`）中的数据，可能短暂停机；完成后仍在同一子域名测试新版本和数据保留情况。
+**本地新包升级使用 `app install <新 PIKG>`，不带首次安装的 `--plan`。** 可先加 `--dry-run` 确认 `plan_use` 为 `UPGRADE`。`app upgrade` 经 BNS 解析 App DID 检查已发布版本，不接收本地 PIKG；本地开发包没有 BNS 记录，会返回 `TRUST_RESOLUTION_REQUIRED`。同一版本、同样内容的包返回已满足；同一版本、内容不同的包被拒（`CONFLICT`），每次测试新包都要递增版本号。（`--policy local-developer` 可以覆盖同一版本，但只接受管理员用私钥登录的 CLI 会话，这里的 Control Panel sudo 会话传了会返回 `POLICY_NOT_ALLOWED`。）升级保留当前安装设置和 `$BUCKYOS_DATA_DIR`（宿主机 `$BUCKYOS_ROOT/data/home/<owner>/.local/share/<app_id>/`）中的数据，可能短暂停机；完成后仍在同一子域名测试新版本和数据保留情况。
 
 只改应用无需重新构建或重置 BuckyOS。任务等待超时可用 `npx buckyos --profile dv --session-token-file ./.dv-session-token --timeout 10m task wait <task-id>` 续等；系统异常先跑 `uv run check.py`，日志在 `$BUCKYOS_ROOT/logs`。
 

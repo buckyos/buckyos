@@ -72,8 +72,8 @@ writeFileSync(auth, JSON.stringify({
     'tok-alice': { principal: 'alice', auth_method: 'password' },
     'tok-hiker': { principal: 'hiker', did: 'did:bns:hiker', auth_method: 'password' },
     'tok-foot': { principal: 'foot', did: 'did:bns:foot', auth_method: 'password' },
-    // alice's command line (`buckyos` CLI, app `buckycli`), a Zone administrator: the only caller that installs a .pikg directly (XW6)
-    'tok-alice-cli': { principal: 'alice', app_id: 'app:buckycli@alice', admin: true, auth_method: 'password' },
+    // alice's command line (`buckyos` CLI signed in with her private key), a Zone administrator: the only caller that installs a .pikg directly (XW6)
+    'tok-alice-cli': { principal: 'alice', app_id: 'system:buckycli', admin: true, auth_method: 'assertion' },
     'tok-coder': { principal: 'did:buckyos:agent:codeassistant', class: 'agent', owner: 'alice', app_id: 'codeassistant.test.buckyos.io' },
     'tok-bob': { principal: 'bob', auth_method: 'password' },
     'tok-lim': { principal: 'acme-c1', restricted: true, auth_method: 'password' },

@@ -7947,6 +7947,7 @@
   "appInstaller.version.devOverwrite": "版本相同，內容不同",
   "appInstaller.version.devOverwriteHint": "本機開發套件會覆蓋已安裝的同版本副本，記錄裡會註明。",
   "appInstaller.version.rollback": "回到上一個版本",
+  "appInstaller.blocker.session_not_allowed": "目前的登入工作階段不能安裝套件，請用管理員帳號和密碼登入。",
   "appInstaller.blocker.size_exceeded": "這類套件不能這麼大",
   "appInstaller.blocker.sizeDetail": "{{size}}，上限 {{limit}}",
   "appInstaller.blocker.version_same_version_different_content": "已安裝的副本版本號相同但內容不同，需要給套件換一個新版本號。",

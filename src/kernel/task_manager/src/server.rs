@@ -2336,7 +2336,7 @@ MC4CAQAwBQYDK2VwBCIEIJBRONAzbwpIOwm0ugIQNyZJrDXxZF7HoPWAZesMedOr
 
     /// Interactive (verify-hub issued) session token: never zone-trusted.
     fn user_ctx(user_id: &str, app_id: &str) -> RPCContext {
-        let target = if app_id == CONTROL_PANEL_SERVICE_NAME {
+        let target = if matches!(app_id, CONTROL_PANEL_SERVICE_NAME | "buckycli") {
             AuthTarget::system(SystemServiceId::parse(app_id).unwrap())
         } else {
             AuthTarget::app(format!("{app_id}@{user_id}").parse().unwrap())
@@ -2598,6 +2598,54 @@ MC4CAQAwBQYDK2VwBCIEIJBRONAzbwpIOwm0ugIQNyZJrDXxZF7HoPWAZesMedOr
             .await
             .unwrap();
         assert_eq!(running.phase, TaskPhase::Running);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_users_command_line_is_the_user_not_a_service() {
+        let (service, _tmp) = setup_service().await;
+        let cli = user_ctx("alice", "buckycli");
+        let mine = service
+            .handle_create_task(raw_create_req("mine", "k1"), cli.clone())
+            .await
+            .unwrap();
+        assert_eq!(mine.creator.user_id, "alice");
+        let request = |task: &Task| GetTaskReq {
+            task_id: task.task_id.clone(),
+        };
+        service
+            .handle_get_task(request(&mine), cli.clone())
+            .await
+            .unwrap();
+        let bobs = service
+            .handle_create_task(raw_create_req("bobs", "k2"), user_ctx("bob", CONTROL_PANEL_SERVICE_NAME))
+            .await
+            .unwrap();
+        assert!(service
+            .handle_get_task(request(&bobs), cli.clone())
+            .await
+            .is_err());
+        let delegated = CreateDelegatedTaskReq {
+            task_id: Some("t-33333333333333333333333333333333".to_string()),
+            name: "install for bob".to_string(),
+            schema_id: APP_INSTALL_TASK_SCHEMA_ID.to_string(),
+            schema_version: None,
+            input: json!({"request": "user"}),
+            creator: bobs.creator.clone(),
+            runner_app_instance_id: None,
+            parent_id: None,
+            child_control_policy: None,
+            policy_preset: None,
+            permission_boundary: false,
+            storage_domain: Some(StorageDomain::System),
+            idempotency_key: "cli-delegated".to_string(),
+            retry_of: None,
+            supersedes: None,
+            message: None,
+        };
+        assert!(service
+            .handle_create_delegated_task(delegated, cli)
+            .await
+            .is_err());
     }
 
     #[tokio::test(flavor = "current_thread")]

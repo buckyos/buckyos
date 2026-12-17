@@ -112,6 +112,8 @@ pub fn generate_user_login_assertion(
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TokenPair {
     pub session_token: String,
+    /// Empty only when an account signs in to `system:buckycli` with its private key: that session
+    /// cannot be refreshed, sign a new LoginAssertion instead.
     pub refresh_token: String,
 }
 
@@ -1444,9 +1446,14 @@ mod tests {
         async fn handle_login_by_jwt(&self, jwt: &str, target: &AuthTarget) -> Result<TokenPair> {
             let mut calls = self.calls.lock().unwrap();
             calls.login_jwt = Some((jwt.to_string(), target.clone()));
+            let refresh_token = if target.canonical_key() == crate::CLI_SESSION_TARGET {
+                ""
+            } else {
+                "refresh-1"
+            };
             Ok(TokenPair {
                 session_token: "session-1".to_string(),
-                refresh_token: "refresh-1".to_string(),
+                refresh_token: refresh_token.to_string(),
             })
         }
 
@@ -1626,6 +1633,39 @@ mod tests {
         assert_eq!(login_nonce, 123);
         assert_eq!(expires_in_secs, Some(1800));
         assert_eq!(calls.logout.as_deref(), Some("refresh-1"));
+    }
+
+    #[tokio::test]
+    async fn a_login_without_refresh_keeps_the_field_as_an_empty_string() {
+        let target = AuthTarget::from_canonical_key(crate::CLI_SESSION_TARGET).unwrap();
+        let mock = || MockVerifyHub {
+            calls: Arc::new(Mutex::new(MockCalls::default())),
+        };
+        let pair = VerifyHubClient::new_in_process(Box::new(mock()))
+            .login_by_jwt("jwt-1", target.clone())
+            .await
+            .unwrap();
+        assert_eq!(pair.refresh_token, "");
+
+        let request = RPCRequest {
+            method: "login_by_jwt".to_string(),
+            params: LoginByJwtRequest::new("jwt-1".to_string(), target)
+                .to_json()
+                .unwrap(),
+            seq: 7,
+            token: None,
+            trace_id: None,
+        };
+        let response = VerifyHubRpcHandler::new(mock())
+            .handle_rpc_call(request, IpAddr::V4(Ipv4Addr::LOCALHOST))
+            .await
+            .unwrap();
+        let RPCResult::Success(value) = response.result else {
+            panic!("Expected success response");
+        };
+        assert_eq!(value, json!({"session_token": "session-1", "refresh_token": ""}));
+        let pair: TokenPair = serde_json::from_value(value).unwrap();
+        assert_eq!(pair.refresh_token, "");
     }
 
     #[tokio::test]

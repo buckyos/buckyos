@@ -85,11 +85,53 @@ CLI 默认用 HTTPS 连 Zone。源码开发 Zone 的证书由测试 CA 签发，
 4. `--identity` 或 profile 里指定的身份文件；
 5. 本机找到的身份文件：`~/.buckyos` 下的用户身份，或者在节点上运行时节点自己的设备身份。设备身份需要在终端里确认，非交互执行时加 `--yes`，适合只读查询；
 6. Zone 打开了开发者模式时，`~/.buckycli` 下的开发者身份；
-7. 交互式输入密码登录。CLI 以应用实例 `buckycli@<用户>` 为目标申请会话，verify-hub 会对它做应用访问范围检查；Zone 上没有安装 `buckycli` 这个应用时，以 `AppAccessDenied` 拒绝，源码开发 Zone 就是这种情况。
+7. 交互式输入密码登录，得到一张普通的控制面板会话。
+
+前六条都没有命中，而且是非交互执行时，返回 `AUTH_REQUIRED`。
 
 注意第 2 条排在第 3 条前面：设置了 `BUCKYOS_APPCLIENT_SESSION_TOKEN` 时，`--session-token-file` 不起作用。
 
-安装、升级、卸载应用要求 Zone 管理员的 sudo 会话（见 [BuckyOS Runtime](runtime.md)）。在源码开发 Zone 上，最直接的做法是用预设管理员的密码，向 verify-hub（统一登录、签发会话令牌的服务）换一个控制面板的 sudo 会话令牌，存成文件交给 CLI：
+### 用私钥登录
+
+在自己的开发机上，推荐用私钥登录。私钥放在当前用户的主目录下，`<DID 目录名>` 由 DID 得出，例如 `did:bns:alice` 是 `alice.bns.did`，`did:web:example.com` 是 `example.com`：
+
+```text
+~/.buckyos/local/identity/<DID 目录名>/did.json
+~/.buckyos/security/<DID 目录名>/authentication.private.pem
+```
+
+- `did.json` 的 `id` 是你的 DID，`name` 是你在 Zone 里的用户名，两项都要有。
+- 私钥是 Ed25519 的 PKCS#8 PEM，必须和 Zone 里登记的公钥是一对。把它的权限设成只有自己能读：`chmod 700 ~/.buckyos/security`，`chmod 600` 私钥文件。
+- 私钥只在本机签名，发给 Zone 的是一份 60 秒内有效、只能用一次的登录声明。不要把私钥拷到公共服务器、OOD 或 CI 上。
+- 本机时钟要准。比 Zone 慢两分钟以上时，登录声明到达时已经过期，登录会被拒绝。
+
+```bash
+npx buckyos --profile dv --identity alice auth whoami
+```
+
+应当显示 `principal_kind` 为 `user`、`appid` 为 `buckycli`、`auth_method` 为 `assertion`。这样得到的会话只有 180 秒，不能刷新；CLI 在到期前用同一把私钥重新登录，长时间运行的命令和 `--cli` 交互模式都不受影响。重新登录失败时命令直接结束，不会换成别的账号。
+
+管理员用私钥登录，安装时不再问密码。下面两件事也只有这种会话能做，密码会话加上 sudo 也不行：
+
+- `--policy`（例如 `--policy local-developer`，开发时用新内容覆盖同一版本）；
+- `aiws library install`（把 aiws 包直接装进自己的库）。
+
+### 用密码登录
+
+没有私钥时，CLI 会问用户名和密码。查看、预检和日常操作不需要再确认；安装、升级、卸载这类要 sudo 的操作，CLI 在提交时再问一次密码，确认只对这一次提交有效。没有私钥也能装本地包和 aiws 包，用普通的安装命令就行：
+
+```bash
+npx buckyos --profile dv app fetch ./hello.pikg --plan ./hello.json
+npx buckyos --profile dv app install ./hello.pikg --plan ./hello.json
+```
+
+每条命令都单独登录一次。要连着执行几条时，用 `npx buckyos --profile dv --cli` 进入交互模式，只登录一次，但每次安装仍要确认密码。
+
+节点上自动选中的设备身份可以查看和预检，不能安装：预检结果的 `blockers` 里会有 `session_not_allowed`。设备没有密码，要换成自己的用户身份。
+
+### 在脚本里用密码
+
+脚本里不能交互输入密码，`--yes` 也不代替密码：密码会话在非交互执行时遇到要 sudo 的操作，返回 `SUDO_REQUIRED`。在源码开发 Zone 上，可以用预设管理员的密码，向 verify-hub（统一登录、签发会话令牌的服务）换一个控制面板的 sudo 会话令牌，存成文件交给 CLI：
 
 ```bash
 node --input-type=module <<'JS'
@@ -110,11 +152,12 @@ npx buckyos --profile dv --session-token-file ./.dv-session-token auth whoami
 
 `auth whoami` 只在本地解析令牌，应当返回 `principal` 为 `devtest`、`appid` 为 `control-panel`。`expires_in_secs` 是令牌的有效期，最长 1800 秒（30 分钟），不写时是 3 分钟。sudo 会话令牌不能刷新，过期后重新执行上面的片段。把 `.dv-session-token` 加进 `.gitignore`。这个做法只适合本地开发 Zone，不要用在保存真实数据的 Zone 上。
 
-这个令牌是控制面板的会话，不是 CLI 自己的会话（应用 `buckycli` 的会话），所以有几处限制：
+这个令牌是控制面板的会话，不是私钥登录的会话，所以有几处限制：
 
 - `app install`、`app uninstall` 等命令可以用；
-- `app install --policy local-developer`（允许覆盖同一版本）只对 CLI 自己的会话有效，用这个令牌时被静默忽略，测试新包请递增版本号；
-- `aiws library install` 只接受 CLI 自己的会话，用这个令牌会被拒绝（`session_not_allowed`）。
+- 带 `--policy` 时以 `POLICY_NOT_ALLOWED` 拒绝，测试新包请递增版本号；
+- `aiws library install` 以 `session_not_allowed` 拒绝，改用 `app install`；
+- 到期后返回 `SESSION_EXPIRED`，CLI 不会替你换一张。
 
 另外，非交互执行（`--non-interactive`，或者输入不是终端）时，凡是要确认的操作都要加 `--yes`：安装、升级、回滚、卸载，覆盖已有的安装计划文件，以及使用设备身份。不加时返回 `CONFIRMATION_REQUIRED`。
 

@@ -390,6 +390,12 @@ async fn a_zone_device_administers_every_bucket() {
     let stat = srv.call(&device, "bucket.stat", json!({"bucket_id": "user/photos/bob/library"})).await.unwrap();
     assert_eq!(stat["key_count"], 1, "{stat}");
     assert_eq!(srv.data(Method::GET, "user/photos/bob/library/a.txt", Some(&device)).send().await.unwrap().text().await.unwrap(), "bob");
+    // a user's command line has the same target and stays a user
+    let cli = token("alice", TokenPrincipalKind::User, "system:buckycli");
+    let stat = srv.call(&cli, "bucket.stat", json!({"bucket_id": "user/photos/alice/library"})).await.unwrap();
+    assert_eq!(stat["key_count"], 1, "{stat}");
+    assert_eq!(srv.call(&cli, "bucket.stat", json!({"bucket_id": "user/photos/bob/library"})).await.unwrap_err().0, "permission_denied");
+    assert_ne!(srv.data(Method::GET, "user/photos/bob/library/a.txt", Some(&cli)).send().await.unwrap().status(), StatusCode::OK);
     for service in [
         token("control-panel", TokenPrincipalKind::System, "system:control-panel"),
         token("ood1", TokenPrincipalKind::Device, "system:control-panel"),

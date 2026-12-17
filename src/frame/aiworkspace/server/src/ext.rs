@@ -106,9 +106,13 @@ fn library_to_change(caller: &Caller) -> WsResult<&str> {
     library_of(caller)
 }
 
-/// The command line (`buckyos`, websdk cli: its sessions target `app:buckycli@<user>`) of an account.
+/// The command line (`buckyos`, websdk cli) of an account, opened with the account's private key.
 fn is_cli(caller: &Caller) -> bool {
-    matches!(caller.class, CallerClass::Account { restricted: false, .. }) && caller.app_id.as_deref() == Some(format!("app:buckycli@{}", caller.principal).as_str())
+    buckyos_api::is_user_cli_session(
+        matches!(caller.class, CallerClass::Account { restricted: false, .. }),
+        caller.app_id.as_deref().unwrap_or_default(),
+        caller.auth_method.as_deref().and_then(buckyos_api::AuthMethod::parse),
+    )
 }
 
 /// A refusal of rule A (PIKG round 2), with the reason every landing side uses: `[install:<reason>] …`.
@@ -146,7 +150,7 @@ async fn direct_installer(state: &Arc<AppState>, caller: &Caller) -> WsResult<Op
     if !is_cli(caller) {
         return Err(install_refused(
             "session_not_allowed",
-            "a package file is installed through the system installer, `buckyos aiws library install` by an administrator, or an administrator's Agent",
+            "a package file is installed through the system installer (`buckyos app install <package>`), by an administrator's Agent, or with `buckyos aiws library install` by an administrator signed in with their private key",
             json!({}),
         ));
     }

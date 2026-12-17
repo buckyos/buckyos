@@ -7946,6 +7946,7 @@
   "appInstaller.version.devOverwrite": "الإصدار نفسه بمحتوى مختلف",
   "appInstaller.version.devOverwriteHint": "تحلّ حزمة التطوير المحلية محل النسخة المثبّتة من الإصدار نفسه، ويُذكر ذلك في السجل.",
   "appInstaller.version.rollback": "الرجوع إلى الإصدار السابق",
+  "appInstaller.blocker.session_not_allowed": "لا يمكن لجلسة تسجيل الدخول هذه تثبيت الحزم. سجّل الدخول بحساب مسؤول وكلمة مروره.",
   "appInstaller.blocker.size_exceeded": "الحزمة أكبر من المسموح به لهذا النوع",
   "appInstaller.blocker.sizeDetail": "{{size}} من {{limit}} كحد أقصى",
   "appInstaller.blocker.version_same_version_different_content": "النسخة المثبّتة لها الإصدار نفسه لكن بمحتوى مختلف. تحتاج الحزمة إلى رقم إصدار جديد.",

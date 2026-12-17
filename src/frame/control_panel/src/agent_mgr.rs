@@ -6050,7 +6050,7 @@ pub(crate) mod tests {
             let app = caller(TokenPrincipalKind::App, other);
             assert!(require_own_agent_for_app(&app, &agent_id).is_err(), "{other}");
         }
-        let user = caller(TokenPrincipalKind::User, "app:buckycli@devtest");
+        let user = caller(TokenPrincipalKind::User, "system:buckycli");
         assert!(require_own_agent_for_app(&user, &agent_id).is_ok());
     }
 

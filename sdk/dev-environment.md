@@ -1,4 +1,4 @@
-<!-- source: sdk/zh_CN/dev-environment.md blob: 4c7789914f0ba7b81918fcaf97392a47f4d48bda -->
+<!-- source: sdk/zh_CN/dev-environment.md blob: aefc13fb434d9ae0fcfe4d46fd509702a65a068f -->
 # Setting up the development environment
 
 This article explains how to prepare a development environment for BuckyOS. It is written for two kinds of readers. The first are third-party app developers, who need a Zone that can install apps, the `buckyos` command-line tool and the SDK. The second are BuckyOS contributors, who build, install and run a development Zone from source. After reading it, you will know what to install on each platform, which command builds, starts, checks and stops the system, and which commands wipe configuration and data.
@@ -86,11 +86,53 @@ The identity is chosen in the following order; the first one found is used:
 4. The identity file given by `--identity` or in the profile;
 5. An identity file found on the machine: a user identity under `~/.buckyos`, or, when running on a node, the node's own device identity. A device identity must be confirmed in the terminal; when running non-interactively, add `--yes`. This suits read-only queries;
 6. When the Zone has developer mode turned on, the developer identity under `~/.buckycli`;
-7. Interactive password login. The CLI requests a session whose target is the app instance `buckycli@<user>`, and verify-hub runs the app availability check on it. When the app `buckycli` is not installed on the Zone, the request is refused with `AppAccessDenied`. This is the case on the development Zone built from source.
+7. Interactive password login, which gives an ordinary control panel session.
+
+When none of the first six applies and the command runs non-interactively, it returns `AUTH_REQUIRED`.
 
 Note that item 2 comes before item 3: when `BUCKYOS_APPCLIENT_SESSION_TOKEN` is set, `--session-token-file` has no effect.
 
-Installing, upgrading and uninstalling apps require a sudo session of a Zone administrator (see [BuckyOS Runtime](runtime.md)). On the development Zone built from source, the most direct way is to use the preset administrator's password to get a control panel sudo session token from verify-hub (the service for unified login and session token issuance), save it to a file and give the file to the CLI:
+### Logging in with a private key
+
+On your own development machine, logging in with a private key is recommended. The private key is stored under the current user's home directory. `<DID directory name>` is derived from the DID: for example, `did:bns:alice` becomes `alice.bns.did`, and `did:web:example.com` becomes `example.com`:
+
+```text
+~/.buckyos/local/identity/<DID directory name>/did.json
+~/.buckyos/security/<DID directory name>/authentication.private.pem
+```
+
+- In `did.json`, `id` is your DID and `name` is your username in the Zone; both are required.
+- The private key is an Ed25519 key in PKCS#8 PEM format and must match the public key registered in the Zone. Make it readable only by yourself: `chmod 700 ~/.buckyos/security`, and `chmod 600` on the private key file.
+- The private key only signs on this machine. What is sent to the Zone is a login assertion that is valid for 60 seconds and can be used only once. Do not copy the private key to a shared server, an OOD or CI.
+- Keep this machine's clock accurate. If it runs more than two minutes behind the Zone, the login assertion has already expired when it arrives and the login is refused.
+
+```bash
+npx buckyos --profile dv --identity alice auth whoami
+```
+
+It should show `principal_kind` as `user`, `appid` as `buckycli` and `auth_method` as `assertion`. A session obtained this way lasts only 180 seconds and cannot be refreshed. The CLI logs in again with the same private key before it expires, so long-running commands and the `--cli` interactive mode are not affected. If logging in again fails, the command ends right there; it does not switch to another account.
+
+An administrator logged in with a private key is not asked for a password when installing. The following two things can also be done only with this kind of session; a password session cannot do them even with sudo:
+
+- `--policy` (for example `--policy local-developer`, which replaces the same version with new content during development);
+- `aiws library install` (which installs an aiws package directly into your own library).
+
+### Logging in with a password
+
+Without a private key, the CLI asks for a username and password. Viewing, checking before an install and everyday operations need no further confirmation. For operations that require sudo, such as installing, upgrading and uninstalling, the CLI asks for the password once more when it submits, and that confirmation is valid only for that one submission. You can install local packages and aiws packages without a private key; just use the ordinary install command:
+
+```bash
+npx buckyos --profile dv app fetch ./hello.pikg --plan ./hello.json
+npx buckyos --profile dv app install ./hello.pikg --plan ./hello.json
+```
+
+Each command logs in separately. To run several in a row, use `npx buckyos --profile dv --cli` to enter interactive mode: you log in only once, but every install still needs the password.
+
+A device identity selected automatically on a node can view and check, but cannot install: the `blockers` in the check result include `session_not_allowed`. A device has no password, so switch to your own user identity.
+
+### Using a password in a script
+
+A script cannot enter a password interactively, and `--yes` does not replace the password: when a password session runs non-interactively and reaches an operation that requires sudo, it returns `SUDO_REQUIRED`. On the development Zone built from source, you can use the preset administrator's password to get a control panel sudo session token from verify-hub (the service for unified login and session token issuance), save it to a file and give the file to the CLI:
 
 ```bash
 node --input-type=module <<'JS'
@@ -111,11 +153,12 @@ npx buckyos --profile dv --session-token-file ./.dv-session-token auth whoami
 
 `auth whoami` only parses the token locally. It should return `principal` as `devtest` and `appid` as `control-panel`. `expires_in_secs` is the token's validity period, at most 1800 seconds (30 minutes); without it, the period is 3 minutes. A sudo session token cannot be refreshed; when it expires, run the snippet above again. Add `.dv-session-token` to `.gitignore`. This approach suits only a local development Zone; do not use it on a Zone that holds real data.
 
-This token is a control panel session, not the CLI's own session (a session of the app `buckycli`), so it has some limits:
+This token is a control panel session, not a session logged in to with a private key, so it has some limits:
 
 - `app install`, `app uninstall` and similar commands work;
-- `app install --policy local-developer` (which allows overwriting the same version) works only with the CLI's own session. With this token it is silently ignored, so increase the version number when you test a new package;
-- `aiws library install` accepts only the CLI's own session. With this token it is refused (`session_not_allowed`).
+- With `--policy`, the command is refused with `POLICY_NOT_ALLOWED`, so increase the version number when you test a new package;
+- `aiws library install` is refused with `session_not_allowed`; use `app install` instead;
+- After it expires, commands return `SESSION_EXPIRED`; the CLI does not get a new one for you.
 
 Also, when running non-interactively (`--non-interactive`, or when the input is not a terminal), every operation that needs confirmation needs `--yes`: install, upgrade, rollback, uninstall, overwriting an existing install plan file, and using a device identity. Without it, the command returns `CONFIRMATION_REQUIRED`.
 
@@ -206,7 +249,13 @@ uv run check.py
 
 `--all` is a fresh install, not a restart. Following `clean_paths` in `src/bucky_project.yaml`, it deletes `etc/`, `logs/`, `local/`, `security/`, `data/var/` and `data/cache/` under the runtime directory, copies all modules again, then generates the configuration with the `dev` config group. Identities, device configuration and logs are all rebuilt, with no backup. `etc/devenv.json` (local image overrides) is kept.
 
-`data/` (including user files in `data/home/` and service data in `data/srv/`) and `storage/` are kept by default, and old data is carried into the new Zone. For a completely empty Zone, add `--wipe-data` (only together with `--all` or `--reinstall`). It also deletes `data/` and `storage/`, and what it deletes cannot be recovered.
+`data/` (including user files in `data/home/` and service data in `data/srv/`) and `storage/` are kept by default, and old data is carried into the new Zone.
+
+To start from an empty Zone, use `uv run start.py --all --wipe-data`. `--wipe-data` can be used only together with `--all` or `--reinstall`. **It permanently deletes this machine's Zone data and migration backups**, and data migration is skipped for this start.
+
+- It empties `data/`, `storage/`, the old `var/`, `cache/`, `tmp/`, `bin/applist.json`, `migrate-backups/` and `.node-updater/` under the runtime directory. The databases, WAL, objects and file chunks of the Named Store are all deleted. The installer restores the default `storage/named_store.json`, and new shards are created once the services start.
+- In the container version, the app instance volumes that correspond to `storage/apps/<runtime_key>/` are deleted, including the safe-mode volumes. The shared tools volume and volumes with no corresponding directory are kept.
+- It does not follow symbolic links to delete external files. A Named Store configured separately outside the directories above, and backups you exported elsewhere by hand, are not cleaned.
 
 The runtime directory defaults to `/opt/buckyos` on macOS and Linux, and to `C:\buckyos` on Windows. The environment variable `BUCKYOS_ROOT` changes it.
 
@@ -232,11 +281,13 @@ There is also a `build.py` at the repository root that chains all the steps abov
 | Check status | `uv run check.py` |
 | Stop | `uv run stop.py` |
 
-Without options, `start.py` first calls `stop.py` to stop the running system, then overwrites the installed modules with the build output, and finally starts `node_daemon` (the process on each node that converges the machine to its target state). It does not build automatically, and it does not rebuild the configuration.
+Without options, `start.py` first calls `stop.py` to stop the running system, then overwrites the installed modules with the build output, converts existing data to this version's format, and finally starts `node_daemon` (the process on each node that converges the machine to its target state). It does not build automatically, and it does not rebuild the configuration.
+
+The conversion uses `node_updater migrate` from the installed package, and is skipped when the format is the same as at the last conversion. The originals of the converted databases stay in `migrate-backups/<time>/` under the runtime directory, and are removed only when `--wipe-data` is given explicitly. When data cannot be converted it is left as it is, and `start.py` prints the reason and exits without starting the system. Add `--skip-migrate` to skip the conversion and start directly; services may then refuse to read data in the old format.
 
 The way it starts differs by platform:
 
-- Linux: files are updated as the current user, and `node_daemon` runs as root through `sudo`, the same as the packaged system service. So the current user needs write access to the runtime directory and sudo rights. Do not wrap the whole script in `sudo`, or files owned by root will be left in the repository.
+- Linux: files are updated as the current user; wiping data, running `node_updater migrate` and starting `node_daemon` are done as root through `sudo`. Without `--wipe-data`, a reinstall keeps the owner of `.node-updater/` and `migrate-backups/`. `.node-updater/` must belong to root or to the owner of the runtime directory, otherwise the migration program refuses to start. The current user needs write access to the runtime directory and sudo rights. Do not wrap the whole script in `sudo`, or files owned by root will be left in the repository.
 - macOS: in a graphical session, `start.py` registers and starts the LaunchAgent `com.buckyos.runtime` for the current user. In a sudo or SSH session, it falls back to starting the processes directly, and desktop-related capabilities are then unavailable.
 - Windows: run the same commands in PowerShell.
 
@@ -306,7 +357,7 @@ So far, these have been verified on WSLC: container start, status queries, image
 - `src/tools/prepare_sdk_tool_distribution.py`: the SDK/CLI distribution; uses `buckyos@latest` when there is no local SDK source
 - `.github/workflows/build-linux.yml`: Node.js, pnpm and Deno versions used by CI
 - `src/buckyos-install.py`: calls devkit's install command
-- `src/start.py`: stop, update, start; `--all`, `--reinstall`, `--wipe-data`, `--edition`
+- `src/start.py`: stop, update, convert data, start; `--all`, `--reinstall`, `--wipe-data`, `--edition`, `--skip-migrate`
 - `src/stop.py`: stops processes and app containers
 - `src/check.py`: activation, process and port checks
 - `src/bucky_project.yaml`: module mapping, `clean_paths`, `data_paths`

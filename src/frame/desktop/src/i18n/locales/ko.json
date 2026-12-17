@@ -7946,6 +7946,7 @@
   "appInstaller.version.devOverwrite": "같은 버전, 다른 내용",
   "appInstaller.version.devOverwriteHint": "로컬 개발 패키지는 설치된 같은 버전의 복사본을 대체하며, 이 사실이 기록에 남습니다.",
   "appInstaller.version.rollback": "이전 버전으로 되돌리기",
+  "appInstaller.blocker.session_not_allowed": "이 로그인 세션으로는 패키지를 설치할 수 없습니다. 관리자 계정과 비밀번호로 로그인하세요.",
   "appInstaller.blocker.size_exceeded": "이 종류의 패키지로는 너무 큽니다",
   "appInstaller.blocker.sizeDetail": "{{size}} (최대 {{limit}})",
   "appInstaller.blocker.version_same_version_different_content": "설치된 복사본과 버전은 같지만 내용이 다릅니다. 패키지에 새 버전 번호가 필요합니다.",

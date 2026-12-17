@@ -3317,6 +3317,8 @@ impl ControlPanelServer {
         let actor = if origin.is_internal() {
             None
         } else {
+            // before sudo: a password does not make the policy allowed
+            Self::requested_policy(&req, principal)?;
             Some(crate::app_install_frontdoor::require_package_actor(
                 principal,
                 crate::app_install_frontdoor::PackageChange::COMMIT,

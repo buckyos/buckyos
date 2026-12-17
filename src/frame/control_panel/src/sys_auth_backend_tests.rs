@@ -1008,6 +1008,9 @@ fn control_panel_session_requires_user_system_target() {
     let app = user_token(&AuthTarget::app("control-panel@alice".parse().unwrap()));
     assert!(!is_control_panel_user_session(&app).unwrap());
 
+    let cli = user_token(&AuthTarget::system("buckycli".parse().unwrap()));
+    assert!(!is_control_panel_user_session(&cli).unwrap());
+
     let mut legacy = system;
     legacy.extra.remove(buckyos_api::TOKEN_TARGET_KIND_CLAIM);
     legacy.extra.insert(

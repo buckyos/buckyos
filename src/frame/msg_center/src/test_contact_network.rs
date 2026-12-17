@@ -976,8 +976,12 @@ async fn tags_are_written_only_by_their_owner() {
     let family: Contact = serde_json::from_value(tags(&as_alice, "家人").await.unwrap()).unwrap();
     assert_eq!(family.tags, vec!["家人".to_string()]);
     assert_eq!(family.source, buckyos_api::ContactSource::ManualCreate);
-    for reserved in ["zone_user", "homestation.following"] {
+    // her command line writes as she does, not as a service named `buckycli`
+    let cli = token_context(&alice.to_string(), TokenPrincipalKind::User, "buckycli");
+    tags(&cli, "家人").await.unwrap();
+    for reserved in ["zone_user", "homestation.following", "buckycli.pinned"] {
         assert!(tags(&as_alice, reserved).await.is_err(), "{reserved}");
+        assert!(tags(&cli, reserved).await.is_err(), "{reserved}");
     }
     assert!(tags(&as_bob, "家人").await.is_err());
     let following: Contact =

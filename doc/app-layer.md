@@ -1,4 +1,4 @@
-<!-- source: doc/zh_CN/app-layer.md blob: 68ad2a5cca22aa96376c165a018a996193245025 -->
+<!-- source: doc/zh_CN/app-layer.md blob: c6283d900c59d78e8925086cf5806f964aa2cd60 -->
 # App layer: app categories
 
 This article describes the BuckyOS app layer from an architectural point of view: which types of apps and extension packages there are, who installs each type, where it runs, under which identity, where its permission boundaries are, and where its data goes. It is for contributors and developers who want to understand how the system hosts each kind of app. It does not teach development; to decide which kind of app to build, read [App types: which one to build](../sdk/app-types.md). That article is organized by form of development and this one by package type, and the two describe the same facts in the same way.
@@ -44,7 +44,7 @@ A few notes:
 
 The same rule applies to all types:
 
-- Zone administrators can install. Both in Desktop and on the command line, changes require a sudo session, obtained by entering the password again.
+- Zone administrators can install. In Desktop, and on the command line when logged in with a password, every change requires entering the password again. The command line does not ask for a password when logged in with a private key: the private key already proves who you are, and such a session lasts only 180 seconds and cannot be refreshed.
 - An administrator's read-write Agent can install on its owner's behalf without a password, provided that the package's risk level is not `high`. A `high` package requires the owner to confirm with the password.
 - Everyone else is refused: non-administrators, non-administrators' Agents, read-only Agents, app sessions and device identities. When an ordinary user needs an app, an administrator installs it under that user's name.
 
@@ -56,7 +56,7 @@ Every receiver follows the same conventions:
 
 1. Checking does not change state. A check returns the package's identity, version and type, where it will land, what it will replace, risk items, blocking reasons, and a fingerprint that covers the contents, the target and the parameters. The front door is control-panel's `apps.inspect`.
 2. Submission is bound to the check. Submission carries the fingerprint (`apps.submit`); the server recomputes it and refuses if it does not match.
-3. The same version rules everywhere. If the package is not installed, it is installed; the same version with the same content does nothing; the same version with different content is refused, and a new version number is required (`--policy local-developer` can override this, but only in a command-line session that the administrator logged in to themselves, `buckycli@<user>`; during development, you usually just bump the version number); a higher version is an upgrade; a lower version is refused, the only exception being an explicit return to the previous version.
+3. The same version rules everywhere. If the package is not installed, it is installed; the same version with the same content does nothing; the same version with different content is refused, and a new version number is required (`--policy local-developer` can override this, but it is accepted only from a command-line session that the administrator logged in to with a private key; any other session that adds this option is refused; during development, you usually just bump the version number); a higher version is an upgrade; a lower version is refused, the only exception being an explicit return to the previous version.
 4. Every type can be uninstalled, and what is deleted and what is kept is stated explicitly.
 
 ### Installing app types
@@ -67,7 +67,9 @@ Every receiver follows the same conventions:
 2. The scheduler commits the app spec `users/<user>/apps/<AppId>/spec`, the app registry `system/app_registry` and the installation record in one transaction, then derives the node configs, service info, permission policy and gateway configuration.
 3. Instances of `dapp` and `model` are written into node configs, and node-daemon on the node downloads the package, deploys and starts it as configured, and reports its run state (for the process, see [Kernel flow: what drives the scheduler](flow-scheduler-loop.md)). `web` has no process: the scheduler places no instance for it and only generates the gateway entries on each node and the permissions for it, and its spec state stays at `new`.
 
-"Installation complete" means that the scheduler has published the configuration; it does not wait for the instance to actually come up. Use `buckyos app status` to follow the progress of deployment and running. Upgrades do not roll back automatically: the system keeps the package of the previous version, and `buckyos app rollback` can return to the previous version; data is not rolled back.
+"Installation complete" means that the scheduler has published the configuration; it does not wait for the instance to actually come up. Use `buckyos app status` to follow the progress of deployment and running.
+
+When an app is opened from the desktop, the system first confirms that the app's web entry responds, then issues the login and goes to the app page. Static apps whose files the gateway serves itself are opened directly. When the instance is on the node where Control Panel runs, Control Panel sends an HTTP request to the same local port the gateway forwards to, and any response counts as ready (port forwarding accepts connections before the service in the container starts listening, so checking only whether the port is open is not enough). When the instance is on another node, the run state reported by that node decides. While the app is still starting, the desktop shows that it is starting, retries with backoff for at most 30 seconds, and goes to the page that was being opened as soon as the app is ready; no session is issued while waiting. If the app failed to deploy, failed to start or is stopped, the desktop states the reason directly, and it does the same on a timeout; in each case it offers "Retry" and "View diagnostics" (which opens this app's details in App Service). When the user has no permission or the target is wrong, it does not wait. Upgrades do not roll back automatically: the system keeps the package of the previous version, and `buckyos app rollback` can return to the previous version; data is not rolled back.
 
 Non-app types are received by their own receivers: an `aiws` package has its fingerprint checked by control-panel, is then passed to aiworkspace and installed into the user's library; for `agent_skills`, that Agent's service first produces a plan and then installs, the packages can only be installed into Agents whose owner is an administrator, and they are installed by the owner or by the owner's read-write Agent; `ext_tools` is first stored as is in the Zone's repository, repo-service, and once an administrator enables it, each node installs it by itself.
 
@@ -163,6 +165,8 @@ Uninstalling other types: an `aiws` package is removed from the user's library, 
 - `src/frame/aiworkspace/`: the receiver of `aiws` packages
 - `src/kernel/buckyos-api/src/app_lifecycle.rs`: uninstall cleanup requests and reports, `app_owned_data_paths`
 - `src/frame/control_panel/src/app_installer.rs`: the `apps.*` methods, stopping and uninstalling
+- `src/frame/control_panel/src/sys_auth_backend.rs`: the readiness check before an app is opened, `app_launch_wait`
+- `src/frame/desktop/src/app/web-frame/launch.ts`: waiting and timeout when the desktop opens an app
 - `src/frame/control_panel/src/app_install_engine.rs`: the fingerprint of install plans
 - `src/frame/control_panel/src/aiws_pkg.rs`: passing `aiws` packages to aiworkspace
 - `src/frame/desktop/src/sysdlg/app_installer/`: the single installation dialog

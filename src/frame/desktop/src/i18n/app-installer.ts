@@ -33,6 +33,7 @@ export const appInstallerEn: Record<string, string> = {
   'appInstaller.version.devOverwriteHint': 'A local development package replaces the installed copy of the same version; the record says so.',
   'appInstaller.version.rollback': 'Back to the previous version',
 
+  'appInstaller.blocker.session_not_allowed': 'This sign-in cannot install packages. Sign in with an administrator account and password.',
   'appInstaller.blocker.size_exceeded': 'The package is too large for this kind',
   'appInstaller.blocker.sizeDetail': '{{size}} of at most {{limit}}',
   'appInstaller.blocker.version_same_version_different_content': 'The installed copy has the same version but different content. The package needs a new version number.',
@@ -260,6 +261,7 @@ export const appInstallerZh: Record<string, string> = {
   'appInstaller.version.devOverwriteHint': '本地开发包会覆盖已安装的同版本副本，记录里会注明。',
   'appInstaller.version.rollback': '回到上一个版本',
 
+  'appInstaller.blocker.session_not_allowed': '当前登录会话不能安装包，请用管理员账号和密码登录。',
   'appInstaller.blocker.size_exceeded': '这类包不能这么大',
   'appInstaller.blocker.sizeDetail': '{{size}}，上限 {{limit}}',
   'appInstaller.blocker.version_same_version_different_content': '已安装的副本版本号相同但内容不同，需要给包换一个新版本号。',

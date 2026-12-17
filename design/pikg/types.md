@@ -39,14 +39,14 @@
 
 **谁能改装了什么（规则 A，owner 12-01 定只有管理员能装，12-02 补上“用户的 Agent 替用户做事”）。** 装、升级、回退、重新配置、卸载、上架和下架、扩展工具的导入和启用、Agent 模板的登记、删除和更新、aiws 包文件和 skill 包的安装与删除，都按同一条规则：
 
-- Zone 管理员在 Control Panel 会话里做，改动要 sudo（Desktop 的密码框，后端在提交时校验）；或者管理员自己的命令行（算 sudo）。
+- Zone 管理员在 Control Panel 会话里做，改动要 sudo（Desktop 的密码框，后端在提交时校验）；或者用私钥登录的命令行：用户会话，目标 `system:buckycli`，`auth_method=assertion`，免二次确认。用密码登录的命令行就是 Control Panel 会话，提交时同样要 sudo。
 - 管理员的**读写** Agent 替主人做，不要密码，前提是包的风险等级（§7，落地方用 `pikg_trust` 按 Agent 算：没人签或签名人不认识的包按“从外面来”算）不是 `high`。`high` 的被拒（`[install:password_required] … ask <owner> to confirm …`），主人在安装对话框或命令行用密码装。手里没有包的动作（卸载、回退、重新配置、下架、删模板、停用扩展工具）按安装时记录的风险等级（`PikgInstallRecord.risk_level`）算，没有记录按 `high`；卸载时删除数据（`data_disposition: delete`）总要密码。Agent 的主人必须是管理员。
 - 只读 Agent 不能装（`[install:session_not_allowed]`），由主人或主人的另一个 Agent 替它装。
 - 其余一律拒绝：`[install:admin_required]`（不是管理员，或者是非管理员的 Agent）、`[install:session_not_allowed]`（App 会话、设备身份、受限会话、只读 Agent）。
 
 记录（规则 3）的 `approved_by` 是用户（Agent 做的就是它的主人），Agent 做的另记 `acting_agent`（它的 AgentId）。Agent 的会话分两种，都按主人和它的权限模式判断：Agent runtime 的 App 会话（`app:<agent_id>@<owner>`），和 Agent 自己的 DID 会话（control_panel 为这些包方法解析出主人，与 `owner.*` 一样）。实现在 control_panel `app_install_frontdoor.rs` 的 `require_package_actor`。
 
-普通用户需要一个包时由管理员替他装：App 的提交允许管理员指定 `owner_user_id`，aiws 的 `installer` 模式允许 control_panel 装进别人的库。非管理员打开一个 `.pikg`，对话框照常显示检查结果、安全等级和风险等级，停在“需要管理员安装”（`apps.inspect` 返回 `caller_is_admin: false` 和阻塞原因 `admin_required`）。`apps.inspect` 的 `actor { kind: admin | cli | agent | none, needs_password, owner_user_id, acting_agent? }` 告诉调用者谁会去装、能不能不输密码就继续：`admin` 在还不是 sudo 会话时 `needs_password: true`，`agent` 在包是 `high` 时 `needs_password: true` 并多一个阻塞原因 `password_required`。
+普通用户需要一个包时由管理员替他装：App 的提交允许管理员指定 `owner_user_id`，aiws 的 `installer` 模式允许 control_panel 装进别人的库。非管理员打开一个 `.pikg`，对话框照常显示检查结果、安全等级和风险等级，停在“需要管理员安装”（`apps.inspect` 返回 `caller_is_admin: false` 和阻塞原因 `admin_required`）。`apps.inspect` 的 `actor { kind: admin | cli | agent | none, needs_password, owner_user_id, acting_agent? }` 告诉调用者谁会去装、能不能不输密码就继续：`admin` 在还不是 sudo 会话时 `needs_password: true`，`agent` 在包是 `high` 时 `needs_password: true` 并多一个阻塞原因 `password_required`，设备等不能装的会话多一个阻塞原因 `session_not_allowed`。
 
 | 类型 | 子包键 | 子包形式 | payload 清单 | 作用域 | 落地方 | 谁能装 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -102,7 +102,7 @@ App 的其他命令：`buckyos app upgrade <app> [--grant-new-permissions]`、`a
 
 每个落地方都满足，RPC 可以不同名。共用的代码在 `buckyos-api` 的 [`pikg_trust.rs`](../../src/kernel/buckyos-api/src/pikg_trust.rs)。
 
-1. **检查不改状态。** 返回同一种摘要：包身份、版本、类型、落到哪里、会替换什么、风险项、阻塞原因，以及一个覆盖内容身份、目标和参数的指纹。前门的 `apps.inspect` 对每种类型都返回 `trust`（§7）、`landing`（`kind`、已装的 `installed { version, app_doc_object_id }`、版本规则的结论 `version_decision` 或 `version_rejection`）、`high_risk_params`、`standards`（§9）、`caller_is_admin`、`actor`（§2）、`size`（§5）、`blockers`（`admin_required`、`password_required`、`size_exceeded`、`version_rejected`、`package_check_failed`）；`aiws` 和 `ext_tools` 另有 `contents`（控件和模板的清单，或 `ext-manifest.json`），Agent 模板另有 `package_check`（Agent Loader 对 `agent.toml` 和 behaviors 的检查：`ok`、`skipped`、`problems`）。结构在 `buckyos-api` 的 `PikgInspectSummary`。
+1. **检查不改状态。** 返回同一种摘要：包身份、版本、类型、落到哪里、会替换什么、风险项、阻塞原因，以及一个覆盖内容身份、目标和参数的指纹。前门的 `apps.inspect` 对每种类型都返回 `trust`（§7）、`landing`（`kind`、已装的 `installed { version, app_doc_object_id }`、版本规则的结论 `version_decision` 或 `version_rejection`）、`high_risk_params`、`standards`（§9）、`caller_is_admin`、`actor`（§2）、`size`（§5）、`blockers`（`admin_required`、`session_not_allowed`、`password_required`、`size_exceeded`、`version_rejected`、`package_check_failed`）；`aiws` 和 `ext_tools` 另有 `contents`（控件和模板的清单，或 `ext-manifest.json`），Agent 模板另有 `package_check`（Agent Loader 对 `agent.toml` 和 behaviors 的检查：`ok`、`skipped`、`problems`）。结构在 `buckyos-api` 的 `PikgInspectSummary`。
 2. **提交绑定检查。** 提交时带上检查返回的指纹，服务端重算，不一致就拒绝。类型分流在核对指纹之后。
 3. **记录同样的最小字段**（`PikgInstallRecord`）：`app_id`、`version`、`app_doc_object_id`、`pikg_digest`、`security_level`、`risk_level`、`signer_did`、确认人 `approved_by`、时间 `approved_at`、来源 `source`（`kind`，以及有就填的 `referrer` 谁转给我的、`curator` 从哪个收录源来的、`note` 来源说明），本地开发覆盖时 `dev_overwrite`。落地方可以内嵌这个结构，也可以存同样的字段。
 4. **版本规则一致**（`decide_version`）：

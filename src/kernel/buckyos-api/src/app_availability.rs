@@ -1,6 +1,6 @@
 use crate::{
-    AppId, AppInstanceId, AppServiceSpec, AuthTarget, SystemConfigClient, SystemConfigError,
-    SystemServiceId, UserSettings, UserType,
+    AppId, AppInstanceId, AppServiceSpec, AuthMethod, AuthTarget, SystemConfigClient,
+    SystemConfigError, SystemServiceId, UserSettings, UserType,
 };
 use ::kRPC::{RPCErrors, RPCSessionToken};
 use serde::{Deserialize, Serialize};
@@ -208,6 +208,22 @@ pub fn find_system_builtin_app(service_id: &str) -> Option<&'static SystemBuilti
 
 pub fn is_system_login_target(service_id: &str) -> bool {
     SYSTEM_LOGIN_TARGETS.contains(&service_id) || find_system_builtin_app(service_id).is_some()
+}
+
+/// Target of a command line session (`buckyos`). An account gets it only by a LoginAssertion signed with its
+/// own private key, as one short session without a refresh token; a device signs in to it as any service does.
+pub const CLI_SESSION_TARGET: &str = "system:buckycli";
+
+/// Whether a verified session is an account's command line, opened with the account's private key.
+/// `local_unrestricted_user`: the principal is a User of this Zone and not a restricted or External session.
+pub fn is_user_cli_session(
+    local_unrestricted_user: bool,
+    target_key: &str,
+    auth_method: Option<AuthMethod>,
+) -> bool {
+    local_unrestricted_user
+        && target_key == CLI_SESSION_TARGET
+        && auth_method == Some(AuthMethod::Assertion)
 }
 
 /// Whether `delegate_user_session` may issue a `System(service_id)` session from a Control Panel user session.
@@ -877,9 +893,21 @@ mod tests {
             assert!(is_system_login_target(service), "{service}");
             assert!(!is_system_delegation_target(service), "{service}");
         }
-        for service in ["verify-hub", "scheduler", "opendan", "nfs-server"] {
+        for service in ["verify-hub", "scheduler", "opendan", "nfs-server", "buckycli"] {
             assert!(!is_system_login_target(service), "{service}");
             assert!(!is_system_delegation_target(service), "{service}");
+        }
+    }
+
+    #[test]
+    fn a_user_cli_session_needs_the_account_the_target_and_the_key() {
+        let cli = |user, target, method| is_user_cli_session(user, target, method);
+        assert!(cli(true, CLI_SESSION_TARGET, Some(AuthMethod::Assertion)));
+        assert!(!cli(false, CLI_SESSION_TARGET, Some(AuthMethod::Assertion)));
+        assert!(!cli(true, CLI_SESSION_TARGET, Some(AuthMethod::Password)));
+        assert!(!cli(true, CLI_SESSION_TARGET, None));
+        for target in ["system:control-panel", "app:buckycli@alice", "buckycli", ""] {
+            assert!(!cli(true, target, Some(AuthMethod::Assertion)), "{target}");
         }
     }
 

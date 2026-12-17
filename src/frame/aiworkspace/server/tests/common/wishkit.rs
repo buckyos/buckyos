@@ -91,9 +91,9 @@ pub fn find_deno() -> String {
     std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join(&name)).find(|p| p.is_file())).expect("deno is needed for wish tests").display().to_string()
 }
 
-/// Alice as an administrator on her command line (`tok-cli`: a `buckyos` session targets `app:buckycli@<user>`).
+/// Alice as an administrator on her command line (`tok-cli`: a `buckyos` session opened with her private key).
 pub fn cli_identity() -> Value {
-    json!({ "principal": "alice", "app_id": "app:buckycli@alice", "admin": true })
+    json!({ "principal": "alice", "app_id": "system:buckycli", "auth_method": "assertion", "admin": true })
 }
 
 impl Srv {
@@ -143,7 +143,7 @@ impl Srv {
         v["result"].clone()
     }
 
-    /// `method` as alice's administrator command line (`tok-cli`: a `buckyos` session, `app:buckycli@alice`), what
+    /// `method` as alice's administrator command line (`tok-cli`: a `buckyos` session, `system:buckycli`), what
     /// installs a package file.
     pub async fn cli(&self, method: &str, params: Value) -> Value {
         let v = self.call_as("tok-cli", method, params).await;

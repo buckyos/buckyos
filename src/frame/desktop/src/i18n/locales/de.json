@@ -7946,6 +7946,7 @@
   "appInstaller.version.devOverwrite": "Gleiche Version, anderer Inhalt",
   "appInstaller.version.devOverwriteHint": "Ein lokales Entwicklungspaket ersetzt die installierte Kopie derselben Version; das Protokoll vermerkt dies.",
   "appInstaller.version.rollback": "Zurück zur vorherigen Version",
+  "appInstaller.blocker.session_not_allowed": "Mit dieser Anmeldung können keine Pakete installiert werden. Melden Sie sich mit einem Administratorkonto und dessen Passwort an.",
   "appInstaller.blocker.size_exceeded": "Das Paket ist für diesen Typ zu groß",
   "appInstaller.blocker.sizeDetail": "{{size}} von höchstens {{limit}}",
   "appInstaller.blocker.version_same_version_different_content": "Die installierte Kopie hat dieselbe Version, aber anderen Inhalt. Das Paket braucht eine neue Versionsnummer.",

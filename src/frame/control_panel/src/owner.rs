@@ -648,8 +648,7 @@ async fn prepare(
 
 fn manager(p: &RpcAuthPrincipal) -> bool {
     p.is_user_session
-        && (p.is_control_panel_session
-            || p.authenticated_app_id == format!("app:buckycli@{}", p.owner_user_id))
+        && (p.is_control_panel_session || crate::app_install_frontdoor::is_cli_user_session(p))
 }
 
 fn alias_name(s: &str) -> bool {

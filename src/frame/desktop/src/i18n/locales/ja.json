@@ -7947,6 +7947,7 @@
   "appInstaller.version.devOverwrite": "同じバージョン、異なる内容",
   "appInstaller.version.devOverwriteHint": "ローカル開発用のパッケージは、インストール済みの同じバージョンのコピーを置き換えます。そのことは記録に残ります。",
   "appInstaller.version.rollback": "前のバージョンに戻す",
+  "appInstaller.blocker.session_not_allowed": "このログインセッションではパッケージをインストールできません。管理者アカウントとパスワードでログインしてください。",
   "appInstaller.blocker.size_exceeded": "この種類のパッケージとしては大きすぎます",
   "appInstaller.blocker.sizeDetail": "{{size}}（上限 {{limit}}）",
   "appInstaller.blocker.version_same_version_different_content": "インストール済みのコピーとバージョンは同じですが、内容が異なります。パッケージに新しいバージョン番号が必要です。",

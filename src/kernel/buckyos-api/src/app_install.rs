@@ -1896,6 +1896,8 @@ pub struct PikgSizeCheck {
 }
 
 pub const PIKG_BLOCKER_ADMIN_REQUIRED: &str = "admin_required";
+/// The caller is an administrator, but their session (a device, an App, a restricted one) cannot install.
+pub const PIKG_BLOCKER_SESSION_NOT_ALLOWED: &str = "session_not_allowed";
 pub const PIKG_BLOCKER_SIZE_EXCEEDED: &str = "size_exceeded";
 pub const PIKG_BLOCKER_VERSION_REJECTED: &str = "version_rejected";
 pub const PIKG_BLOCKER_PACKAGE_CHECK_FAILED: &str = "package_check_failed";
@@ -1951,8 +1953,8 @@ pub struct PikgInspectSummary {
     pub caller_is_admin: bool,
     pub actor: PikgInspectActor,
     pub size: PikgSizeCheck,
-    /// `admin_required`, `password_required`, `size_exceeded`, `version_rejected`, `package_check_failed`: why it
-    /// cannot be installed as it is (by this caller).
+    /// `admin_required`, `session_not_allowed`, `password_required`, `size_exceeded`, `version_rejected`,
+    /// `package_check_failed`: why it cannot be installed as it is (by this caller).
     #[serde(default)]
     pub blockers: Vec<String>,
     /// Agent templates only (M8).

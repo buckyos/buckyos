@@ -1,4 +1,4 @@
-<!-- source: sdk/zh_CN/app-script-host.md blob: 4811ca8d2edd0e2f4499cacfa48e34df4cd39753 -->
+<!-- source: sdk/zh_CN/app-script-host.md blob: e23d6b46152940e6fe66c9ead3f11d776fe37e53 -->
 # Script host apps
 
 A script host app is an app executed by the script runtime that the system provides: you deliver TypeScript (or Python) source code, and the system prepares the runtime environment, starts the process and restarts it after a crash. You do not need to build a container image yourself. This article is for developers who want to build apps with backend logic on BuckyOS. After reading it you will know who executes a script host app, what environment it runs in, how its entry point is determined, what the process can see and access, its lifecycle and logs, and the complete steps from writing code to packaging and installing.
@@ -162,6 +162,8 @@ The app only needs to listen on `BUCKYOS_SERVICE_PORT` on `0.0.0.0`; this works 
 - In container mode it is the `inner_port` (for example 3000), and the host maps the port assigned to the instance onto it. The mapping is on all of the host's addresses, so devices that can reach this node can access the app directly at `http://<node address>:<instance port>/`, bypassing the gateway's login check. If the app's interfaces must not be public, check callers yourself, or block these ports with a firewall (for the port range, see [Paths and ports](enterprise/paths-and-ports.md#app-ports)).
 - In native mode it is the port assigned to the instance itself. The loader checks whether the app is ready through `127.0.0.1:<port>`: if, 120 seconds after startup, it still accepts no connections on this port, the instance state reports a `not_listening` error.
 
+Start listening only once the app is ready to handle requests. When a user opens the app from the desktop, the desktop waits for this port to answer an HTTP request (any status code counts) before it enters the app, for at most 30 seconds. If startup work such as logging in to services or initializing the database is done before listening, the user does not see a gateway error; but if the app is still not listening after 30 seconds, the user sees that it "has not finished starting".
+
 The gateway forwards requests for `https://<subdomain>.<Zone domain>/` to this port. The app does not need to handle TLS or certificates itself.
 
 System services are reached through this node's NodeGateway: `http://$BUCKYOS_HOST_GATEWAY:3180/kapi/<service name>`. System services use the kRPC protocol among themselves, mounted under `/kapi/<service_name>`; for the process, see [kRPC end to end](../doc/flow-krpc.md).
@@ -294,7 +296,7 @@ buckyos app status hello-script.alice.bns.did
 
 Before installing, the command prints the precheck results and asks for confirmation; in a script, add `--yes`. Once `app status` shows `READY`, use the subdomain in `web_hosts` to open `https://<subdomain>.<Zone domain>/`.
 
-Only the Zone administrator, or the administrator's Agent in read-write mode, can install apps. Installing with a session obtained by logging in to the control panel requires a sudo session (confirm by entering the password). When the package's risk level is high (for example, unsigned, or from an unknown publisher), an Agent cannot install it directly and needs the administrator's password.
+Only the Zone administrator, or the administrator's Agent in read-write mode, can install apps. An administrator logged in with a private key installs directly; when logged in with a password, they enter the password once more before submitting. When the package's risk level is high (for example, unsigned, or from an unknown publisher), an Agent cannot install it directly and needs the administrator's password.
 
 ### 5. Debug
 
@@ -302,7 +304,7 @@ Only the Zone administrator, or the administrator's Agent in read-write mode, ca
 - Check the logs: `docker logs buckyos-app-<subdomain>` in container mode, `native.log` in native mode.
 - After changing the code: bump the version number, repackage, then upgrade with `buckyos --yes app install <new .pikg>`. Changed content under the same version number is rejected.
 
-The `--policy local-developer` option of `app install` allows overwriting the same version, but it only takes effect in the administrator's own command-line session (`app:buckycli@<user>`); with the control panel sudo session described in [Setting up the development environment](dev-environment.md), this option is ignored. So bumping the version number is the most reliable way during development.
+The `--policy local-developer` option of `app install` allows overwriting the same version, but it is accepted only from a command-line session that the administrator logged in to with a private key (see [Setting up the development environment](dev-environment.md)); with a password login or a control panel sudo session it is refused with `POLICY_NOT_ALLOWED`. Without a private key, bump the version number.
 
 A more complete reference is the built-in `buckyos-systest` (source `src/apps/sys_test/`): it is a script host app that logs in as AppService with the SDK, serves interfaces under `/sdk/appservice/` in its backend, and ships a frontend page built in `web/` with the package.
 
@@ -321,7 +323,7 @@ A more complete reference is the built-in `buckyos-systest` (source `src/apps/sy
 - `src/product/full.json`, `src/product/lite.json`: the manifests of the two product editions
 - `src/kernel/scheduler/src/app.rs`: how a script host app runs (container or native)
 - `src/kernel/scheduler/src/install_plan_executor.rs`: subdomain assignment at installation
-- `src/frame/control_panel/src/app_install_frontdoor.rs`: who can install, the restrictions on sudo and Agents, `--policy` only taking effect for command-line sessions
+- `src/frame/control_panel/src/app_install_frontdoor.rs`: who can install, the restrictions on sudo and Agents, `--policy` accepted only from a command-line session the administrator logged in to with a private key
 - `src/apps/sys_test/`: the built-in script host app example (AppService login, packaging, bundled dependencies)
 - `test/app_installer_test/pikg_samples/script-host/`: a minimal Python script host app sample
 - `../buckyos-websdk/src/runtime.ts`: the SDK's AppService runtime (identity environment variables, service addresses, token checks)

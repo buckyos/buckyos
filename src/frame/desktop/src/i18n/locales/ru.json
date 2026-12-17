@@ -7946,6 +7946,7 @@
   "appInstaller.version.devOverwrite": "Та же версия, другое содержимое",
   "appInstaller.version.devOverwriteHint": "Локальный пакет разработки заменяет установленную копию той же версии; это отмечается в записи.",
   "appInstaller.version.rollback": "Возврат к предыдущей версии",
+  "appInstaller.blocker.session_not_allowed": "С этим входом нельзя устанавливать пакеты. Войдите с учётной записью администратора и её паролем.",
   "appInstaller.blocker.size_exceeded": "Пакет слишком велик для этого типа",
   "appInstaller.blocker.sizeDetail": "{{size}}, максимум {{limit}}",
   "appInstaller.blocker.version_same_version_different_content": "Установленная копия имеет ту же версию, но другое содержимое. Пакету нужен новый номер версии.",

@@ -597,8 +597,8 @@ buckyos pikg info dapp_dist/hello-controls-0.1.0.pikg
 
 - 安装包文件由 Zone 管理员完成：
   - Desktop 的“工作区控件”里点“导入 .pikg 文件…”。
-  - `buckyos app install ./hello-controls-0.1.0.pikg`：经控制面板安装。用控制面板的会话时要先 sudo（[搭建开发环境](dev-environment.md)里换来的就是 sudo 会话），否则报 `SUDO_REQUIRED`。
-  - `buckyos aiws library install <文件>`：直接装进自己的库，只接受管理员用 `buckyos` 命令行自己登录得到的会话（会话目标是 `buckycli@<用户>`）；控制面板的会话会以 `PERMISSION_DENIED`（`install:session_not_allowed`）被拒绝。
+  - `buckyos app install ./hello-controls-0.1.0.pikg`：经控制面板安装，管理员用私钥或密码登录都可以。用密码登录时，CLI 在提交前再问一次密码；脚本里不能交互，要用[搭建开发环境](dev-environment.md)里换来的 sudo 会话，否则报 `SUDO_REQUIRED`。
+  - `buckyos aiws library install <文件>`：直接装进自己的库，只接受管理员用私钥登录的 `buckyos` 命令行会话（见[搭建开发环境](dev-environment.md)）；密码登录和控制面板的会话，即使带 sudo，也以 `PERMISSION_DENIED`（`install:session_not_allowed`）拒绝，改用上一条。
   - 管理员的可读写 Agent 也能安装，但包的风险等级高时（例如通过消息或链接拿到的、未签名又带 HTML 控件的包）会以 `PASSWORD_REQUIRED` 失败，需要交给所有者用密码确认。
 - 用 `ext-export --install` 或 `template export --install` 存进来的，是你自己工作区里的控件，任何用户都可以这样做（见“导出与打包”）。
 - 安装控件包不创建应用实例、不启动服务，`app list` 里看不到它。

@@ -10,6 +10,7 @@ use buckyos_api::{
     AppAvailabilityResolver, AppInstanceId, AppLoginSettings, DenyReason, ExclusiveInvite,
     SsoSettings, SystemConfigError, UserSettings, SSO_SETTINGS_KEY,
 };
+use jsonwebtoken::DecodingKey;
 use log::warn;
 use name_lib::{OwnerDocument, DID};
 use std::sync::Arc;
@@ -33,6 +34,8 @@ pub trait ZoneDirectory: Send + Sync {
     async fn user_settings(&self, user_id: &str) -> Result<Option<UserSettings>>;
     /// `None` when the account has no usable OwnerDocument.
     async fn user_doc(&self, user_id: &str) -> Result<Option<UserDoc>>;
+    /// The public key registered for the account now (default key of `users/<id>/doc`).
+    async fn user_auth_key(&self, user_id: &str) -> Result<Option<DecodingKey>>;
     /// `system/zone_owner_user_id`; `None` before the Zone has one.
     async fn zone_owner_user_id(&self) -> Result<Option<String>>;
     async fn native_login_binding(&self, _did: &DID) -> Result<Option<String>> {
@@ -142,6 +145,17 @@ impl ZoneDirectory for SystemConfigDirectory {
             .ok()
             .map(|doc| owner_canonical_zone(&doc));
         Ok(Some(UserDoc { did, default_zone }))
+    }
+
+    async fn user_auth_key(&self, user_id: &str) -> Result<Option<DecodingKey>> {
+        read_json::<OwnerDocument>(&format!("users/{user_id}/doc"))
+            .await?
+            .and_then(|doc| doc.get_default_key())
+            .map(|jwk| {
+                DecodingKey::from_jwk(&jwk)
+                    .map_err(|error| RPCErrors::ReasonError(error.to_string()))
+            })
+            .transpose()
     }
 
     async fn native_login_binding(&self, did: &DID) -> Result<Option<String>> {
