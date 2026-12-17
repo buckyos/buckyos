@@ -1,34 +1,46 @@
 import clsx from 'clsx'
-import type { CSSProperties } from 'react'
+import { useId } from 'react'
 
-/**
- * Loading indicator used while an app panel (or the desktop itself) is being
- * fetched: a thin ring with one accent arc.
- *
- * Styles live in `index.css` (`cp-orb-*`). The ring keeps rotating under
- * `prefers-reduced-motion`, because a stalled indicator reads as "frozen",
- * not as "loading".
- */
+const mark = (
+  <>
+    <path pathLength="100" strokeWidth="6" d="M24 11V49C35 46.5 43 42 43 35C43 27.5 34 28 24 34" />
+    <path pathLength="100" strokeWidth="3.5" d="M32 53V11" />
+  </>
+)
+
 export function LoadingOrb({
   size = 56,
   className,
-  label,
+  label = 'Loading',
+  decorative = false,
 }: {
-  /** Size of the indicator box in px; the ring scales with it. */
   size?: number
   className?: string
-  /** Accessible label; defaults to a generic "Loading". */
   label?: string
+  decorative?: boolean
 }) {
+  const gradient = useId()
   return (
-    <div
-      role="status"
-      aria-label={label ?? 'Loading'}
-      aria-live="polite"
+    <svg
+      role={decorative ? undefined : 'status'}
+      aria-label={decorative ? undefined : label}
+      aria-hidden={decorative || undefined}
       className={clsx('cp-orb', className)}
-      style={{ '--cp-orb-size': `${size}px` } as CSSProperties}
+      width={size}
+      height={size}
+      viewBox="8 8 48 48"
+      fill="none"
     >
-      <span className="cp-orb__ring" aria-hidden="true" />
-    </div>
+      <defs>
+        <linearGradient id={gradient} gradientUnits="userSpaceOnUse" x1="21" y1="50" x2="40" y2="14">
+          <stop stopColor="var(--cp-accent)" />
+          <stop offset="1" stopColor="var(--cp-app-violet)" />
+        </linearGradient>
+      </defs>
+      <g transform="translate(1.5 0) rotate(14 32 32)" stroke={`url(#${gradient})`}>
+        <g opacity="0.4">{mark}</g>
+        <g className="cp-orb__ink">{mark}</g>
+      </g>
+    </svg>
   )
 }

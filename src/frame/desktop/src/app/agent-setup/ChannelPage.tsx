@@ -1,8 +1,9 @@
 /* ── Step 3: message channel; Message Center alone is the default ── */
 
 import { useState } from 'react'
-import { Alert, Button, CircularProgress, TextField } from '@mui/material'
+import { Alert, Button, TextField } from '@mui/material'
 import { ChevronDown, ChevronRight, RefreshCw, UserRound } from 'lucide-react'
+import { LoadingOrb } from '../../components/LoadingOrb'
 import { useI18n } from '../../i18n/provider'
 import type { UserTunnelBinding } from '../../api/user_mgr'
 import type { OwnProfileState } from './hooks'
@@ -121,7 +122,7 @@ export function ChannelPage({
             </Alert>
           ) : checking ? (
             <p role="status" className="flex items-center gap-2 text-[13px] text-[color:var(--cp-muted)]">
-              <CircularProgress size={12} color="inherit" />
+              <LoadingOrb size={12} decorative />
               {t('agentSetup.channel.identityChecking')}
             </p>
           ) : null}

@@ -1,8 +1,9 @@
 /* ── Agent templates: install another, and the library with who uses what (U7) ── */
 
 import { useState } from 'react'
-import { Alert, Button, CircularProgress } from '@mui/material'
+import { Alert, Button } from '@mui/material'
 import { PackagePlus, RefreshCw, Trash2, Upload } from 'lucide-react'
+import { LoadingOrb } from '../../components/LoadingOrb'
 import { useI18n } from '../../i18n/provider'
 import { useSudoByPassword } from '../../components/sudo'
 import { useOpenPikgInstaller } from '../../sysdlg/app_installer/open'
@@ -34,7 +35,7 @@ export function InstallTemplateButton({ onInstalled }: { onInstalled: (notice: s
         size="small"
         variant="outlined"
         disabled={busy}
-        startIcon={busy ? <CircularProgress size={13} color="inherit" /> : <PackagePlus size={14} />}
+        startIcon={busy ? <LoadingOrb size={13} decorative /> : <PackagePlus size={14} />}
         onClick={async () => {
           setBusy(true)
           try {
@@ -161,7 +162,7 @@ function TemplateRow({ template, onChanged }: { template: AgentTemplate; onChang
               size="small"
               color="error"
               disabled={busy}
-              startIcon={busy ? <CircularProgress size={13} color="inherit" /> : <Trash2 size={14} />}
+              startIcon={busy ? <LoadingOrb size={13} decorative /> : <Trash2 size={14} />}
               onClick={() => void remove()}
               data-testid="agent-template-delete-confirm"
             >
@@ -189,7 +190,7 @@ export function AgentTemplateList({ templates, onReload, showInstall = true }: {
       {notice ? <Alert severity="success" onClose={() => setNotice(null)}>{notice}</Alert> : null}
       {templates.status === 'loading' ? (
         <p role="status" className="flex items-center gap-2 text-sm text-[color:var(--cp-muted)]">
-          <CircularProgress size={14} color="inherit" />
+          <LoadingOrb size={14} decorative />
           {t('agentSetup.template.loading')}
         </p>
       ) : templates.status === 'error' ? (

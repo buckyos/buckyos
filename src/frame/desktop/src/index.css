@@ -684,32 +684,29 @@ html[data-phone-page] body {
   }
 }
 
-/* ---------------------------------------------------------------------------
-   Loading indicator (src/components/LoadingOrb.tsx): a thin ring with one
-   accent arc. Only the transform is animated, so it stays on the compositor.
-   --------------------------------------------------------------------------- */
 .cp-orb {
-  --cp-orb-size: 56px;
-  display: inline-grid;
-  place-items: center;
-  width: var(--cp-orb-size);
-  height: var(--cp-orb-size);
-  flex-shrink: 0;
+  flex: none;
 }
 
-.cp-orb__ring {
-  width: calc(var(--cp-orb-size) * 0.6);
-  height: calc(var(--cp-orb-size) * 0.6);
-  border-radius: 999px;
-  border: 2px solid color-mix(in srgb, var(--cp-text) 12%, transparent);
-  border-top-color: var(--cp-accent);
-  animation: cp-orb-spin 0.8s linear infinite;
-}
-
-@keyframes cp-orb-spin {
-  to {
-    transform: rotate(360deg);
+@media (prefers-reduced-motion: no-preference) {
+  .cp-orb__ink path {
+    stroke-dasharray: 100;
+    animation: cp-orb-trace 1.6s cubic-bezier(0.45, 0, 0.45, 1) -0.96s infinite;
   }
+
+  .cp-orb__ink path + path {
+    animation-delay: -0.48s;
+  }
+}
+
+@keyframes cp-orb-trace {
+  0% { stroke-dashoffset: 100; }
+  40%, 60% { stroke-dashoffset: 0; }
+  100% { stroke-dashoffset: -100; }
+}
+
+@keyframes cp-orb-pulse {
+  50% { opacity: 0.55; }
 }
 
 /* Music player widget: three bars that rise and fall while a track plays. */
@@ -771,10 +768,13 @@ html[data-phone-page] body {
 /* A loading spinner that stops reads as "frozen": keep the ring turning
    (slower) under reduced motion. */
 @media (prefers-reduced-motion: reduce) {
-  .animate-spin,
-  .cp-orb__ring {
+  .animate-spin {
     animation-duration: 1.4s !important;
     animation-iteration-count: infinite !important;
+  }
+
+  .cp-orb__ink {
+    animation: cp-orb-pulse 2.4s ease-in-out infinite !important;
   }
 }
 

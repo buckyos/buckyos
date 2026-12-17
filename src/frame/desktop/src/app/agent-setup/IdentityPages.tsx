@@ -1,8 +1,9 @@
 /* ── Step 1: identity (account profile) and Agent permissions ── */
 
 import { useState } from 'react'
-import { Alert, Button, Checkbox, CircularProgress, Switch, TextField } from '@mui/material'
+import { Alert, Button, Checkbox, Switch, TextField } from '@mui/material'
 import { CheckCircle2, ChevronDown, ChevronRight, Waypoints, ShieldCheck, Users } from 'lucide-react'
+import { LoadingOrb } from '../../components/LoadingOrb'
 import { useI18n } from '../../i18n/provider'
 import type { CurrentAccount } from '../../api/account'
 import { AvatarPicker } from './AvatarPicker'
@@ -33,7 +34,7 @@ function NameStatus({ state, onUseSuggestion, onRetry, conflict }: {
     case 'checking':
       return (
         <span className="inline-flex items-center gap-1.5" data-testid="agent-setup-name-checking">
-          <CircularProgress size={11} color="inherit" />
+          <LoadingOrb size={11} decorative />
           {t('agentSetup.name.checking')}
         </span>
       )

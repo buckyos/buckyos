@@ -134,6 +134,9 @@ test.describe('Agent setup wizard', () => {
     const status = wizard.getByTestId('agent-setup-status')
     await expect(status).toBeVisible()
     await expect(status).toHaveAttribute('data-state', /provisioning|bound/)
+    const steps = status.getByTestId('agent-setup-status-steps')
+    await expect(steps.locator('[aria-current="step"] .cp-orb')).toBeVisible()
+    await expect(steps.locator('.cp-orb')).toHaveAttribute('aria-hidden', 'true')
     expect(await page.evaluate((key) => {
       const state = JSON.parse(window.localStorage.getItem(key) ?? '{}')
       return state.agents.find((agent: { name: string }) => agent.name === 'xiaobai')?.permission_mode
@@ -151,6 +154,7 @@ test.describe('Agent setup wizard', () => {
     await guide.click()
     await expect(page.getByTestId('agent-setup-status')).toBeVisible()
     await expect(page.getByTestId('agent-setup-status-success')).toContainText('“小白” has been created and is ready to use.', { timeout: 15_000 })
+    await expect(steps.locator('[aria-current="step"], .cp-orb')).toHaveCount(0)
     await page.getByTestId('agent-setup-close').click()
     await expect(page.getByTestId('window-agent-setup')).toHaveCount(0)
 

@@ -1,9 +1,10 @@
 /* ── Agent setup wizard: identity → runtime → channel → confirm → status ── */
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Alert, Button, CircularProgress, useMediaQuery } from '@mui/material'
+import { Alert, Button, useMediaQuery } from '@mui/material'
 import { Check, ChevronLeft, ChevronRight, UserRoundPlus } from 'lucide-react'
 import clsx from 'clsx'
+import { LoadingOrb } from '../../components/LoadingOrb'
 import { useI18n } from '../../i18n/provider'
 import { fetchCurrentAccount, type CurrentAccount } from '../../api/account'
 import { userTypeCanCreateAgents } from '../../api/user_type'
@@ -170,7 +171,7 @@ export function AgentSetupWizard({
     return (
       <WizardFrame>
         <p role="status" className="flex items-center justify-center gap-2 py-16 text-sm text-[color:var(--cp-muted)]">
-          <CircularProgress size={18} />
+          <LoadingOrb size={18} decorative />
           {t('agentSetup.loading')}
         </p>
       </WizardFrame>
@@ -503,7 +504,7 @@ function WizardBody({
           {back}
           <Button
             disabled={submitting || !selectedTemplate || !nameReady || runtimeDirectory.state.status !== 'ready'}
-            startIcon={submitting ? <CircularProgress size={14} color="inherit" /> : <UserRoundPlus size={15} />}
+            startIcon={submitting ? <LoadingOrb size={14} decorative /> : <UserRoundPlus size={15} />}
             onClick={() => void submit()}
             data-testid="agent-setup-create"
           >

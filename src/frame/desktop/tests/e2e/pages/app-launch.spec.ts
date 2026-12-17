@@ -32,6 +32,7 @@ test('a starting App is waited for and opens by itself, signed in once', async (
   const pending = page.getByTestId('window-systest').getByTestId('app-launch-pending')
   await expect(pending).toHaveAttribute('data-launch-status', 'starting')
   await expect(pending).toContainText('is starting')
+  await expect(pending.getByRole('status', { name: /is starting/ })).toBeVisible()
   await expect(fixture(page)).toHaveText('Systest fixture')
   expect(await launches(page)).toBe(3)
   expect(callbacks).toHaveLength(1)

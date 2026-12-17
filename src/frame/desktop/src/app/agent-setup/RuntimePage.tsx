@@ -1,9 +1,10 @@
 /* ── Step 2: runtime (Loader, template, update policy) ── */
 
 import { useState } from 'react'
-import { Alert, Button, Checkbox, CircularProgress, FormControlLabel, IconButton, MenuItem, TextField, Tooltip } from '@mui/material'
+import { Alert, Button, Checkbox, FormControlLabel, IconButton, MenuItem, TextField, Tooltip } from '@mui/material'
 import { ChevronDown, ChevronRight, CircleHelp, RefreshCw } from 'lucide-react'
 import { AgentTemplateList, InstallTemplateButton } from './AgentTemplateList'
+import { LoadingOrb } from '../../components/LoadingOrb'
 import { useI18n } from '../../i18n/provider'
 import type { AgentTemplate } from '../../api/user_mgr'
 import type { TemplatesState } from './hooks'
@@ -73,7 +74,7 @@ export function RuntimePage({
       <Section title={t('agentSetup.template.title')} description={t('agentSetup.template.help')} testId="agent-setup-template-section">
         {templates.status === 'loading' ? (
           <p role="status" className="flex items-center gap-2 text-sm text-[color:var(--cp-muted)]">
-            <CircularProgress size={14} color="inherit" />
+            <LoadingOrb size={14} decorative />
             {t('agentSetup.template.loading')}
           </p>
         ) : templates.status === 'error' ? (
@@ -151,7 +152,7 @@ export function RuntimePage({
               {manage ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
               {t('agentTemplates.manage')}
             </button>
-            <Button size="small" variant="text" disabled={templates.status === 'loading'} startIcon={templates.status === 'loading' ? <CircularProgress size={13} color="inherit" /> : <RefreshCw size={14} />} onClick={onReloadTemplates}>
+            <Button size="small" variant="text" disabled={templates.status === 'loading'} startIcon={templates.status === 'loading' ? <LoadingOrb size={13} decorative /> : <RefreshCw size={14} />} onClick={onReloadTemplates}>
               {t('agentSetup.template.refresh')}
             </Button>
           </div>

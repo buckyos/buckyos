@@ -1,8 +1,9 @@
 /* ── Creation status panel: polls `agent.create.status` until ready or failed ── */
 
 import { useEffect, useRef, useState } from 'react'
-import { Alert, Button, CircularProgress, LinearProgress } from '@mui/material'
-import { AlertCircle, CheckCircle2, Circle, CircleDashed, Loader2, MinusCircle } from 'lucide-react'
+import { Alert, Button, LinearProgress } from '@mui/material'
+import { AlertCircle, CheckCircle2, Circle, CircleDashed, MinusCircle } from 'lucide-react'
+import { LoadingOrb } from '../../components/LoadingOrb'
 import { useI18n } from '../../i18n/provider'
 import {
   cancelAgentCreate,
@@ -37,7 +38,7 @@ function StepIcon({ phase }: { phase: CreationStepPhase }) {
     case 'done':
       return <CheckCircle2 size={18} className="text-[color:var(--cp-success)]" />
     case 'active':
-      return <Loader2 size={18} className="animate-spin text-[color:var(--cp-accent)]" />
+      return <LoadingOrb size={18} decorative />
     case 'failed':
       return <AlertCircle size={18} className="text-[color:var(--cp-danger)]" />
     case 'skipped':
@@ -159,7 +160,7 @@ export function CreationStatusPanel({
           </Alert>
         ) : (
           <>
-            <CircularProgress size={22} />
+            <LoadingOrb size={22} decorative />
             {pollError ? t('agentSetup.status.pollRetry') : t('agentSetup.status.loading')}
           </>
         )}
@@ -218,7 +219,7 @@ export function CreationStatusPanel({
       <Section title={t('agentSetup.status.stepsTitle')}>
         <ol className="space-y-3" data-testid="agent-setup-status-steps">
           {phases.map(({ step, phase }) => (
-            <li key={step} className="flex items-start gap-3" data-step={step} data-phase={phase}>
+            <li key={step} className="flex items-start gap-3" data-step={step} data-phase={phase} aria-current={phase === 'active' ? 'step' : undefined}>
               <span className="mt-0.5 shrink-0"><StepIcon phase={phase} /></span>
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-[color:var(--cp-text)]">
@@ -274,7 +275,7 @@ export function CreationStatusPanel({
               <div className="mt-2 flex flex-wrap justify-end gap-2">
                 <Button size="small" variant="text" disabled={pending !== null} onClick={() => setConfirmDiscard(false)}>{t('agentSetup.keep')}</Button>
                 <Button size="small" color="error" disabled={pending !== null} onClick={() => void run('discard')}>
-                  {pending === 'discard' ? <CircularProgress size={14} color="inherit" /> : cancellable ? t('agentSetup.status.cancel') : t('agentSetup.status.delete')}
+                  {pending === 'discard' ? <LoadingOrb size={14} label={t('states.loading')} /> : cancellable ? t('agentSetup.status.cancel') : t('agentSetup.status.delete')}
                 </Button>
               </div>
             </div>
@@ -285,11 +286,11 @@ export function CreationStatusPanel({
               </Button>
               {tunnelFailed ? (
                 <Button variant="outlined" disabled={pending !== null} onClick={() => void run('skip')}>
-                  {pending === 'skip' ? <CircularProgress size={14} color="inherit" /> : t('agentSetup.status.skipTunnel')}
+                  {pending === 'skip' ? <LoadingOrb size={14} label={t('states.loading')} /> : t('agentSetup.status.skipTunnel')}
                 </Button>
               ) : null}
               <Button disabled={pending !== null || status.last_error?.retryable === false} onClick={() => void run('retry')}>
-                {pending === 'retry' ? <CircularProgress size={14} color="inherit" /> : tunnelFailed ? t('agentSetup.status.retryTunnel') : t('agentSetup.status.retry')}
+                {pending === 'retry' ? <LoadingOrb size={14} label={t('states.loading')} /> : tunnelFailed ? t('agentSetup.status.retryTunnel') : t('agentSetup.status.retry')}
               </Button>
             </div>
           )}
