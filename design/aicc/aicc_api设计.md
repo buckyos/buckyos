@@ -37,7 +37,8 @@ POST /kapi/aicc
 | `route.resolve` | 控制面路由解析。输入逻辑模型名，输出一次确定的 exact model、Provider 信息和 trace。 |
 | `chat.completions.create`、`embedding.*`、`decision.evaluate`、`rerank`、`images.generate`、`image.*`、`vision.*`、`audio.*`、`video.*` | typed inference 数据面。只接受 `exact_model`，不接受逻辑模型名，从不换模型。 |
 | `helper.*` | helper 组合层。接收 `logical_model` 和对应 typed request，语义等价于 `route.resolve` + typed inference；用途配置了“不可用时”策略时，由 Helper 在 AICC 内部最多换一次模型（§2.3）。 |
-| `cancel` | 请求取消异步 task；返回值必须真实反映是否已触发上游取消或本地中止。 |
+| `inference.lookup` | 按推理方法和幂等键只读查询当前应用的任务状态与用量，包括仍在等待首个响应的即时请求。 |
+| `cancel` | 按任务号尝试取消即时或异步推理。 |
 | `service.reload_settings` | 从 `services/aicc/settings` 重新加载 Provider 配置；这是唯一有效的管理面 reload method。 |
 | `quota.query` | 查询调用方在 capability / method 维度的剩余额度和预算状态。 |
 | `routing.get` / `routing.update` | 管理员读取路由配置（settings 的 `routing`），或以 settings revision CAS 完整替换 Provider 权重与路由调整命令。 |
@@ -332,7 +333,7 @@ AICC 不为 streaming 引入独立协议层，也不在 method schema 中定义 
 | 命中已失败任务 | 返回原 `task_id` 和原错误 payload，不自动重试。 |
 | 命中已取消任务 | 返回原 `task_id`、`status=failed` 和 `code=cancelled`；调用方要重试必须换新 key。 |
 
-同一作用域内重复 key 但 canonical request body 不一致时，必须返回 `idempotency_conflict`。
+同一作用域内重复 key 但调用身份或 canonical request body 不一致时，返回 `idempotency_conflict`。每次独立调用都应使用唯一键，重试同一次调用才复用原键。Helper 和对应的精确方法共用幂等作用域。
 
 ### 2.7 通用 batch 策略
 
@@ -365,14 +366,33 @@ Response：
 
 语义：
 
-1. `accepted=true` 只能表示已调用 Provider cancel API，或已成功中止本地 polling/执行并安装 late-Final 屏蔽。
-2. task binding 不存在、任务已结束、Provider 不支持取消或无法确认中止时返回 `accepted=false`。
-3. cancel 成功后到达的 Provider Final 结果不得覆盖 canceled 终态。
-4. 已进入 Provider 计费执行阶段时，取消不保证退费；跨 tenant cancel 必须拒绝。
+1. `accepted=true` 表示 AICC 已受理取消，保留 `cancelled` 终态。即时调用会停止本地等待，上游生成和计费仍可能继续。
+2. 未找到任务、任务已结束、已暂存最终输出或重复取消时返回 `accepted=false`。已绑定上游任务号但不支持取消的原生任务返回 `unsupported_operation`，保留原任务。
+3. 迟到的结果不能覆盖取消终态。已收到的用量按原事件号记一次。调用方可在取消后继续查询，包括取消 RPC 异常时核对实际状态。
+4. 查询、回放和取消校验租户、用户与经过认证的调用身份。创建和控制 TaskMgr 任务使用完整实例身份，计费沿用业务 AppId。
 
-### 2.9 查询类 method 占位
+### 2.9 查询类 method
 
 查询类 method 仍走 `/kapi/aicc`，但不属于 AI 推理 method，不参与 fallback。
+
+合同版本 2 增加 `inference.lookup`。请求只需要原推理方法和幂等键，既可传 Helper 方法也可传对应的精确方法。
+
+```json
+{
+  "method": "inference.lookup",
+  "params": { "method": "helper.llm_chat", "idempotency_key": "game-83-turn-7" },
+  "sys": [1003, "<session_token>"]
+}
+```
+
+| 响应字段 | 语义 |
+|---|---|
+| `state` | `not_found`、`submitted`、`queued`、`running`、`succeeded`、`failed` 或 `cancelled`。等待即时响应时可以是 `submitted`。 |
+| `task_id` | 命中时返回。未受理、未命中和其他应用的任务均返回 `not_found`，不创建任务或发起推理。 |
+| `upstream_cancel` | `available` 可请求上游取消，`unsupported` 当前没有上游取消接口，`stopped` 上游已确认停止，`ended` 已有最终结果，`unknown` 尚无法确认。 |
+| `usage_status`、`usage` | `reported` 随附账本已收到的用量。未收到时为 `unknown`，省略 `usage`。后续可再查，始终未收到时不能推断为零。 |
+
+查询不返回提示词或模型输出。应用自行决定停止等待的时机，提交本地结果后应忽略迟到的模型输出。
 
 `quota.query`：
 

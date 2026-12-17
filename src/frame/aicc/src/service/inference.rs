@@ -1230,7 +1230,13 @@ impl InferencePort for RuntimeInferencePort {
         {
             if let Some((receipt, exact_model)) = self
                 .execution
-                .replay(&caller.tenant_id, exact_method(&call), key, &canonical_body)
+                .replay(
+                    &caller.tenant_id,
+                    &caller.attribution(),
+                    exact_method(&call),
+                    key,
+                    &canonical_body,
+                )
                 .await
                 .map_err(|error| error.to_krpc_error())?
             {
@@ -2272,12 +2278,28 @@ fn exact_video_unmet(
 /// The exact method a helper call executes as; other calls execute as
 /// themselves.
 fn helper_exact_method(call: &AiccCall) -> Option<&'static str> {
-    Some(match call {
-        AiccCall::HelperLlmChat(_) => buckyos_api::ai_methods::CHAT_COMPLETIONS_CREATE,
-        AiccCall::HelperTextToImage(_) => buckyos_api::ai_methods::IMAGES_GENERATE,
-        AiccCall::HelperVideoGenerate(_) => buckyos_api::ai_methods::VIDEO_GENERATE,
+    helper_target(call.method())
+}
+
+fn helper_target(method: &str) -> Option<&'static str> {
+    use buckyos_api::ai_methods::*;
+    Some(match method {
+        HELPER_LLM_CHAT => CHAT_COMPLETIONS_CREATE,
+        HELPER_TEXT_TO_IMAGE => IMAGES_GENERATE,
+        HELPER_VIDEO_GENERATE => VIDEO_GENERATE,
         _ => return None,
     })
+}
+
+pub(super) fn lookup_method(method: &str) -> Result<&str, RPCErrors> {
+    let method = helper_target(method).unwrap_or(method);
+    if !buckyos_api::ai_methods::is_ai_method(method) {
+        return Err(inference_error(
+            AiccErrorCode::InvalidRequest,
+            "expected an inference method",
+        ));
+    }
+    Ok(method)
 }
 
 fn exact_method(call: &AiccCall) -> &'static str {

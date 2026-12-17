@@ -10,8 +10,10 @@ use crate::protocol::{
 use crate::resource::ResourceAccessContext;
 use async_trait::async_trait;
 use buckyos_api::{
-    AiArtifact, AiCost, AiUsage, AiccAttribution, AiccComputeProgress, AiccComputeTaskData,
-    AiccComputeTaskRequest, AiccError, AiccErrorCode, ApiType, Capability,
+    ActorRef, AiArtifact, AiCost, AiUsage, AiccAttribution, AiccComputeProgress,
+    AiccComputeTaskData, AiccComputeTaskRequest, AiccError, AiccErrorCode, ApiType, AuthTarget,
+    Capability, InferenceLookupResponse, InferenceState, InferenceUsageStatus,
+    UpstreamCancelStatus,
 };
 use futures_util::{future::join_all, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -1008,6 +1010,19 @@ pub(crate) struct ExecutionRecord {
     pub expires_at_ms: u64,
 }
 
+impl ExecutionRecord {
+    fn owned_by(&self, tenant_id: &str, caller: &AiccAttribution) -> bool {
+        self.scope.tenant_id == tenant_id
+            && self.user_id == caller.user_id
+            && self.caller_app_id == caller.app_id
+            && self.attribution.as_ref().is_some_and(|owner| {
+                owner.caller == caller.caller
+                    && owner.mode == caller.mode
+                    && owner.operator_id == caller.operator_id
+            })
+    }
+}
+
 fn llm_log_metadata(record: &ExecutionRecord) -> Value {
     serde_json::json!({
         "task_id": record.task_id,
@@ -1075,8 +1090,7 @@ pub(crate) trait ExecutionStore: Send + Sync {
 #[derive(Debug, Clone)]
 pub(crate) struct TaskSpec {
     pub tenant_id: String,
-    pub user_id: String,
-    pub caller_app_id: Option<String>,
+    pub creator: ActorRef,
     pub method: String,
     pub trace_id: Option<String>,
     pub idempotency_key: String,
@@ -1084,6 +1098,25 @@ pub(crate) struct TaskSpec {
     pub input: Value,
     /// `canonical_body_fingerprint` of `input`, computed once by the engine.
     pub body_fingerprint: String,
+}
+
+fn task_actor(
+    user_id: &str,
+    attribution: Option<&AiccAttribution>,
+    caller_app_id: Option<&str>,
+) -> Result<ActorRef, AiccError> {
+    let target = attribution
+        .map(|value| value.caller.as_str())
+        .or(caller_app_id)
+        .and_then(|key| AuthTarget::from_canonical_key(key).ok())
+        .ok_or_else(|| {
+            aicc_error(
+                AiccErrorCode::InternalError,
+                "task caller identity is unavailable",
+                false,
+            )
+        })?;
+    Ok(ActorRef::from_auth_target(user_id, &target))
 }
 
 /// What of the canonical request goes into the TaskMgr task input.
@@ -1218,12 +1251,7 @@ pub(crate) trait TaskManagerPort: Send + Sync {
     async fn commit_result(&self, task_id: &str, output: &ExecutionOutput)
         -> Result<(), AiccError>;
     async fn fail_task(&self, task_id: &str, error: &AiccError) -> Result<(), AiccError>;
-    async fn cancel_task(
-        &self,
-        task_id: &str,
-        user_id: &str,
-        caller_app_id: &str,
-    ) -> Result<(), AiccError>;
+    async fn cancel_task(&self, task_id: &str, controller: ActorRef) -> Result<(), AiccError>;
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1257,6 +1285,11 @@ pub(crate) struct UsageCompletion {
 
 #[async_trait]
 pub(crate) trait UsageCompletionPort: Send + Sync {
+    async fn reported_usage(
+        &self,
+        event_id: &str,
+        task_id: &str,
+    ) -> Result<Option<AiUsage>, AiccError>;
     async fn write_once(&self, completion: UsageCompletion) -> Result<(), AiccError>;
 }
 
@@ -1471,6 +1504,7 @@ impl From<ExecutionRecord> for ExecutionReceipt {
 
 struct ActiveExecution {
     cancel: CancelHandle,
+    mode: crate::protocol::ExecutionMode,
 }
 
 enum AttemptFailure {
@@ -1705,6 +1739,7 @@ impl ExecutionEngine {
     pub(crate) async fn replay(
         &self,
         tenant_id: &str,
+        caller: &AiccAttribution,
         method: &str,
         idempotency_key: &str,
         canonical_body: &Value,
@@ -1713,7 +1748,9 @@ impl ExecutionEngine {
         let Some(record) = self.store.find(&scope).await? else {
             return Ok(None);
         };
-        if record.body_fingerprint != canonical_body_fingerprint(canonical_body)? {
+        if !record.owned_by(tenant_id, caller)
+            || record.body_fingerprint != canonical_body_fingerprint(canonical_body)?
+        {
             return Err(idempotency_conflict());
         }
         let exact_model = record
@@ -1779,8 +1816,11 @@ impl ExecutionEngine {
             .tasks
             .ensure_task(TaskSpec {
                 tenant_id: request.tenant_id.clone(),
-                user_id: request.user_id.clone(),
-                caller_app_id: request.caller_app_id.clone(),
+                creator: task_actor(
+                    &request.user_id,
+                    request.attribution.as_ref(),
+                    request.caller_app_id.as_deref(),
+                )?,
                 method: request.primary.method.clone(),
                 trace_id: request.trace_id.clone(),
                 idempotency_key: request.idempotency_key.clone(),
@@ -1808,31 +1848,50 @@ impl ExecutionEngine {
             created_at_ms: request.now_ms,
             expires_at_ms: request.now_ms.saturating_add(window),
         };
+        let owner = initial.attribution.clone();
         let record = match self.store.claim(initial).await? {
-            IdempotencyClaim::Existing(record) => return Ok(record.into()),
+            IdempotencyClaim::Existing(record) => {
+                if !owner
+                    .as_ref()
+                    .is_some_and(|caller| record.owned_by(&request.tenant_id, caller))
+                {
+                    return Err(idempotency_conflict());
+                }
+                return Ok(record.into());
+            }
             IdempotencyClaim::Conflict => return Err(idempotency_conflict()),
             IdempotencyClaim::Created(record) => record,
         };
-
-        log_llm_input(&record, &request.primary);
 
         let (cancel, cancellation) = cancellation_pair();
         self.active
             .lock()
             .expect("active execution lock")
-            .insert(record.task_id.clone(), ActiveExecution { cancel });
+            .insert(record.task_id.clone(), ActiveExecution {
+                cancel,
+                mode: request.primary.execution_mode,
+            },
+        );
         let _lease = ExecutionLease {
             engine: self.clone(),
             task_id: record.task_id.clone(),
             terminal_error: None,
         };
-        self.tasks
+        log_llm_input(&record, &request.primary);
+        if let Err(error) = self
+            .tasks
             .report_state(
                 &record.task_id,
                 ExecutionState::Submitted,
                 json_state("submitted", None, record.trace_id.as_deref()),
             )
-            .await?;
+            .await
+        {
+            if cancellation.is_cancelled() {
+                return self.current_receipt(&record.task_id).await;
+            }
+            return Err(error);
+        }
 
         let api_type = request.primary.api_type;
         let mut current = request.primary;
@@ -1871,6 +1930,11 @@ impl ExecutionEngine {
                     Ok(charge) => charge,
                     Err(error) => break Err(AttemptFailure::Admission(error)),
                 };
+                if cancellation.is_cancelled() {
+                    self.settle(charge.as_ref(), AttemptSettlement::Released)
+                        .await;
+                    return self.current_receipt(&record.task_id).await;
+                }
                 // Another AICC as Provider: the attempt is its idempotency key,
                 // so a resend of this attempt is not executed (or charged) twice.
                 let keyed;
@@ -1912,6 +1976,9 @@ impl ExecutionEngine {
                         .as_ref()
                         .map(|charge| charge.subjects.clone())
                         .unwrap_or_default();
+                    if cancellation.is_cancelled() && failure.error.usage.is_none() {
+                        return self.current_receipt(&record.task_id).await;
+                    }
                 }
                 match started {
                     Ok(execution) => {
@@ -1938,7 +2005,12 @@ impl ExecutionEngine {
                             .retry_after
                             .unwrap_or(DEFAULT_SAME_MODEL_RETRY_DELAY)
                             .min(MAX_SAME_MODEL_RETRY_DELAY);
-                        tokio::time::sleep(delay).await;
+                        tokio::select! {
+                            _ = cancellation.cancelled() => {
+                                return self.current_receipt(&record.task_id).await;
+                            }
+                            _ = tokio::time::sleep(delay) => {}
+                        }
                     }
                     Err(failure) => break Err(AttemptFailure::Provider(failure)),
                 }
@@ -1946,28 +2018,18 @@ impl ExecutionEngine {
             match execution {
                 Ok(execution) => match execution {
                     ProviderExecution::Immediate(output) => {
-                        if !self
+                        let publish_output = self
                             .store
                             .set_running(&record.task_id, ExecutionState::Running, binding.clone())
-                            .await?
-                        {
-                            self.settle(
-                                binding.charge.as_ref(),
-                                match &output.usage {
-                                    Some(usage) => AttemptSettlement::Usage(
-                                        usage.clone(),
-                                        binding.api_type,
-                                        self.providers.completion_cost(&binding, &output),
-                                    ),
-                                    None => AttemptSettlement::Unknown,
-                                },
-                            )
-                            .await;
-                            self.remove_active(&record.task_id);
-                            return self.current_receipt(&record.task_id).await;
-                        }
+                            .await?;
                         return self
-                            .finish_success(&record.task_id, &record.scope, binding, output)
+                            .finish_success(
+                                &record.task_id,
+                                &record.scope,
+                                binding,
+                                output,
+                                publish_output,
+                            )
                             .await;
                     }
                     ProviderExecution::Stream(stream) => {
@@ -2163,7 +2225,13 @@ impl ExecutionEngine {
             if active.contains_key(task_id) {
                 true
             } else {
-                active.insert(task_id.to_string(), ActiveExecution { cancel });
+                active.insert(
+                    task_id.to_string(),
+                    ActiveExecution {
+                        cancel,
+                        mode: crate::protocol::ExecutionMode::NativeTask,
+                    },
+                );
                 false
             }
         };
@@ -2416,13 +2484,18 @@ impl ExecutionEngine {
                     }
                     Ok(NativeTaskPoll::Complete(output)) => {
                         return self
-                            .finish_success(task_id, &record.scope, binding, output)
+                            .finish_success(task_id, &record.scope, binding, output, true)
                             .await;
                     }
                     Ok(NativeTaskPoll::Failed(error)) => {
                         self.settle(binding.charge.as_ref(), AttemptSettlement::Unknown)
                             .await;
-                        let error = provider_failure(error, &binding.provider_instance_name);
+                        let stopped = error.kind == ProtocolErrorKind::Cancelled;
+                        let mut error = provider_failure(error, &binding.provider_instance_name);
+                        if stopped {
+                            error.details.get_or_insert_with(|| serde_json::json!({}))["upstream_cancel"] =
+                                Value::String("stopped".into());
+                        }
                         return self.finish_failure(task_id, error).await;
                     }
                     Err(error) => {
@@ -2493,18 +2566,94 @@ impl ExecutionEngine {
             .filter(|record| record.scope.tenant_id == tenant_id))
     }
 
-    pub(crate) async fn cancel(&self, tenant_id: &str, task_id: &str) -> Result<bool, AiccError> {
+    pub(crate) async fn lookup(
+        &self,
+        tenant_id: &str,
+        caller: &AiccAttribution,
+        method: &str,
+        idempotency_key: &str,
+    ) -> Result<InferenceLookupResponse, AiccError> {
+        let scope = IdempotencyScope::new(tenant_id, method, idempotency_key)?;
+        let record = self.store.find(&scope).await?;
+        let Some(record) = record.filter(|r| r.owned_by(tenant_id, caller)) else {
+            return Ok(InferenceLookupResponse {
+                state: InferenceState::NotFound,
+                task_id: None,
+                upstream_cancel: UpstreamCancelStatus::Unknown,
+                usage_status: InferenceUsageStatus::Unknown,
+                usage: None,
+            });
+        };
+        let state = match record.state {
+            ExecutionState::Submitted => InferenceState::Submitted,
+            ExecutionState::Queued => InferenceState::Queued,
+            ExecutionState::Running => InferenceState::Running,
+            ExecutionState::Succeeded => InferenceState::Succeeded,
+            ExecutionState::Failed => InferenceState::Failed,
+            ExecutionState::Cancelled => InferenceState::Cancelled,
+        };
+        let upstream_cancel = match record.state {
+            ExecutionState::Succeeded => UpstreamCancelStatus::Ended,
+            ExecutionState::Cancelled if record.error.as_ref()
+                .and_then(|error| error.details.as_ref())
+                .and_then(|details| details.get("upstream_cancel"))
+                .and_then(Value::as_str) == Some("stopped") => UpstreamCancelStatus::Stopped,
+            ExecutionState::Cancelled | ExecutionState::Failed => UpstreamCancelStatus::Unknown,
+            _ if record.output.is_some() => UpstreamCancelStatus::Ended,
+            _ => match &record.binding {
+                Some(binding) if binding.remote_task_id.is_some() && binding.cancel_supported =>
+                    UpstreamCancelStatus::Available,
+                Some(_) => UpstreamCancelStatus::Unsupported,
+                None => match self
+                    .active
+                    .lock()
+                    .expect("active execution lock")
+                    .get(&record.task_id)
+                    .map(|active| active.mode)
+                {
+                    Some(
+                        crate::protocol::ExecutionMode::Immediate
+                        | crate::protocol::ExecutionMode::Stream,
+                    ) => UpstreamCancelStatus::Unsupported,
+                    _ => UpstreamCancelStatus::Unknown,
+                },
+            },
+        };
+        let usage = self
+            .usage
+            .reported_usage(&record.usage_event_id, &record.task_id)
+            .await?
+            .filter(|usage| *usage != AiUsage::default());
+        Ok(InferenceLookupResponse {
+            state,
+            task_id: Some(record.task_id),
+            upstream_cancel,
+            usage_status: if usage.is_some() {
+                InferenceUsageStatus::Reported
+            } else {
+                InferenceUsageStatus::Unknown
+            },
+            usage,
+        })
+    }
+
+    pub(crate) async fn cancel(
+        &self,
+        tenant_id: &str,
+        caller: &AiccAttribution,
+        task_id: &str,
+    ) -> Result<bool, AiccError> {
         let Some(record) = self.store.get_task(task_id).await? else {
             return Ok(false);
         };
-        if record.scope.tenant_id != tenant_id {
+        if !record.owned_by(tenant_id, caller) {
             return Err(aicc_error(
                 AiccErrorCode::PolicyDenied,
-                "cross-tenant task cancellation is denied",
+                "only the calling application can cancel this task",
                 false,
             ));
         }
-        if record.state.is_terminal() {
+        if record.state.is_terminal() || record.output.is_some() {
             return Ok(false);
         }
         if record
@@ -2518,25 +2667,32 @@ impl ExecutionEngine {
                 false,
             ));
         }
+        let controller = task_actor(
+            &record.user_id,
+            record.attribution.as_ref(),
+            record.caller_app_id.as_deref(),
+        )?;
         let active = self
             .active
             .lock()
             .expect("active execution lock")
-            .remove(task_id);
-        if let Some(active) = active {
+            .get(task_id)
+            .map(|active| active.cancel.clone());
+        if let Some(cancel) = active {
             if !self.store.try_cancel(task_id).await? {
                 return Ok(false);
             }
-            self.settle(
-                record
-                    .binding
-                    .as_ref()
-                    .and_then(|binding| binding.charge.as_ref()),
-                AttemptSettlement::Unknown,
-            )
-            .await;
+            cancel.cancel();
+            self.remove_active(task_id);
+            if let Some(binding) = record
+                .binding
+                .as_ref()
+                .filter(|b| b.remote_task_id.is_some())
+            {
+                self.settle(binding.charge.as_ref(), AttemptSettlement::Unknown)
+                    .await;
+            }
             self.log_llm_terminal(task_id, false).await;
-            active.cancel.cancel();
             if let Some(binding) = record
                 .binding
                 .as_ref()
@@ -2547,19 +2703,7 @@ impl ExecutionEngine {
             if let Some(binding) = record.binding.as_ref() {
                 self.providers.release_native_inputs(binding, true).await;
             }
-            self.tasks
-                .cancel_task(
-                    task_id,
-                    &record.user_id,
-                    record.caller_app_id.as_deref().ok_or_else(|| {
-                        aicc_error(
-                            AiccErrorCode::InternalError,
-                            "task caller app identity is unavailable",
-                            false,
-                        )
-                    })?,
-                )
-                .await?;
+            self.tasks.cancel_task(task_id, controller).await?;
             return Ok(true);
         }
         let Some(binding) = record
@@ -2587,19 +2731,7 @@ impl ExecutionEngine {
         self.settle(binding.charge.as_ref(), AttemptSettlement::Unknown)
             .await;
         self.log_llm_terminal(task_id, false).await;
-        self.tasks
-            .cancel_task(
-                task_id,
-                &record.user_id,
-                record.caller_app_id.as_deref().ok_or_else(|| {
-                    aicc_error(
-                        AiccErrorCode::InternalError,
-                        "task caller app identity is unavailable",
-                        false,
-                    )
-                })?,
-            )
-            .await?;
+        self.tasks.cancel_task(task_id, controller).await?;
         Ok(true)
     }
 
@@ -2645,7 +2777,9 @@ impl ExecutionEngine {
                         .await?;
                 }
                 Ok(ProtocolEvent::Final(output)) => {
-                    return self.finish_success(task_id, scope, binding, output).await;
+                    return self
+                        .finish_success(task_id, scope, binding, output, true)
+                        .await;
                 }
                 Err(error) => {
                     self.settle(binding.charge.as_ref(), AttemptSettlement::Unknown)
@@ -2674,9 +2808,11 @@ impl ExecutionEngine {
         scope: &IdempotencyScope,
         binding: PinnedProviderTask,
         mut output: ProtocolOutput,
+        publish_output: bool,
     ) -> Result<ExecutionReceipt, AiccError> {
         self.providers.release_native_inputs(&binding, false).await;
         binding.fill_measured_usage(&mut output);
+        output.usage = output.usage.filter(|usage| *usage != AiUsage::default());
         let finance_snapshot = self
             .providers
             .completion_cost(&binding, &output)
@@ -2695,6 +2831,30 @@ impl ExecutionEngine {
                 },
             )
             .await;
+        let credit = (
+            charged,
+            binding
+                .charge
+                .as_ref()
+                .map(|charge| charge.subjects.clone())
+                .unwrap_or_default(),
+        );
+        if !publish_output {
+            self.remove_active(task_id);
+            if let Some(mut usage) = output.usage {
+                usage.cost = finance_snapshot.ok().flatten();
+                self.record_usage_completion(
+                    task_id,
+                    scope,
+                    &binding,
+                    &usage,
+                    usage.cost.clone(),
+                    credit,
+                )
+                .await?;
+            }
+            return self.current_receipt(task_id).await;
+        }
         if let Err(error) = output.validate_canonical_type(binding.api_type) {
             return self.finish_failure(task_id, error.into()).await;
         }
@@ -2718,14 +2878,7 @@ impl ExecutionEngine {
                 &binding,
                 &output.usage,
                 finance_snapshot,
-                (
-                    charged,
-                    binding
-                        .charge
-                        .as_ref()
-                        .map(|charge| charge.subjects.clone())
-                        .unwrap_or_default(),
-                ),
+                credit,
             )
             .await
         {
@@ -3177,7 +3330,7 @@ pub(crate) mod tests {
 
         async fn try_cancel(&self, task_id: &str) -> Result<bool, AiccError> {
             self.mutate(task_id, |record| {
-                if record.state.is_terminal() {
+                if record.state.is_terminal() || record.output.is_some() {
                     return false;
                 }
                 record.state = ExecutionState::Cancelled;
@@ -3235,7 +3388,7 @@ pub(crate) mod tests {
         commit_error: Mutex<Option<AiccError>>,
         report_error: Mutex<Option<AiccError>>,
         failed: Mutex<Vec<(String, Option<String>)>>,
-        cancelled: Mutex<Vec<(String, Option<String>)>>,
+        cancelled: Mutex<Vec<(String, Option<String>, ActorRef)>>,
     }
 
     impl MemoryTasks {
@@ -3314,16 +3467,12 @@ pub(crate) mod tests {
             Ok(())
         }
 
-        async fn cancel_task(
-            &self,
-            task_id: &str,
-            _user_id: &str,
-            _caller_app_id: &str,
-        ) -> Result<(), AiccError> {
-            self.cancelled
-                .lock()
-                .unwrap()
-                .push((task_id.into(), self.trace_for_task(task_id)));
+        async fn cancel_task(&self, task_id: &str, controller: ActorRef) -> Result<(), AiccError> {
+            self.cancelled.lock().unwrap().push((
+                task_id.into(),
+                self.trace_for_task(task_id),
+                controller,
+            ));
             Ok(())
         }
     }
@@ -3335,6 +3484,20 @@ pub(crate) mod tests {
 
     #[async_trait]
     impl UsageCompletionPort for MemoryUsage {
+        async fn reported_usage(
+            &self,
+            event_id: &str,
+            task_id: &str,
+        ) -> Result<Option<AiUsage>, AiccError> {
+            Ok(self
+                .writes
+                .lock()
+                .unwrap()
+                .get(event_id)
+                .filter(|entry| entry.task_id == task_id)
+                .map(|entry| entry.usage.clone()))
+        }
+
         async fn write_once(&self, completion: UsageCompletion) -> Result<(), AiccError> {
             self.writes
                 .lock()
@@ -3347,6 +3510,7 @@ pub(crate) mod tests {
 
     enum StartPlan {
         Pending,
+        SlowImmediate(tokio::sync::oneshot::Receiver<ProtocolOutput>),
         Success(ProviderExecution),
         Failure(ProviderStartFailure),
     }
@@ -3377,7 +3541,7 @@ pub(crate) mod tests {
             &self,
             runtime_generation: u64,
             call: &ResolvedProviderCall,
-            _cancellation: Cancellation,
+            cancellation: Cancellation,
         ) -> Result<ProviderExecution, ProviderStartFailure> {
             self.starts.lock().unwrap().push(call.exact_model.clone());
             self.start_generations
@@ -3386,7 +3550,16 @@ pub(crate) mod tests {
                 .push(runtime_generation);
             let plan = self.plans.lock().unwrap().pop_front().unwrap();
             match plan {
-                StartPlan::Pending => futures_util::future::pending().await,
+                StartPlan::Pending => {
+                    cancellation.cancelled().await;
+                    Err(ProviderStartFailure::after_accept(ProtocolError::new(
+                        ProtocolErrorKind::Cancelled,
+                        "Provider request was cancelled",
+                    )))
+                }
+                StartPlan::SlowImmediate(response) => {
+                    Ok(ProviderExecution::Immediate(response.await.unwrap()))
+                }
                 StartPlan::Success(result) => Ok(result),
                 StartPlan::Failure(error) => Err(error),
             }
@@ -4012,12 +4185,45 @@ pub(crate) mod tests {
         );
     }
 
+    fn test_attribution() -> AiccAttribution {
+        AiccAttribution {
+            user_id: "user-1".into(),
+            app_id: Some("app-1".into()),
+            operator_id: Some("user-1".into()),
+            caller: "app:app-1@user-1".into(),
+            mode: buckyos_api::AiccAttributionMode::Direct,
+            run_ref: None,
+        }
+    }
+
+    #[test]
+    fn task_actor_uses_authenticated_instance_independently_of_billing_app() {
+        let mut attribution = test_attribution();
+        attribution.caller = "app:app-1@other-owner".into();
+        let actor = task_actor("user-1", Some(&attribution), Some("app-1")).unwrap();
+        assert_eq!(actor.user_id, "user-1");
+        assert_eq!(actor.app_instance_id.as_deref(), Some("app-1@other-owner"));
+        assert_eq!(
+            actor.auth_target().unwrap().canonical_key(),
+            attribution.caller
+        );
+
+        attribution.caller = "system:aicc".into();
+        let actor = task_actor("user-1", Some(&attribution), Some("app-1")).unwrap();
+        assert_eq!(actor, ActorRef::new("user-1", "system:aicc"));
+        assert_eq!(
+            task_actor("user-1", None, Some("system:aicc")).unwrap(),
+            actor
+        );
+        assert!(task_actor("user-1", None, Some("app-1")).is_err());
+    }
+
     fn request(primary: ResolvedProviderCall) -> ExecutionRequest {
         ExecutionRequest {
             tenant_id: "tenant-1".into(),
             user_id: "user-1".into(),
             caller_app_id: Some("app-1".into()),
-            attribution: None,
+            attribution: Some(test_attribution()),
             principal: None,
             trace_id: Some("trace-1".into()),
             request_model: "smart-chat".into(),
@@ -4212,6 +4418,31 @@ pub(crate) mod tests {
             task_request_view(specs[0].input.clone(), &specs[0].body_fingerprint),
             TaskRequestView::Summary(_)
         ));
+    }
+
+    pub(crate) fn pending_chat(
+        storage: Arc<crate::storage::AiccStorage>,
+        tenant_id: &str,
+        caller: AiccAttribution,
+    ) -> (ExecutionEngine, ExecutionRequest) {
+        let providers = Arc::new(FakeProviders::default());
+        providers
+            .plans
+            .lock()
+            .unwrap()
+            .push_back(StartPlan::Pending);
+        let engine = ExecutionEngine::new(
+            storage.clone(),
+            Arc::new(MemoryTasks::default()),
+            providers,
+            storage,
+        );
+        let mut req = request(call("primary"));
+        req.tenant_id = tenant_id.into();
+        req.user_id = caller.user_id.clone();
+        req.caller_app_id = caller.app_id.clone();
+        req.attribution = Some(caller);
+        (engine, req)
     }
 
     fn make_engine(
@@ -4589,6 +4820,11 @@ pub(crate) mod tests {
         let specs = tasks.specs.lock().unwrap();
         assert_eq!(specs.len(), 1);
         assert_eq!(specs[0].trace_id.as_deref(), Some("trace-1"));
+        assert_eq!(specs[0].creator.app_id, "app:app-1@user-1");
+        assert_eq!(
+            specs[0].creator.app_instance_id.as_deref(),
+            Some("app-1@user-1")
+        );
         drop(specs);
         let events = tasks.events.lock().unwrap();
         assert!(!events.is_empty());
@@ -4868,14 +5104,14 @@ pub(crate) mod tests {
         let exact_model = original.primary.exact_model.clone();
         let body = original.canonical_body.clone();
         assert!(engine
-            .replay("tenant-1", &method, "idem-1", &body)
+            .replay("tenant-1", &test_attribution(), &method, "idem-1", &body)
             .await
             .unwrap()
             .is_none());
         let receipt = engine.execute(original).await.unwrap();
 
         let (replayed, bound_model) = engine
-            .replay("tenant-1", &method, "idem-1", &body)
+            .replay("tenant-1", &test_attribution(), &method, "idem-1", &body)
             .await
             .unwrap()
             .unwrap();
@@ -4887,12 +5123,18 @@ pub(crate) mod tests {
         let mut different = body.clone();
         different["prompt"] = json!("different");
         let error = engine
-            .replay("tenant-1", &method, "idem-1", &different)
+            .replay(
+                "tenant-1",
+                &test_attribution(),
+                &method,
+                "idem-1",
+                &different,
+            )
             .await
             .unwrap_err();
         assert_eq!(error.code, AiccErrorCode::IdempotencyConflict);
         assert!(engine
-            .replay("tenant-2", &method, "idem-1", &body)
+            .replay("tenant-2", &test_attribution(), &method, "idem-1", &body)
             .await
             .unwrap()
             .is_none());
@@ -5027,6 +5269,200 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn lookup_and_replay_enforce_the_authenticated_application() {
+        let providers = Arc::new(FakeProviders::default());
+        providers
+            .plans
+            .lock()
+            .unwrap()
+            .push_back(StartPlan::Pending);
+        let (engine, _, tasks, usage) = make_engine(providers.clone());
+        let owner = test_attribution();
+        let req = request(call("primary"));
+        let method = req.primary.method.clone();
+        let body = req.canonical_body.clone();
+        let miss = engine
+            .lookup("tenant-1", &owner, &method, "idem-1")
+            .await
+            .unwrap();
+        assert_eq!(miss.state, InferenceState::NotFound);
+        assert!(miss.task_id.is_none());
+        assert!(tasks.specs.lock().unwrap().is_empty());
+        assert!(!engine.cancel("tenant-1", &owner, "absent").await.unwrap());
+        let mut running = Box::pin(engine.execute(req));
+        assert!(futures_util::poll!(&mut running).is_pending());
+        let task_id = engine
+            .lookup("tenant-1", &owner, &method, "idem-1")
+            .await
+            .unwrap()
+            .task_id
+            .unwrap();
+        assert_eq!(
+            engine
+                .lookup("tenant-2", &owner, &method, "idem-1")
+                .await
+                .unwrap(),
+            miss
+        );
+        assert_eq!(
+            engine
+                .lookup("tenant-1", &owner, "images.generate", "idem-1")
+                .await
+                .unwrap(),
+            miss
+        );
+        for (app, instance) in [("other", "app:other@user-1"), ("app-1", "app:app-1@other")] {
+            let mut other = owner.clone();
+            other.caller = instance.into();
+            other.app_id = Some(app.into());
+            assert_eq!(engine.lookup("tenant-1", &other, &method, "idem-1").await.unwrap(), miss);
+            assert_eq!(
+                engine.cancel("tenant-1", &other, &task_id).await.unwrap_err().code,
+                AiccErrorCode::PolicyDenied
+            );
+            assert_eq!(
+                engine
+                    .replay("tenant-1", &other, &method, "idem-1", &body)
+                    .await
+                    .unwrap_err()
+                    .code,
+                AiccErrorCode::IdempotencyConflict
+            );
+            let mut duplicate = request(call("primary"));
+            duplicate.caller_app_id = other.app_id.clone();
+            duplicate.attribution = Some(other);
+            assert_eq!(
+                engine.execute(duplicate).await.unwrap_err().code,
+                AiccErrorCode::IdempotencyConflict
+            );
+        }
+        let (replay, _) = engine
+            .replay("tenant-1", &owner, &method, "idem-1", &body)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(replay.task_id, task_id);
+        assert!(engine.cancel("tenant-1", &owner, &task_id).await.unwrap());
+        assert_eq!(running.await.unwrap().state, ExecutionState::Cancelled);
+        assert_eq!(providers.starts.lock().unwrap().len(), 1);
+        assert_eq!(tasks.cancelled.lock().unwrap().len(), 1);
+        assert!(usage.writes.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn immediate_cancel_and_completion_preserve_the_winner_and_report_usage_once() {
+        for cancel_first in [true, false] {
+            let providers = Arc::new(FakeProviders::default());
+            let (respond, response) = tokio::sync::oneshot::channel();
+            providers
+                .plans
+                .lock()
+                .unwrap()
+                .push_back(StartPlan::SlowImmediate(response));
+            let admission = Arc::new(FakeAdmission::default());
+            let (engine, _, tasks, usage) = make_engine(providers.clone());
+            let engine = engine.with_admission(admission.clone());
+            let owner = test_attribution();
+            let req = request(call("primary"));
+            let method = req.primary.method.clone();
+            let lookup = || engine.lookup("tenant-1", &owner, &method, "idem-1");
+            let mut running = Box::pin(engine.execute(req));
+            assert!(futures_util::poll!(&mut running).is_pending());
+            let accepted = lookup().await.unwrap();
+            assert_eq!(accepted.state, InferenceState::Submitted);
+            assert_eq!(accepted.usage_status, InferenceUsageStatus::Unknown);
+            assert_eq!(accepted.upstream_cancel, UpstreamCancelStatus::Unsupported);
+            let task_id = accepted.task_id.unwrap();
+            if cancel_first {
+                assert!(engine.cancel("tenant-1", &owner, &task_id).await.unwrap());
+                let cancelled = lookup().await.unwrap();
+                assert_eq!(cancelled.state, InferenceState::Cancelled);
+                assert_eq!(cancelled.usage_status, InferenceUsageStatus::Unknown);
+                assert_eq!(cancelled.upstream_cancel, UpstreamCancelStatus::Unknown);
+                assert!(cancelled.usage.is_none());
+            }
+            respond.send(output("move")).unwrap();
+            let receipt = running.await.unwrap();
+            assert!(!engine.cancel("tenant-1", &owner, &task_id).await.unwrap());
+            let replay = engine.execute(request(call("primary"))).await.unwrap();
+            assert_eq!(receipt, replay);
+            let status = lookup().await.unwrap();
+            if cancel_first {
+                assert_eq!(receipt.state, ExecutionState::Cancelled);
+                assert!(receipt.output.is_none());
+                assert_eq!(status.state, InferenceState::Cancelled);
+                assert!(tasks.completed.lock().unwrap().is_empty());
+                assert_eq!(tasks.cancelled.lock().unwrap().len(), 1);
+            } else {
+                assert_eq!(receipt.state, ExecutionState::Succeeded);
+                assert_eq!(status.state, InferenceState::Succeeded);
+                assert_eq!(status.upstream_cancel, UpstreamCancelStatus::Ended);
+                assert_eq!(tasks.completed.lock().unwrap().len(), 1);
+                assert!(tasks.cancelled.lock().unwrap().is_empty());
+            }
+            assert_eq!(status.usage_status, InferenceUsageStatus::Reported);
+            assert_eq!(status.usage.unwrap().total_tokens, Some(3));
+            assert_eq!(providers.starts.lock().unwrap().len(), 1);
+            assert_eq!(admission.settled.lock().unwrap().len(), 1);
+            let writes = usage.writes.lock().unwrap();
+            assert_eq!(writes.len(), 1);
+            let billed = &writes[&usage_event_id(&task_id)];
+            assert_eq!(billed.idempotency_key, "idem-1");
+            assert_eq!(billed.usage.total_tokens, Some(3));
+            assert_eq!(billed.subjects, ["type:user"]);
+            assert_eq!(
+                billed.credit,
+                Some((1_500_000, buckyos_api::CreditChargeStatus::Charged))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn immediate_cancel_interrupts_first_response_or_retry_without_inventing_usage() {
+        let retry = ProviderStartFailure::before_accept(
+            ProtocolError::new(ProtocolErrorKind::Transport, "unavailable")
+                .with_retry_after(Some(MAX_SAME_MODEL_RETRY_DELAY)),
+            true,
+        );
+        for (plan, expected) in [
+            (StartPlan::Pending, AttemptSettlement::Unknown),
+            (StartPlan::Failure(retry), AttemptSettlement::Released),
+        ] {
+            let providers = Arc::new(FakeProviders::default());
+            providers.plans.lock().unwrap().push_back(plan);
+            let admission = Arc::new(FakeAdmission::default());
+            let (engine, _, tasks, usage) = make_engine(providers.clone());
+            let engine = engine.with_admission(admission.clone());
+            let owner = test_attribution();
+            let req = request(call("primary"));
+            let method = req.primary.method.clone();
+            let lookup = || engine.lookup("tenant-1", &owner, &method, "idem-1");
+            let mut running = Box::pin(engine.execute(req));
+            assert!(futures_util::poll!(&mut running).is_pending());
+            let task_id = lookup().await.unwrap().task_id.unwrap();
+            assert!(engine.cancel("tenant-1", &owner, &task_id).await.unwrap());
+            let receipt = tokio::time::timeout(Duration::from_secs(1), running)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(receipt.state, ExecutionState::Cancelled);
+            let status = lookup().await.unwrap();
+            assert_eq!(status.usage_status, InferenceUsageStatus::Unknown);
+            assert!(status.usage.is_none());
+            assert_ne!(status.upstream_cancel, UpstreamCancelStatus::Stopped);
+            assert_eq!(tasks.cancelled.lock().unwrap().len(), 1);
+            assert!(tasks.failed.lock().unwrap().is_empty());
+            assert!(providers.cancelled_ids.lock().unwrap().is_empty());
+            assert_eq!(providers.starts.lock().unwrap().len(), 1);
+            assert!(usage.writes.lock().unwrap().is_empty());
+            assert_eq!(
+                admission.settled.lock().unwrap().as_slice(),
+                [(format!("{task_id}:0:1"), expected)]
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn stream_cancel_stops_local_consumption_and_keeps_cancelled_terminal() {
         init_llm_test_logger();
         let providers = Arc::new(FakeProviders::default());
@@ -5056,11 +5492,17 @@ pub(crate) mod tests {
         while store.get_task(&task_id).await.unwrap().is_none() {
             tokio::task::yield_now().await;
         }
-        assert!(engine.cancel("tenant-1", &task_id).await.unwrap());
+        assert!(engine
+            .cancel("tenant-1", &test_attribution(), &task_id)
+            .await
+            .unwrap());
         let receipt = running.await.unwrap();
         assert_eq!(receipt.state, ExecutionState::Cancelled);
         assert!(usage.writes.lock().unwrap().is_empty());
-        assert!(!engine.cancel("tenant-1", &task_id).await.unwrap());
+        assert!(!engine
+            .cancel("tenant-1", &test_attribution(), &task_id)
+            .await
+            .unwrap());
         let events = llm_log_events("llm-log-test-cancel");
         assert_eq!(events.len(), 2);
         assert_eq!(events[0].0, "aicc.llm.input");
@@ -6094,7 +6536,10 @@ pub(crate) mod tests {
         })
         .await
         .unwrap();
-        assert!(engine.cancel("tenant-1", &started.task_id).await.unwrap());
+        assert!(engine
+            .cancel("tenant-1", &test_attribution(), &started.task_id)
+            .await
+            .unwrap());
 
         let receipt = tokio::time::timeout(Duration::from_secs(1), driver)
             .await
@@ -6417,7 +6862,7 @@ pub(crate) mod tests {
             Some(NativeTaskResumeError::CredentialChanged);
 
         let error = engine
-            .cancel("tenant-1", &started.task_id)
+            .cancel("tenant-1", &test_attribution(), &started.task_id)
             .await
             .unwrap_err();
         assert_eq!(error.code, AiccErrorCode::ProviderError);
@@ -6435,6 +6880,45 @@ pub(crate) mod tests {
                 .state,
             ExecutionState::Failed
         );
+    }
+
+    #[tokio::test]
+    async fn only_an_upstream_cancelled_status_confirms_the_provider_stopped() {
+        let providers = Arc::new(FakeProviders::default());
+        let mut handle = NativeTaskHandle::new("remote-stopped").unwrap();
+        handle.state = NativeTaskState::Running;
+        handle.cancel_supported = true;
+        providers
+            .plans
+            .lock()
+            .unwrap()
+            .push_back(StartPlan::Success(ProviderExecution::NativeTask {
+                handle,
+                resume: resume_descriptor(),
+            }));
+        providers
+            .polls
+            .lock()
+            .unwrap()
+            .push_back(NativeTaskPoll::Failed(ProtocolError::new(
+                ProtocolErrorKind::Cancelled,
+                "provider stopped",
+            )));
+        let (engine, _, _, _) = make_engine(providers);
+        let owner = test_attribution();
+        let req = request(call("primary"));
+        let method = req.primary.method.clone();
+        let lookup = || engine.lookup("tenant-1", &owner, &method, "idem-1");
+        let task = engine.execute(req).await.unwrap();
+        assert_eq!(
+            lookup().await.unwrap().upstream_cancel,
+            UpstreamCancelStatus::Available
+        );
+        engine.drive_native(&task.task_id).await.unwrap();
+        let ended = lookup().await.unwrap();
+        assert_eq!(ended.state, InferenceState::Cancelled);
+        assert_eq!(ended.upstream_cancel, UpstreamCancelStatus::Stopped);
+        assert_eq!(ended.usage_status, InferenceUsageStatus::Unknown);
     }
 
     #[tokio::test]
@@ -6456,7 +6940,7 @@ pub(crate) mod tests {
         let started = engine.execute(request(call("primary"))).await.unwrap();
 
         let error = engine
-            .cancel("tenant-1", &started.task_id)
+            .cancel("tenant-1", &test_attribution(), &started.task_id)
             .await
             .unwrap_err();
         assert_eq!(error.code, AiccErrorCode::UnsupportedOperation);
@@ -6491,15 +6975,26 @@ pub(crate) mod tests {
         let (engine, store, tasks, usage) = make_engine(providers);
         let receipt = engine.execute(request(call("primary"))).await.unwrap();
         let denied = engine
-            .cancel("tenant-2", &receipt.task_id)
+            .cancel("tenant-2", &test_attribution(), &receipt.task_id)
             .await
             .unwrap_err();
         assert_eq!(denied.code, AiccErrorCode::PolicyDenied);
-        assert!(engine.cancel("tenant-1", &receipt.task_id).await.unwrap());
-        assert!(!engine.cancel("tenant-1", &receipt.task_id).await.unwrap());
+        assert!(engine
+            .cancel("tenant-1", &test_attribution(), &receipt.task_id)
+            .await
+            .unwrap());
+        assert!(!engine
+            .cancel("tenant-1", &test_attribution(), &receipt.task_id)
+            .await
+            .unwrap());
+        let creator = tasks.specs.lock().unwrap()[0].creator.clone();
+        assert_eq!(
+            creator.auth_target().unwrap().canonical_key(),
+            test_attribution().caller
+        );
         assert_eq!(
             tasks.cancelled.lock().unwrap().as_slice(),
-            [(receipt.task_id.clone(), Some("trace-1".into()))]
+            [(receipt.task_id.clone(), Some("trace-1".into()), creator)]
         );
 
         let late = ExecutionOutput::try_from(output("late")).unwrap();
@@ -6533,7 +7028,7 @@ pub(crate) mod tests {
         let receipt = engine.execute(request(call("primary"))).await.unwrap();
         assert_eq!(
             engine
-                .cancel("tenant-1", &receipt.task_id)
+                .cancel("tenant-1", &test_attribution(), &receipt.task_id)
                 .await
                 .unwrap_err()
                 .code,
@@ -6552,7 +7047,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn missing_usage_keeps_success_and_records_zero_usage() {
+    async fn missing_usage_keeps_success_and_reports_unknown_usage() {
         let providers = Arc::new(FakeProviders::default());
         providers
             .plans
@@ -6565,6 +7060,17 @@ pub(crate) mod tests {
         let receipt = engine.execute(request(call("primary"))).await.unwrap();
         assert_eq!(receipt.state, ExecutionState::Succeeded);
         assert!(receipt.error.is_none());
+        let status = engine
+            .lookup(
+                "tenant-1",
+                &test_attribution(),
+                buckyos_api::ai_methods::CHAT_COMPLETIONS_CREATE,
+                "idem-1",
+            )
+            .await
+            .unwrap();
+        assert_eq!(status.usage_status, InferenceUsageStatus::Unknown);
+        assert!(status.usage.is_none());
         let writes = usage.writes.lock().unwrap();
         assert_eq!(writes.len(), 1);
         let recorded = writes.values().next().unwrap();

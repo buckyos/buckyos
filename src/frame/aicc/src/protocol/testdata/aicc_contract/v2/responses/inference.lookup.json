@@ -1,0 +1,9 @@
+{
+  "result": {
+    "task_id": "task-1",
+    "state": "submitted",
+    "upstream_cancel": "unsupported",
+    "usage_status": "unknown"
+  },
+  "sys": [852]
+}

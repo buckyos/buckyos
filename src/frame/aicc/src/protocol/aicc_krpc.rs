@@ -111,9 +111,11 @@ pub(crate) struct ContractAddition {
 /// later request field, method or enum value is listed here with its version.
 pub(crate) const CONTRACT_ADDITIONS: &[ContractAddition] = &[];
 
-/// The first contract version of a typed method (all of them are in 1).
-pub(crate) fn method_since(_method: &str) -> u32 {
-    1
+pub(crate) fn method_since(method: &str) -> u32 {
+    match method {
+        buckyos_api::ai_methods::INFERENCE_LOOKUP => 2,
+        _ => 1,
+    }
 }
 
 /// The first contract version that can express an API type.

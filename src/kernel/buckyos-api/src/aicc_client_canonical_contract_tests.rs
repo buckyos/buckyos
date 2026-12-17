@@ -486,6 +486,25 @@ struct TypedHandler;
 
 #[async_trait]
 impl AiccHandler for TypedHandler {
+    async fn handle_lookup_inference(
+        &self,
+        request: InferenceLookupRequest,
+        _ctx: RPCContext,
+    ) -> std::result::Result<InferenceLookupResponse, RPCErrors> {
+        assert_eq!(request.method, ai_methods::HELPER_LLM_CHAT);
+        assert_eq!(request.idempotency_key, "turn-1");
+        Ok(InferenceLookupResponse {
+            task_id: Some("task-1".into()),
+            state: InferenceState::Cancelled,
+            upstream_cancel: UpstreamCancelStatus::Unknown,
+            usage_status: InferenceUsageStatus::Reported,
+            usage: Some(AiUsage {
+                total_tokens: Some(12),
+                ..Default::default()
+            }),
+        })
+    }
+
     async fn handle_cancel(
         &self,
         task_id: &str,
@@ -510,6 +529,28 @@ impl AiccHandler for TypedHandler {
         });
         Ok(response)
     }
+}
+
+#[tokio::test]
+async fn lookup_is_a_strict_non_inference_method() {
+    assert!(ai_methods::is_aicc_core_method(
+        ai_methods::INFERENCE_LOOKUP
+    ));
+    assert!(!ai_methods::is_ai_method(ai_methods::INFERENCE_LOOKUP));
+    let params = json!({"method": "helper.llm_chat", "idempotency_key": "turn-1"});
+    let mut invalid = params.clone();
+    invalid["messages"] = json!([]);
+    assert!(InferenceLookupRequest::from_json(invalid).is_err());
+    let request = InferenceLookupRequest::from_json(params).unwrap();
+    let client = AiccClient::new_in_process(Box::new(TypedHandler));
+    let response = client.lookup_inference(request).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(response).unwrap(),
+        json!({
+            "task_id": "task-1", "state": "cancelled", "upstream_cancel": "unknown",
+            "usage_status": "reported", "usage": {"total_tokens":12}
+        })
+    );
 }
 
 #[tokio::test]

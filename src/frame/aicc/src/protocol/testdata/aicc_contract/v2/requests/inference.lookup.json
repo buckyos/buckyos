@@ -1,0 +1,9 @@
+{
+  "method": "inference.lookup",
+  "params": {
+    "aicc_contract_version": 2,
+    "method": "helper.llm_chat",
+    "idempotency_key": "idem-1"
+  },
+  "sys": [852, "caller-token"]
+}

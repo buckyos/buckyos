@@ -686,6 +686,101 @@ async fn route_helper_and_typed_handlers_use_inference_port() {
 }
 
 #[tokio::test]
+async fn lookup_and_cancel_pending_chat_through_krpc() {
+    let f = fixture(false);
+    let caller = f
+        .authorizer
+        .authorize(&RPCContext::default(), "read", RESOURCE_INFO)
+        .await
+        .unwrap();
+    let storage = Arc::new(
+        AiccStorage::open("sqlite::memory:", buckyos_api::RdbBackend::Sqlite)
+            .await
+            .unwrap(),
+    );
+    let (engine, request) =
+        crate::execution::tests::pending_chat(storage, &caller.tenant_id, caller.attribution());
+    let engine = Arc::new(engine);
+    let server = AiccHttpServer::new(f.service.with_execution(engine.clone()));
+    let invoke = |method: &str, params| server.handle_rpc_call(
+        RPCRequest {
+            method: method.into(),
+            params,
+            seq: 852,
+            token: Some("caller-token".into()),
+            trace_id: None,
+        },
+        "127.0.0.1".parse().unwrap(),
+    );
+    let lookup = |method: &str| invoke("inference.lookup", json!({
+        "method": method, "idempotency_key": "idem-1"
+    }));
+    let value = |response: RPCResponse| match response.result {
+        kRPC::RPCResult::Success(value) => value,
+        kRPC::RPCResult::Failed(reason) => panic!("{reason}"),
+    };
+    let missing = value(lookup("helper.llm_chat").await.unwrap());
+    assert_eq!(
+        missing,
+        json!({
+            "state": "not_found", "usage_status": "unknown", "upstream_cancel": "unknown"
+        })
+    );
+    assert!(lookup("cancel").await.is_err());
+    assert!(invoke(
+        "inference.lookup",
+        json!({
+            "method":"helper.llm_chat", "idempotency_key":"idem-1", "caller_app_id":"other"
+        })
+    )
+    .await
+    .is_err());
+    let execution = tokio::spawn(async move { engine.execute(request).await.unwrap() });
+    let pending = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let result = value(lookup("helper.llm_chat").await.unwrap());
+            if result["state"] == "submitted" && result["upstream_cancel"] == "unsupported" {
+                break result;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        pending,
+        value(lookup("chat.completions.create").await.unwrap())
+    );
+    let request: RPCRequest = serde_json::from_str(include_str!(
+        "../protocol/testdata/aicc_contract/v2/requests/inference.lookup.json"
+    ))
+    .unwrap();
+    let expected: Value = serde_json::from_str(include_str!(
+        "../protocol/testdata/aicc_contract/v2/responses/inference.lookup.json"
+    ))
+    .unwrap();
+    let response = server
+        .handle_rpc_call(request, "127.0.0.1".parse().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.seq, expected["sys"][0].as_u64().unwrap());
+    assert_eq!(value(response), expected["result"]);
+    let cancel = || invoke("cancel", json!({"task_id": pending["task_id"]}));
+    assert_eq!(value(cancel().await.unwrap())["accepted"], true);
+    assert_eq!(value(cancel().await.unwrap())["accepted"], false);
+    let receipt = execution.await.unwrap();
+    assert_eq!(receipt.state, ExecutionState::Cancelled);
+    assert_eq!(
+        value(lookup("helper.llm_chat").await.unwrap()),
+        json!({
+            "task_id": receipt.task_id, "state": "cancelled",
+            "usage_status": "unknown", "upstream_cancel": "unknown"
+        })
+    );
+    assert!(f.inference.calls.lock().await.is_empty());
+}
+
+#[tokio::test]
 async fn krpc_dispatch_preserves_stream_mode_for_typed_and_helper_calls() {
     let fixture = fixture(false);
     let inference = fixture.inference.clone();

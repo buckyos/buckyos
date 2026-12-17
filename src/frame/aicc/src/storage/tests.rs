@@ -1066,6 +1066,11 @@ async fn execution_store_persists_claim_binding_and_terminal_cas() {
     let completed = execution_record("task-complete", "key-complete");
     db.claim(completed.clone()).await.unwrap();
     assert!(db
+        .stage_output(&completed.task_id, execution_output())
+        .await
+        .unwrap());
+    assert!(!db.try_cancel(&completed.task_id).await.unwrap());
+    assert!(db
         .try_complete(&completed.task_id, execution_output())
         .await
         .unwrap());
@@ -1220,7 +1225,25 @@ async fn usage_completion_writer_is_durable_and_idempotent() {
         completed_at_ms: 10_000,
         fallback_from: None,
     };
+    assert_eq!(
+        db.reported_usage(&completion.event_id, &completion.task_id)
+            .await
+            .unwrap(),
+        None
+    );
     db.write_once(completion.clone()).await.unwrap();
+    assert_eq!(
+        db.reported_usage(&completion.event_id, &completion.task_id)
+            .await
+            .unwrap(),
+        Some(completion.usage.clone())
+    );
+    assert_eq!(
+        db.reported_usage(&completion.event_id, "other")
+            .await
+            .unwrap(),
+        None
+    );
     db.write_once(completion).await.unwrap();
 
     let result = db

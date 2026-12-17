@@ -31,7 +31,7 @@ pub mod api_token_methods {
 /// protocol servers. From the 0.7.0 release on these only grow (new methods,
 /// optional request fields, response fields, enum values); each change after
 /// the release adds one.
-pub const AICC_CONTRACT_VERSION: u32 = 1;
+pub const AICC_CONTRACT_VERSION: u32 = 2;
 /// Reserved top-level kRPC parameter: the contract version of the calling
 /// AICC. Taken out by `AiccServerHandler` like `on_behalf_of`; absent means 1.
 pub const AICC_CONTRACT_VERSION_PARAM: &str = "aicc_contract_version";

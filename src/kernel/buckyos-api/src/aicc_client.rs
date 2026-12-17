@@ -92,6 +92,7 @@ pub mod ai_methods {
     pub const AGENT_COMPUTER_USE: &str = "agent.computer_use";
 
     pub const CANCEL: &str = "cancel";
+    pub const INFERENCE_LOOKUP: &str = "inference.lookup";
     pub const SERVICE_RELOAD_SETTINGS: &str = "service.reload_settings";
     pub const USAGE_QUERY: &str = "usage.query";
     pub const TRACE_QUERY: &str = "trace.query";
@@ -149,6 +150,7 @@ pub mod ai_methods {
         matches!(
             method,
             ROUTE_RESOLVE | HELPER_LLM_CHAT | HELPER_TEXT_TO_IMAGE | HELPER_VIDEO_GENERATE
+                | INFERENCE_LOOKUP | CANCEL
         ) || is_ai_method(method)
     }
 
@@ -4685,6 +4687,55 @@ define_aicc_calls! {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+pub struct InferenceLookupRequest {
+    pub method: String,
+    pub idempotency_key: String,
+}
+
+impl_request_json!(InferenceLookupRequest);
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum InferenceState {
+    NotFound,
+    Submitted,
+    Queued,
+    Running,
+    Succeeded,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum InferenceUsageStatus {
+    Unknown,
+    Reported,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UpstreamCancelStatus {
+    Unknown,
+    Unsupported,
+    Available,
+    Ended,
+    Stopped,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InferenceLookupResponse {
+    pub state: InferenceState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    pub upstream_cancel: UpstreamCancelStatus,
+    pub usage_status: InferenceUsageStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<AiUsage>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct CancelRequest {
     pub task_id: String,
 }
@@ -5510,6 +5561,13 @@ impl AiccClient {
         EventsListResponse
     );
     client_typed_method!(
+        lookup_inference,
+        handle_lookup_inference,
+        ai_methods::INFERENCE_LOOKUP,
+        InferenceLookupRequest,
+        InferenceLookupResponse
+    );
+    client_typed_method!(
         query_usage,
         handle_query_usage,
         ai_methods::USAGE_QUERY,
@@ -5778,6 +5836,16 @@ impl AiccClient {
 
 #[async_trait]
 pub trait AiccHandler: Send + Sync {
+    async fn handle_lookup_inference(
+        &self,
+        _request: InferenceLookupRequest,
+        _ctx: RPCContext,
+    ) -> std::result::Result<InferenceLookupResponse, RPCErrors> {
+        Err(RPCErrors::UnknownMethod(
+            ai_methods::INFERENCE_LOOKUP.to_string(),
+        ))
+    }
+
     async fn handle_cancel(
         &self,
         task_id: &str,
@@ -6437,6 +6505,11 @@ impl<T: AiccHandler> AiccServerHandler<T> {
 
         let method = req.method.clone();
         let result = match method.as_str() {
+            ai_methods::INFERENCE_LOOKUP => {
+                let request = InferenceLookupRequest::from_json(req.params)?;
+                let result = self.0.handle_lookup_inference(request, ctx).await?;
+                RPCResult::Success(json!(result))
+            }
             ai_methods::CANCEL => {
                 let cancel_req = CancelRequest::from_json(req.params)?;
                 let result = self.0.handle_cancel(&cancel_req.task_id, ctx).await?;

@@ -297,6 +297,11 @@ async fn contract_v1_golden_requests_and_answers() {
         let mut sent = body(&request).clone();
         sent["sys"][1] = json!("<api token>");
         assert_eq!(
+            sent["params"][AICC_CONTRACT_VERSION_PARAM],
+            AICC_CONTRACT_VERSION
+        );
+        sent["params"][AICC_CONTRACT_VERSION_PARAM] = json!(1);
+        assert_eq!(
             golden(&format!("requests/{method}.json"), &sent),
             sent,
             "request of {method} changed; contract version 1 requests must stay accepted"
@@ -307,6 +312,21 @@ async fn contract_v1_golden_requests_and_answers() {
             .validate_canonical_type(*api_type)
             .unwrap_or_else(|error| panic!("{method}: {error}"));
     }
+}
+
+#[test]
+fn inference_lookup_requires_a_v2_upstream() {
+    let request: Value = serde_json::from_str(include_str!(
+        "testdata/aicc_contract/v2/requests/inference.lookup.json"
+    ))
+    .unwrap();
+    let method = request["method"].as_str().unwrap();
+    assert_eq!(method, buckyos_api::ai_methods::INFERENCE_LOOKUP);
+    assert_eq!(method_since(method), 2);
+    let params = &request["params"];
+    let error = downgrade_request(method, params, 1, CONTRACT_ADDITIONS).unwrap_err();
+    assert_eq!(error.kind, ProtocolErrorKind::UnsupportedOperation);
+    downgrade_request(method, params, 2, CONTRACT_ADDITIONS).unwrap();
 }
 
 #[test]

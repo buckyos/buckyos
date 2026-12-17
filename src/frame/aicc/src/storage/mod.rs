@@ -1146,27 +1146,40 @@ impl AiccStorage {
         task_id: &str,
         mutation: impl FnOnce(&mut ExecutionRecord),
     ) -> StorageResult<bool> {
-        let Some(mut record) = self.execution_by_task(task_id).await? else {
+        let read = self.sql("SELECT record_json FROM aicc_execution_record WHERE task_id=?");
+        let previous: Option<String> = sqlx::query_scalar(&read)
+            .bind(task_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        let Some(previous) = previous else {
             return Err(StorageError::InvalidRecord(
                 "execution task does not exist".into(),
             ));
         };
+        let mut record: ExecutionRecord = serde_json::from_str(&previous)?;
         if execution_is_terminal(record.state) {
             return Ok(false);
         }
         mutation(&mut record);
-        let sql = self.sql(
-            "UPDATE aicc_execution_record SET state=?,record_json=? WHERE task_id=?
-             AND state IN ('submitted','queued','running')",
-        );
-        Ok(sqlx::query(&sql)
+        let cancelling = record.state == ExecutionState::Cancelled;
+        if cancelling && record.output.is_some() {
+            return Ok(false);
+        }
+        let mut update = "UPDATE aicc_execution_record SET state=?,record_json=? WHERE task_id=?
+             AND state IN ('submitted','queued','running')"
+            .to_owned();
+        if cancelling {
+            update.push_str(" AND record_json=?");
+        }
+        let sql = self.sql(&update);
+        let mut query = sqlx::query(&sql)
             .bind(state_name(record.state))
             .bind(serde_json::to_string(&record)?)
-            .bind(task_id)
-            .execute(&self.pool)
-            .await?
-            .rows_affected()
-            == 1)
+            .bind(task_id);
+        if cancelling {
+            query = query.bind(previous);
+        }
+        Ok(query.execute(&self.pool).await?.rows_affected() == 1)
     }
 
     async fn recoverable_executions(&self) -> StorageResult<Vec<ExecutionRecord>> {
@@ -1608,6 +1621,26 @@ impl ExecutionStore for AiccStorage {
 
 #[async_trait]
 impl UsageCompletionPort for AiccStorage {
+    async fn reported_usage(
+        &self,
+        event_id: &str,
+        task_id: &str,
+    ) -> Result<Option<AiUsage>, AiccError> {
+        let sql =
+            self.sql("SELECT usage_json FROM aicc_usage_event WHERE event_id=? AND task_id=?");
+        let usage: Option<String> = sqlx::query_scalar(&sql)
+            .bind(event_id)
+            .bind(task_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|error| storage_error(error.into()))?;
+        usage
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|error| storage_error(error.into()))
+    }
+
     async fn write_once(&self, completion: UsageCompletion) -> Result<(), AiccError> {
         self.write_provider_completion(ProviderCompletion {
             event_id: completion.event_id,

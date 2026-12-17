@@ -166,7 +166,9 @@ typed response 共同字段为：`task_id`、`status`、业务结果、`usage?`�
 - `running`：通过 `event_ref`/TaskMgr 观察后续状态，不能重复创建任务；
 - `failed`：读取结构化 `error`，不能只按空结果判断。
 
-取消：
+合同版本 2 增加 `inference.lookup`。传入原 `method` 和 `idempotency_key` 即可在等待期间只读查询自己的任务，无需重发提示词。查不到时返回 `state=not_found`，不产生任务。Web SDK 的 `helperLlmChatWithHandle` 和 `chatCompletionsCreateWithHandle` 创建一次推理，句柄提供原 Promise `result`、`idempotencyKey`、`getStatus()` 和 `cancel()`。已有 Promise 方法不变。
+
+拿到 `task_id` 后可以尝试取消。
 
 ```json
 {
@@ -176,7 +178,7 @@ typed response 共同字段为：`task_id`、`status`、业务结果、`usage?`�
 }
 ```
 
-响应 `CancelResponse { task_id, accepted }`。`accepted=true` 表示取消已确认；无权限、终态任务或 Provider 未确认取消不能伪装成成功。
+响应 `CancelResponse { task_id, accepted }`。`accepted=true` 表示 AICC 已受理取消。应用停止等待、AICC 受理取消、上游停止生成是三个独立事件。取消后原推理可返回 `status=failed`、`error.code=cancelled`。通过 `inference.lookup` 的 `upstream_cancel` 核对上游状态，通过 `usage_status` 和 `usage` 核对最终用量。未报告用量时保持 `unknown`。字段与示例见 [AICC API 设计 §2.8–2.9](aicc_api设计.md#28-cancel)。
 
 ## 7. 路由控制
 

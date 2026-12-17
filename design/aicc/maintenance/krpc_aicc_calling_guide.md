@@ -133,6 +133,18 @@ Helper 接受逻辑模型和对应业务字段，内部完成一次 route + type
 
 ## 4. 任务与取消
 
+提交请求时传入唯一的 `idempotency_key`。合同版本 2 起，使用同一应用身份查询受理状态，无需重新提交推理。
+
+```json
+{
+  "method": "inference.lookup",
+  "params": { "method": "helper.llm_chat", "idempotency_key": "game-83-turn-7" },
+  "sys": [1003, "<session_token>"]
+}
+```
+
+如果返回 `state=not_found`，可以稍后再查。查询不会创建任务。返回 `task_id` 后，即使原 RPC 仍在等待响应，也可以发送取消请求。
+
 ```json
 {
   "method": "cancel",
@@ -141,7 +153,7 @@ Helper 接受逻辑模型和对应业务字段，内部完成一次 route + type
 }
 ```
 
-只有 Provider 已确认取消时才可报告取消成功。若上游不能取消，AICC 应本地停止轮询并返回未确认状态；迟到的 Provider Final 不得覆盖已终止的本地任务状态。跨租户取消必须拒绝。
+`accepted=true` 表示 AICC 已受理。即时请求可以在本地停止等待，上游仍可能继续执行。已绑定原生任务号且不支持取消时，接口返回 `unsupported_operation`。应用应忽略已失效的结果。取消后或 RPC 报错时可再次调用 `inference.lookup` 核对 `state`、`upstream_cancel` 和 `usage_status`。用量为 `unknown` 时不能按零计算，收到后可用 `usage.query` 的 `filters.task_ids` 和 `filters.idempotency_keys` 交叉核对。
 
 ## 5. 管理与诊断
 

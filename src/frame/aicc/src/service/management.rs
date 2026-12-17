@@ -28,6 +28,39 @@ macro_rules! typed_inference_handler {
 
 #[async_trait]
 impl AiccHandler for AiccService {
+    async fn handle_lookup_inference(
+        &self,
+        request: buckyos_api::InferenceLookupRequest,
+        ctx: RPCContext,
+    ) -> Result<buckyos_api::InferenceLookupResponse, RPCErrors> {
+        let caller = self.authorize_opened(&ctx, "read", RESOURCE_INFO).await?;
+        let method = inference::lookup_method(&request.method)?;
+        let execution = self
+            .execution
+            .as_ref()
+            .ok_or_else(|| RPCErrors::ReasonError("execution runtime is unavailable".into()))?;
+        let mut status = execution
+            .lookup(
+                &caller.tenant_id,
+                &caller.attribution(),
+                method,
+                &request.idempotency_key,
+            )
+            .await
+            .map_err(|error| error.to_krpc_error())?;
+        if caller.is_external() {
+            if let Some(usage) = &mut status.usage {
+                usage.cost = None;
+                usage.reported_cost = None;
+                if *usage == buckyos_api::AiUsage::default() {
+                    status.usage = None;
+                    status.usage_status = buckyos_api::InferenceUsageStatus::Unknown;
+                }
+            }
+        }
+        Ok(status)
+    }
+
     async fn handle_cancel(
         &self,
         task_id: &str,
@@ -39,7 +72,7 @@ impl AiccHandler for AiccService {
             .as_ref()
             .ok_or_else(|| RPCErrors::ReasonError("execution runtime is unavailable".into()))?;
         let accepted = execution
-            .cancel(&caller.tenant_id, task_id)
+            .cancel(&caller.tenant_id, &caller.attribution(), task_id)
             .await
             .map_err(|error| error.to_krpc_error())?;
         Ok(CancelResponse {

@@ -343,17 +343,7 @@ impl TaskManagerPort for TaskManagerExecutionPort {
                     spec.trace_id.as_deref(),
                     task_request_view(spec.input, &spec.body_fingerprint),
                 ),
-                creator: ActorRef::new(
-                    spec.user_id,
-                    spec.caller_app_id.ok_or_else(|| {
-                        task_manager_error(
-                            operation.clone(),
-                            RPCErrors::ReasonError(
-                                "AICC task caller app identity is unavailable".to_string(),
-                            ),
-                        )
-                    })?,
-                ),
+                creator: spec.creator,
                 runner_app_instance_id: None,
                 parent_id: spec.parent_id,
                 child_control_policy: None,
@@ -436,17 +426,17 @@ impl TaskManagerPort for TaskManagerExecutionPort {
     async fn cancel_task(
         &self,
         task_id: &str,
-        user_id: &str,
-        caller_app_id: &str,
+        controller: ActorRef,
     ) -> Result<(), buckyos_api::AiccError> {
         let operation = format!(
-            "request_delegated_control action=cancel task_id={task_id} user_id={user_id} caller_app_id={caller_app_id}"
+            "request_delegated_control action=cancel task_id={task_id} user_id={} caller_app_id={}",
+            controller.user_id, controller.app_id
         );
         let client = self.client(&operation).await?;
         let request_id = format!("aicc-cancel-{}", next_inference_id());
         let requested = client
             .request_delegated_control(RequestDelegatedControlReq {
-                controller: ActorRef::new(user_id, caller_app_id),
+                controller,
                 task_id: task_id.to_string(),
                 action: TaskControlAction::Cancel,
                 request_id: request_id.clone(),
@@ -476,20 +466,32 @@ impl TaskManagerPort for TaskManagerExecutionPort {
             "ack_control action=cancel task_id={} request_id={request_id}",
             task.task_id
         );
-        client
-            .ack_control(AckControlReq {
-                envelope: RunnerWriteEnvelope {
-                    task_id: task.task_id,
-                    app_instance_id,
-                    runner_epoch: task.runner_epoch,
-                    expected_revision: task.revision,
-                },
-                request_id,
-                applied: true,
-                reject_reason: None,
-            })
-            .await
-            .map(|_| ())
-            .map_err(|err| task_manager_error(ack_operation, err))
+        let mut ack = AckControlReq {
+            envelope: RunnerWriteEnvelope {
+                task_id: task.task_id,
+                app_instance_id,
+                runner_epoch: task.runner_epoch,
+                expected_revision: task.revision,
+            },
+            request_id,
+            applied: true,
+            reject_reason: None,
+        };
+        match client.ack_control(ack.clone()).await {
+            Err(err)
+                if buckyos_api::task_mgr_error_code(&err)
+                    == Some(buckyos_api::TASK_ERR_REVISION_CONFLICT) =>
+            {
+                let fresh = client
+                    .get_task(task_id)
+                    .await
+                    .map_err(|err| task_manager_error(&ack_operation, err))?;
+                ack.envelope.expected_revision = fresh.revision;
+                client.ack_control(ack).await
+            }
+            result => result,
+        }
+        .map(|_| ())
+        .map_err(|err| task_manager_error(ack_operation, err))
     }
 }

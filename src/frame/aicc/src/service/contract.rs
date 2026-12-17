@@ -45,6 +45,9 @@ mod tests {
         assert_eq!(result["usage"]["thinking_seconds"], 1.5);
         downgrade_response(&fields, "chat.completions.create", 1, &mut result);
         assert_eq!(result, json!({"usage": {"input_tokens": 3}}));
-        assert!(RESPONSE_FIELDS_SINCE.is_empty(), "version 1 has no later fields");
+        assert!(
+            RESPONSE_FIELDS_SINCE.is_empty(),
+            "v2 adds a method without changing v1 fields"
+        );
     }
 }
