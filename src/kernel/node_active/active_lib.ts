@@ -306,7 +306,10 @@ export async function check_sn_active_code(activeCode: string): Promise<boolean>
 }
 
 export async function check_bucky_username(name: string) {
-  return new sn.SnClient(SN_API_URL).checkUsername(name);
+  const client = new sn.SnClient(SN_API_URL, null, {
+    fetcher: (input, init) => fetch(input, { ...init, signal: AbortSignal.timeout(10_000) }),
+  });
+  return client.checkUsername(name);
 }
 
 export function isValidDomain(domain: string): boolean {

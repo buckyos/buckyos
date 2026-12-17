@@ -30,6 +30,9 @@ const CODES = [
 /** Keys built at run time, by the prefix they are built with. */
 const DYNAMIC = {
   code_: CODES,
+  username_: [
+    "format_hint", "lowercase", "characters", "start", "end", "checking", "reserved", "unavailable", "bns_taken",
+  ],
   title_step_: ["gateway", "security", "domain", "review"],
   region_name_: ["jp", "us", "us-west", "eu-central"],
   blocked_: ["apex", "apex_needs_subdomain"],

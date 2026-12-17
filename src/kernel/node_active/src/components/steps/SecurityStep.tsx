@@ -8,9 +8,15 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
-import { buckyos } from "buckyos";
+import { buckyos, sn } from "buckyos";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import {
+  scheduleSnUsernameCheck,
+  snUsernameField,
+  snUsernameRejection,
+  type SnUsernameAvailability,
+} from "../../../../../frame/desktop/src/shared/snUsername";
 import {
   WEB3_BASE_HOST,
   buildWebOwnerDocument,
@@ -35,7 +41,6 @@ type Props = {
   region: RegionProbe;
 };
 
-type NameStatus = "idle" | "checking" | "ok" | "taken" | "invalid";
 type ActiveCodeStatus = "idle" | "checking" | "valid" | "invalid";
 type Phase = "generate" | "backup" | "registering" | "restore" | "complete";
 
@@ -63,38 +68,19 @@ const SecurityStep = ({ wizardData, onUpdate, onNext, onBack, region }: Props) =
   const [activeCode, setActiveCode] = useState(wizardData.sn_active_code || "");
   const [password, setPassword] = useState("");
   const [passwordConfirm, setPasswordConfirm] = useState("");
-  const [nameStatus, setNameStatus] = useState<NameStatus>("idle");
+  const [nameResult, setNameResult] = useState<SnUsernameAvailability | null>(null);
+  const nameField = snUsernameField(username, nameResult);
+  const nameInput = useRef<HTMLInputElement>(null);
   const [activeCodeStatus, setActiveCodeStatus] = useState<ActiveCodeStatus>("idle");
   const [error, setError] = useState<ErrorText | null>(null);
   const registrationRegionRef = useRef<{ name: string; region: string | null } | null>(null);
   const fail = (message: string) => setError({ message });
 
   useEffect(() => {
-    const name = username.trim().toLowerCase();
-    if (!name) {
-      setNameStatus("idle");
-      return;
+    if (phase === "backup" && nameField.checking) {
+      return scheduleSnUsernameCheck(username, 350, check_bucky_username, setNameResult);
     }
-    let cancelled = false;
-    setNameStatus("checking");
-    const timer = window.setTimeout(() => {
-      check_bucky_username(name)
-        .then((result) => {
-          if (cancelled) return;
-          if (result.normalized_name && result.normalized_name !== name) {
-            setUsername(result.normalized_name);
-          }
-          setNameStatus(
-            result.valid ? "ok" : result.reason === "already_exists" ? "taken" : "invalid",
-          );
-        })
-        .catch(() => !cancelled && setNameStatus("idle"));
-    }, 350);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [username]);
+  }, [username, nameField.checking, phase]);
 
   useEffect(() => {
     const code = activeCode.trim();
@@ -136,10 +122,8 @@ const SecurityStep = ({ wizardData, onUpdate, onNext, onBack, region }: Props) =
 
   const register = async () => {
     setError(null);
-    if (!material) return;
-    const normalizedName = username.trim().toLowerCase();
-    if (nameStatus === "taken") return fail(t("error_name_registered"));
-    if (nameStatus !== "ok") return fail(t("error_name_invalid"));
+    if (!material || nameField.status !== "ok") return;
+    const normalizedName = username;
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) return fail(t("error_email_invalid"));
     if (!activeCode.trim()) return fail(t("invite_code_placeholder"));
     if (activeCodeStatus === "checking") return fail(t("invite_checking"));
@@ -189,6 +173,14 @@ const SecurityStep = ({ wizardData, onUpdate, onNext, onBack, region }: Props) =
       setPhase("complete");
     } catch (cause) {
       setPhase("backup");
+      if (cause instanceof sn.SnClientError && cause.codeName) {
+        const rejection = snUsernameRejection(cause.codeName, cause.detail);
+        if (rejection) {
+          setNameResult({ name: username, result: rejection });
+          nameInput.current?.scrollIntoView({ block: "center" });
+          return;
+        }
+      }
       setError(errorText(t, cause));
     }
   };
@@ -349,19 +341,36 @@ const SecurityStep = ({ wizardData, onUpdate, onNext, onBack, region }: Props) =
 
       <Stack spacing={2}>
         <TextField
+          required
           label={t("username_placeholder")}
+          inputRef={nameInput}
           value={username}
-          onChange={(event) => setUsername(event.target.value)}
+          disabled={phase === "registering"}
+          onChange={(event) => {
+            setUsername(event.target.value);
+            setNameResult(null);
+          }}
           autoComplete="username"
-          inputProps={{ autoCapitalize: "none", spellCheck: false }}
-          helperText={username.trim() ? `https://${username.trim().toLowerCase()}.${WEB3_BASE_HOST}` : ""}
-          FormHelperTextProps={{ sx: { ...mono, fontSize: 12 } }}
+          inputProps={{ autoCapitalize: "none", autoCorrect: "off", spellCheck: false }}
+          error={nameField.invalid}
+          helperText={
+            nameField.status === "ok" ? `https://${username}.${WEB3_BASE_HOST}`
+            : nameField.status === "taken" ? t("error_name_registered")
+            : nameField.canRetry ? t("username_check_failed")
+            : t(`username_${nameField.status}`)
+          }
+          FormHelperTextProps={{
+            "aria-live": "polite",
+            sx: nameField.status === "ok" ? { ...mono, fontSize: 12, overflowWrap: "anywhere" } : undefined,
+          }}
           InputProps={{
             endAdornment:
-              nameStatus === "checking" ? (
+              nameField.checking ? (
                 <CircularProgress size={16} thickness={5} />
-              ) : nameStatus === "ok" ? (
+              ) : nameField.status === "ok" ? (
                 validAdornment
+              ) : nameField.canRetry ? (
+                <Button size="small" onClick={() => setNameResult(null)}>{t("retry_button")}</Button>
               ) : undefined,
           }}
         />
@@ -423,7 +432,7 @@ const SecurityStep = ({ wizardData, onUpdate, onNext, onBack, region }: Props) =
       </Stack>
 
       {error && <ErrorAlert {...error} />}
-      {nameStatus === "taken" && (
+      {nameField.status === "taken" && (
         <Button
           variant="outlined"
           sx={{ alignSelf: "flex-start" }}
@@ -449,7 +458,7 @@ const SecurityStep = ({ wizardData, onUpdate, onNext, onBack, region }: Props) =
           variant="contained"
           size="large"
           onClick={register}
-          disabled={phase === "registering"}
+          disabled={phase === "registering" || nameField.status !== "ok"}
           startIcon={phase === "registering" ? <CircularProgress size={16} thickness={5} color="inherit" /> : undefined}
           sx={{ minWidth: 120 }}
         >
