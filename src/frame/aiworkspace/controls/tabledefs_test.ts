@@ -206,6 +206,17 @@ Deno.test('A point is a pair: both or neither, in range, zero is a place', async
   assertEquals([answers(request, { id: 'q2' }), answers(request, { id: 'q1' }), answers(null, { id: 'q2' })], [true, false, false])
 })
 
+Deno.test('Pasting a point requires two decimal coordinates in latitude, longitude order and leaves single numbers to the input', async () => {
+  const { parsePointPaste } = await import('./tabledefs.ts')
+  assertEquals(parsePointPaste(' 19.516899, -99.172532\n'), { lat: 19.516899, lon: -99.172532 })
+  assertEquals(parsePointPaste(' -90 ， +180 '), { lat: -90, lon: 180 })
+  assertEquals(parsePointPaste('0, 0'), { lat: 0, lon: 0 })
+  assertEquals(parsePointPaste(' -.5 , .25 '), { lat: -0.5, lon: 0.25 })
+  for (const value of ['0', ' -99.172532 ', '+15']) assertEquals(parsePointPaste(value), undefined)
+  for (const value of ['', ',42', '35，', '91, 40', '-99, 19', '0,-180.00001', '12,34,56', '1,2,', '35 135', '12;34',
+    '0x10,20', 'NaN,10', '1e1,2', 'https://maps.google.com/?q=1,2', '<b>1,2</b>']) assertEquals(parsePointPaste(value), null, value)
+})
+
 Deno.test('A display is offered only where the table has what it names', async () => {
   const { displayProblems } = await import('./tabledefs.ts')
   const dated: DisplayDef = { id: 'dates', config: { tree_date_field: 'day' }, sorts: [{ field_id: 'clock', direction: 'asc' }] }

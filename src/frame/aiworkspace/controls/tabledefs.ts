@@ -400,6 +400,14 @@ export function parsePoint(lat: string, lon: string): PointInput {
   return { ok: true, point: { lat: y, lon: x } }
 }
 
+export function parsePointPaste(text: string): { lat: number; lon: number } | null | undefined {
+  const parts = text.split(/[,，]/, 3).map(value => value.trim())
+  if (parts.length > 2 || parts.some(value => !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(value))) return null
+  if (parts.length === 1) return undefined
+  const parsed = parsePoint(parts[0], parts[1])
+  return parsed.ok ? parsed.point : null
+}
+
 /** A stored pair as the two inputs show it; one coordinate without the other (older data) is shown as it is, to be
  * completed. Six decimals: about a tenth of a metre. */
 export function pointText(lat: unknown, lon: unknown): { lat: string; lon: string; half: boolean } {

@@ -134,9 +134,9 @@ A place of a trip, a visit or a round, shown by the map control: where it is, wh
 | `url` | text, nullable | an `http://` or `https://` link of at most 2048 characters, no whitespace (there is no url type) |
 | `ext` | json, nullable | extension fields, kept as they are |
 
-There is no geocoding service. An Agent looks the coordinates up itself and writes `lat` and `lon` together; a person
-places the point on the map. A place without coordinates is listed under the map, not pinned. A new place needs only
-its title.
+There is no geocoding service. An Agent looks the coordinates up itself and writes `lat` and `lon` together. A person
+can paste a latitude and longitude, pick a point on the map or paste a Google Maps place link into the new record form.
+A new place needs only its title. A place without coordinates is listed under the map until someone adds its position.
 
 Other records refer to a place minimally, by `ext.place` = `{ entity_id: <place table>, record_id: <place> }`: a
 calendar event (checked as above) or a booking in a table of its own.

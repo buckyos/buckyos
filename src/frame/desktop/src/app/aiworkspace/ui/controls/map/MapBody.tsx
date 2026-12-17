@@ -22,15 +22,17 @@ import { Ellipsis, Expand, Footprints, Loader2, Locate, LocateFixed, MapPin, Min
 import { instantiate, type ProjectedNode } from '@controls/projection'
 import {
   dayGroups, mapDayFilter, projectStops, unreferencedPlaces, fitCamera, MAX_ZOOM, MIN_ZOOM, navigateHere, navigationLegs, navigationProvider, OSM_ATTRIBUTION, OSM_COPYRIGHT_URL, panCamera, PIN_SIZE, PIN_TEMPLATE,
-  isSubactivity, located, mapRoutes, placeItem, PLACES_BINDING, pointAt, routeGeometry, screenPoint, segmentPoints, tileTemplate, tileUrl, TRAVEL_MODES, visibleTiles, walkingTotal, withDayWalks, zoomCamera,
+  isSubactivity, located, mapRoutes, placeItem, PLACE_SCHEMA_ID, PLACES_BINDING, pointAt, routeGeometry, screenPoint, segmentPoints, tileTemplate, tileUrl, TRAVEL_MODES, visibleTiles, walkingTotal, withDayWalks, zoomCamera,
   type Camera, type DayGroup, type LatLon, type MapRoute, type NavPlatform, type NavStop, type TravelMode,
 } from '@controls/map'
 import { placeDetailConfig } from '@controls/placeDetail'
+import { resolveForm } from '@controls/tabledefs'
 import { selectedStops, stopFields, textOf } from '@controls/stops'
 import { boundIds, relativeDayNumber, resolveRelDate, newRecordId, orderKeyBetween, setValuesOps, type Json as SdkJson } from 'buckyos'
+import { describeError } from '../../../api/session'
 import type { Json, Operation } from '../../../api/types'
 import { printPackage } from '../../../print/renderer/assets'
-import { useEntity, useReadOnlyReason, useStore, useWorkspaceUi } from '../../../state/hooks'
+import { useEntity, useReadOnlyReason, useStore, useWorkspaceUi, useWriteAccess } from '../../../state/hooks'
 import { useAiwsText } from '../../../useAiwsText'
 import { openBlockMenu } from '../../blockui/bus'
 import { PublishActions } from '../../blockui/PublishActions'
@@ -50,6 +52,11 @@ import { FullscreenInsets, noFullscreenInsets, showFullscreen } from '../../canv
 import { ReadingContext, readingTarget } from '../../canvas/reading'
 import { optionToken } from '../../statusLook'
 import { RecordNotes } from '../../notes/Targets'
+import { insertRecordOp, missingRecordFields } from '../../table/insert'
+import { titleFieldOf } from '../../table/model'
+import { notifyPlaceAdded } from '../../table/placePaste'
+import { TableRecordPanel, type RecordPanelState } from '../../table/RecordPanel'
+import { outcomeReason } from '../../table/TableTree'
 import { useRecordSets, useProjectedRecords, useRecords } from '../data/records'
 import { useControlView } from '../data/viewState'
 import { submitData } from '../data/write'
@@ -85,6 +92,7 @@ type Popover =
   | LocationPanelState
   | { kind: 'detail'; key: string; record?: string; anchor: AnchorRect }
   | { kind: 'menu' | 'new'; at: LatLon; anchor: AnchorRect }
+  | { kind: 'record'; sourceId: string; state: RecordPanelState; starts?: Record<string, Json> }
   | { kind: 'legs'; group: string; anchor: AnchorRect }
   | { kind: 'routes'; anchor: AnchorRect }
   | { kind: 'unlocated'; anchor: AnchorRect }
@@ -244,7 +252,12 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
   const writable = (sourceId: string) => !readOnlyNow && mode !== 'presentation_edit' && capsOf(sourceId).includes('update')
   const noWrite = readOnlyNow ?? (mode === 'presentation_edit' ? t('aiworkspace.datactl.notHere') : t('aiworkspace.datactl.noUpdate'))
   const mainSource = sourceIds[0] as string | undefined
-  const canAdd = !overview && Boolean(mainSource) && !readOnlyNow && mode !== 'presentation_edit' && (capsOf(mainSource!).includes('append') || capsOf(mainSource!).includes('update'))
+  const target = useEntity(mainSource ?? '')
+  const access = useWriteAccess(target, target?.capabilities.includes('update') ? 'update' : 'append')
+  const placeTable = mainSource ? snapshots.get(mainSource) : undefined
+  const dataMode = placeTable?.tablePayload?.data_mode
+  const canAdd = !overview && mode !== 'presentation_edit' && access.editable && !target?.deleted && !target?.degraded &&
+    placeTable?.schemaId === PLACE_SCHEMA_ID && (!dataMode || dataMode === 'embedded')
   const canBind = !readOnlyNow && mode !== 'presentation_edit' && (container?.capabilities ?? []).includes('update')
 
   // ---- session state
@@ -370,7 +383,7 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
   }, [viewEl, active, printing])
 
   // ---- writes
-  const write = (sourceId: string, label: string, operations: SdkJson[], extra: { overlay?: Record<string, Record<string, Json | undefined>>; created?: Record<string, Record<string, Json>>; removed?: string[] } = {}) =>
+  const write = (sourceId: string, label: string, operations: SdkJson[], extra: { overlay?: Record<string, Record<string, Json | undefined>>; removed?: string[] } = {}) =>
     submitData(store, sets.get(sourceId) ?? null, { editId: `map:${sourceId}:${nextEdit()}`, label, operations: operations as unknown as Operation[], ...extra })
   const locate = (p: Place, at: LatLon) => {
     if (!writable(p.sourceId)) { store.notify('info', noWrite); return }
@@ -378,8 +391,24 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
     void write(p.sourceId, t('aiworkspace.map.locateOne', { title: placeTitle(t, p) }), setValuesOps(p.sourceId, p.row as never, { lat, lon }), { overlay: { [p.id]: { lat, lon } } })
     setSelected(p.key)
   }
-  const addPlace = (title: string, at: LatLon) => {
-    if (!mainSource || !canAdd) { store.notify('info', noWrite); return }
+  const openPlaceForm = (recordId?: string) => {
+    if (!mainSource) return
+    setPicking(null)
+    setPopover({ kind: 'record', sourceId: mainSource, state: recordId ? { kind: 'edit', recordId } : { kind: 'new', focusPaste: true } })
+  }
+  const insertPlace = async (recordId: string, values: Record<string, Json>) => {
+    if (!mainSource || !canAdd) throw new Error(noWrite)
+    const outcome = await store.submit({
+      editId: `record:${mainSource}:${recordId}`, label: t('aiworkspace.map.addOne', { title: String(values.title) }),
+      operations: [insertRecordOp(mainSource, placeTable.fields, recordId, values)],
+    })
+    if (outcome.status === 'accepted' || outcome.status === 'saved_locally') {
+      if (!container?.binding_selectors?.[mainSource]) sets.get(mainSource)?.inserted(recordId, values, outcome.status === 'accepted' ? outcome.seq : outcome.provisional_seq)
+      setSelected(`${mainSource}/${recordId}`)
+    }
+    return outcome
+  }
+  const addPlace = async (recordId: string, title: string, at: LatLon) => {
     const group = filter !== null && filter !== '' ? groups.find((g) => g.key === filter) : undefined
     const values: Record<string, Json> = { title, lat: round6(at.lat), lon: round6(at.lon) }
     if (group) {
@@ -388,9 +417,14 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
       const last = group.places.map((p) => p.order).filter((o): o is string => o !== null).reduce<string | null>((m, o) => (m === null || o > m ? o : m), null)
       values.order = orderKeyBetween(last, null)
     }
-    const record_id = newRecordId('p')
-    void write(mainSource, t('aiworkspace.map.addOne', { title }), [{ op: 'table.insert_records', source_id: mainSource, records: [{ record_id, values: values as SdkJson }] }], { created: { [record_id]: values } })
-    setSelected(`${mainSource}/${record_id}`)
+    if (mainSource && canAdd && missingRecordFields(store.core, placeTable.fields, PLACE_SCHEMA_ID, values).length) {
+      setPopover({ kind: 'record', sourceId: mainSource, state: { kind: 'new' }, starts: values })
+      return
+    }
+    const outcome = await insertPlace(recordId, values)
+    if (outcome.status !== 'accepted' && outcome.status !== 'saved_locally') throw new Error(outcomeReason(outcome) || t('aiworkspace.data.record.addFailed'))
+    setPopover(current => current === popover ? null : current)
+    notifyPlaceAdded(store, openPlaceForm, recordId)
   }
   const remove = (p: Place) => {
     if (!writable(p.sourceId)) { store.notify('info', noWrite); return }
@@ -826,9 +860,10 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
           <div className="aiws-map-empty" data-testid={`aiws-map-empty-${containerId}`}>{places.length === 0 ? t('aiworkspace.map.noPlaces') : t('aiworkspace.map.noLocations')}</div>
         )}
         {picking && (
-          <div className="aiws-map-banner" role="status" data-testid={`aiws-map-picking-${containerId}`}>
+          <div className={`aiws-map-banner${picking.kind === 'new' ? ' is-new' : ''}`} role="status" data-testid={`aiws-map-picking-${containerId}`}>
             <Locate size={14} aria-hidden="true" />
             <span>{picking.kind === 'new' ? t('aiworkspace.map.pickNew') : t('aiworkspace.map.pickLocate', { title: pickingTitle })}</span>
+            {picking.kind === 'new' && canAdd && <button type="button" data-testid={`aiws-map-paste-${containerId}`} onClick={() => openPlaceForm()}>{t('aiworkspace.map.pastePlace')}</button>}
             <button type="button" onClick={() => setPicking(null)}>{t('aiworkspace.common.cancel')}</button>
           </div>
         )}
@@ -882,7 +917,7 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
           focus={({ lat, lon }) => moveTo({ lat, lon, zoom: Math.max(cam.zoom, 15) })} />
       )}
       {popover?.kind === 'detail' && detail && (
-        <PlaceDetail place={detail} credit={credit} places={[...nearby.values()]} fields={snapshots.get(detail.sourceId)?.fields} dateFmt={dateFmt} tagsField={fieldMap.tags}
+        <PlaceDetail place={detail} credit={credit} places={[...nearby.values()]} fields={snapshots.get(detail.sourceId)?.fields} payload={snapshots.get(detail.sourceId)?.tablePayload} dateFmt={dateFmt} tagsField={fieldMap.tags}
           anchor={popover.anchor} onClose={() => setPopover(null)} onSwitch={p => {
             setSelected(p.key)
             setPopover({ kind: 'detail', key: p.key, anchor: popover.anchor })
@@ -921,9 +956,17 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
           ]} />
         </ControlPanel>
       )}
-      {popover?.kind === 'new' && (
+      {popover?.kind === 'record' && popover.sourceId === mainSource && placeTable && !overview && (
+        <TableRecordPanel host={null} sourceId={mainSource} schemaId={placeTable.schemaId} cellId={null} fields={[...placeTable.fields]}
+          titleField={titleFieldOf(placeTable.fields, placeTable.tablePayload?.title_field_id)} state={popover.state} starts={popover.starts} rows={placeTable.rows}
+          canAppend={canAdd} canUpdate={canAdd && writable(mainSource)} canDelete={canAdd && capsOf(mainSource).includes('delete')}
+          readOnlyReason={canAdd && writable(mainSource) ? null : noWrite} base={placeTable.base}
+          computed={new Set(Object.keys(placeTable.tablePayload?.view?.columns ?? {}))} form={resolveForm(placeTable.tablePayload?.config)}
+          onInsert={insertPlace} onOpen={openPlaceForm} onClose={() => setPopover(null)} />
+      )}
+      {popover?.kind === 'new' && canAdd && (
         <ControlPanel anchor={popover.anchor} onClose={() => setPopover(null)} label={t('aiworkspace.map.newPlace')} width={300} testId={`aiws-map-popover-${containerId}`}>
-          <NewPlace onAdd={(title) => { addPlace(title, popover.at); setPopover(null) }} />
+          <NewPlace key={mainSource} onAdd={(id, title) => addPlace(id, title, popover.at)} />
         </ControlPanel>
       )}
       {popover?.kind === 'legs' && legsGroup && (
@@ -967,18 +1010,25 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
 }
 
 /** A new place's name (its location is the point tapped). */
-function NewPlace({ onAdd }: { onAdd: (title: string) => void }) {
+function NewPlace({ onAdd }: { onAdd: (id: string, title: string) => Promise<void> }) {
   const { t } = useAiwsText()
+  const [id] = useState(() => newRecordId('p'))
   const [title, setTitle] = useState('')
-  const submit = (event: FormEvent) => {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (title.trim()) onAdd(title.trim())
+    if (!title.trim() || busy) return
+    setBusy(true)
+    setError('')
+    try { await onAdd(id, title.trim()) } catch (e) { setError(describeError(e)) } finally { setBusy(false) }
   }
   return (
     <form className="aiws-map-new" onSubmit={submit}>
-      <input autoFocus value={title} placeholder={t('aiworkspace.map.namePlaceholder')} aria-label={t('aiworkspace.map.namePlaceholder')} data-testid="aiws-map-new-title" onChange={(e) => setTitle(e.target.value)} />
+      <input autoFocus value={title} disabled={busy} placeholder={t('aiworkspace.map.namePlaceholder')} aria-label={t('aiworkspace.map.namePlaceholder')} data-testid="aiws-map-new-title" onChange={(e) => setTitle(e.target.value)} />
+      {error && <div role="alert" className="aiws-error">{error}</div>}
       <div className="aiws-ctl-form-actions">
-        <button type="submit" className="aiws-primary" disabled={!title.trim()} data-testid="aiws-map-new-add">{t('aiworkspace.map.add')}</button>
+        <button type="submit" className="aiws-primary" disabled={!title.trim() || busy} data-testid="aiws-map-new-add">{t('aiworkspace.map.add')}</button>
       </div>
     </form>
   )

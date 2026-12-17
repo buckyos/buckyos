@@ -73,9 +73,9 @@ export function shownValue(def: ValueDef, value: Json | undefined, base?: RelBas
 }
 
 /** One value written (or cleared with `UNSET`) from the grid; the loaded row shows it once the service accepts it. */
-export async function writeCell(store: WorkspaceStore, pager: TablePager, sourceId: string, field: FieldDef, recordId: string, input: Input, baseRev: number) {
+export async function writeCell(store: WorkspaceStore, pager: TablePager | undefined, sourceId: string, field: FieldDef, recordId: string, input: Input, baseRev: number) {
   const operations = [writeOperation(sourceId, field, recordId, input, baseRev)]
-  const dated = pager.datedTree
+  const dated = pager?.datedTree
   let preconditions: unknown[] | undefined
   if (dated && (field.field_id === dated.dateField || field.field_id === dated.decl.parent_field)) {
     try {
@@ -92,7 +92,7 @@ export async function writeCell(store: WorkspaceStore, pager: TablePager, source
     editId: cellEditId(sourceId, recordId, field.field_id), label: `${field.name} · ${recordId}`, mine: input === UNSET ? null : input, hasMine: true,
     operations, preconditions,
   })
-  if (outcome.status === 'accepted') pager.patchLocal(recordId, field.field_id, input === UNSET ? undefined : input, outcome.seq)
+  if (outcome.status === 'accepted') pager?.patchLocal(recordId, field.field_id, input === UNSET ? undefined : input, outcome.seq)
   return outcome.status === 'accepted' || outcome.status === 'saved_locally'
 }
 

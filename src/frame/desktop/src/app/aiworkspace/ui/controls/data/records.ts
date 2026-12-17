@@ -23,6 +23,7 @@ const PAGE = 1000
 
 export interface RecordSnapshot {
   fields: readonly FieldDef[]
+  tablePayload?: TableSourceContent['payload']
   titleField: string | null
   rows: readonly QueryRow[]
   /** The table's own envelope fields the control needs. */
@@ -47,6 +48,7 @@ type Overlay = { values: Record<string, Json | undefined>; at: number; pending: 
 
 export class RecordSet {
   private fields: FieldDef[] = []
+  private tablePayload?: TableSourceContent['payload']
   private schemaId: string | null = null
   private titleField: string | null = null
   private tree: TreeDecl | null = null
@@ -108,7 +110,7 @@ export class RecordSet {
       for (const [k, v] of Object.entries(overlay.values)) if (v === undefined) delete values[k]; else values[k] = v
       rows.push({ ...row, values })
     }
-    return { fields: this.fields, titleField: this.titleField, tree: this.tree, base: this.base, baseKey: this.baseKey, keyRevs: this.keyRevs, rows, schemaId: this.schemaId, loading: this.loading, error: this.error, version: this.version }
+    return { fields: this.fields, tablePayload: this.tablePayload, titleField: this.titleField, tree: this.tree, base: this.base, baseKey: this.baseKey, keyRevs: this.keyRevs, rows, schemaId: this.schemaId, loading: this.loading, error: this.error, version: this.version }
   }
 
   private publish() {
@@ -179,6 +181,7 @@ export class RecordSet {
       }
       if (generation !== this.generation) return
       this.fields = source.content.fields
+      this.tablePayload = source.content.payload
       this.schemaId = source.schema_id ?? null
       this.titleField = source.content.payload.title_field_id ?? null
       this.tree = source.content.payload.tree ?? null

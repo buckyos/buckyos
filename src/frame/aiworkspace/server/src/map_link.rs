@@ -42,7 +42,10 @@ fn point(url: &reqwest::Url) -> Option<(f64, f64)> {
 /// The point named by `url` or by an address it redirects to; `next` answers where one address leads.
 async fn resolve<F: Future<Output = WsResult<Option<reqwest::Url>>>>(mut url: reqwest::Url, next: impl Fn(reqwest::Url) -> F) -> Option<(f64, f64)> {
     for _ in 0..=MAX_REDIRECTS {
-        if !is_google_maps(&url) {
+        if !is_google_maps(&url)
+            || matches!(url.path().strip_prefix("/maps/").and_then(|path| path.split('/').next()), Some("embed" | "dir"))
+            || url.query_pairs().any(|(key, _)| key == "pb")
+        {
             return None;
         }
         if let Some(found) = point(&url) {
@@ -100,11 +103,14 @@ mod tests {
             ("https://maps.app.goo.gl/place", "https://www.google.com/maps/place/X/@1,2,3z/data=!3d35.5!4d139.5"),
             ("https://maps.app.goo.gl/away", "https://evil.example/maps/place/X/data=!3d1!4d1"),
             ("https://maps.app.goo.gl/consent", "https://consent.google.com/m?continue=https://www.google.com/maps/place/X/data=!3d1!4d1"),
+            ("https://maps.app.goo.gl/embed", "https://www.google.com/maps/embed?pb=!3d1!4d2"),
+            ("https://maps.app.goo.gl/params", "https://maps.google.com/maps?pb=%213d1%214d2"),
+            ("https://maps.app.goo.gl/route", "https://www.google.com/maps/dir/A/B/data=!3d1!4d2"),
             ("https://maps.app.goo.gl/loop", "https://maps.app.goo.gl/loop"),
         ]);
         let next = |u: reqwest::Url| { let to = hops.get(u.as_str()).map(|t| url(t)); async move { Ok(to) } };
         assert_eq!(resolve(url("https://maps.app.goo.gl/place"), next).await, Some((35.5, 139.5)));
-        for no in ["away", "consent", "loop", "page"] {
+        for no in ["away", "consent", "embed", "params", "route", "loop", "page"] {
             assert_eq!(resolve(url(&format!("https://maps.app.goo.gl/{no}")), next).await, None, "{no}");
         }
         assert_eq!(resolve(url("https://maps.app.goo.gl/x"), |_| async { Err(WsError::io("offline")) }).await, None);

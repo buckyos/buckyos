@@ -4,7 +4,7 @@
  * keeps it until the record is added, an existing record's is written — both fields in one Commit, guarded by the
  * versions seen — when "Save location" is pressed. */
 
-import { useState, type ReactNode } from 'react'
+import { useState, type ClipboardEvent, type ReactNode } from 'react'
 import { MapPin } from 'lucide-react'
 import type { LatLon } from '@controls/map'
 import { parsePoint, pointText } from '@controls/tabledefs'
@@ -13,29 +13,43 @@ import { describeError } from '../../api/session'
 import { useEdit, useStore } from '../../state/hooks'
 import { EDIT_STATE_LABEL } from '../../state/edits'
 import { useAiwsText } from '../../useAiwsText'
-import { PointPicker } from '../controls/map/PointPicker'
-import { pointMessage } from './pointRules'
+import { PointPicker, PointPreview } from '../controls/map/PointPicker'
+import { pastePoint, pointMessage } from './pointRules'
 import type { DraftFieldDef, FormField, useDraftRecord } from './RecordForm'
 
-function PointRow({ title, testId, required, typed, disabled, onType, onPick, children }: {
+function PointRow({ title, testId, required, typed, disabled, invalid, onType, children }: {
   title: string; testId: string; required?: boolean; typed: { lat: string; lon: string }; disabled?: string | null
-  onType: (next: { lat: string; lon: string }) => void; onPick: (point: LatLon) => void; children?: ReactNode
+  invalid: boolean; onType: (next: { lat: string; lon: string }) => void; children?: ReactNode
 }) {
   const { t } = useAiwsText()
   const [picking, setPicking] = useState(false)
+  const [pasteError, setPasteError] = useState<typeof typed | null>(null)
   const parsed = parsePoint(typed.lat, typed.lon)
+  const point = parsed.ok ? parsed.point : null
+  const locked = disabled != null
+  const change = (next: typeof typed) => { setPasteError(null); onType(next) }
+  const pick = (next: LatLon) => change(pointText(next.lat, next.lon))
+  const paste = (event: ClipboardEvent<HTMLInputElement>) => pastePoint(event, next => {
+    if (next) pick(next)
+    else setPasteError(typed)
+  })
   return (
-    <div className="aiws-record-row" role="group" aria-label={title} data-testid={testId} data-type="map-point">
+    <div className="aiws-record-row" role="group" aria-label={title} data-testid={testId} data-type="map-point" data-invalid={invalid || undefined}>
       <span className="aiws-record-label">{title}{required && <span className="aiws-required" aria-hidden="true"> *</span>}</span>
       <div className="aiws-record-control aiws-record-point">
-        <input className="aiws-field-input" inputMode="decimal" aria-label={t('aiworkspace.table.form.lat')} placeholder={t('aiworkspace.table.form.lat')} value={typed.lat} disabled={Boolean(disabled)} title={disabled || undefined}
-          data-testid={`${testId}-lat`} onChange={(e) => onType({ lat: e.target.value, lon: typed.lon })} />
-        <input className="aiws-field-input" inputMode="decimal" aria-label={t('aiworkspace.table.form.lon')} placeholder={t('aiworkspace.table.form.lon')} value={typed.lon} disabled={Boolean(disabled)} title={disabled || undefined}
-          data-testid={`${testId}-lon`} onChange={(e) => onType({ lat: typed.lat, lon: e.target.value })} />
-        {!disabled && <button type="button" className="aiws-table-btn" data-testid={`${testId}-pick`} onClick={() => setPicking(true)}><MapPin size={14} aria-hidden="true" />{t('aiworkspace.map.setLocation')}</button>}
+        {(['lat', 'lon'] as const).map(axis => {
+          const label = t(axis === 'lat' ? 'aiworkspace.table.form.lat' : 'aiworkspace.table.form.lon')
+          const value = typed[axis]
+          const bad = invalid && !(axis === 'lat' ? parsePoint(value, '0') : parsePoint('0', value)).ok
+          return <input key={axis} className="aiws-field-input" inputMode="decimal" aria-label={label} placeholder={label} value={value} disabled={locked} title={disabled || undefined}
+            data-testid={`${testId}-${axis}`} aria-invalid={bad || undefined} onPaste={paste} onChange={(e) => change({ ...typed, [axis]: e.target.value })} />
+        })}
+        {!locked && <button type="button" className="aiws-table-btn" data-testid={`${testId}-pick`} onClick={() => setPicking(true)}><MapPin size={14} aria-hidden="true" />{t('aiworkspace.map.setLocation')}</button>}
+        {pasteError?.lat === typed.lat && pasteError.lon === typed.lon && <div className="aiws-error aiws-record-error" role="alert">{t('aiworkspace.table.form.pointPaste')}</div>}
+        {point && <PointPreview point={point} testId={`${testId}-preview`} />}
       </div>
       {children}
-      {picking && <PointPicker title={title} initial={parsed.ok ? parsed.point : null} onCancel={() => setPicking(false)} onUse={(point) => { setPicking(false); onPick(point) }} />}
+      {picking && !locked && <PointPicker title={title} initial={point} onCancel={() => setPicking(false)} onUse={(next) => { setPicking(false); pick(next) }} />}
     </div>
   )
 }
@@ -47,8 +61,7 @@ export function PointDraft({ title, lat, lon, draft }: { title?: string; lat: Dr
   const set = (next: { lat: string; lon: string }) => { draft.set(lat.id, next.lat); draft.set(lon.id, next.lon) }
   const error = draft.errors[lat.id] ?? draft.errors[lon.id]
   return (
-    <PointRow title={title ?? t('aiworkspace.table.form.point')} testId={lat.id === 'lat' ? 'aiws-record-point' : 'aiws-record-point-' + lat.id} required={lat.def.required || lon.def.required} typed={typed} onType={set}
-      onPick={(point) => set(pointText(point.lat, point.lon))}>
+    <PointRow title={title ?? t('aiworkspace.table.form.point')} testId={lat.id === 'lat' ? 'aiws-record-point' : 'aiws-record-point-' + lat.id} required={lat.def.required || lon.def.required} typed={typed} onType={set} invalid={Boolean(error)}>
       {error && <div className="aiws-error aiws-record-error" role="alert" data-testid="aiws-table-field-error">{error}</div>}
     </PointRow>
   )
@@ -71,7 +84,7 @@ export function PointLive({ title, lat, lon }: { title?: string; lat: FormField;
   const type = (next: { lat: string; lon: string }) => { if (!seen) setSeen({ lat: lat.rev, lon: lon.rev }); setTyped(next); setError(null) }
   const revert = () => { setTyped(null); setSeen(null); setError(null) }
   const save = async () => {
-    if (!typed || busy || !lat.sourceId || !lat.recordId) return
+    if (!typed || busy || locked != null || !lat.sourceId || !lat.recordId) return
     const parsed = parsePoint(typed.lat, typed.lon)
     if (!parsed.ok) { setError(pointMessage(t, parsed.reason)); return }
     if (!parsed.point && (lat.def.required || lon.def.required)) { setError(t('aiworkspace.data.record.required', { name: title ?? t('aiworkspace.table.form.point') })); return }
@@ -90,10 +103,10 @@ export function PointLive({ title, lat, lon }: { title?: string; lat: FormField;
     } catch (e) { setError(describeError(e)) } finally { setBusy(false) }
   }
   return (
-    <PointRow title={title ?? t('aiworkspace.table.form.point')} testId={lat.id === 'lat' ? 'aiws-record-point' : 'aiws-record-point-' + lat.id} typed={shown} disabled={locked} onType={type} onPick={(point) => type(pointText(point.lat, point.lon))}>
+    <PointRow title={title ?? t('aiworkspace.table.form.point')} testId={lat.id === 'lat' ? 'aiws-record-point' : 'aiws-record-point-' + lat.id} typed={shown} disabled={locked} onType={type} invalid={Boolean(error)}>
       {stored.half && !typed && <div className="aiws-muted aiws-record-error" data-testid="aiws-record-point-half">{t('aiworkspace.table.form.pointBoth')}</div>}
       {error && <div className="aiws-error aiws-record-error" role="alert" data-testid="aiws-record-point-error">{error}</div>}
-      {changed && <div className="aiws-record-point-actions">
+      {changed && locked == null && <div className="aiws-record-point-actions">
         <button type="button" onClick={revert}>{t('aiworkspace.common.cancel')}</button>
         <button type="button" className="is-primary" disabled={busy} data-testid="aiws-record-point-save" onClick={() => { void save() }}>{t('aiworkspace.table.form.savePoint')}</button>
       </div>}

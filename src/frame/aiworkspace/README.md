@@ -476,8 +476,9 @@ expired positions and the retention sweep removes them.
 **Map links.** `map.resolve_link { url }` answers the point a Google Maps link names, as `{ geo: { lat, lon } }`. A short
 link says it only in the address it redirects to (`!3d<lat>!4d<lon>`), so the service follows the redirects, each to a
 Google Maps host at a public address, and reads those addresses alone: a page shows the surroundings of whoever asks, and
-`@lat,lon` is the middle of a view. `geo` is null when the link does not say or 5 seconds pass; only a `url` that is no
-Google Maps link is an error.
+`@lat,lon` is the middle of a view. Directions, embedded maps and URLs with a `pb` parameter yield a null `geo`,
+including after redirects. `geo` is also null when no point is found within 5 seconds. Only a URL outside Google Maps
+returns an input error.
 
 **The work log** `ws.work_log { workspace_id, before?, limit?, filter? }` is one timeline, newest first, read from what is
 recorded anyway — never a copy of its own (`store/src/worklog.rs`):

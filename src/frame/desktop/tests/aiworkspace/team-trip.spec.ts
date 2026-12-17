@@ -412,6 +412,7 @@ test.describe('M01–02', () => {
     const detail = page.getByTestId('aiws-map-detail')
     await expect(page.getByTestId('aiws-control-page-places-map')).toBeVisible()
     await expect(detail).toHaveAttribute('data-record-id', 'p2')
+    await expect(mapTool(page, 'add')).toHaveCount(0)
     await expect(page.getByTestId('aiws-html-active-trip-bar')).toHaveCount(1)
     await expect(page.getByTestId('aiws-html-active-overview-table')).toHaveCount(0)
     await expect(detail.getByTestId('aiws-map-action-set')).toBeVisible()
@@ -2871,6 +2872,78 @@ test('B15 · map photo stickers remain personal across zoom and reopen, and disa
   await openWorkspacePage(page, bob, workspace_id)
   await expect(pin(page, 'p1')).toHaveCount(1)
   await expect(sticker).toHaveCount(0)
+})
+
+test('Prepare · a pasted restaurant is saved once and reused for dinner on two days', async ({ api, page }) => {
+  const dates = { start_date: '2027-03-24', end_date: '2027-03-25' }
+  const { workspace_id } = await create(api, true, dates)
+  const rows = async (source_id: string) => (await api.table(alice, workspace_id, { source_id })).rows
+  await page.route('https://tile.openstreetmap.org/**', route => route.abort())
+  await page.setViewportSize({ width: 2700, height: 1500 })
+  await openWorkspacePage(page, alice, workspace_id, 'page-prep')
+  const panel = page.getByTestId('aiws-table-record-panel')
+  const field = (id: string) => panel.getByTestId('aiws-record-field-' + id)
+  const start = async (source: string) => {
+    await page.getByTestId('aiws-table-heading-menu-' + source + '-1').click()
+    await page.getByTestId('aiws-ctl-menu-table-add').click()
+  }
+  const add = async () => {
+    await panel.getByTestId('aiws-table-record-add').click()
+    await expect(panel).toHaveCount(0)
+  }
+
+  const restaurant = '晚餐集合的餐厅'
+  await start('places')
+  await expect(panel.getByTestId('aiws-place-paste')).toBeVisible()
+  const paste = (id: string, value: string) => panel.getByTestId('aiws-record-point-' + id).evaluate((input, text) => {
+    const data = new DataTransfer()
+    data.setData('text/plain', text)
+    input.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }))
+  }, value)
+  await paste('lat', '19.516899, -99.172532')
+  await expect(panel.getByTestId('aiws-record-point-end_lat-lat')).toHaveValue('')
+  await paste('end_lat-lon', '19.516912，-99.172545')
+  await expect(panel.getByTestId('aiws-record-point-preview')).toHaveAttribute('data-point', '19.516899,-99.172532')
+  await expect(panel.getByTestId('aiws-record-point-end_lat-preview')).toHaveAttribute('data-point', '19.516912,-99.172545')
+  await expect(field('title').locator('input')).toHaveValue('')
+  await field('title').locator('input').fill(restaurant)
+  await field('category').locator('select').selectOption('food')
+  await add()
+  await page.getByTestId('aiws-notice-action').filter({ hasText: '查看地点' }).click()
+  await expect(panel.getByTestId('aiws-record-point-lon')).toHaveValue('-99.172532')
+  await expect(panel.getByTestId('aiws-record-point-end_lat-lon')).toHaveValue('-99.172545')
+  await panel.getByTestId('aiws-table-record-close').click()
+  await expect(page.getByTestId('aiws-table-places-1')).toContainText(restaurant)
+  const saved = await rows('places')
+  expect(saved).toHaveLength(1)
+  expect(saved[0].values).toMatchObject({ title: restaurant, category: 'food', lat: 19.516899, lon: -99.172532, end_lat: 19.516912, end_lon: -99.172545 })
+  expect(await rows('plan')).toHaveLength(0)
+
+  await start('plan')
+  for (const date of Object.values(dates)) {
+    await field('place').getByTestId('aiws-field-record').click()
+    await page.getByTestId('aiws-record-option').filter({ hasText: restaurant }).click()
+    await expect(field('title').locator('input')).toHaveValue(restaurant)
+    await field('date').locator('input[type=date]').fill(date)
+    await field('title').locator('input').fill(date + ' 晚餐')
+    await field('kind').locator('select').selectOption('meal')
+    await field('period').locator('select').selectOption('evening')
+    if (date === dates.start_date) {
+      await panel.getByTestId('aiws-table-record-add-next').click()
+      await expect(field('title').locator('input')).toHaveValue('')
+    } else await add()
+  }
+  await page.reload()
+  await expect(page.getByTestId('aiws-table-places-1')).toHaveAttribute('data-total', '1')
+  await expect(page.getByTestId('aiws-table-plan-1')).toHaveAttribute('data-total', '2')
+  expect((await rows('places')).map(row => row.record_id)).toEqual([saved[0].record_id])
+  const dinners = await rows('plan')
+  expect(dinners).toHaveLength(2)
+  for (const date of Object.values(dates)) {
+    expect(dinners.find(row => row.values.date === date)?.values).toMatchObject({
+      kind: 'meal', period: 'evening', place: ref('places', saved[0].record_id),
+    })
+  }
 })
 
 test('Prepare keeps a concurrent draft and a Day prints from its own copy without writing', async ({ api, page }, testInfo) => {

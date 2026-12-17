@@ -3,11 +3,11 @@
 
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { X } from 'lucide-react'
-import { isGoogleMapsUrl, PLACE_SCHEMA, type ShareItem, type ShareLink, type ShareRequest, type ShareStatus } from 'buckyos/content'
+import { isGoogleMapsUrl, PLACE_SCHEMA, type ShareItem, type ShareRequest, type ShareStatus } from 'buckyos/content'
+import { PLACE_SCHEMA_ID } from '@controls/map'
 import { useI18n } from '../../../../i18n/provider'
 import { standaloneFrame } from '../../../standalone/frame'
 import { shareErrorText } from '../../../standalone/share'
-import { unwrap } from '../../api/client'
 import { randomId } from '../../api/ids'
 import { describeError } from '../../api/session'
 import type { EntityEnvelope, Json, QueryRow, ShareTarget, TableSourceContent } from '../../api/types'
@@ -25,6 +25,7 @@ import { useShell } from '../shell/shellContext'
 import { entityLabel } from '../sources/dataOps'
 import { insertRecordOp, missingRecordFields } from '../table/insert'
 import { recordTitle } from '../table/model'
+import { canReadMapPoint, notifyPlaceAdded, resolvePlacePoint, useExistingLink } from '../table/placePaste'
 import { PointDraft } from '../table/PointField'
 import { pointDraftProblem } from '../table/pointRules'
 import { DraftRecordForm, useDraftRecord, type DraftFieldDef } from '../table/RecordForm'
@@ -95,15 +96,13 @@ function ReceivedRow({ target, entity, item, settle }: { target: ShareTarget; en
   )
 }
 
-const needsPoint = (target: ShareTarget, item: ShareItem): item is ShareLink =>
-  item.kind === 'link' && item.data?.schema === PLACE_SCHEMA && !item.data.value.geo && isGoogleMapsUrl(item.url) && Boolean(fieldOfPart(target, 'lat') && fieldOfPart(target, 'lon'))
-
 function RowForm({ target, entity, item, table, settle }: { target: ShareTarget; entity: EntityEnvelope; item: ShareItem; table: TableSourceContent; settle: Settle }) {
   const { t } = useAiwsText()
   const store = useStore()
   const { client } = useShell()
   const ui = useWorkspaceUi()
   const id = entity.entity_id
+  const place = entity.schema_id === PLACE_SCHEMA_ID
   const { fields } = table
   const titleField = fields.find((field) => field.field_id === table.payload.title_field_id)
   const [recordId] = useState(() => randomId('r'))
@@ -112,17 +111,23 @@ function RowForm({ target, entity, item, table, settle }: { target: ShareTarget;
   const [pending, setPending] = useState(false)
 
   // a short link does not say where the place is; the row does not wait for the answer
-  const [point, setPoint] = useState<{ lat: number; lon: number } | null | 'asking'>(() => (needsPoint(target, item) ? 'asking' : null))
+  const link = item.kind === 'link' && item.data?.schema === PLACE_SCHEMA && isGoogleMapsUrl(item.url) ? item : null
+  const ignorePoint = !!link && !canReadMapPoint(new URL(link.url))
+  const lookup = link && !ignorePoint && !link.data?.value.geo && fieldOfPart(target, 'lat') && fieldOfPart(target, 'lon') ? link.url : null
+  const [point, setPoint] = useState<{ lat: number; lon: number } | null | 'asking' | 'edited'>(lookup ? 'asking' : null)
   const asked = useRef<Promise<{ lat: number; lon: number } | null> | null>(null)
   useEffect(() => {
-    if (!needsPoint(target, item)) return
-    asked.current ??= client.mapResolveLink(item.url).then((result) => unwrap(result).geo, () => null)
+    if (!lookup) return
+    asked.current ??= resolvePlacePoint(client, lookup)
     let live = true
-    void asked.current.then((geo) => { if (live) setPoint(geo) })
+    void asked.current.then((geo) => { if (live) setPoint(current => current === 'asking' ? geo : current) })
     return () => { live = false }
-  }, [client, target, item])
-  const withPoint = useCallback((geo: { lat: number; lon: number }): ShareItem => ({ ...item, data: { schema: PLACE_SCHEMA, value: { ...item.data?.value, geo } } }), [item])
-  const given = useMemo(() => sharedValues(target, point && point !== 'asking' ? withPoint(point) : item, fields), [target, item, fields, point, withPoint])
+  }, [client, lookup])
+  const withPoint = useCallback((geo: { lat: number; lon: number } | null): ShareItem => ({ ...item, data: { schema: PLACE_SCHEMA, value: { ...item.data?.value, geo } } }), [item])
+  const given = useMemo(() => {
+    const value = ignorePoint ? withPoint(null) : point && typeof point === 'object' ? withPoint(point) : item
+    return sharedValues(target, value, fields)
+  }, [target, item, fields, point, ignorePoint, withPoint])
 
   const mapped = Object.keys(target.fields ?? {})
   const missing = missingRecordFields(store.core, fields, entity.schema_id, given)
@@ -130,7 +135,7 @@ function RowForm({ target, entity, item, table, settle }: { target: ShareTarget;
   const more = fields.filter((field) => !field.submitter && field.field_id !== table.payload.tree?.order_field).length > shown.length
   const asking: DraftFieldDef[] = shown.map((field) => ({ id: field.field_id, name: field.name, def: missing.includes(field.field_id) ? { ...field, required: true } : field,
     testId: `aiws-record-field-${field.field_id}`, fallback: field.default, start: given[field.field_id], base: table.base, sourceId: id }))
-  const draft = useDraftRecord(asking)
+  const original = useDraftRecord(asking)
   const lat = asking.find((field) => field.id === fieldOfPart(target, 'lat'))
   const lon = asking.find((field) => field.id === fieldOfPart(target, 'lon'))
   const pair = lat && lon ? { lat, lon } : null
@@ -138,12 +143,16 @@ function RowForm({ target, entity, item, table, settle }: { target: ShareTarget;
   // the same link is in the table already
   const urlField = fieldOfPart(target, 'url')
   const url = urlField && given[urlField]
-  const same = useLoad(useCallback(async () => (urlField && typeof url === 'string'
-    ? (await store.session.query({ source_id: id, filter: { op: 'cmp', field_id: urlField, operator: 'eq', value: url }, limit: 1 })).rows[0] ?? null : null), [store, id, urlField, url]))
-  const existing: QueryRow | null = same.data ?? null
+  const existing = useExistingLink(id, urlField, urlField && typeof url === 'string' && original.values[urlField] === url ? url : undefined)
+  const set: typeof original.set = (field, raw) => {
+    if (point === 'asking' && (field === lat?.id || field === lon?.id || (field === urlField && raw !== url))) setPoint('edited')
+    original.set(field, raw)
+  }
+  const draft = { ...original, set }
 
   const open = (record: string) => {
-    const cell = ui.entities.find((e) => !e.deleted && e.capabilities.includes('read') && (e.source_id === id || Object.values(e.bindings ?? {}).flat().includes(id)))
+    const cell = ui.entities.find((e) => !e.deleted && e.capabilities.includes('read') &&
+      (place ? e.view_type === 'table' && e.source_id === id : e.source_id === id || Object.values(e.bindings ?? {}).flat().includes(id)))
     requestRecordFocus(store, cell?.entity_id ?? 'source:' + id, record)
     ui.openEntity(cell?.entity_id ?? id)
   }
@@ -151,11 +160,12 @@ function RowForm({ target, entity, item, table, settle }: { target: ShareTarget;
   /** The point that came after the row was added, unless someone has given it one. */
   const addPoint = async (written: Record<string, Json>) => {
     const geo = await asked.current
-    if (!geo) return
-    const late = Object.entries(sharedValues(target, withPoint(geo), fields)).filter(([field]) => !(field in written))
+    if (!geo || !pair || (urlField && written[urlField] !== url)) return
+    const late = Object.entries(sharedValues(target, withPoint(geo), fields)).filter(([field]) => field === pair.lat.id || field === pair.lon.id)
+    if (late.length !== 2 || late.some(([field]) => field in written)) return
     const row = await store.session.read<QueryRow>(id, { kind: 'table_record', record_id: recordId })
     const values = late.filter(([field]) => row.content.values[field] === undefined || row.content.values[field] === null)
-    if (late.length === 0 || values.length !== late.length) return
+    if (values.length !== late.length || (urlField && row.content.values[urlField] !== url)) return
     await store.submit({ editId: `record:${id}:${recordId}:point`, label: target.title, operations: [{ op: 'table.set_values', source_id: id,
       field_type_revs: Object.fromEntries(values.map(([field]) => [field, fields.find((f) => f.field_id === field)!.type_rev])),
       values: values.map(([field, value]) => ({ record_id: recordId, field_id: field, value, expect: { rev: row.content.revs?.[field] ?? 0 } })) }] })
@@ -176,7 +186,8 @@ function RowForm({ target, entity, item, table, settle }: { target: ShareTarget;
       const outcome = await store.submit({ editId: `record:${id}:${recordId}`, label: target.title, operations: [insertRecordOp(id, fields, recordId, values)] })
       if (!accepted(outcome)) { setStatus(outcomeReason(outcome) || t('aiworkspace.data.record.addFailed')); return }
       if (point === 'asking') void addPoint(values).catch(() => undefined)
-      store.notify('info', t('aiworkspace.receive.added', { name: entityLabel(entity) }), { label: t('aiworkspace.receive.open'), run: () => open(recordId) })
+      if (place) notifyPlaceAdded(store, open, recordId)
+      else store.notify('info', t('aiworkspace.receive.added', { name: entityLabel(entity) }), { label: t('aiworkspace.receive.open'), run: () => open(recordId) })
       settle('done')
     } catch (error) {
       setStatus(describeError(error))
@@ -190,12 +201,12 @@ function RowForm({ target, entity, item, table, settle }: { target: ShareTarget;
       {existing && (
         <div className="aiws-warning" role="status" data-testid="aiws-share-existing">
           {t('aiworkspace.receive.existing', { name: recordTitle(titleField, existing, t('aiworkspace.table.record.untitled')) })}{' '}
-          <button type="button" className="aiws-link" data-testid="aiws-share-open-existing" onClick={() => { settle('canceled'); open(existing.record_id) }}>{t('aiworkspace.receive.openExisting')}</button>
+          <button type="button" className="aiws-link" data-testid="aiws-share-open-existing" onClick={() => { settle('canceled'); open(existing.record_id) }}>{t(place ? 'aiworkspace.map.openExisting' : 'aiworkspace.receive.openExisting')}</button>
         </div>
       )}
       <DraftRecordForm fields={asking} draft={draft} autoFocusFirst={false} ariaLabel={(name) => t('aiworkspace.data.record.newAria', { name })}
         parts={pair ? { replace: (field) => (field.id === pair.lat.id ? <PointDraft lat={pair.lat} lon={pair.lon} draft={draft} /> : field.id === pair.lon.id ? null : undefined) } : undefined} />
-      {needsPoint(target, item) && pair && (point === null || point === 'asking') && !String(draft.rawFor(pair.lat)) && (
+      {(lookup || ignorePoint) && pair && (point === null || point === 'asking') && !String(draft.rawFor(pair.lat)) && (
         <div className="aiws-muted" role="status" data-testid="aiws-share-point">{t(point === 'asking' ? 'aiworkspace.receive.locating' : 'aiworkspace.receive.noPoint')}</div>
       )}
       {more && <button type="button" data-testid="aiws-share-more-fields" onClick={() => setExpanded(true)}>{t('aiworkspace.table.record.expandFields')}</button>}

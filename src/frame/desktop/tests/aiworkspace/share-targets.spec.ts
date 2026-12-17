@@ -214,3 +214,226 @@ test('files shared with AI Workspace itself are imported into the canvas the use
   await expect(page.getByTestId('aiws-workspace')).toHaveAttribute('data-workspace-id', ws.workspace_id)
   await expect.poll(() => shareResults(page), { timeout: 30_000 }).toEqual([{ requestId: 'share-import-1', status: 'done' }])
 })
+
+async function placeForm(page: Page, api: Api) {
+  const ws = await workspace(api, `manual places ${Date.now()}`, [])
+  const made = await api.commit(ALICE, ws, [
+    { op: 'entity.create', entity_id: 'page-content', type_id: 'buckyos.container', parent_id: 'canvas-content', order_key: 'a', payload: { kind: 'folder', system: 'surface_content', surface_id: 'page' } },
+    { op: 'entity.create', entity_id: 'page', type_id: 'buckyos.container', parent_id: 'surfaces', order_key: 'a', payload: { kind: 'surface', layout: { mode: 'flow' }, title: 'Places', content_folder_id: 'page-content' } },
+    { op: 'entity.create', entity_id: 'places-view', type_id: 'buckyos.cell', parent_id: 'page', order_key: 'a', payload: { view: { type: 'table' }, source_ref: { entity_id: 'places' }, title: 'Places' } },
+  ])
+  expect(made.status, JSON.stringify(made)).toBe('accepted')
+  await page.route('https://tile.openstreetmap.org/**', route => route.abort())
+  await openWorkspacePage(page, ALICE, ws.workspace_id, 'page')
+  const panel = page.getByTestId('aiws-table-record-panel')
+  const open = async () => {
+    await page.getByTestId('aiws-table-menu-places-view').click()
+    await page.getByTestId('aiws-ctl-menu-table-add').click()
+    await expect(panel).toHaveAttribute('data-mode', 'new')
+  }
+  const paste = (text: string) => panel.getByTestId('aiws-place-paste').evaluate((node, text) => {
+    const clipboardData = new DataTransfer()
+    clipboardData.setData('text/plain', text)
+    clipboardData.setData('text/html', '<iframe src="https://www.google.com/maps/embed?pb=!3d1!4d2"></iframe>')
+    node.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }))
+  }, text)
+  const field = (id: string) => panel.getByTestId('aiws-record-field-' + id).getByRole('textbox')
+  await open()
+  return { open, paste, panel, title: field('title'), address: field('address'), link: field('url'),
+    lat: panel.getByTestId('aiws-record-point-lat'), lon: panel.getByTestId('aiws-record-point-lon'),
+    add: panel.getByTestId('aiws-table-record-add'), lookup: panel.getByTestId('aiws-place-lookup'),
+    saved: () => rows(api, ws.workspace_id, 'places') }
+}
+
+test('a pasted map link names a place, never the viewport or embedded map, and replaces drafts only after confirmation', async ({ page, api }) => {
+  const calls: string[] = []
+  page.on('request', request => {
+    if (request.url().endsWith('/kapi/aiworkspace') && request.postDataJSON()?.method === 'map.resolve_link') calls.push(request.postDataJSON().params.url)
+  })
+  const { open, paste, panel, title, address, link, lat, lon, add, lookup, saved } = await placeForm(page, api)
+  const url = 'https://www.google.com/maps/place/Casa/@42.3,13.05,15z/data=!3d19.516899!4d-99.172532'
+  await title.fill('Manual')
+  await paste('0， 0')
+  await paste('Casa\nCalle 12\n' + url)
+  await expect(title).toHaveValue('Manual')
+  await expect(lat).toHaveValue('0')
+  await expect(lon).toHaveValue('0')
+  await panel.getByTestId('aiws-place-replace').click()
+  await expect(title).toHaveValue('Casa')
+  await expect(address).toHaveValue('Calle 12')
+  await expect(link).toHaveValue(url)
+  await expect(lat).toHaveValue('19.516899')
+  await expect(lon).toHaveValue('-99.172532')
+  await expect(panel.locator('iframe')).toHaveCount(0)
+  expect(await saved()).toEqual([])
+  await add.click()
+  await expect(panel).toHaveCount(0)
+  expect(await saved()).toEqual([{ title: 'Casa', address: 'Calle 12', url, lat: 19.516899, lon: -99.172532 }])
+
+  await open()
+  await paste(url)
+  await panel.getByTestId('aiws-place-open-existing').click()
+  await expect(panel).toHaveAttribute('data-mode', 'edit')
+  await expect(title).toHaveValue('Casa')
+  await panel.getByTestId('aiws-table-record-close').click()
+  await open()
+  await paste('<iframe src="https://www.google.com/maps/embed?pb=!3d1!4d2"></iframe>')
+  await expect(panel.getByRole('alert')).toContainText('请按纬度、经度粘贴')
+  await expect(link).toHaveValue('')
+  await expect(lat).toHaveValue('')
+  await expect(panel.locator('iframe')).toHaveCount(0)
+  await panel.getByTestId('aiws-table-record-close').click()
+  for (const other of ['https://www.google.com/maps/place/Casa/@42.3,13.05,15z', 'https://www.google.com/maps/embed?pb=!3d1!4d2']) {
+    await open()
+    await paste(other)
+    await expect(lookup).toContainText('未找到坐标，可在地图上标出或稍后补充')
+    await expect(link).toHaveValue(other)
+    await expect(lat).toHaveValue('')
+    await expect(lon).toHaveValue('')
+    await expect(panel.getByTestId('aiws-place-open-existing')).toHaveCount(0)
+    await panel.getByTestId('aiws-table-record-close').click()
+  }
+  expect(await saved()).toHaveLength(1)
+  expect(calls).toEqual([])
+})
+
+test.describe('manual place entry on a phone', () => {
+  test.use({ viewport: { width: 393, height: 851 }, isMobile: true, hasTouch: true })
+
+  test('a short link alone can be named by hand, with or without an answer', async ({ page, api }) => {
+    await resolveTo(page, { lat: 0, lon: -99.172532 })
+    const { open, paste, title, address, link, lat, lon, lookup, panel, add, saved } = await placeForm(page, api)
+    await paste(MAPS)
+    await expect(link).toHaveValue(MAPS)
+    await expect(title).toHaveValue('')
+    await expect(lon).toHaveValue('-99.172532')
+    await expect(lat).toHaveValue('0')
+    await title.fill('First')
+    await add.click()
+    await expect(panel).toHaveCount(0)
+    await page.unroute('**/kapi/aiworkspace')
+    await resolveTo(page, null)
+    await open()
+    await paste('Second\nCalle 23\n' + MAPS + 'x')
+    await expect(lookup).toContainText('未找到坐标')
+    await expect(title).toHaveValue('Second')
+    await expect(address).toHaveValue('Calle 23')
+    await expect(lat).toHaveValue('')
+    await add.click()
+    await expect(panel).toHaveCount(0)
+    expect(await saved()).toEqual(expect.arrayContaining([
+      { title: 'First', url: MAPS, lat: 0, lon: -99.172532 },
+      { title: 'Second', url: MAPS + 'x', address: 'Calle 23' },
+    ]))
+  })
+})
+
+test('late lookups never write to a corrected, closed or submitted manual draft', async ({ page, api }) => {
+  const { open, paste, title, link, lat, lon, lookup, panel, add, saved } = await placeForm(page, api)
+  for (const change of ['point', 'link', 'close', 'next', 'submit']) {
+    let release = () => {}
+    await resolveTo(page, { lat: 55, lon: 83 }, new Promise<void>(resolve => { release = resolve }))
+    const isLookup = (request: import('@playwright/test').Request) => request.url().endsWith('/kapi/aiworkspace') && request.postDataJSON()?.method === 'map.resolve_link'
+    const requested = page.waitForRequest(isLookup)
+    await paste(MAPS)
+    await requested
+    await expect(lookup).toContainText('正在查找位置')
+    await title.fill(change === 'next' ? 'First' : 'Manual')
+    if (change === 'point') {
+      await lat.fill('0')
+      await lon.fill('-23')
+    } else if (change === 'link') {
+      await link.fill('https://www.google.com/maps/place/Elsewhere')
+    } else if (change === 'next') {
+      await panel.getByTestId('aiws-table-record-add-next').click()
+      await expect(title).toHaveValue('')
+      await expect(link).toHaveValue('')
+      await expect(panel.getByTestId('aiws-place-open-existing')).toHaveCount(0)
+    } else {
+      if (change === 'submit') await add.click()
+      else await panel.getByTestId('aiws-table-record-close').click()
+      await expect(panel).toHaveCount(0)
+      await open()
+    }
+    const response = page.waitForResponse(r => isLookup(r.request()))
+    release()
+    await (await response).finished()
+    await page.unroute('**/kapi/aiworkspace')
+    await expect(lookup).toHaveCount(0)
+    await expect(lat).toHaveValue(change === 'point' ? '0' : '')
+    await expect(lon).toHaveValue(change === 'point' ? '-23' : '')
+    await expect(panel.getByTestId('aiws-place-replace')).toHaveCount(0)
+    await panel.getByTestId('aiws-table-record-close').click()
+    if (change !== 'submit') await open()
+  }
+  const places = await saved()
+  expect(places).toHaveLength(2)
+  expect(places).toEqual(expect.arrayContaining([{ title: 'First', url: MAPS }, { title: 'Manual', url: MAPS }]))
+})
+
+test('a timed out short link keeps the manual draft even when the service eventually finds a point', async ({ page, api }) => {
+  const { paste, title, link, lat, lon, lookup, saved } = await placeForm(page, api)
+  let release = () => {}
+  await resolveTo(page, { lat: 1, lon: 2 }, new Promise<void>(resolve => { release = resolve }))
+  await paste(MAPS)
+  await expect(lookup).toContainText('正在查找位置')
+  await title.fill('Manual')
+  await expect(lookup).toContainText('未找到坐标', { timeout: 10_000 })
+  const response = page.waitForResponse(r => r.url().endsWith('/kapi/aiworkspace') && r.request().postDataJSON()?.method === 'map.resolve_link')
+  release()
+  await (await response).finished()
+  await expect(title).toHaveValue('Manual')
+  await expect(link).toHaveValue(MAPS)
+  await expect(lat).toHaveValue('')
+  await expect(lon).toHaveValue('')
+  expect(await saved()).toEqual([])
+})
+
+test('an embedded map received from the device cannot supply a place position', async ({ page, api }) => {
+  const ws = await workspace(api, `shared embedded map ${Date.now()}`, [PLACE_TARGET])
+  const url = 'https://www.google.com/maps/embed?pb=!3d1!4d2'
+  await openedInClient(page, place('share-embed', { geo: { lat: 1, lon: 2 } }, url))
+  await openWorkspacePage(page, ALICE, ws.workspace_id)
+  const card = page.getByTestId('aiws-share-row')
+  await expect(card.getByTestId('aiws-record-point-lat')).toHaveValue('')
+  await expect(card.getByTestId('aiws-record-point-lon')).toHaveValue('')
+  await card.getByTestId('aiws-share-add').click()
+  await expect(card).toHaveCount(0)
+  expect(await rows(api, ws.workspace_id, 'places')).toEqual([{ title: 'Machu Picchu', address: 'Aguas Calientes, Peru', url }])
+  await page.getByRole('button', { name: '查看地点', exact: true }).click()
+  await expect(page.getByTestId('aiws-table-record-panel')).toContainText('Machu Picchu')
+})
+
+test('changing a shared link before the answer prevents the old location from being saved', async ({ page, api }) => {
+  const ws = await workspace(api, `correct shared link ${Date.now()}`, [PLACE_TARGET])
+  let answer = () => {}
+  await resolveTo(page, { lat: 35, lon: 135 }, new Promise<void>(resolve => { answer = resolve }))
+  await openedInClient(page, place('share-correction'))
+  await openWorkspacePage(page, ALICE, ws.workspace_id)
+  const card = page.getByTestId('aiws-share-row')
+  await expect(card.getByTestId('aiws-share-point')).toContainText('正在查找位置')
+  const changed = 'https://www.google.com/maps/place/Machu+Picchu'
+  await card.getByTestId('aiws-record-field-url').getByRole('textbox').fill(changed)
+  const response = page.waitForResponse(r => r.url().endsWith('/kapi/aiworkspace') && r.request().postDataJSON()?.method === 'map.resolve_link')
+  answer()
+  await (await response).finished()
+  await expect(card.getByTestId('aiws-share-point')).toHaveCount(0)
+  await expect(card.getByTestId('aiws-record-point-lat')).toHaveValue('')
+  await card.getByTestId('aiws-share-add').click()
+  await expect(card).toHaveCount(0)
+  expect(await rows(api, ws.workspace_id, 'places')).toEqual([{ title: 'Machu Picchu', address: 'Aguas Calientes, Peru', url: changed }])
+})
+
+test('a failed short-link lookup leaves the address and manual point intact', async ({ page, api }) => {
+  const { paste, title, address, link, lat, lon, lookup } = await placeForm(page, api)
+  await page.route('**/kapi/aiworkspace', route => route.request().postDataJSON()?.method === 'map.resolve_link' ? route.abort() : route.fallback())
+  await address.fill('Calle 12')
+  await paste('0, -23')
+  await paste('Restaurant\n' + MAPS)
+  await expect(lookup).toContainText('未找到坐标')
+  await expect(title).toHaveValue('Restaurant')
+  await expect(address).toHaveValue('Calle 12')
+  await expect(link).toHaveValue(MAPS)
+  await expect(lat).toHaveValue('0')
+  await expect(lon).toHaveValue('-23')
+})

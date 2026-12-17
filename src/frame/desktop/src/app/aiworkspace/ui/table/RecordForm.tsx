@@ -5,7 +5,7 @@
  * the save state and a conflict shown under the field. The same form edits a table's record and a `buckyos.record`. A
  * new record's form collects the values and the host writes them in one Commit. */
 
-import { Fragment, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { FormDef } from '@controls/tabledefs'
 import { useRecords } from '../controls/data/records'
 import type { Json, OptionDef } from '../../api/types'
@@ -406,6 +406,11 @@ export interface DraftFieldDef { id: string; name: string; def: ValueDef; testId
 export function useDraftRecord(fields: readonly DraftFieldDef[]) {
   const [drafts, setDrafts] = useState<Record<string, Raw>>({})
   const [errors, setErrors] = useState<Record<string, string>>({})
+  const [validation, setValidation] = useState(0)
+  const report = (next: Record<string, string>) => {
+    setErrors({ ...next })
+    if (Object.keys(next).length) setValidation(n => n + 1)
+  }
   const rawFor = (field: DraftFieldDef): Raw => drafts[field.id] ?? rawOf(field.def, field.start ?? field.fallback)
   const set = (id: string, raw: Raw) => {
     setDrafts((previous) => ({ ...previous, [id]: raw }))
@@ -427,14 +432,24 @@ export function useDraftRecord(fields: readonly DraftFieldDef[]) {
     else if (parsed.value !== UNSET) values[field.id] = parsed.value
   }
   const reset = () => { setDrafts({}); setErrors({}) }
-  return { rawFor, set, drafts, errors, setErrors, values, invalid, reset }
+  return { rawFor, set, drafts, errors, setErrors: report, validation, values, invalid, reset }
 }
 
 /** The fields of a new record: nothing is written until the host adds it. */
 export function DraftRecordForm({ fields, draft, ariaLabel, autoFocusFirst = true, parts, prefill }: { prefill?: { from: string; title: string }; fields: readonly DraftFieldDef[]; draft: ReturnType<typeof useDraftRecord>; ariaLabel: (name: string) => string; autoFocusFirst?: boolean; parts?: FormParts<DraftFieldDef> }) {
   const { t } = useAiwsText()
+  const form = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (!draft.validation) return
+    const row = form.current?.querySelector<HTMLElement>('[data-invalid="true"]')
+    const control = row?.querySelector<HTMLElement>('[aria-invalid="true"]') ?? row?.querySelector<HTMLElement>('input, textarea, select, button')
+    if (control) {
+      control.focus({ preventScroll: true })
+      row?.scrollIntoView({ block: 'center' })
+    }
+  }, [draft.validation])
   return (
-    <div className="aiws-record-form" data-testid="aiws-table-new-form">
+    <div className="aiws-record-form" ref={form} data-testid="aiws-table-new-form">
       <FormRows fields={fields} parts={parts} row={(field, index) => {
         const id = `aiws-new-${field.id}`
         const error = draft.errors[field.id]

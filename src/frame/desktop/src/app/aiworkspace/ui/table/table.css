@@ -67,6 +67,9 @@
 .aiws-table-record-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; padding: 0 4px; }
 .aiws-table-record-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 12px 14px calc(16px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 10px; }
 .aiws-table-record-note { padding: 4px 0; }
+.aiws-place-paste { display: grid; gap: 6px; }
+.aiws-root .aiws-place-paste textarea { resize: none; }
+.aiws-place-paste .aiws-warning { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; overflow-wrap: anywhere; }
 .aiws-table-record-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding-top: 8px; border-top: 1px solid var(--cp-border); position: sticky; bottom: calc(-16px - env(safe-area-inset-bottom)); background: var(--cp-surface-opaque, var(--cp-surface)); padding-bottom: 4px; }
 .aiws-root .aiws-table-record-actions button { min-height: 34px; padding: 4px 14px; }
 
@@ -83,6 +86,7 @@
 /* a form definition's parts: a titled group of fields, a latitude and a longitude as one input */
 .aiws-record-group { font-size: 13px; font-weight: 600; padding-top: 4px; border-top: 1px solid var(--cp-border); }
 .aiws-record-point { flex-wrap: wrap; gap: 6px; }
+.aiws-point-preview { flex: 0 0 100%; height: 144px; position: relative; isolation: isolate; overflow: hidden; border-radius: 8px; background: var(--cp-surface-2); }
 .aiws-root .aiws-record-point > .aiws-field-input { flex: 1 1 6.5em; width: auto; min-width: 0; font-variant-numeric: tabular-nums; }
 .aiws-root .aiws-record-point > .aiws-table-btn { flex: none; display: inline-flex; align-items: center; gap: 4px; width: auto; height: auto; min-height: 32px; padding: 0 8px; white-space: nowrap; }
 .aiws-record-point-actions { display: flex; justify-content: flex-end; gap: 8px; }

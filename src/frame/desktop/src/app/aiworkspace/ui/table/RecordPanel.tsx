@@ -26,13 +26,14 @@ import { usePhone } from '../shell/shellContext'
 import type { RelBase } from '../reldates'
 import type { TablePager } from '../tablePager'
 import type { Input } from '../values'
-import { formPlan, type FormDef } from '@controls/tabledefs'
+import type { FormDef } from '@controls/tabledefs'
 import { missingRecordFields } from './insert'
 import { cellEditId, recordTitle, writeCell } from './model'
 import { DraftRecordForm, RecordForm, useDraftRecord, type DraftFieldDef, type FormField } from './RecordForm'
-import { formParts, planFields } from './formParts'
+import { formParts, planFields, recordPlan } from './formParts'
 import { PointDraft, PointLive } from './PointField'
 import { pointDraftProblem } from './pointRules'
+import { notifyPlaceAdded, useExistingLink, usePlacePaste } from './placePaste'
 import { ConfirmPop, TableMenu, usePop, type AnchorRect, type MenuItem } from './TablePop'
 import { PLACE_SCHEMA_ID, placeItem } from '@controls/map'
 import { PlaceLink, RecordRefDisplay } from './recordRefs'
@@ -41,7 +42,7 @@ import { ParentPath } from './TableTree'
 import { PanelRelations } from './RecordRelations'
 
 /** `preset`: values a new record starts with that its form does not ask for (a sub-item's parent and place). */
-export type RecordPanelState = { kind: 'edit'; recordId: string; focusField?: string } | { kind: 'new'; preset?: Record<string, Json> }
+export type RecordPanelState = { kind: 'edit'; recordId: string; focusField?: string } | { kind: 'new'; preset?: Record<string, Json>; focusPaste?: boolean }
 
 export interface TableRecordPanelProps {
   onCheckin?: (id: string) => void
@@ -59,7 +60,7 @@ export interface TableRecordPanelProps {
   titleField: FieldDef | undefined
   state: RecordPanelState
   rows: readonly QueryRow[]
-  pager: TablePager
+  pager?: TablePager
   canUpdate: boolean
   canAppend: boolean
   canDelete: boolean
@@ -135,7 +136,7 @@ function EditRecord({ state, onCheckin, recordId, sourceId, schemaId, cellId, bi
   const load = useCallback(() => (listed ? Promise.resolve(null) : store.session.read<QueryRow>(sourceId, { kind: 'table_record', record_id: recordId })), [listed, store, sourceId, recordId])
   const alone = useLoad<ReadOk<QueryRow> | null>(load, listed ? 0 : version)
   const row: QueryRow | undefined = listed ?? (alone.data ? { ...alone.data.content, record_id: recordId } : undefined)
-  useEffect(() => { if (index >= 0) pager.ensure(index + 2) }, [pager, index])
+  useEffect(() => { if (index >= 0) pager?.ensure(index + 2) }, [pager, index])
   const pops = usePop<'menu' | 'delete'>()
   const title = recordTitle(titleField, row, t('aiworkspace.table.record.untitled'))
 
@@ -145,7 +146,7 @@ function EditRecord({ state, onCheckin, recordId, sourceId, schemaId, cellId, bi
     await writeCell(store, pager, sourceId, def, recordId, input, baseRev)
   }
   // the keys that order a tree's siblings are not for people; a form definition says which fields, in which order
-  const plan = formPlan(form ?? null, fields, 'edit', { skip: (field) => field.field_id === tree?.decl.order_field })
+  const plan = recordPlan(schemaId, form ?? null, fields, 'edit', { skip: (field) => field.field_id === tree?.decl.order_field })
   const formFields: FormField[] = row ? planFields(plan.entries).map((field) => {
     const value = row.values[field.field_id]
     const href = canUpdate ? null : contactRecordHref(field.field_id, value)
@@ -203,7 +204,7 @@ function EditRecord({ state, onCheckin, recordId, sourceId, schemaId, cellId, bi
         {plan.problems.length > 0 && <div className="aiws-muted aiws-table-record-note" data-testid="aiws-record-form-problems">{t('aiworkspace.table.form.problem', { items: plan.problems.map((p) => p.item).join(', ') })}</div>}
         {row && <PanelRelations row={row} />}
         {row ? <RecordForm key={recordId} focusField={state.kind === 'edit' ? state.focusField : undefined} fields={formFields} write={write} testId={`aiws-record-form-${recordId}`}
-          parts={form ? formParts(plan.entries, (title, lat, lon) => <PointLive key={recordId} title={title} lat={lat} lon={lon} />, (id) => formFields.find((f) => f.id === id)) : undefined} />
+          parts={form || schemaId === PLACE_SCHEMA_ID ? formParts(plan.entries, (title, lat, lon) => <PointLive key={recordId} title={title} lat={lat} lon={lon} />, (id) => formFields.find((f) => f.id === id)) : undefined} />
           : alone.error ? <div className="aiws-error" role="alert">{t('aiworkspace.table.record.readFailed', { error: alone.error })}</div>
             : <div className="aiws-muted">{t('aiworkspace.blocks.loading')}</div>}
       </div>
@@ -216,26 +217,65 @@ function EditRecord({ state, onCheckin, recordId, sourceId, schemaId, cellId, bi
   )
 }
 
-function NewRecord({ state, sourceId, fields, titleField, schemaId, canAppend, readOnlyReason, computed, form, starts, base, tree, onInsert, onClose }: TableRecordPanelProps) {
+function PlacePasteInput({ sourceId, titleField, autoFocus, disabled, paste, onOpen }: Pick<TableRecordPanelProps, 'sourceId' | 'titleField' | 'onOpen'> & {
+  autoFocus: boolean; disabled: boolean; paste: ReturnType<typeof usePlacePaste>
+}) {
+  const { t, list } = useAiwsText()
+  const existing = useExistingLink(sourceId, 'url', paste.link)
+  const label = t('aiworkspace.map.pastePlace')
+  const { state } = paste
+  return (
+    <div className="aiws-place-paste">
+      <textarea className="aiws-field-input" rows={1} aria-label={label} placeholder={label} disabled={disabled} autoFocus={autoFocus}
+        value="" spellCheck={false} data-testid="aiws-place-paste" onChange={event => {
+          if ((event.nativeEvent as InputEvent).inputType === 'insertFromPaste' && !disabled) paste.paste(event.currentTarget.value)
+        }} onPaste={event => {
+          event.preventDefault()
+          event.stopPropagation()
+          const text = event.clipboardData.getData('text/plain')
+          if (text && !disabled) paste.paste(text)
+        }} />
+      {state?.kind === 'invalid' && <div className="aiws-error aiws-record-error" role="alert">{t('aiworkspace.table.form.pointPaste')}</div>}
+      {(state?.kind === 'asking' || state?.kind === 'missing') && <div className="aiws-muted" role="status" data-testid="aiws-place-lookup">
+        {t(state.kind === 'asking' ? 'aiworkspace.receive.locating' : 'aiworkspace.map.noCoordinates')}
+      </div>}
+      {state?.kind === 'replace' && <div className="aiws-warning" role="status">
+        {t('aiworkspace.map.replaceFields', { fields: list(state.names) })}
+        <button type="button" onClick={paste.cancel}>{t('aiworkspace.common.cancel')}</button>
+        <button type="button" className="is-primary" data-testid="aiws-place-replace" onClick={paste.replace}>{t('aiworkspace.map.replace')}</button>
+      </div>}
+      {existing && <div className="aiws-warning" role="status">
+        {t('aiworkspace.receive.existing', { name: recordTitle(titleField, existing, t('aiworkspace.table.record.untitled')) })}{' '}
+        <button type="button" className="aiws-link" disabled={disabled} data-testid="aiws-place-open-existing" onClick={() => onOpen(existing.record_id)}>{t('aiworkspace.map.openExisting')}</button>
+      </div>}
+    </div>
+  )
+}
+
+function NewRecord({ state, sourceId, fields, titleField, schemaId, canAppend, readOnlyReason, computed, form, starts, base, tree, onInsert, onOpen, onClose }: TableRecordPanelProps) {
   const { t } = useAiwsText()
   const store = useStore()
   const preset = state.kind === 'new' ? state.preset : undefined
   const parent = preset && fields.find(field => field.field_id === tree?.decl.parent_field && preset[field.field_id])
   // what the preset already says (where a sub-item goes) is not asked again; a form definition says what is asked, and
   // a required field it leaves out — with no value from the entry — is asked all the same
-  const plan = formPlan(form ?? null, fields, 'create', {
+  const plan = recordPlan(schemaId, form ?? null, fields, 'create', {
     skip: (field) => Boolean(field.submitter || computed?.has(field.field_id) || field.field_id === tree?.decl.order_field || (preset && field.field_id in preset)),
     given: { ...starts, ...preset },
   })
   const asked: DraftFieldDef[] = planFields(plan.entries)
     .map((field) => ({ id: field.field_id, name: field.name, def: form?.person_source?.field === field.field_id ? { ...field, person_source: form.person_source } : field, testId: `aiws-record-field-${field.field_id}`, fallback: field.default, start: starts?.[field.field_id], base, sourceId }))
-  const draft = useDraftRecord(asked)
+  const place = schemaId === PLACE_SCHEMA_ID && canAppend
+  const focusPaste = place && state.kind === 'new' && !!state.focusPaste
+  const original = useDraftRecord(asked)
+  const paste = usePlacePaste(asked, original, place)
+  const draft = place ? { ...original, set: paste.set } : original
   // what the entry gives a new record and the form does not show goes with it as it is
   const unseen = Object.fromEntries(Object.entries(starts ?? {}).filter(([id]) => !asked.some((field) => field.id === id)))
   const values = { ...unseen, ...preset, ...draft.values }
   const missing = missingRecordFields(store.core, fields, schemaId, values)
   const [expanded, setExpanded] = useState(false)
-  const visible = form ? asked : asked.filter((field) => expanded || missing.includes(field.id) || field.id in draft.drafts || field.id in draft.errors)
+  const visible = form || schemaId === PLACE_SCHEMA_ID ? asked : asked.filter((field) => expanded || missing.includes(field.id) || field.id in draft.drafts || field.id in draft.errors)
   const pairs = plan.entries.flatMap((entry) => (entry.kind === 'editor' ? [[asked.find((f) => f.id === entry.fields.lat.field_id), asked.find((f) => f.id === entry.fields.lon.field_id)] as const] : []))
   const [status, setStatus] = useState<{ kind: 'error' | 'info'; text: string } | null>(null)
   const [round, setRound] = useState(0)
@@ -253,6 +293,7 @@ function NewRecord({ state, sourceId, fields, titleField, schemaId, canAppend, r
     draft.setErrors(errors)
     if (Object.keys(errors).length) { setStatus(null); return }
     if (tree?.notice && !parent && values[tree.decl.parent_field] && !window.confirm(tree.notice)) return
+    paste.cancel()
     submitting.current = true
     setPending(true)
     try {
@@ -276,7 +317,9 @@ function NewRecord({ state, sourceId, fields, titleField, schemaId, canAppend, r
         setStatus({ kind: 'error', text: message })
         return
       }
+      if (place) notifyPlaceAdded(store, onOpen, recordId)
       if (!keepOpen) { onClose(); return }
+      paste.reset()
       draft.reset()
       setRound((n) => n + 1)
       setRecordId(randomId('r'))
@@ -293,13 +336,14 @@ function NewRecord({ state, sourceId, fields, titleField, schemaId, canAppend, r
       <PanelHead title={t('aiworkspace.table.record.newTitle')} onClose={onClose} />
       <form className="aiws-table-record-body" onSubmit={(event) => { event.preventDefault(); void add(false) }}>
         {!canAppend && <div className="aiws-muted aiws-table-record-note">{readOnlyReason ?? t('aiworkspace.table.readOnly.noAppend')}</div>}
+        {place && <PlacePasteInput key={recordId} paste={paste} autoFocus={focusPaste} disabled={pending} sourceId={sourceId} titleField={titleField} onOpen={onOpen} />}
         {parent && <div className="aiws-record-row" data-testid="aiws-record-parent">
           <span className="aiws-record-label">{parent.name}</span>
           <RecordRefDisplay field={parent} value={preset[parent.field_id]} variant="name" />
         </div>}
         {visible.length === 0 && <div className="aiws-muted">{t('aiworkspace.data.record.noRequired')}</div>}
-        <DraftRecordForm key={round} prefill={form?.prefill_title_from && titleField ? { from: form.prefill_title_from, title: titleField.field_id } : undefined} fields={visible.map((field) => missing.includes(field.id) ? { ...field, def: { ...field.def, required: true } } : field)} draft={draft} ariaLabel={(name) => t('aiworkspace.data.record.newAria', { name })}
-          parts={form ? formParts(plan.entries, (title, lat, lon) => <PointDraft title={title} lat={lat} lon={lon} draft={draft} />, (id) => asked.find((f) => f.id === id)) : undefined} />
+        <DraftRecordForm key={round} autoFocusFirst={!focusPaste} prefill={form?.prefill_title_from && titleField ? { from: form.prefill_title_from, title: titleField.field_id } : undefined} fields={visible.map((field) => missing.includes(field.id) ? { ...field, def: { ...field.def, required: true } } : field)} draft={draft} ariaLabel={(name) => t('aiworkspace.data.record.newAria', { name })}
+          parts={form || schemaId === PLACE_SCHEMA_ID ? formParts(plan.entries, (title, lat, lon) => <PointDraft title={title} lat={lat} lon={lon} draft={draft} />, (id) => asked.find((f) => f.id === id)) : undefined} />
         {!expanded && visible.length < asked.length && <button type="button" onClick={() => setExpanded(true)} data-testid="aiws-table-record-expand">{t('aiworkspace.table.record.expandFields')}</button>}
         {status && <div className={status.kind === 'error' ? 'aiws-error' : 'aiws-muted'} role={status.kind === 'error' ? 'alert' : 'status'} data-testid="aiws-table-record-status">{status.text}</div>}
         <div className="aiws-table-record-actions">

@@ -90,7 +90,7 @@ async function stubTiles(page: Page, failFirstWalk = false) {
 }
 
 /** A workspace with the place table and a map on a free canvas (`free`), or on a flow page (`page`). */
-async function mapWorkspace(api: Api, title: string, surface: 'free' | 'flow' = 'free', places: { record_id: string; values: Json }[] = PLACES) {
+async function mapWorkspace(api: Api, title: string, surface: 'free' | 'flow' = 'free', places: { record_id: string; values: Json }[] = PLACES, table: Json = {}) {
   const ws = surface === 'free' ? await api.freeCanvas(ALICE, title) : await api.rpc(ALICE, 'ws.create', { title }) as { workspace_id: string; epoch: string }
   const folder = surface === 'free' ? 'free-content' : 'page-content'
   const ops: Json[] = surface === 'free' ? [] : [
@@ -98,7 +98,7 @@ async function mapWorkspace(api: Api, title: string, surface: 'free' | 'flow' = 
     { op: 'entity.create', entity_id: 'page', type_id: 'buckyos.container', parent_id: 'surfaces', order_key: 'a', payload: { kind: 'surface', layout: { mode: 'flow' }, title: 'Trip', content_folder_id: 'page-content' } },
   ]
   ops.push(
-    { op: 'entity.create', entity_id: 'places', type_id: 'buckyos.table-source', schema_id: 'buckyos.place@1', parent_id: folder, order_key: 'a', name: 'Places', payload: { title_field_id: 'title', fields: FIELDS } },
+    { op: 'entity.create', entity_id: 'places', type_id: 'buckyos.table-source', schema_id: 'buckyos.place@1', parent_id: folder, order_key: 'a', name: 'Places', payload: { title_field_id: 'title', fields: FIELDS, ...table } },
     surface === 'free'
       ? { op: 'entity.create', entity_id: 'map', type_id: 'buckyos.container', parent_id: 'free', order_key: 'b', placement: { x: 20, y: 20, w: 900, h: 620 },
         payload: { kind: 'map', layout: { mode: 'data' }, title: 'Kyoto', bindings: { places: [{ entity_id: 'places' }] } } }
@@ -264,6 +264,10 @@ test('MP01 pins by day, the credit, tiles only in view; a pin opens the place; a
   await expect(popover.getByTestId('aiws-place-style').locator('fieldset')).toBeVisible()
   await popover.getByTestId('aiws-map-tab-edit').click()
   await page.getByTestId('aiws-map-detail-edit').click()
+  await popover.getByTestId('aiws-record-point-pick').click()
+  await page.getByTestId('aiws-point-picker-lat').fill('0')
+  await page.getByTestId('aiws-point-picker-cancel').click()
+  await expect(popover.getByTestId('aiws-record-point-lat')).toHaveValue('35.0049')
   const note = page.getByTestId('aiws-map-form-pontocho').getByLabel('Note', { exact: true })
   await note.fill('Dinner at 19:30')
   await note.press('Tab')
@@ -297,6 +301,108 @@ test('MP03 right-click adds a place at the chosen point on the selected day', as
   const added = await expectPlaceAt(page, api, ws.workspace_id, 'Kyoto Tower', point)
   expect(added.day).toBe(2)
   expect(String(added.order) > 'c').toBe(true)
+  await page.getByRole('button', { name: '查看地点', exact: true }).click()
+  await expect(page.getByTestId('aiws-table-record-title')).toHaveText('Kyoto Tower')
+})
+
+test('MP21 paste into a plain map’s place table, retry a failed insert and open the saved record outside the selected day', async ({ page, api, context }) => {
+  await stubTiles(page)
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  const ws = await mapWorkspace(api, `map-paste ${Date.now()}`)
+  const inserts: Json[][] = []
+  let lookups = 0
+  await page.route('**/kapi/aiworkspace', async route => {
+    const body = route.request().postDataJSON()
+    if (body?.method === 'map.resolve_link') lookups++
+    if (body?.method === 'doc.commit' && body.params.operations?.some((op: Json) => op.op === 'table.insert_records')) {
+      inserts.push(body.params.operations)
+      if (inserts.length === 1) {
+        await route.fulfill({ json: { sys: [body.sys[0]], result: { status: 'rejected', code: 'QUOTA_LIMIT', retryable: false, detail: 'Workspace full' } } })
+        return
+      }
+    }
+    await route.continue()
+  })
+  await openCanvas(page, ALICE, ws.workspace_id)
+  await expect(pin(page, 'hotel')).toBeVisible()
+  const box = (await page.getByTestId('aiws-map-view-map').boundingBox())!
+  await page.mouse.click(box.x + box.width / 2, box.y - 20)
+  const day = page.getByTestId('aiws-map-day-day-2')
+  await day.click()
+  const form = page.getByTestId('aiws-table-record-panel')
+  const title = form.getByTestId('aiws-record-field-title').getByRole('textbox')
+  const open = async () => {
+    await page.getByTestId('aiws-map-add-map').click()
+    await page.getByTestId('aiws-map-paste-map').click()
+    await expect(page.getByTestId('aiws-map-picking-map')).toHaveCount(0)
+    await expect(form.getByTestId('aiws-place-paste')).toBeFocused()
+  }
+  await open()
+  await title.fill('Cancelled')
+  await form.getByTestId('aiws-table-record-close').click()
+  await expect(form).toHaveCount(0)
+  expect(inserts).toHaveLength(0)
+
+  await open()
+  await page.evaluate(() => navigator.clipboard.writeText('19.516899, -99.172532'))
+  await page.keyboard.press('Control+v')
+  await expect(form.getByTestId('aiws-record-point-preview')).toHaveAttribute('data-point', '19.516899,-99.172532')
+  await expect(title).toHaveValue('')
+  const add = form.getByTestId('aiws-table-record-add')
+  await add.click()
+  await expect(title).toBeFocused()
+  await title.fill('晚餐集合')
+  await add.click()
+  await expect(form.getByTestId('aiws-table-record-status')).toContainText('Workspace full')
+  await expect(title).toHaveValue('晚餐集合')
+  await expect(form.getByTestId('aiws-record-point-lon')).toHaveValue('-99.172532')
+  expect(await rows(api, ws.workspace_id)).toHaveLength(PLACES.length)
+  await add.dblclick()
+  await expect(form).toHaveCount(0)
+  await page.getByRole('button', { name: '查看地点', exact: true }).click()
+  const saved = await rows(api, ws.workspace_id)
+  expect(saved).toHaveLength(PLACES.length + 1)
+  const place = saved.find(row => row.values.title === '晚餐集合')!
+  expect(place.values).toMatchObject({ lat: 19.516899, lon: -99.172532 })
+  expect(inserts).toHaveLength(2)
+  expect(inserts[1]).toMatchObject([{ op: 'table.insert_records', source_id: 'places', records: [{ record_id: place.record_id }] }])
+  expect(lookups).toBe(0)
+  await expect(form).toHaveAttribute('data-record-id', place.record_id)
+  await expect(form.getByTestId('aiws-record-point-lat')).toHaveValue('19.516899')
+  await expect(form.getByTestId('aiws-record-point-lon')).toHaveValue('-99.172532')
+  await expect(day).toHaveAttribute('aria-checked', 'true')
+  await expect(pin(page, place.record_id)).toHaveCount(0)
+})
+
+test('MP23 a map tap carries the name and point into the table form when more fields are required', async ({ page, api }) => {
+  await stubTiles(page)
+  const ws = await mapWorkspace(api, `map-required ${Date.now()}`, 'free', [], {
+    fields: [...FIELDS, { field_id: 'area', type: 'text', name: 'Area', required: true }],
+    config: { form: 'spot', forms: [{ id: 'spot', fields: ['title', 'lat', 'lon'] }] },
+  })
+  await openCanvas(page, ALICE, ws.workspace_id)
+  await expect(page.getByTestId('aiws-map-empty-map')).toBeVisible()
+  const box = (await page.getByTestId('aiws-map-view-map').boundingBox())!
+  await page.mouse.click(box.x + box.width / 2, box.y - 20)
+  await page.getByTestId('aiws-map-add-map').click()
+  await page.mouse.click(box.x + box.width / 3, box.y + box.height / 2)
+  await page.getByTestId('aiws-map-new-title').fill('Dinner')
+  await page.getByTestId('aiws-map-new-add').click()
+  const form = page.getByTestId('aiws-table-record-panel')
+  await expect(form.getByTestId('aiws-record-field-title').getByRole('textbox')).toHaveValue('Dinner')
+  await expect(form.getByTestId('aiws-record-point-preview')).toBeVisible()
+  expect(await rows(api, ws.workspace_id)).toEqual([])
+  const lon = form.getByTestId('aiws-record-point-lon')
+  const original = await lon.inputValue()
+  await lon.fill('')
+  await form.getByTestId('aiws-table-record-add').click()
+  await expect(lon).toBeFocused()
+  await lon.pressSequentially(original)
+  await expect(lon).toHaveValue(original)
+  await form.getByTestId('aiws-record-field-area').getByRole('textbox').fill('East')
+  await form.getByTestId('aiws-table-record-add').click()
+  await expect(form).toHaveCount(0)
+  expect(await rows(api, ws.workspace_id)).toMatchObject([{ values: { title: 'Dinner', lon: Number(original), area: 'East' } }])
 })
 
 const WALK = {
@@ -820,6 +926,29 @@ test.describe('on a phone', () => {
     await expectPlaceAt(page, api, ws.workspace_id, 'Riverside', point)
   })
 
+  test('MP22 a phone can open a new place from the map and add just the name, then set the position', async ({ page, api }) => {
+    await stubTiles(page)
+    const ws = await mapWorkspace(api, `map-phone-paste ${Date.now()}`, 'flow', [])
+    await openWorkspacePage(page, ALICE, ws.workspace_id, 'page')
+    await page.getByTestId('aiws-map-add-map').tap()
+    await page.getByTestId('aiws-map-paste-map').tap()
+    const form = page.getByTestId('aiws-table-record-panel')
+    await expect(form.getByTestId('aiws-place-paste')).toBeVisible()
+    await form.getByTestId('aiws-record-field-title').getByRole('textbox').fill('只知道店名')
+    await form.getByTestId('aiws-table-record-add').tap()
+    await page.getByRole('button', { name: '查看地点', exact: true }).tap()
+    const [saved] = await rows(api, ws.workspace_id)
+    expect(saved.values).toEqual({ title: '只知道店名' })
+    await form.getByTestId('aiws-record-point-lon').evaluate(el => {
+      const data = new DataTransfer()
+      data.setData('text/plain', ' 0， 0 ')
+      el.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }))
+    })
+    await expect(form.getByTestId('aiws-record-point-preview')).toHaveAttribute('data-point', '0.000000,0.000000')
+    await form.getByTestId('aiws-record-point-save').tap()
+    await expect.poll(() => rows(api, ws.workspace_id)).toMatchObject([{ record_id: saved.record_id, values: { title: '只知道店名', lat: 0, lon: 0 } }])
+  })
+
   test('MP05 a read-only map offers neither shortcut', async ({ page, api }) => {
     await stubTiles(page)
     const ws = await mapWorkspace(api, `map-read ${Date.now()}`, 'flow')
@@ -829,6 +958,7 @@ test.describe('on a phone', () => {
     await view.scrollIntoViewIfNeeded()
     await expect(pin(page, 'hotel')).toBeVisible()
     await expect(page.getByTestId('aiws-map-add-map')).toHaveCount(0)
+    await expect(page.getByTestId('aiws-map-paste-map')).toHaveCount(0)
     const box = (await view.boundingBox())!
     const point = { x: box.x + 55, y: box.y + 80 }
     const fingers = await Fingers.of(page)

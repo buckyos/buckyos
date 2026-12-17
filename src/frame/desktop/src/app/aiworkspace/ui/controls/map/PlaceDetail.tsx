@@ -17,15 +17,15 @@ import { PlaceAttachments, PlaceCornerImage, PlacePhotos } from './PlaceMedia'
 import { boundIds } from 'buckyos'
 import type { DayGroup, PlaceItem } from '@controls/map'
 import { tagsOf } from '@controls/stops'
-import { formPlan, resolveForm } from '@controls/tabledefs'
-import { useCallback, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { resolveForm } from '@controls/tabledefs'
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import type { visitLayout } from './visitLayout'
 import { placeIcons } from './placeIcons'
 import type { FieldDef, Json, QueryRow, TableSourceContent } from '../../../api/types'
-import { useEntity, useLoad, useStore, useVersion, useWorkspaceUi } from '../../../state/hooks'
+import { useEntity, useStore, useWorkspaceUi } from '../../../state/hooks'
 import { useAiwsText } from '../../../useAiwsText'
 import { RecordForm, type FormField } from '../../table/RecordForm'
-import { formParts, planFields } from '../../table/formParts'
+import { formParts, planFields, recordPlan } from '../../table/formParts'
 import { PointLive } from '../../table/PointField'
 import { cellEditId, writeOperation } from '../../table/model'
 import { UNSET, type Input } from '../../values'
@@ -193,6 +193,7 @@ function PlaceTimeline({ rows, route, walking, select, place }: Pick<PlaceDetail
 
 type PlaceDetailProps = {
   place: Place; places: Place[]; credit: ReactNode; anchor: AnchorRect; context: PlaceContext; fields: readonly FieldDef[] | undefined
+  payload?: TableSourceContent['payload']
   dateFmt: Intl.DateTimeFormat; tagsField: string; canWrite: boolean; noWrite: string; navigateUrl: string | null
   onClose: () => void; onSwitch: (p: Place) => void; onLocate: () => void; onDelete: () => void
   select: (record: string) => void; walking: (record: string) => boolean; route: (record: string) => ReactNode
@@ -295,7 +296,7 @@ export function PlaceDetail(props: PlaceDetailProps) {
       back: child ? back : undefined, suspended: !!ui.annotationFilter, aboveSheet: props.credit,
     }}>
     <div className="aiws-map-detail" data-testid="aiws-map-detail" data-table-id={place.sourceId} data-record-id={place.id}>
-      {editing ? <PlaceEdit place={place} fields={fields ?? []} canWrite={canWrite} noWrite={noWrite} /> :
+      {editing ? <PlaceEdit place={place} fields={fields ?? []} payload={props.payload} canWrite={canWrite} noWrite={noWrite} /> :
         discussion ? notes : action ? <div className="aiws-map-targets" aria-label={action.label} role="menu" onKeyDown={moveTarget}>
           <strong>{action.label}</strong>
           {action.targets?.map(({ label, record }, index) => <button autoFocus={!index} role="menuitem" key={JSON.stringify(record)}
@@ -345,7 +346,7 @@ export function PlaceDetail(props: PlaceDetailProps) {
 }
 
 /** Every field of the place (but `ext`), each written on its own when it is left, as a table's record form. */
-export function PlaceEdit({ place, fields, canWrite, noWrite }: { place: Place; fields: readonly FieldDef[]; canWrite: boolean; noWrite: string }) {
+export function PlaceEdit({ place, fields, payload, canWrite, noWrite }: { place: Place; fields: readonly FieldDef[]; payload?: TableSourceContent['payload']; canWrite: boolean; noWrite: string }) {
   const store = useStore()
   const write = async (field: FormField, input: Input, baseRev: number) => {
     const def = fields.find((f) => f.field_id === field.id)
@@ -356,20 +357,16 @@ export function PlaceEdit({ place, fields, canWrite, noWrite }: { place: Place; 
     })
   }
   // the same form as the table's own: what the place table says a place is asked for, a position as one input
-  const version = useVersion('e:' + place.sourceId)
-  const load = useCallback(() => store.readBatched<TableSourceContent>(place.sourceId), [store, place.sourceId])
-  const table = useLoad(load, version)
-  const payload = table.data?.entity_id === place.sourceId ? table.data.content.payload : undefined
   const form = resolveForm(payload?.config)
   const computed = payload?.view?.columns ?? {}
-  const plan = formPlan(form, fields, 'edit', { skip: (f) => f.field_id === 'ext' })
+  const plan = recordPlan(PLACE_SCHEMA_ID, form, fields, 'edit', { skip: (f) => f.field_id === 'ext' })
   const formFields: FormField[] = planFields(plan.entries).map((f) => ({
     id: f.field_id, name: f.name, def: f, value: place.row.values[f.field_id] as Json | undefined, rev: place.row.revs?.[f.field_id] ?? 0,
     editId: cellEditId(place.sourceId, place.id, f.field_id), testId: `aiws-map-field-${f.field_id}`, sourceId: place.sourceId, recordId: place.id,
     locked: !canWrite ? noWrite : f.submitter || f.field_id in computed ? '' : null,
   }))
   return <RecordForm key={place.key} fields={formFields} write={write} testId={`aiws-map-form-${place.id}`} autoFocusFirst
-    parts={form ? formParts(plan.entries, (title, lat, lon) => <PointLive key={place.key + lat.id} title={title} lat={lat} lon={lon} />, (id) => formFields.find((f) => f.id === id)) : undefined} />
+    parts={formParts(plan.entries, (title, lat, lon) => <PointLive key={place.key + lat.id} title={title} lat={lat} lon={lon} />, (id) => formFields.find((f) => f.id === id))} />
 }
 
 /** Places in a list, each with its number and colour (a day's, or the ones without a location). */
