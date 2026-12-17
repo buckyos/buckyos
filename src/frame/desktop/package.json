@@ -6,9 +6,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "pnpm update --no-save buckyos && tsc -b && vite build",
+    "build": "pnpm update --no-save buckyos && node --max-old-space-size=4096 node_modules/typescript/bin/tsc -b && vite build",
     "licenses:generate": "uv run python ../../tools/generate_open_source.py",
-    "check": "tsc -b",
+    "check": "node --max-old-space-size=4096 node_modules/typescript/bin/tsc -b",
     "lint": "eslint .",
     "preview": "vite preview",
     "test:e2e": "playwright test",

@@ -408,6 +408,39 @@ test('TR00–04, O01, B01, C07 · real template, isolated sources, projected vis
 
 test.describe('M01–02', () => {
   test.use({ isMobile: true, hasTouch: true, userAgent: devices['Pixel 7'].userAgent, viewport: { width: 390, height: 844 } })
+
+  test('phone safe areas keep the itinerary full height and the shortcut above the status row', async ({ api, page }) => {
+    const ws = await create(api)
+    await openWorkspacePage(page, bob, ws.workspace_id, 'page-itinerary')
+    const list = itinerary(page)
+    const quick = page.getByTestId('aiws-quick')
+    const toolbar = page.getByTestId('aiws-floating-trip-bar')
+    const status = page.getByTestId('aiws-status-row')
+    await expect(list).toBeVisible()
+    for (const bottom of [34, 0]) {
+      await page.getByTestId('aiws-tab').evaluate((el, inset) => {
+        el.style.setProperty('--buckyos-inset-top', '114px')
+        el.style.setProperty('--buckyos-inset-bottom', inset + 'px')
+      }, bottom)
+      await expect(async () => {
+        const row = (await status.boundingBox())!
+        const plus = (await quick.boundingBox())!
+        const bar = (await toolbar.boundingBox())!
+        expect(row.y + row.height).toBeCloseTo(844 - bottom - 8, 0)
+        expect(plus.y + plus.height).toBeLessThan(row.y)
+        expect(bar.y + bar.height).toBeLessThanOrEqual(844 - bottom)
+        const bounds = (await list.boundingBox())!
+        expect(bounds.y + bounds.height).toBeCloseTo(844, 0)
+        const css = await list.evaluate(el => getComputedStyle(el).getPropertyValue('--aiws-bottom-toolbar-inset'))
+        expect(parseFloat(css)).toBeCloseTo(844 - bar.y, 0)
+      }).toPass({ timeout: 5000 })
+      await quick.tap()
+      const menu = (await page.locator('.aiws-quick-menu').boundingBox())!
+      expect(menu.y).toBeGreaterThanOrEqual(114)
+      expect(menu.y + menu.height).toBeLessThan((await quick.boundingBox())!.y)
+      await quick.tap()
+    }
+  })
   const mapTool = (page: Page, id: string) => page.getByTestId('aiws-map-' + id + '-places-map')
   test('a phone place link opens the fullscreen map with its actions and visits', async ({ api, page }) => {
     const ws = await create(api)
@@ -441,8 +474,9 @@ test.describe('M01–02', () => {
     await expect(detail).toHaveAttribute('data-record-id', 'p2')
   })
   for (const [width, height] of [[390, 844], [320, 700], [844, 390]]) {
-    test(`phone companion opens the map and follows a stop at ${width} × ${height}`, async ({ api, page }) => {
-      await page.setViewportSize({ width, height })
+    test(`phone companion opens the map and follows a stop at ${width} × ${height}`, async ({ api, page, browserName }) => {
+      const rotate = browserName === 'webkit' && width > height
+      if (!rotate) await page.setViewportSize({ width, height })
       if (width !== 390) {
         await page.emulateMedia({ colorScheme: 'dark' })
         await page.addInitScript(() => { if (window === top) localStorage.setItem('buckyos.prototype.theme.v1', 'dark') })
@@ -450,6 +484,7 @@ test.describe('M01–02', () => {
       const ws = await create(api)
       const before = await api.headSeq(bob, ws.workspace_id)
       await openWorkspacePage(page, bob, ws.workspace_id, 'page-itinerary')
+      if (rotate) await page.setViewportSize({ width, height })
       const map = page.getByTestId('aiws-floating-places-map')
       const toolbar = page.getByTestId('aiws-floating-trip-bar')
       const mode = schedule(page, 'switch')
@@ -2670,6 +2705,26 @@ async function springAlbum(api: Api) {
 
 test.describe('Phone album', () => {
   test.use({ isMobile: true, hasTouch: true, userAgent: devices['iPhone 13'].userAgent, viewport: { width: 390, height: 844 } })
+  test('the album cover reaches the top and scrolling photos stay below the phone title', async ({ api, page }) => {
+    const id = await springAlbum(api)
+    await openWorkspacePage(page, alice, id, 'page-photos')
+    const wall = page.getByTestId('aiws-wall')
+    await page.getByTestId('aiws-tab').evaluate(el => el.style.setProperty('--buckyos-inset-top', '114px'))
+    await expect(wall).toHaveCSS('padding-top', '114px')
+    await expect(wall.locator('header')).toContainText('京都')
+    expect((await wall.locator('header').boundingBox())!.y).toBeCloseTo(0, 0)
+    expect((await wall.locator('header strong').boundingBox())!.y).toBeGreaterThanOrEqual(114)
+    const photo = wall.locator('.aiws-album-frame').first()
+    await wall.evaluate(el => {
+      const frame = el.querySelector('.aiws-album-frame')!.getBoundingClientRect()
+      el.scrollTop += frame.top + frame.height / 2 - 114
+    })
+    await expect.poll(() => photo.evaluate(el => {
+      const rect = el.getBoundingClientRect()
+      return [100, 130].map(y => el.contains(document.elementFromPoint(rect.left + rect.width / 2, y)))
+    })).toEqual([false, true])
+  })
+
   test('32 photos share one full-screen canvas, personal filters and stable place anchors', async ({ api, page, browserName }) => {
     test.setTimeout(120_000)
     const id = await springAlbum(api)

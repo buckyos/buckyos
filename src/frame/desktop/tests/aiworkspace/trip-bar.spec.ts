@@ -1,5 +1,6 @@
 import { devices, type Page } from '@playwright/test'
 import { expect, openWorkspacePage, phoneRow, test, type Api } from './fixtures'
+import { Fingers } from './touchFingers'
 
 const alice = 'tok-alice'
 const bar = (page: Page) => page.getByTestId('aiws-block-trip-bar').frameLocator('iframe.aiws-html-frame')
@@ -142,7 +143,35 @@ test('member, route and exact place tags narrow both the itinerary and map witho
 test.describe('phone toolbar', () => {
   test.use({ isMobile: true, hasTouch: true, userAgent: devices['Pixel 7'].userAgent, viewport: { width: 320, height: 700 } })
 
-  test('the outline selects relative days independently of map gestures and personal filters', async ({ api, page }) => {
+  test('the first touch opens the map when activation starts on finger release', async ({ api, page, browserName }) => {
+    const trip = await create(api)
+    await openWorkspacePage(page, alice, trip.workspace_id, 'page-itinerary')
+    const mode = control(page, 'switch')
+    await expect(mode).toHaveAccessibleName('地图')
+    if (browserName === 'chromium') {
+      const fingers = await Fingers.of(page)
+      const box = (await mode.boundingBox())!
+      await page.waitForFunction(() => !navigator.userActivation.isActive)
+      await fingers.down({ x: box.x + box.width / 2, y: box.y + box.height / 2 })
+      await page.waitForTimeout(100)
+      await fingers.up()
+    } else await mode.tap()
+    await expect(page.getByTestId('aiws-floating-places-map')).toBeVisible()
+    await expect(mode).toHaveAccessibleName('行程路线')
+    await expect(page.getByTestId('aiws-notice').filter({ hasText: '事件 map 未触发' })).toHaveCount(0)
+  })
+
+  test('a synthetic touch and click cannot open the map', async ({ api, page }) => {
+    const trip = await create(api)
+    await openWorkspacePage(page, alice, trip.workspace_id, 'page-itinerary')
+    const mode = control(page, 'switch')
+    await mode.dispatchEvent('pointerup', { pointerType: 'touch' })
+    await mode.dispatchEvent('click')
+    await expect(page.getByTestId('aiws-notice')).toContainText('事件 map 未触发')
+    await expect(page.getByTestId('aiws-floating-places-map')).toBeHidden()
+  })
+
+  test('the outline selects relative days independently of map gestures and personal filters', async ({ api, page, browserName }) => {
     const trip = await create(api, false)
     const place = (id: string) => ({ entity_id: 'places', version: { mode: 'live_head' }, selector: { kind: 'table_record', record_id: id } })
     await trip.insert([
@@ -179,13 +208,16 @@ test.describe('phone toolbar', () => {
     const map = page.getByTestId('aiws-map-places-map')
     const center = await map.getAttribute('data-center')
     const box = (await button('bar').boundingBox())!
-    const cdp = await page.context().newCDPSession(page)
-    for (let i = 0; i <= 8; i++) {
-      await cdp.send('Input.dispatchTouchEvent', { type: i ? 'touchMove' : 'touchStart',
-        touchPoints: [{ x: box.x + box.width + 15, y: box.y + box.height / 2 - i * 12 }] })
+    const x = box.x + box.width + 15, y = box.y + box.height / 2
+    if (browserName === 'chromium') {
+      const fingers = await Fingers.of(page)
+      await fingers.drag(page, [{ x, y }], [{ x, y: y - 96 }], 8)
+    } else {
+      await page.mouse.move(x, y)
+      await page.mouse.down()
+      await page.mouse.move(x, y - 96, { steps: 8 })
+      await page.mouse.up()
     }
-    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
-    await cdp.detach()
     await expect(map).not.toHaveAttribute('data-center', center!)
     await range('D8', 'all')
     await expect(pin(page, 'garden')).toHaveCount(0)

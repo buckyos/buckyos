@@ -878,7 +878,7 @@ buckyos aiws place calendar --workspace "$WS" --surface "$CANVAS" --bind "events
 Surface 的 `config` 可为下列各项指定单个引用或引用数组。每项仅在目标 Block 在手机上全屏显示时生效。
 
 - `"extend_to_top":{"entity_id":"overview-table"}` 让 HTML Block 或原生地图的背景铺到悬浮标题栏后方。顶部有其他工具栏需要避让时，保留原有间距。宿主在 iframe 内实时更新 CSS 变量 `--aiws-inset-top`，表示顶部被遮挡的高度。用 `var(--aiws-inset-top, 0px)` 给文字、按钮和弹窗留出空间。
-- `"extend_to_bottom":{"entity_id":"overview-table"}` 把 Block 的下沿延伸到安全区域底部。HTML Block 可用 `--aiws-inset-bottom` 读取额外延伸的高度，用 `--aiws-bottom-toolbar-inset` 读取从底边到下方悬浮工具栏上沿的距离。后者随工具栏移动而更新，不计单独的快捷按钮。手机行程列表延伸到底边，从状态栏机器人按钮的中线开始渐隐。避让空间放在可滚动内容的末尾，让最后一项能滚到快捷按钮上方。旧宿主上请用 `var(--aiws-bottom-toolbar-inset, 0px)` 提供回退值。
+- `"extend_to_bottom":{"entity_id":"overview-table"}` 让 Block 的背景铺到画布可见区域的底边，包括屏幕底部的安全区。软键盘缩小可见区域时，背景延伸到键盘上方。HTML Block 可用 `--aiws-inset-bottom` 读取额外延伸的高度，用 `--aiws-bottom-toolbar-inset` 读取从 Block 底边到下方悬浮工具栏上沿的距离。后者随工具栏移动而更新，不计单独的快捷按钮。手机行程列表在底边渐隐。避让空间放在可滚动内容的末尾，让最后一项能滚到快捷按钮上方。旧宿主上请用 `var(--aiws-bottom-toolbar-inset, 0px)` 提供回退值。
 - `"extend_to_edges":{"entity_id":"places-map"}` 让目标铺到画布四边。Team Trip 的行程列表（`primary`）启用顶部和底部延伸，切到地图（`alternate`）后底图延伸到四边，标记和详情仍避开标题栏和悬浮按钮。
 
 自由画布保留外层 x、y、w、h 和原有 rotation。偏移从角向内量，单位为 CSS px。可选角色 `toolbar` 将控件放在普通浮动块上方。取消时使用 `placeViewport(entity, null)`。跨画布移动使用含完整 placement 的已读实体。修订冲突时让作者重新确认，避免覆盖远端改动。

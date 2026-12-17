@@ -43,7 +43,7 @@
   /* What the host's title row (immersive: the page runs under it) and its bottom bars cover on a phone
      (mobile-app-frame TODO §4.3), the safe area where they are not drawn; 0 on a computer. */
   --aiws-inset-top: max(var(--buckyos-inset-top, 0px), env(safe-area-inset-top, 0px));
-  --aiws-inset-bottom: max(var(--buckyos-inset-bottom, 0px), env(safe-area-inset-bottom, 0px));
+  --aiws-inset-bottom: max(var(--buckyos-inset-bottom, 0px), var(--sab, env(safe-area-inset-bottom, 0px)));
 }
 .aiws-root button:where(:not(.aiws-system-host *)),
 .aiws-root input:where(:not(.aiws-system-host *)),

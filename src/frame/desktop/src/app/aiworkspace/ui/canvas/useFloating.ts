@@ -30,7 +30,7 @@ function bottomLeftSpace(safe: Rect, height: number, blocked: Rect[]) {
 }
 
 function useSafeArea(main: RefObject<HTMLDivElement | null>, enabled: boolean) {
-  const [area, setArea] = useState({ safe: { x: 0, y: 0, w: 0, h: 0 }, bars: [] as Rect[], covers: [] as Rect[], insetTop: 0, width: 0, height: 0 })
+  const [area, setArea] = useState({ safe: { x: 0, y: 0, w: 0, h: 0 }, bars: [] as Rect[], covers: [] as Rect[], insetTop: 0, visibleBottom: 0, width: 0, height: 0 })
   useLayoutEffect(() => {
     const host = main.current
     const inset = host?.querySelector<HTMLElement>('.aiws-floating-safe')
@@ -40,7 +40,8 @@ function useSafeArea(main: RefObject<HTMLDivElement | null>, enabled: boolean) {
       const box = host.getBoundingClientRect(), pad = inset.getBoundingClientRect()
       const l = Math.max(pad.left, vv?.offsetLeft ?? 0), t = Math.max(pad.top, vv?.offsetTop ?? 0)
       const r = Math.min(pad.right, vv ? vv.offsetLeft + vv.width : pad.right)
-      const b = Math.min(pad.bottom, vv ? vv.offsetTop + vv.height : pad.bottom)
+      const visibleBottom = Math.min(box.bottom, vv ? vv.offsetTop + vv.height : box.bottom)
+      const b = Math.min(pad.bottom, visibleBottom)
       const safe = { x: l - box.left, y: t - box.top, w: Math.max(0, r - l), h: Math.max(0, b - t) }
       const bars: Rect[] = [], covers: Rect[] = []
       for (const el of host.querySelectorAll<HTMLElement>(measured)) {
@@ -52,7 +53,7 @@ function useSafeArea(main: RefObject<HTMLDivElement | null>, enabled: boolean) {
         else if (css.pointerEvents !== 'none') covers.push(bounds)
       }
       const insetTop = Math.max(0, pad.top - Math.max(box.top, vv?.offsetTop ?? 0))
-      const next = { safe, bars, covers, insetTop, width: box.width, height: box.height }
+      const next = { safe, bars, covers, insetTop, visibleBottom: visibleBottom - box.top, width: box.width, height: box.height }
       setArea((last) => JSON.stringify(last) === JSON.stringify(next) ? last : next)
     }
     const size = new ResizeObserver(update)
@@ -99,7 +100,7 @@ export function useFloating(main: RefObject<HTMLDivElement | null>, surfaceId: s
   }) : [],
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the outline is mutable and publishes a revision
     [enabled, store, surfaceId, version, device, inactive])
-  const { safe, bars, covers, insetTop, width, height } = useSafeArea(main, roots.length > 0)
+  const { safe, bars, covers, insetTop, visibleBottom, width, height } = useSafeArea(main, roots.length > 0)
   const target = device === 'phone' && roots.find(r => r.entity_id === fullscreen)
   const matches = (value?: Target | Target[]) => !!target && (Array.isArray(value) ? value : [value]).some(ref => ref?.entity_id === fullscreen)
   const edges = matches(config.extend_to_edges)
@@ -115,7 +116,8 @@ export function useFloating(main: RefObject<HTMLDivElement | null>, surfaceId: s
     const left = edges && box ? box.x : 0
     const right = edges && box ? width - box.x - box.w : 0
     const top = edges && box ? box.y : extendTop && box && box.y === safe.y ? insetTop : 0
-    const bottom = edges && box ? height - box.y - box.h : extendBottom && box ? Math.max(0, safe.y + safe.h - (box.y + box.h)) : 0
+    const frameBottom = edges ? height : visibleBottom
+    const bottom = extendBottom && box ? Math.max(0, frameBottom - box.y - box.h) : 0
     if (fullscreen && box && (left || right || top || bottom)) {
       boxes.set(fullscreen, { x: box.x - left, w: box.w + left + right, y: box.y - top, h: box.h + top + bottom })
     }
@@ -125,7 +127,7 @@ export function useFloating(main: RefObject<HTMLDivElement | null>, surfaceId: s
       for (const { id, viewport } of items) {
         if (viewport.role !== 'toolbar' || !viewport.anchor.startsWith('bottom')) continue
         const toolbar = boxes.get(id)
-        if (toolbar) toolbarBottom = Math.max(toolbarBottom, safe.y + safe.h - toolbar.y)
+        if (toolbar) toolbarBottom = Math.max(toolbarBottom, frameBottom - toolbar.y)
       }
     }
     const blocked = [...bars, ...covers]
@@ -134,7 +136,7 @@ export function useFloating(main: RefObject<HTMLDivElement | null>, surfaceId: s
       ? bottomLeftSpace(safe, height, blocked)
       : { left: 10, bottom: 14, width: box ? Math.max(0, box.w - 20) : 0 }
     return { boxes, insets: { top, bottom, left, right, toolbarBottom, bottomLeft } }
-  }, [roots, hidden, safe, bars, covers, device, fullscreen, extendTop, extendBottom, insetTop, edges, width, height])
+  }, [roots, hidden, safe, bars, covers, device, fullscreen, extendTop, extendBottom, insetTop, visibleBottom, edges, width, height])
   const back = useCallback(() => exitFullscreen(store, surfaceId, fullscreen), [store, surfaceId, fullscreen])
   const supported = store.session.info().protocol_version === PROTOCOL_VERSION && store.core.protocol_version?.() === PROTOCOL_VERSION
   const editable = (e: EntityEnvelope) => canLayout && supported && e.capabilities.includes('structure') && !e.locked && e.struct_rev !== undefined

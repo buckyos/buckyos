@@ -255,7 +255,7 @@ function bootstrap(nonce: string, locale: string, version: number, canPresent: b
   window.aiws.outline.set = function(spec, cb){ return present('outline', null, spec, cb); };
   window.aiws.outline.clear = function(){ return present('outline', null, null); };
   window.aiws.mapPresentation = function(id, state, cb){ return present('map', id, state, cb); };` : ''}
-  ${version >= 8 ? `['pointerdown','keydown'].forEach(function(name){ window.addEventListener(name, function(e){ if(e.isTrusted) send('gesture', null); }, true); });` : ''}
+  ${version >= 8 ? `['pointerdown','pointerup','click','keydown'].forEach(function(name){ window.addEventListener(name, function(e){ if(e.isTrusted) send('gesture', null); }, true); });` : ''}
   window.addEventListener('pagehide', function(){ Object.keys(assets).forEach(function(k){ assets[k].then(function(u){ URL.revokeObjectURL(u); }, function(){}); }); });
   window.addEventListener('error', function(event){ send('crash', { message: String(event.message || 'error') }); });
   window.addEventListener('unhandledrejection', function(event){ send('crash', { message: String(event.reason && event.reason.message || event.reason || 'rejection') }); });

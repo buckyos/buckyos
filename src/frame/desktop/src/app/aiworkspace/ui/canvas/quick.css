@@ -10,11 +10,14 @@
 .aiws-quick-menu button { cursor: pointer; color: var(--cp-accent); }
 .aiws-quick-menu { width: min(340px, 90%); position: absolute; right: 12px; bottom: 84px; z-index: 120; box-shadow: 0 5px 28px #0003; }
 
+.aiws-workspace[data-phone=true] .aiws-canvas-main > .aiws-note-start {
+  bottom: calc(54px + var(--aiws-inset-bottom)); right: calc(18px + env(safe-area-inset-right));
+}
 .aiws-root .aiws-workspace[data-phone=true] .aiws-canvas-main[data-edge-to-edge] > .aiws-note-start,
 .aiws-root .aiws-album > .aiws-album-upload {
   bottom: calc(64px + var(--aiws-inset-bottom)); right: calc(18px + env(safe-area-inset-right));
 }
-.aiws-workspace[data-phone=true] .aiws-canvas-main[data-edge-to-edge] > .aiws-quick-menu {
+.aiws-workspace[data-phone=true] .aiws-canvas-main > .aiws-quick-menu {
   bottom: calc(114px + var(--aiws-inset-bottom)); right: calc(12px + env(safe-area-inset-right));
   max-height: calc(100% - 122px - var(--aiws-inset-bottom) - var(--aiws-inset-top));
 }

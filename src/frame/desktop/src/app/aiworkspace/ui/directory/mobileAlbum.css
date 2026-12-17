@@ -4,14 +4,20 @@
   --album-ink: #1b322f; --album-accent: #006c5c; --album-muted: #596e69;
 }
 .aiws-album-scroll {
+  isolation: isolate;
   overflow: hidden auto; overflow-anchor: none; overscroll-behavior: contain; touch-action: pan-y; scrollbar-width: none;
   background: #fff; color: var(--album-ink); padding-block: var(--album-top) var(--album-bottom);
   scroll-padding-block: var(--album-top) var(--album-bottom);
+}
+.aiws-album-scroll::before {
+  content: ''; display: block; position: sticky; z-index: 2; background: inherit;
+  height: var(--album-top); top: calc(-1 * var(--album-top)); margin-top: calc(-1 * var(--album-top));
 }
 .aiws-album-scroll > section:last-child { min-height: calc(100% - 2px) }
 .aiws-album-scroll > [role=status], .aiws-album-empty { padding: 20px; text-align: center }
 .aiws-album-empty { display: grid; justify-items: center; gap: 14px; margin-top: 10vh }
 .aiws-album-scroll > header {
+  position: relative; z-index: 3;
   display: flex; flex-direction: column; justify-content: center; gap: 5px; background-size: cover; background-position: center;
   margin-top: calc(-1 * var(--album-top)); padding: var(--album-top) 5% 12px calc(var(--album-left) + 5%);
   min-height: clamp(84px, 25cqw, 135px); box-sizing: content-box; color: #3b2216; box-shadow: inset 2em 0 6em 1em #fff0d3a8, 0 2px 6px #52280835;
