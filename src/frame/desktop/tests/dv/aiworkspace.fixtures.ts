@@ -15,7 +15,8 @@ type Params = Record<string, unknown>
 type Workspace = Pick<WorkspaceInfo, 'workspace_id' | 'epoch'>
 type Cell = { value: unknown; rev: number; is_set: boolean }
 export type Actor = { page: Page; client: ZoneClient; userId: string }
-type Peer = Actor & { loginAgain: (page: Page) => Promise<Actor> }
+/** `signIn`: the login form the page shows, filled in and sent. */
+type Peer = Actor & { loginAgain: (page: Page) => Promise<Actor>; signIn: (page: Page) => Promise<void> }
 
 export class ZoneClient {
   readonly page: Page
@@ -113,11 +114,15 @@ function hashPassword(user: string, value: string, nonce?: number) {
   return nonce === undefined ? stored : createHash('sha256').update(`${stored}${nonce}`).digest('base64')
 }
 
-async function login(page: Page, userId: string, value: string): Promise<Actor> {
-  await page.goto('/')
+async function signIn(page: Page, userId: string, value: string) {
   await page.getByLabel('Username', { exact: true }).fill(userId)
   await page.getByLabel('Password', { exact: true }).fill(value)
   await page.getByRole('button', { name: 'Sign In', exact: true }).click()
+}
+
+async function login(page: Page, userId: string, value: string): Promise<Actor> {
+  await page.goto('/')
+  await signIn(page, userId, value)
   await expect(page.getByTestId('desktop-taskbar').or(page.getByTestId('mobile-taskbar'))).toBeAttached({ timeout: 30_000 })
   const cookie = (await page.context().cookies(page.url())).find((entry) => entry.name === 'buckyos_session_token')
   if (!cookie) throw new Error('Real login returned no BuckyOS session cookie')
@@ -275,7 +280,7 @@ export const test = base.extend<{ owner: Actor; peer: Peer }>({
         observe(other, errors)
         return login(other, userId, value)
       }
-      try { await use({ ...actor, loginAgain }) } finally { await screenshot(page, info, 'peer-final').catch((error: unknown) => errors.push(String(error))) }
+      try { await use({ ...actor, loginAgain, signIn: (other) => signIn(other, userId, value) }) } finally { await screenshot(page, info, 'peer-final').catch((error: unknown) => errors.push(String(error))) }
     } finally {
       await context?.close().catch((error: unknown) => errors.push(String(error)))
       if (created) {
