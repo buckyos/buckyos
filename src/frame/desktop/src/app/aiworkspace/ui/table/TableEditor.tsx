@@ -323,6 +323,8 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
   const titleRelease = useRef<number | undefined>(undefined)
   useEffect(() => () => window.clearTimeout(titleRelease.current), [])
   const interactiveStatic = Boolean(compact && block?.mode === 'edit' && block.depth === 0)
+  const showHandles = !compact || interactiveStatic
+  const canCopy = showHandles || (block?.mode === 'view' && block.depth === 0)
   const activeBlock = (action: TableIntent | 'add') => {
     if (!interactiveStatic || !block) return
     requestIntent(store, block.cell.entity_id, action)
@@ -1217,10 +1219,10 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
       ) : (
         <TableGrid footprint={isFootprint} rowActions={rowActions} highlight={highlight} tableId={tableId} sourceId={sourceId} fields={fields} columns={columns} rows={shown} pager={pager} scrollRef={scrollRef} maxHeight={maxHeight} compact={Boolean(compact)} phone={phone}
           editable={isFootprint ? canAppend : canUpdate} allowCell={allowCell} resultTable={Boolean(source.data.derived)} titleField={titleField} annotations={annotations} onAnnotate={onAnnotate} onActivateAnnotation={onActivateAnnotation}
-          viewportRef={canvasGrid ? viewportRef : undefined} showHandles={!compact || interactiveStatic} selection={selection} onToggle={toggle} onToggleAll={toggleAll}
+          viewportRef={canvasGrid ? viewportRef : undefined} showHandles={showHandles} selection={selection} onToggle={toggle} onToggleAll={toggleAll}
           onOpen={(id) => { if (interactiveStatic) activeBlock({ action: 'openRecord', recordId: id }); else setRecord({ kind: 'edit', recordId: id }) }}
           annotatedRecords={annotatedSet} phoneCell={phoneCell} onPhoneCell={setPhoneCell} onPhoneEdit={(c) => { setPhoneCell(c); setEditBar(c) }}
-          columnsEditable={(!compact || interactiveStatic) && columnsReason === null}
+          columnsEditable={showHandles && columnsReason === null}
           onResize={(fieldId, width) => saveColumns(entries.map((entry) => (entry.field.field_id === fieldId ? { ...entry, width } : entry)))}
           onMove={(fieldId, to) => {
             // `to` counts shown columns: place it before the shown column now at that index
@@ -1235,13 +1237,13 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
           onInsertRow={allowRow ? insertRow : undefined} onInsertColumn={allowColumn ? insertColumn : undefined}
           activateCells={Boolean(!isFootprint && (interactiveStatic && !block?.readOnlyReason || awaitingLock) && !external && caps.includes('update'))} allowNearRow={Boolean(sourceMode || canEditView || sorted)}
           onMoveRow={allowMove ? moveRow : undefined} sorted={sorted} limited={limited}
-          rowHeights={appearance.rowHeights} showHeader={appearance.showHeader} canRenameField={(!compact || interactiveStatic) && canChangeFields}
+          rowHeights={appearance.rowHeights} showHeader={appearance.showHeader} canRenameField={showHandles && canChangeFields}
           onResizeRow={(canEditView || sourceMode) ? (id, px) => { void saveAppearance({}, { id, px }).catch((e) => store.notify('error', String(e))) } : undefined}
           onExitGrid={leave} focusRequest={focusRequest} titleFieldId={source.data.content.payload.title_field_id}
           onDeleteRows={canDelete || (staticWrite && caps.includes('delete')) ? deleteRecords : undefined} onDeleteColumns={canChangeFields ? deleteFields : undefined}
-          onHideColumns={(!compact || interactiveStatic) && columnsReason === null ? (ids) => saveColumns(entries.map((entry) => (ids.includes(entry.field.field_id) ? { ...entry, shown: false } : entry))) : undefined}
+          onHideColumns={showHandles && columnsReason === null ? (ids) => saveColumns(entries.map((entry) => (ids.includes(entry.field.field_id) ? { ...entry, shown: false } : entry))) : undefined}
           onSortColumn={compact ? undefined : (fieldId, direction) => setSessionView({ filter: sessionView.filter, sorts: [{ field_id: fieldId, direction }] })}
-          onCopy={(recordIds, fieldIds) => copyRows(recordIds ? new Set(recordIds) : null, fieldIds)}
+          onCopy={canCopy ? (recordIds, fieldIds) => copyRows(recordIds ? new Set(recordIds) : null, fieldIds) : undefined}
           base={base} tree={tree.grid} onAskDeleteRows={!interactiveStatic && tree.askDelete ? tree.askDelete : undefined} />
       )}
       {(!compact || reading || activeSearch || typeof payload.config?.empty_text === 'string') && !rows.error && !pending && rows.done && rows.total === 0 &&

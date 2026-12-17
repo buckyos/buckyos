@@ -29,7 +29,10 @@ type Track = { axis: Axis; id: string }
 /** Rows or columns picked by their grips: `id` carries the menu and the size dot, `from` anchors a Shift range. */
 type Picked = Track & { ids: string[]; from: string }
 type Extend = 'range' | 'toggle' | undefined
-const extendOf = (event: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }): Extend => event.shiftKey ? 'range' : event.ctrlKey || event.metaKey ? 'toggle' : undefined
+function extendOf(event: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean; pointerType?: string }, tapToToggle = false): Extend {
+  if (event.shiftKey) return 'range'
+  if (event.ctrlKey || event.metaKey || (tapToToggle && event.pointerType === 'touch')) return 'toggle'
+}
 /** The row or column whose grip `target` is in, if it is a grip of that kind. */
 function gripTrack(target: EventTarget | null, axis: Axis) {
   const grip = target instanceof Element ? target.closest('.aiws-track-grip') : null
@@ -193,10 +196,12 @@ export function TableGrid(props: TableGridProps) {
   const headWidth = selection ? fieldStart : 0
   const gridInset = selection ? 0 : gripInset
   const rowToolsWidth = controlSize * (props.onResizeRow ? 3 : 2)
-  const columnMenu = Boolean(props.onInsertColumn || props.onDeleteColumns)
+  const showColumnHandles = showHandles || Boolean(props.onCopy)
+  const tapToToggleColumns = !props.columnsEditable && !props.onDeleteColumns
+  const columnMenu = Boolean(props.onCopy || props.onInsertColumn || props.onDeleteColumns)
   const columnToolsHeight = columnMenu ? controlSize * 1.5 + TRACK_MENU_GAP + 2 : (touchControls ? 60 : 28)
-  const railHeight = showHandles ? columnToolsHeight : controlSize
-  const headerHeight = (showHandles || selection ? railHeight : 0) + (props.showHeader !== false ? 33 : 0)
+  const railHeight = showColumnHandles ? columnToolsHeight : controlSize
+  const headerHeight = (showColumnHandles || selection ? railHeight : 0) + (props.showHeader !== false ? 33 : 0)
   const widthOf = (c: Column, i: number) => {
     const width = preview?.axis === 'column' && preview.id === c.field.field_id ? preview.size : c.width
     if (i !== 0 || !showHandles) return width
@@ -268,7 +273,7 @@ export function TableGrid(props: TableGridProps) {
     const keeps = (target: EventTarget | null) => owns(target) || inside(target)
     const dismiss = () => { setPicked(null); setMenu(null) }
     // Shift or Ctrl on another grip of the same kind extends the selection rather than leaving it
-    const extending = (event: PointerEvent) => (event.shiftKey || event.ctrlKey || event.metaKey) && gripTrack(event.target, picked.axis) !== null
+    const extending = (event: PointerEvent) => extendOf(event, picked.axis === 'column' && tapToToggleColumns) && gripTrack(event.target, picked.axis) !== null
     const workspace = scrollRef.current?.closest('.aiws-root')
     const elsewhere = (target: EventTarget | null) => workspace && target instanceof Node && !workspace.contains(target)
     const onPress = (event: PointerEvent) => {
@@ -290,7 +295,7 @@ export function TableGrid(props: TableGridProps) {
       document.removeEventListener('focusout', onBlur, true)
       window.removeEventListener('blur', dismiss)
     }
-  }, [picked, menuId, scrollRef])
+  }, [picked, menuId, scrollRef, tapToToggleColumns])
 
   useLayoutEffect(() => {
     const request = focusRequest && handled.current !== focusRequest.seq ? focusRequest : null
@@ -383,8 +388,8 @@ export function TableGrid(props: TableGridProps) {
     const root = scrollRef.current
     if (!root) return
     const handle = event.currentTarget
-    const extend = extendOf(event)
     const column = target.axis === 'column'
+    const extend = extendOf(event, column && tapToToggleColumns)
     const start = column ? event.clientX : event.clientY
     const treeDrop = !column && tree?.onDrop ? tree.onDrop : null
     const movable = column ? props.columnsEditable : treeDrop ? true : props.onMoveRow && !props.sorted
@@ -503,28 +508,37 @@ export function TableGrid(props: TableGridProps) {
     if (action === 'indent') tree?.onIndent?.(ids)
     else tree?.onOutdent?.(ids)
   }
-  const onDeleteKey = (event: ReactKeyboardEvent<HTMLElement>, axis: Axis) => {
-    if (axis === 'row' && tree?.onIndent && picked?.axis === 'row' && event.altKey && event.shiftKey && (event.key === 'ArrowRight' || event.key === 'ArrowLeft')) {
+  const onTrackKey = (event: ReactKeyboardEvent<HTMLElement>, axis: Axis) => {
+    if (picked?.axis !== axis) return
+    if (axis === 'column' && props.onCopy && (event.ctrlKey || event.metaKey)
+      && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'c') {
+      event.preventDefault()
+      event.stopPropagation()
+      if (!event.repeat) props.onCopy(null, picked.ids)
+      return
+    }
+    if (axis === 'row' && tree?.onIndent && event.altKey && event.shiftKey && (event.key === 'ArrowRight' || event.key === 'ArrowLeft')) {
       event.preventDefault()
       event.stopPropagation()
       if (!event.repeat) treeKey(picked.id, event.key === 'ArrowRight' ? 'indent' : 'outdent')
       return
     }
-    if (!isDeleteKey(event) || picked?.axis !== axis) return
+    if (!isDeleteKey(event)) return
     event.preventDefault()
     event.stopPropagation()
-    askDelete(axis, picked!.ids, event.currentTarget)
+    askDelete(axis, picked.ids, event.currentTarget)
   }
   const trackMenu = (target: Track, name: string) => (
     <button type="button" className="aiws-track-menu" aria-label={t('aiworkspace.table.grid.actions', { name })} aria-haspopup="menu"
       popover={target.axis === 'row' ? 'manual' : undefined} ref={target.axis === 'row' ? positionRowMenu : undefined}
       aria-expanded={menuOpen(target)} aria-controls={menuOpen(target) ? menuId : undefined}
-      data-testid={`aiws-${target.axis === 'column' ? 'col' : 'row'}-menu-${target.id}`} onKeyDown={(e) => onDeleteKey(e, target.axis)}
+      data-testid={`aiws-${target.axis === 'column' ? 'col' : 'row'}-menu-${target.id}`} onKeyDown={(e) => onTrackKey(e, target.axis)}
+      onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => setMenu({ track: target, anchor: anchorOf(e.currentTarget), back: null })}><Menu size={16} /></button>
   )
   const grip = (target: Track, label: string, active: boolean) => (
     <button type="button" className="aiws-track-grip" aria-pressed={active} aria-label={label} title={label} data-testid={`aiws-${target.axis === 'column' ? 'col' : 'row'}-handle-${target.id}`}
-      onClick={(e) => { if (e.detail === 0) select(target, e.currentTarget, extendOf(e)) }} onKeyDown={(e) => onDeleteKey(e, target.axis)}
+      onClick={(e) => { if (e.detail === 0) select(target, e.currentTarget, extendOf(e)) }} onKeyDown={(e) => onTrackKey(e, target.axis)}
       onPointerDown={(e) => move(e, target)}>{target.axis === 'column' ? <GripHorizontal size={15} /> : <GripVertical size={15} />}</button>
   )
   const insertLabels = {
@@ -619,9 +633,10 @@ export function TableGrid(props: TableGridProps) {
   const openContextMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement
     // a finger held on a tree's row opens its menu (add a sub-item, a level in or out, move); elsewhere touch has the grips
-    if ((touch && !tree) || !showHandles || target.closest('input:not([type=checkbox]), textarea, select, [contenteditable="true"], a[href]')) return
+    if ((touch && !tree) || !showColumnHandles || target.closest('input:not([type=checkbox]), textarea, select, [contenteditable="true"], a[href]')) return
     const cell = target.closest<HTMLElement>('[role="gridcell"]')
     const columnId = target.closest<HTMLElement>('[role="columnheader"]')?.dataset.fieldId ?? target.closest<HTMLElement>('[data-col-track]')?.dataset.colTrack
+    if (!showHandles && !columnId) return
     const rowId = !cell && target.closest('.aiws-row-tools') ? target.closest<HTMLElement>('[data-record-id]')?.dataset.recordId : undefined
     const place = cell ?? target.closest<HTMLElement>('[role="columnheader"], [data-col-track], .aiws-row-tools')
     if (!place || !(cell ? cell.dataset.recordId && cell.dataset.fieldId : columnId ?? rowId)) return
@@ -650,7 +665,7 @@ export function TableGrid(props: TableGridProps) {
   }
   return (
     <div className="aiws-grid-frame" data-pointer={touch ? 'touch' : 'mouse'} data-column-selected={selectedColumn || undefined} data-tree={tree ? '' : undefined}
-      data-heading-rail={showHandles && !selection ? '' : undefined} style={frameStyle} onContextMenu={openContextMenu}
+      data-heading-rail={showColumnHandles && !selection ? '' : undefined} style={frameStyle} onContextMenu={openContextMenu}
       onPointerDownCapture={() => { suppressGripClick.current = false }}
       onClickCapture={(e) => {
         if (e.detail && suppressGripClick.current) { e.preventDefault(); e.stopPropagation(); suppressGripClick.current = false }
@@ -666,7 +681,7 @@ export function TableGrid(props: TableGridProps) {
       }}
       onPointerOver={(event) => {
         setTouch(event.pointerType === 'touch')
-        const cell = (event.target as HTMLElement).closest<HTMLElement>('[role=gridcell]')
+        const cell = (event.target as HTMLElement).closest<HTMLElement>('[role=gridcell], [role=columnheader]')
         if (cell?.dataset.fieldId) setHoveredField(cell.dataset.fieldId)
       }} onPointerLeave={(e) => { delete e.currentTarget.dataset.near; setHoveredField(null) }}>
       <span className="aiws-grid-help" id={helpId}>{t('aiworkspace.table.grid.keys')}</span>
@@ -681,7 +696,7 @@ export function TableGrid(props: TableGridProps) {
         aria-rowcount={rows.total + (props.showHeader === false ? 0 : 1)} aria-colcount={columns.length} data-phone={phone ? 'true' : undefined}>
         <TreeEdge levels={treeShift.shift} />
         <div className="aiws-grid-top" style={{ width: totalWidth }}>
-          {(showHandles || selection) && (
+          {(showColumnHandles || selection) && (
             <div className="aiws-track-header" style={{ height: railHeight }}>
               {selection && <div className="aiws-track-corner" style={{ width: headWidth }}>
                 <input type="checkbox" className="aiws-row-check" aria-label={t('aiworkspace.table.selectAllLoaded')} data-testid={`aiws-row-check-all-${tableId}`}
@@ -689,11 +704,11 @@ export function TableGrid(props: TableGridProps) {
                     if (isDeleteKey(e) && selection.size) { e.preventDefault(); e.stopPropagation(); askDelete('row', [...selection], e.currentTarget) }
                   }} />
               </div>}
-              {showHandles && columns.map((column, i) => {
+              {showColumnHandles && columns.map((column, i) => {
                 const id = column.field.field_id, name = column.field.name
                 const selected = isPicked('column', id)
                 const focus = selectedColumn === id
-                return <div key={id} ref={focus ? trackControls : undefined} className={`aiws-col-track${selected || hoveredField === id ? ' is-active' : ''}${phone && i === 0 ? ' is-sticky' : ''}`} data-col-track={id} style={headStyle(column, i)}>
+                return <div key={id} ref={focus ? trackControls : undefined} className={`aiws-col-track${selected || hoveredField === id ? ' is-active' : ''}${phone && showHandles && i === 0 ? ' is-sticky' : ''}`} data-col-track={id} style={headStyle(column, i)}>
                   {grip({ axis: 'column', id }, t('aiworkspace.table.grid.selectColumn', { name }), selected)}
                   {focus && columnMenu && trackMenu({ axis: 'column', id }, name)}
                   {props.columnsEditable && separator({ axis: 'column', id }, widthOf(column, i), t('aiworkspace.table.column.resize', { name }), focus)}
@@ -706,8 +721,10 @@ export function TableGrid(props: TableGridProps) {
             {selection && <div className="aiws-th-rowhead" style={{ width: headWidth }} />}
             {columns.map((column, i) => {
               const { field } = column, Icon = fieldIcon(field)
-              return <div key={field.field_id} className={`aiws-th${phone && i === 0 && showHandles ? ' is-sticky' : ''}${isPicked('column', field.field_id) ? ' is-selected-column' : ''}`}
-                role="columnheader" aria-label={field.name} data-field-id={field.field_id} data-type={field.type} data-testid={`aiws-th-${field.field_id}`}
+              const selected = isPicked('column', field.field_id)
+              return <div key={field.field_id} className={`aiws-th${phone && i === 0 && showHandles ? ' is-sticky' : ''}${selected ? ' is-selected-column' : ''}`}
+                role="columnheader" tabIndex={selected ? -1 : undefined} aria-selected={selected} aria-label={field.name}
+                data-field-id={field.field_id} data-type={field.type} data-testid={`aiws-th-${field.field_id}`}
                 title={t('aiworkspace.data.table.columnTitle', { name: field.name, type: FIELD_TYPE_LABEL[field.type] })} style={headStyle(column, i)}>
                 <Icon size={13} className="aiws-th-icon" aria-hidden="true" />
                 <GridFieldName field={field} fields={props.fields} sourceId={props.sourceId} editable={Boolean(props.canRenameField)} />
