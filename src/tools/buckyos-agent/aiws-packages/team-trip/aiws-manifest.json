@@ -6,7 +6,7 @@
   },
   "controls": [
     {
-      "digest": "sha256:7d8bf69d47f2fb2d66c04768bccb4927babb13144688bc37dfeb6832fb6efd6e",
+      "digest": "sha256:0d5ae94578c0adadad420e890e66c730f234d43a68c45f9d574175351fceb1ca",
       "dir": "controls/journey/",
       "ident": "did:bns:buckyos#journey",
       "kind": "html",
@@ -98,7 +98,7 @@
         }
       },
       "description": "Explore places, compare routes and budgets with your Agent, then choose an itinerary and share daily travel guides.",
-      "digest": "sha256:cc128785d5fbd2896430434fc787e2de4f52a1c9e0f2177846930676203dece7",
+      "digest": "sha256:80717473379b243324e6e015d9dba57fc137c7f99f821beb25772b1afff5f943",
       "id": "team-trip",
       "meta": {
         "migration": {

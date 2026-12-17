@@ -18,7 +18,7 @@ const job = (kind: string, snapshot = {}, target = "", state = "done") =>
 const { prepJobResult } = setup();
 
 Deno.test("places remain accessible when the itinerary fails, and a different branch cannot complete the job", () => {
-  const tables: Record<string, Row[]> = { places: [row("lake", { request: "task" })],
+  const tables: Record<string, Row[]> = { places: [row("lake", { request: "task", lat: 0, lon: -89.4 })],
     outlines: [row("a", { request: "task", places: ["lake"] }), row("other", { places: ["lake"] })],
     drafts: [row("draft", { request: "task", outline: "other" })],
     draft_plan: [row("visit", { title: "Walk", draft: "draft", date: "D0" })] };
@@ -33,6 +33,31 @@ Deno.test("places remain accessible when the itinerary fails, and a different br
   tables.places = [];
   assert.equal(prepJobResult(job("places"), get).state, "partial");
   assert.equal(prepJobResult(job("full"), () => []).state, "unverified");
+});
+
+Deno.test("location coverage checks every proposed or reused point and recovers after repair", () => {
+  const tables: Record<string, Row[]> = {
+    places: [row("lake", { lat: 0, lon: -89 }), row("cafe", { request: "task" }), row("other", {})],
+    outlines: [row("a", { request: "task", places: ["lake"] })],
+    drafts: [row("x", { request: "task", outline: "a" })],
+    draft_plan: [row("visit", { draft: "x", title: "Lake", date: "D1" })],
+  };
+  const get = (name: string) => tables[name];
+  const snapshot = { places: [{ id: "cafe" }] };
+  const result = (kind: string) => prepJobResult(job(kind, snapshot), get);
+  assert.equal(prepJobResult(job("locate", snapshot, "", "sent"), get).state, "sent");
+  for (const point of [{}, { lat: 20 }, { lon: -80 }, { lat: "20", lon: 10 }, { lat: -91, lon: 10 }, { lat: 20, lon: 181 }]) {
+    tables.places[1] = row("cafe", { request: "task", ...point });
+    for (const kind of ["places", "full", "locate"]) {
+      assert.equal(result(kind).state, "partial");
+      assert.equal(result(kind).missing, 1);
+    }
+  }
+  tables.places[1] = row("cafe", { request: "task", lat: 20, lon: -89 });
+  for (const kind of ["places", "full", "locate"]) assert.equal(result(kind).state, "done");
+  tables.places[0] = row("lake", {});
+  assert.equal(result("places").state, "partial");
+  assert.equal(result("locate").state, "done");
 });
 
 Deno.test("a draft uses the original selection and lodging instructions even after edits", () => {
@@ -87,6 +112,9 @@ Deno.test("both languages describe the same destinations and keep oversized snap
     for (const [kind, prompt] of Object.entries(prepPrompts)) {
       const text = prepTaskText("task", job(kind, { notes: "x".repeat(6000) }, "focus").values);
       for (const expected of ["prep_jobs/task", "target: focus", "snapshot", "bookings", prompt[locale]]) assert(text.includes(expected));
+      if (["places", "full", "draft", "locate"].includes(kind)) {
+        for (const expected of ["WGS84", "lat", "lon", "OpenStreetMap", "partial"]) assert(prompt[locale].includes(expected));
+      }
       assert(!text.includes("xxx"));
     }
   }

@@ -3,6 +3,7 @@ const prepOwner = () => context.principal || context.did || ''
 const prepTaskRow = async id => (await aiws.read(source('prep_jobs').entity_id, { kind: 'table_record', record_id: id })).content
 const prepKinds = {
   places: tr('只生成地点', 'Places only'), full: tr('生成全部计划', 'Full plan'),
+  locate: tr('补全地点坐标', 'Locate places'),
   draft: tr('详细行程', 'Itinerary draft'), budget: tr('预算分析', 'Estimate'),
   checks: tr('筹备检查', 'Travel checks'), materials: tr('准备素材', 'Prepare materials'),
 }
@@ -12,19 +13,32 @@ const prepStates = {
   partial: tr('部分完成，请复核', 'Partial results, review needed'), 'needs-input': tr('需要补充', 'Input needed'),
   unverified: tr('未找到完整结果', 'Results not verified'), done: tr('已有可用结果', 'Results available'),
 }
+function prepLocated(v) {
+  return Number.isFinite(v?.lat) && Math.abs(v.lat) <= 90 && Number.isFinite(v.lon) && Math.abs(v.lon) <= 180
+}
 function prepJobResult(row, get = data, files = []) {
   const { record_id: id, values: v } = row
   let snapshot
   try { snapshot = JSON.parse(v.snapshot) } catch { return { state: 'unverified' } }
   if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot) || !Object.hasOwn(prepKinds, v.kind)) return { state: 'unverified' }
   const match = r => r.values.request === id
-  let available = false, partial = false, outline, draft, stale = false
-  if (['full', 'places', 'draft'].includes(v.kind)) {
-    const places = new Set(get('places').map(r => r.record_id))
+  let available = false, partial = false, outline, draft, stale = false, missing = 0
+  if (v.kind === 'locate') {
+    const targets = Array.isArray(snapshot?.places) ? snapshot.places : []
+    const current = new Map(get('places').map(r => [r.record_id, r.values]))
+    missing = targets.filter(p => !prepLocated(current.get(p?.id))).length
+    available = targets.length > 0 && !missing
+    partial = targets.length > missing || (missing > 0 && ['partial', 'done'].includes(v.state))
+  } else if (['full', 'places', 'draft'].includes(v.kind)) {
+    const candidates = get('places')
+    const places = new Map(candidates.map(r => [r.record_id, r.values]))
     const outlines = get('outlines').filter(r => v.kind === 'draft' ? r.record_id === v.target : match(r))
+    const ids = new Set(candidates.filter(match).map(r => r.record_id))
+    if (v.kind !== 'draft') for (const r of outlines) for (const p of strings(r.values.places)) ids.add(p)
+    missing = [...ids].filter(p => !prepLocated(places.get(p))).length
     const valid = outlines.filter(r => Array.isArray(r.values.places) && r.values.places.length && r.values.places.every(p => places.has(p)))
     outline = v.kind === 'draft' ? outlines[0] : valid[0]
-    partial = v.kind !== 'draft' && (outlines.length > 0 || get('places').some(match))
+    partial = v.kind !== 'draft' && (outlines.length > 0 || ids.size > 0)
     if (v.kind === 'places') available = !!outline
     else {
       const sameInput = current => current && ['notes', 'lodging'].every(k => (snapshot[k] || '') === (current[k] || '')) &&
@@ -53,9 +67,9 @@ function prepJobResult(row, get = data, files = []) {
     available = files.some(f => f.dir === dir && f.name.includes(id) && (snapshot.purpose === 'guide' || f.image))
   }
   const state = ['needs-input', 'running'].includes(v.state) ? v.state :
-    available && v.state !== 'partial' ? 'done' : partial || available ? 'partial' :
+    available && !missing && v.state !== 'partial' ? 'done' : partial || available ? 'partial' :
     ['done', 'partial'].includes(v.state) ? 'unverified' : v.state
-  return { state, draft, outline, stale }
+  return { state, draft, outline, stale, missing }
 }
 function prepTaskText(id, values) {
   const { kind, target, snapshot } = values
@@ -124,11 +138,12 @@ function renderPrepJobs(parent) {
     const id = row.record_id, v = row.values
     const line = el('div', null, 'job-' + id)
     const show = files => {
-      const { state, outline, draft, stale } = prepJobResult(row, data, files)
+      const { state, outline, draft, stale, missing } = prepJobResult(row, data, files)
       const retryable = ['sending', 'failed'].includes(state) && can('prep_jobs') && v.author === prepOwner()
       const waiting = state === 'sending' && !prepSending.has(id)
       line.dataset.state = waiting ? 'failed' : state
       line.replaceChildren(el('b', prepKinds[v.kind] || v.title), el('span', prepStates[line.dataset.state] || prepStates.unverified))
+      if (missing) line.append(el('small', tr(missing + ' 处待定位', missing + ' unlocated')))
       if (retryable && (state === 'failed' || waiting)) line.append(button(t('retry'), () => deliverPrep(id, v, row), 'retry-' + id))
       if (draft && !draft.values.archived) line.append(button(draft.values.title, () => jumpPrep('draft', draft.record_id)))
       else if (outline) line.append(button(outline.values.title, () => jumpPrep('outline', outline.record_id)))

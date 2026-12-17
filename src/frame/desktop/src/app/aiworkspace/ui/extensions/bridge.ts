@@ -496,10 +496,10 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
         const workspace = store.session.workspaceId
         const message = [text, '', CONTEXT_HEADER, 'workspace: ' + objectUrl(workspace),
           'block: ' + objectUrl(workspace, id), 'request: ' + requestId].join('\n')
-        if (!window.confirm(aiwsT('aiworkspace.foot.send') + '\n\n' + message)) return false
         const agent = await panelAgent()
         if (!agent) throw new Error(aiwsT('aiworkspace.jarvis.none') + ' ' + aiwsT('aiworkspace.jarvis.noneHint'))
         await sendToPanelSession(agent, message, { workspace, requestId, check })
+        if (available(id)) openJarvis(store)
         return true
       }
       if (name === 'cover' && store.outline.get('root')?.capabilities.includes('manage')) {
