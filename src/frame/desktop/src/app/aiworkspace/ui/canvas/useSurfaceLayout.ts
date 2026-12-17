@@ -15,7 +15,7 @@ import { projectionCounts } from '../controls/composite/counts'
 import { layoutSurface } from './layout'
 import { SpatialIndex } from './render/spatialIndex'
 
-export function useSurfaceLayout(surfaceId: string, device: ViewportDevice = 'print', fullscreen = false) {
+export function useSurfaceLayout(surfaceId: string, device: ViewportDevice = 'print', fullscreen = false, inactive?: ReadonlySet<string>) {
   const store = useStore()
   const outlineVersion = useOutlineVersion()
   const [shapeBook] = useState(() => new ShapeBook(store))
@@ -26,9 +26,9 @@ export function useSurfaceLayout(surfaceId: string, device: ViewportDevice = 'pr
   // how many items the composites' projections have (their data is read after the outline, G13)
   const counts = projectionCounts(store)
   const countsVersion = useSyncExternalStore(counts.subscribe, counts.snapshot)
-  const laid = useMemo(() => layoutSurface(store.outline, surfaceId, (id) => shapeBook.get(store.outline.get(id)), (id) => folds.folded(id), (id, name) => counts.get(id, name), undefined, device, fullscreen),
+  const laid = useMemo(() => layoutSurface(store.outline, surfaceId, (id) => shapeBook.get(store.outline.get(id)), (id) => folds.folded(id), (id, name) => counts.get(id, name), undefined, device, fullscreen, inactive),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- outlineVersion / shapesVersion / foldsVersion / countsVersion are the invalidation signals
-    [store, surfaceId, outlineVersion, shapesVersion, shapeBook, folds, foldsVersion, counts, countsVersion, device, fullscreen])
+    [store, surfaceId, outlineVersion, shapesVersion, shapeBook, folds, foldsVersion, counts, countsVersion, device, fullscreen, inactive])
   useEffect(() => {
     const targets = []
     for (const l of laid.values()) for (const end of [l.connector?.data.start, l.connector?.data.end]) { const target = end ? laid.get(end.entity_id)?.entity : undefined; if (target) targets.push(target) }

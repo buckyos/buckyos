@@ -82,7 +82,7 @@ function useSafeArea(main: RefObject<HTMLDivElement | null>, enabled: boolean) {
 type Target = { entity_id: string }
 type FullscreenLayout = { extend_to_top?: Target | Target[]; extend_to_bottom?: Target | Target[]; extend_to_edges?: Target | Target[] }
 
-export function useFloating(main: RefObject<HTMLDivElement | null>, surfaceId: string, enabled: boolean, canLayout: boolean, config: FullscreenLayout) {
+export function useFloating(main: RefObject<HTMLDivElement | null>, surfaceId: string, enabled: boolean, canLayout: boolean, config: FullscreenLayout, inactive?: ReadonlySet<string>) {
   const store = useStore()
   const { t } = useAiwsText()
   const version = useOutlineVersion()
@@ -95,10 +95,10 @@ export function useFloating(main: RefObject<HTMLDivElement | null>, surfaceId: s
   const fullscreen = enabled ? requested : null
   const roots = useMemo(() => enabled ? store.outline.childrenOf(surfaceId).filter((e): e is Root => {
     const v = viewportFor(e.placement?.viewport, device)
-    return !e.deleted && !e.path_only && !!v && (!v.fill || canFill(store, e, device))
+    return !inactive?.has(e.entity_id) && !e.deleted && !e.path_only && !!v && (!v.fill || canFill(store, e, device))
   }) : [],
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the outline is mutable and publishes a revision
-    [enabled, store, surfaceId, version, device])
+    [enabled, store, surfaceId, version, device, inactive])
   const { safe, bars, covers, insetTop, width, height } = useSafeArea(main, roots.length > 0)
   const target = device === 'phone' && roots.find(r => r.entity_id === fullscreen)
   const matches = (value?: Target | Target[]) => !!target && (Array.isArray(value) ? value : [value]).some(ref => ref?.entity_id === fullscreen)

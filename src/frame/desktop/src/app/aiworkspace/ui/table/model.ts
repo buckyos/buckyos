@@ -2,10 +2,11 @@
  * personal presentation, the conditions of a filter and the shape a value takes in an input control. Shared by the
  * grid, the cards, the record form and the field manager. */
 
-import { isRelative } from 'buckyos'
+import { isRelative, recordRefId } from 'buckyos'
 import { datedCellOps, readTreeSnapshot, treeNodes } from './tree'
 import type { CapturedAnchor } from '../../anchors/registry'
 import type { FieldDef, FilterNode, Json, Operation, QueryRow, SortSpec } from '../../api/types'
+import { aiwsT } from '../../i18n'
 import type { WorkspaceStore } from '../../state/store'
 import type { TablePager } from '../tablePager'
 import { relativeShown, type RelBase } from '../reldates'
@@ -76,17 +77,30 @@ export function shownValue(def: ValueDef, value: Json | undefined, base?: RelBas
 export async function writeCell(store: WorkspaceStore, pager: TablePager | undefined, sourceId: string, field: FieldDef, recordId: string, input: Input, baseRev: number) {
   const operations = [writeOperation(sourceId, field, recordId, input, baseRev)]
   const dated = pager?.datedTree
+  const partition = pager?.partition
+  if (partition?.field_id === field.field_id) return false
+  const value = input === UNSET ? null : input
   let preconditions: unknown[] | undefined
-  if (dated && (field.field_id === dated.dateField || field.field_id === dated.decl.parent_field)) {
-    try {
-      const snapshot = await readTreeSnapshot(store.session, sourceId)
+  try {
+    if (dated && (field.field_id === dated.dateField || field.field_id === dated.decl.parent_field)) {
+      const snapshot = await readTreeSnapshot(store.session, sourceId, partition)
       preconditions = snapshot.preconditions
       const nodes = treeNodes(snapshot.rows, dated.decl, sourceId)
-      operations.push(...datedCellOps({ ...dated, sourceId, nodes }, recordId, field.field_id, input === UNSET ? null : input))
-    } catch (error) {
-      store.notify('error', error instanceof Error ? error.message : String(error))
-      return false
+      operations.push(...datedCellOps({ ...dated, partition, sourceId, nodes }, recordId, field.field_id, value))
+    } else if (partition) {
+      const ref = field.ref_table === sourceId ? recordRefId(value, sourceId) : null
+      const ids = ref && ref !== recordId ? [recordId, ref] : [recordId]
+      preconditions = await Promise.all(ids.map(async record_id => {
+        const row = pager.loaded().find(r => r.record_id === record_id) ??
+          (await store.session.read<QueryRow>(sourceId, { kind: 'table_record', record_id })).content
+        const field_id = partition.field_id
+        if (row.values[field_id] !== partition.value) throw new Error(aiwsT('aiworkspace.datasource.contacts.changed'))
+        return { target: { entity_id: sourceId, selector: { kind: 'table_cell', record_id, field_id } }, expect: { rev: row.revs[field_id] ?? 0 } }
+      }))
     }
+  } catch (error) {
+    store.notify('error', error instanceof Error ? error.message : String(error))
+    return false
   }
   const outcome = await store.submit({
     editId: cellEditId(sourceId, recordId, field.field_id), label: `${field.name} · ${recordId}`, mine: input === UNSET ? null : input, hasMine: true,

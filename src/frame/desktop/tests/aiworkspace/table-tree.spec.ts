@@ -1301,3 +1301,61 @@ test('Card renderer · one bad row, collaborative updates, virtual scrolling and
   await expect(root.locator('.aiws-card-main')).toContainText(updated)
   await expect.poll(workers).toBe(0)
 })
+
+test('A fixed tree partition owns every inserted row and scopes moves, dates and deletion to that partition', async ({ page, api }) => {
+  const ws = await treeWorkspace(api, `tree partitions ${Date.now()}`, {
+    fields: [...FIELDS, { field_id: 'branch', name: 'Branch', type: 'text' }],
+    view: {
+      config: { partition_field: 'branch', create_defaults: { branch: 'left' }, tree_date_field: 'due' },
+      fields: ['title', 'due', 'branch'].map(field_id => ({ field_id })),
+    },
+    records: [
+      { record_id: 'first', values: { title: 'First', branch: 'left', due: 'D0', order: 'b' } },
+      { record_id: 'next', values: { title: 'Next', branch: 'left', due: 'D1', order: 'd' } },
+      { record_id: 'foreign', values: { title: 'Foreign', branch: 'right', due: 'D0', order: 'c' } },
+      { record_id: 'linked', values: { title: 'Foreign child', branch: 'right', due: 'D0', order: 'b', parent: under('first') } },
+    ],
+  })
+  const before = await values(api, ws)
+  await openWorkspacePage(page, ALICE, ws.workspace_id, 'page')
+  await expect.poll(() => rowIds(page)).toEqual(['first:0', 'next:0'])
+  await cell(page, 'first', 'branch').locator('[data-col]').focus()
+  await page.keyboard.type('right')
+  await expect(cell(page, 'first', 'branch').locator('input')).toHaveCount(0)
+  await title(page, 'first').focus()
+  await page.keyboard.type('Edited')
+  await page.keyboard.press('Enter')
+  await expect.poll(async () => (await values(api, ws)).first.title).toBe('Edited')
+  await rowMenu(page, 'first', 'tree-add-child')
+  await expect(table(page).getByTestId('aiws-row')).toHaveCount(3)
+  await title(page, 'first').focus()
+  await paste(page, { 'text/plain': '- New root\n  - Sub-item' })
+  await expect(table(page).getByTestId('aiws-row')).toHaveCount(5)
+  const added = Object.entries(await values(api, ws)).filter(([id]) => !before[id])
+  expect(added).toHaveLength(3)
+  for (const [, row] of added) expect(row).toMatchObject({ branch: 'left', due: 'D0' })
+  const root = added.find(([, row]) => row.title === 'New root')!
+  expect(added.find(([, row]) => row.title === 'Sub-item')![1].parent).toMatchObject(under(root[0]))
+  await rowMenu(page, 'first', 'tree-move-to')
+  const picker = page.getByTestId('aiws-tree-move-pop')
+  await expect(option(picker, 'next')).toBeVisible()
+  await expect(option(picker, 'foreign')).toHaveCount(0)
+  await expect(option(picker, 'linked')).toHaveCount(0)
+  await option(picker, 'next').click()
+  await expect.poll(async () => (await values(api, ws)).first.due).toBe('D1')
+  await cell(page, 'first', 'due').locator('[data-col]').focus()
+  await page.keyboard.type('D2', { delay: 80 })
+  await page.keyboard.press('Enter')
+  await expect.poll(async () => (await values(api, ws)).first.due).toBe('D2')
+  const edited = await values(api, ws)
+  expect(edited.linked).toEqual(before.linked)
+  expect(edited.foreign).toEqual(before.foreign)
+  await rowMenu(page, 'first', 'delete-rows')
+  await page.getByTestId('aiws-table-confirm-ok').click()
+  await expect.poll(async () => (await values(api, ws)).first).toBeUndefined()
+  const after = await values(api, ws)
+  expect(after.foreign).toEqual(before.foreign)
+  expect(after.linked).toBeDefined()
+  expect(Object.keys(after)).toHaveLength(5)
+  await expectAllCommitted(page)
+})

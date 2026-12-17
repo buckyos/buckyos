@@ -47,7 +47,7 @@ import { registerControlKeys } from '../data/keys'
 import { paint, projectedAt, ProjectedView } from '../data/ProjectedView'
 import { MapStickers } from '../schedule/LinkedPhotos'
 import { useMapPresentation, useMapView } from '../schedule/state'
-import { paramExpression } from '../schedule/params'
+import { paramExpression, useViewParams } from '../schedule/params'
 import { FullscreenInsets, noFullscreenInsets, showFullscreen } from '../../canvas/fullscreen'
 import { ReadingContext, readingTarget } from '../../canvas/reading'
 import { optionToken } from '../../statusLook'
@@ -146,6 +146,14 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
   const stopsId = boundIds(bindings.stops)[0]
   const choicesId = boundIds(bindings.choices)[0]
   const schedule = useMapView(container, stopsId)
+  const lists = config.selection_list as { source?: { entity_id?: string }; field: string; param: string; description: string; title: string; empty: string; preview?: string } | undefined
+  const listSource = lists?.source?.entity_id
+  const { snapshot: collections } = useRecords(listSource)
+  const preferences = useViewParams(lists ? containerId : undefined)
+  const listField = lists?.field ?? ''
+  const focusId = lists && preferences.values[lists.param]
+  const chosenIds = (collections.rows.find(r => r.record_id === focusId) ?? collections.rows[0])?.values[listField]
+  const chosen = new Set(Array.isArray(chosenIds) ? chosenIds : [])
   const insets = useContext(FullscreenInsets)
   const phoneOverview = !printing && phone && host === 'page' && config.phone_overview === true
   const fieldMap = useMemo(() => {
@@ -216,6 +224,7 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
     return out
   }, [groups])
   const colorTokenOf = (p: Place) => {
+    if (lists) return chosen.has(p.id) ? '#08796a' : '#89969c'
     if (p.visit) return p.visit.color
     if (ordered) {
       const field = snapshots.get(p.sourceId)?.fields.find(f => f.field_id === 'category')
@@ -224,8 +233,8 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
     return colors.get(placing.get(p.key)?.group ?? '') ?? UNPLANNED_COLOR
   }
   const colorOf = (p: Place) => paint(colorTokenOf(p)) ?? UNPLANNED_COLOR
-  const numberOf = (p: Place) => p.visit ? String(p.visit.dayNumber) : placing.get(p.key)?.number ?? (projection?.visits.has(p.key) ? '?' : '')
-  const requested = projection ? null : mapDayFilter(view.day)
+  const numberOf = (p: Place) => lists ? (chosen.has(p.id) ? '✓' : '') : p.visit ? String(p.visit.dayNumber) : placing.get(p.key)?.number ?? (projection?.visits.has(p.key) ? '?' : '')
+  const requested = projection || lists ? null : mapDayFilter(view.day)
   const filter = requested !== null && groups.some((g) => g.key === requested) ? requested : null
   const shownGroups = useMemo(() => (filter === null ? groups : groups.filter((g) => g.key === filter)), [groups, filter])
   const routes = useMemo(() => {
@@ -234,7 +243,7 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
     return travelMode === 'walking' ? withDayWalks(list, groups) : list
   }, [config.routes, places, groups, travelMode, projection, ordered])
   const visibleRoutes = useMemo(() => filter === null || printing ? routes : routes.filter((r) => r.group === filter), [routes, filter, printing])
-  const showLines = overview || view.lines !== false
+  const showLines = !lists && (overview || view.lines !== false)
   const shownPlaces = useMemo(() => {
     if (filter === null) return places
     const stops = new Set(visibleRoutes.flatMap((r) => r.segments.map((s) => s.to)))
@@ -285,7 +294,10 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
   }, [viewEl])
 
   // ---- the camera: fitted to the places shown until the person moves it (per day shown)
-  const filterKey = projection ? schedule.paramKey : filter ?? '*'
+  const point = lists?.preview && preferences.values[lists.preview]
+  const [lat, lon] = typeof point === 'string' && point ? point.split(',').map(Number) : []
+  const preview = Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180
+  const filterKey = preview ? 'preview:' + point : projection ? schedule.paramKey : filter ?? '*'
   const mapPins = useMemo(() => [...shownLocated, ...locations], [shownLocated, locations])
   const fitPoints = useMemo(() => {
     if (!showLines) return mapPins
@@ -297,7 +309,7 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
   const fitted = useMemo(() => tools ? fitVisits(fitPoints, viewSize, insets, tools)
     : fitCamera(fitPoints, viewSize, { padding: phone ? 40 : 56, maxZoom: 16 }), [fitPoints, viewSize, phone, tools, insets])
   const [moved, setMoved] = useState<{ filter: string; cam: Camera } | null>(null)
-  const cam = moved && moved.filter === filterKey ? moved.cam : fitted
+  const cam = moved && moved.filter === filterKey ? moved.cam : preview ? { lat, lon, zoom: 15 } : fitted
   const moveTo = (next: Camera) => setMoved({ filter: filterKey, cam: next })
   const requestedStop = overview && insets === noFullscreenInsets ? undefined : schedule.selected
   const focus = overview && requestedStop?.from === 'extension' ? requestedStop.focus : undefined
@@ -396,11 +408,21 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
     setPicking(null)
     setPopover({ kind: 'record', sourceId: mainSource, state: recordId ? { kind: 'edit', recordId } : { kind: 'new', focusPaste: true } })
   }
-  const insertPlace = async (recordId: string, values: Record<string, Json>) => {
+  const insertPlace = async (recordId: string, values: Record<string, Json>, addTo?: string) => {
     if (!mainSource || !canAdd) throw new Error(noWrite)
+    const operations: Operation[] = [insertRecordOp(mainSource, placeTable.fields, recordId, values)]
+    if (addTo) {
+      const row = collections.rows.find(r => r.record_id === addTo)
+      if (!row || !listSource || !writable(listSource)) throw new Error(noWrite)
+      const ids = row.values[listField] ?? []
+      if (!Array.isArray(ids)) throw new Error(t('aiworkspace.map.invalidBindings'))
+      operations.push({ op: 'table.set_values', source_id: listSource, values: [
+        { record_id: addTo, field_id: listField, value: [...new Set([...ids, recordId])], expect: { rev: row.revs[listField] ?? 0 } },
+      ] })
+    }
     const outcome = await store.submit({
       editId: `record:${mainSource}:${recordId}`, label: t('aiworkspace.map.addOne', { title: String(values.title) }),
-      operations: [insertRecordOp(mainSource, placeTable.fields, recordId, values)],
+      operations,
     })
     if (outcome.status === 'accepted' || outcome.status === 'saved_locally') {
       if (!container?.binding_selectors?.[mainSource]) sets.get(mainSource)?.inserted(recordId, values, outcome.status === 'accepted' ? outcome.seq : outcome.provisional_seq)
@@ -408,9 +430,10 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
     }
     return outcome
   }
-  const addPlace = async (recordId: string, title: string, at: LatLon) => {
+  const addPlace = async (recordId: string, title: string, at: LatLon, note?: string, addTo?: string) => {
     const group = filter !== null && filter !== '' ? groups.find((g) => g.key === filter) : undefined
     const values: Record<string, Json> = { title, lat: round6(at.lat), lon: round6(at.lon) }
+    if (note && lists?.description) values[lists.description] = note
     if (group) {
       if (group.day !== null) values.day = group.day
       else if (group.date) values.date = group.date
@@ -421,7 +444,7 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
       setPopover({ kind: 'record', sourceId: mainSource, state: { kind: 'new' }, starts: values })
       return
     }
-    const outcome = await insertPlace(recordId, values)
+    const outcome = await insertPlace(recordId, values, addTo)
     if (outcome.status !== 'accepted' && outcome.status !== 'saved_locally') throw new Error(outcomeReason(outcome) || t('aiworkspace.data.record.addFailed'))
     setPopover(current => current === popover ? null : current)
     notifyPlaceAdded(store, openPlaceForm, recordId)
@@ -655,7 +678,7 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
   const header = (
     <div className="aiws-dc-head" data-testid={`aiws-map-head-${containerId}`}>
       {host !== 'flow' && <span className="aiws-dc-title">{container.title || t('aiworkspace.map.title')}</span>}
-      {!projection && groups.length > 0 && !printing && (
+      {!lists && !projection && groups.length > 0 && !printing && (
         <div className="aiws-map-days" role="radiogroup" aria-label={t('aiworkspace.map.days')} data-testid={`aiws-map-days-${containerId}`}>
           <button type="button" role="radio" aria-checked={filter === null} className={`aiws-map-day${filter === null ? ' is-on' : ''}`} {...controlInputProps(active)} data-testid="aiws-map-day-all"
             onClick={() => ctl.set({ day: 'all' })}>{t('aiworkspace.map.allDays')}</button>
@@ -668,8 +691,8 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
           ))}
         </div>
       )}
-      {(projection || groups.length === 0 || printing) && <span className="aiws-dc-spacer" />}
-      {!printing && (projection ? shownGroups.length > 0 : shownRoutes.length > 0 || canBind) && (
+      {(lists || projection || groups.length === 0 || printing) && <span className="aiws-dc-spacer" />}
+      {!lists && !printing && (projection ? shownGroups.length > 0 : shownRoutes.length > 0 || canBind) && (
         <button type="button" className="aiws-map-day aiws-map-route-button" {...controlInputProps(active)} data-testid={`aiws-map-route-list-${containerId}`}
           onClick={(e) => { setPicking(null); setPopover({ kind: 'routes', anchor: anchorOf(e.currentTarget) }) }}>
           <Route size={14} aria-hidden="true" />{t('aiworkspace.map.routes')}{shownRoutes.length > 0 && <b>{shownRoutes.length}</b>}
@@ -708,6 +731,8 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
   const layout = tools && visitLayout(shownLocated, cam, viewSize, insets, selected, projection?.arrows ?? [], shownRoutes, tools)
   const highlighted = overview && selected ? byKey.get(selected) : undefined
   const otherPins = highlighted && !highlighted.visit && !candidates.includes(highlighted) ? [...candidates, highlighted] : candidates
+  const pending = lists && popover?.kind === 'new' ? popover.at : preview ? { lat, lon } : undefined
+  const pointer = pending && screenPoint(cam, viewSize, pending.lat, pending.lon)
   const pinNodes: ProjectedNode[] = []
   const anchors: { key: string; id: string; sourceId: string; at: Point }[] = []
   const pins = [...shownLocated].sort((a, b) => (b.lat ?? 0) - (a.lat ?? 0))
@@ -822,6 +847,7 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
               style={{ left: tile.left, top: tile.top, width: tile.size, height: tile.size }} onError={(e) => { e.currentTarget.style.visibility = 'hidden' }} />
           ))}
         </div>
+        {pointer && <MapPin data-testid="aiws-map-preview-pin" size={28} style={{ position: 'absolute', pointerEvents: 'none', left: pointer.x - 14, top: pointer.y - 28, color: '#bc412a', zIndex: 3 }} />}
         {otherPins.map(place => {
           if (!located(place)) return null
           const { x, y } = screenPoint(cam, viewSize, place.lat, place.lon)
@@ -966,7 +992,10 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
       )}
       {popover?.kind === 'new' && canAdd && (
         <ControlPanel anchor={popover.anchor} onClose={() => setPopover(null)} label={t('aiworkspace.map.newPlace')} width={300} testId={`aiws-map-popover-${containerId}`}>
-          <NewPlace key={mainSource} onAdd={(id, title) => addPlace(id, title, popover.at)} />
+          <NewPlace key={mainSource} at={popover.at} options={lists && { title: lists.title, empty: lists.empty,
+            description: placeTable?.fields.find(f => f.field_id === lists.description)?.name,
+            rows: listSource && writable(listSource) ? collections.rows.map(r => [r.record_id, String(r.values[collections.titleField ?? 'title'] || r.record_id)]) : [] }}
+            onAdd={(id, title, note, addTo) => addPlace(id, title, popover.at, note, addTo)} />
         </ControlPanel>
       )}
       {popover?.kind === 'legs' && legsGroup && (
@@ -1010,7 +1039,13 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
 }
 
 /** A new place's name (its location is the point tapped). */
-function NewPlace({ onAdd }: { onAdd: (id: string, title: string) => Promise<void> }) {
+function NewPlace({ onAdd, at, options }: {
+  at: LatLon
+  options?: { title: string; empty: string; description?: string; rows: [string, string][] }
+  onAdd: (id: string, title: string, note?: string, addTo?: string) => Promise<void>
+}) {
+  const [note, setNote] = useState('')
+  const [list, setList] = useState('')
   const { t } = useAiwsText()
   const [id] = useState(() => newRecordId('p'))
   const [title, setTitle] = useState('')
@@ -1021,11 +1056,17 @@ function NewPlace({ onAdd }: { onAdd: (id: string, title: string) => Promise<voi
     if (!title.trim() || busy) return
     setBusy(true)
     setError('')
-    try { await onAdd(id, title.trim()) } catch (e) { setError(describeError(e)) } finally { setBusy(false) }
+    try { await onAdd(id, title.trim(), note.trim(), list) } catch (e) { setError(describeError(e)) } finally { setBusy(false) }
   }
   return (
     <form className="aiws-map-new" onSubmit={submit}>
+      {options && <output>{round6(at.lat)}, {round6(at.lon)}</output>}
       <input autoFocus value={title} disabled={busy} placeholder={t('aiworkspace.map.namePlaceholder')} aria-label={t('aiworkspace.map.namePlaceholder')} data-testid="aiws-map-new-title" onChange={(e) => setTitle(e.target.value)} />
+      {options?.description && <textarea aria-label={options.description} placeholder={options.description} data-testid="aiws-map-new-description" disabled={busy} value={note} onChange={e => setNote(e.target.value)} />}
+      {!!options?.rows.length && <select aria-label={options.title} disabled={busy} data-testid="aiws-map-new-list" value={list} onChange={e => setList(e.target.value)}>
+        <option value="">{options.empty}</option>
+        {options.rows.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+      </select>}
       {error && <div role="alert" className="aiws-error">{error}</div>}
       <div className="aiws-ctl-form-actions">
         <button type="submit" className="aiws-primary" disabled={!title.trim() || busy} data-testid="aiws-map-new-add">{t('aiworkspace.map.add')}</button>

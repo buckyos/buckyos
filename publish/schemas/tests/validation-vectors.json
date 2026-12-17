@@ -104,6 +104,16 @@
    "problems": []
   },
   {
+   "name": "valid: season without fixed dates or group preferences",
+   "data": { "destination": { "name": "京都" }, "month": "秋天", "days": "5", "team_size": "六人", "accounting": "off" },
+   "problems": []
+  },
+  {
+   "name": "missing: season or rough month",
+   "data": { "destination": { "name": "Kyoto" }, "month": " ", "days": "5", "team_size": "6", "accounting": "off" },
+   "problems": [{ "pointer": "/month", "keyword": "pattern" }]
+  },
+  {
    "name": "missing: roster or planning details",
    "data": {
     "destination": {

@@ -155,6 +155,8 @@ function bootstrap(nonce: string, locale: string, version: number, canPresent: b
     ${version >= 8 ? `groups: function(){ return call('input', { name: '', what: 'groups' }); },
     openPermissions: function(){ return call('command', { name: 'permissions' }); },
     openNote: function(id){ return call('command', { name: 'note', value: id }); },
+    focusBlock: function(id){ return call('command', { name: 'focusBlock', value: id }); },
+    sendToAgent: function(text, requestId){ return call('command', { name: 'sendToAgent', value: { text: text, requestId: requestId } }); },
     openVisit: function(record){ return call('command', { name: 'visit', value: record }); },
     addPhotos: function(record){ return call('command', { name: 'photos', value: record }); },
     previewFiles: function(dir, names, start){ return call('command', { name: 'preview', value: { dir, names, start } }); },
@@ -305,6 +307,7 @@ export class HtmlRuntime {
   private readonly version: number
   /** A pointer or key gesture happened inside the mounted Block: until then `emit` is refused (§6.7). */
   private gestured = false
+  private agentGesture = false
   /** Called when the extension reports an uncaught error. */
   onCrash: ((message: string) => void) | null = null
 
@@ -449,7 +452,10 @@ export class HtmlRuntime {
         }
         return
       case 'gesture':
-        if (this.version >= 8 && navigator.userActivation?.isActive) this.gestured = true
+        if (this.version >= 8 && navigator.userActivation?.isActive) {
+          this.gestured = true
+          this.agentGesture = true
+        }
         return
       case 'ready':
         if (this.readyResolve) {
@@ -541,10 +547,17 @@ export class HtmlRuntime {
         return need(this.bridge.params)(p.action, p.arg ?? null)
       case 'page': return need(this.bridge.page)(p.spec, p.open === true)
       case 'command':
-        if (['visit', 'photos', 'preview'].includes(String(p.name)) && !navigator.userActivation?.isActive) {
-          throw new Error(aiwsT('aiworkspace.extension.emitBeforeGesture', { name: String(p.name) }))
+        if (typeof p.name !== 'string') throw new Error('Invalid command')
+        if (p.name === 'sendToAgent') {
+          if (!this.agentGesture || !navigator.userActivation?.isActive || document.activeElement !== this.frame) {
+            throw new Error(aiwsT('aiworkspace.extension.emitBeforeGesture', { name: p.name }))
+          }
+          this.agentGesture = false
         }
-        return need(this.bridge.command)(String(p.name), p.value ?? null)
+        if (['visit', 'photos', 'preview'].includes(p.name) && !navigator.userActivation?.isActive) {
+          throw new Error(aiwsT('aiworkspace.extension.emitBeforeGesture', { name: p.name }))
+        }
+        return need(this.bridge.command)(p.name, p.value ?? null)
       case 'expand':
         if (typeof p.height === 'number' && Number.isFinite(p.height)) {
           const width = typeof p.width === 'number' && Number.isFinite(p.width) && p.width > 0 ? Math.min(1200, p.width) : undefined

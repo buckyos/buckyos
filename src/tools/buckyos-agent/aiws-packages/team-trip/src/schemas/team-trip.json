@@ -2,24 +2,24 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://ndn.buckyos.org/schemas/team-trip/v0.json",
   "title": "Team trip",
-  "description": "Start planning with an approximate month, duration and group description, or supply a known roster and optional exact dates.",
+  "description": "Start planning with a season or month, duration and group description, or supply a known roster and optional exact dates.",
   "x-buckyos:obj-type": "team-trip",
   "type": "object",
   "additionalProperties": false,
   "required": ["destination"],
   "anyOf": [
     { "required": ["members"] },
-    { "required": ["month", "days", "team_size", "team_type", "accounting"] }
+    { "required": ["month", "days", "team_size", "accounting"] }
   ],
   "if": { "required": ["accounting"], "properties": { "accounting": { "const": "on" } } },
   "then": { "required": ["currency"] },
   "else": { "not": { "required": ["currency"] } },
   "properties": {
     "destination": { "$ref": "https://ndn.buckyos.org/schemas/place/v0.json", "title": "Destination" },
-    "month": { "type": "string", "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$", "title": "Approximate month" },
+    "month": { "type": "string", "pattern": "\\S", "maxLength": 160, "title": "Season or month" },
     "days": { "type": "string", "pattern": "^[1-9][0-9]{0,2}$", "title": "Approximate number of days" },
     "team_size": { "type": "string", "pattern": "\\S", "maxLength": 160, "title": "Group size" },
-    "team_type": { "type": "string", "pattern": "\\S", "maxLength": 1000, "title": "Group and preferences" },
+    "team_type": { "type": "string", "maxLength": 1000, "title": "Group and preferences" },
     "accounting": { "type": "string", "enum": ["off", "on"], "title": "Track expenses" },
     "currency": { "type": "string", "pattern": "^[A-Z]{3}$", "title": "Default currency" },
     "note": { "type": "string", "maxLength": 2000, "title": "Additional requests" },

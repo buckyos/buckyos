@@ -133,7 +133,13 @@ function EditRecord({ state, onCheckin, recordId, sourceId, schemaId, cellId, bi
   const listed = index >= 0 ? rows[index] : undefined
   // a record outside the loaded rows (a link, a record the filter no longer shows): read on its own
   const version = useVersion(`e:${sourceId}`)
-  const load = useCallback(() => (listed ? Promise.resolve(null) : store.session.read<QueryRow>(sourceId, { kind: 'table_record', record_id: recordId })), [listed, store, sourceId, recordId])
+  const load = useCallback(async () => {
+    if (listed) return null
+    const result = await store.session.read<QueryRow>(sourceId, { kind: 'table_record', record_id: recordId })
+    const scope = pager?.partition
+    if (scope && result.content.values[scope.field_id] !== scope.value) throw new Error(t('aiworkspace.data.table.viewBroken'))
+    return result
+  }, [listed, store, sourceId, recordId, pager, t])
   const alone = useLoad<ReadOk<QueryRow> | null>(load, listed ? 0 : version)
   const row: QueryRow | undefined = listed ?? (alone.data ? { ...alone.data.content, record_id: recordId } : undefined)
   useEffect(() => { if (index >= 0) pager?.ensure(index + 2) }, [pager, index])

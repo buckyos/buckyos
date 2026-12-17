@@ -12,11 +12,13 @@ import { describeError, type WorkspaceSession } from '../api/session'
 import type { CommitEvent, Diagnostic, FilterNode, Json, QueryParams, QueryRow, RowOrder, SortSpec, TreeDecl } from '../api/types'
 import { aiwsT } from '../i18n'
 import { Emitter } from '../state/emitter'
+import type { TablePartition } from './table/tree'
 
 const PAGE = 200
 const MAX_PAGE = 1000
 
 export interface PagerQuery {
+  partition?: TablePartition
   params?: Record<string, Json>
   paused?: boolean
   compare?: (a: QueryRow, b: QueryRow) => number
@@ -121,6 +123,7 @@ export class TablePager {
   }
 
   snapshot = (): PagerSnapshot => this.cached
+  get partition() { return this.query.partition }
   get datedTree() { return this.query.datedTree }
 
   private build(): PagerSnapshot {
@@ -175,6 +178,13 @@ export class TablePager {
     }
   }
 
+  private async page(limit: number, cursor: string | null) {
+    const page = await this.session.query(this.params(limit, cursor))
+    const partition = this.partition
+    if (partition && page.rows.some(row => row.values[partition.field_id] !== partition.value)) throw new Error(aiwsT('aiworkspace.data.table.viewBroken'))
+    return page
+  }
+
   /** The rows up to the last match the limit allows; true when the limit ends them here. */
   private limited(rows: QueryRow[]): boolean {
     const limit = this.query.matchLimit ?? null
@@ -218,7 +228,7 @@ export class TablePager {
         }
         if (this.done || this.shown.length >= this.wanted) break
         const limit = Math.min(MAX_PAGE, Math.max(PAGE, this.wanted - this.shown.length))
-        const page = await this.session.query(this.params(limit, this.cursor))
+        const page = await this.page(limit, this.cursor)
         if (generation !== this.generation) return
         const rows = [...this.rows, ...page.rows]
         const cut = this.limited(rows)
@@ -232,7 +242,7 @@ export class TablePager {
       }
     } catch (error) {
       if (generation !== this.generation) return
-      if (this.query.compare || this.query.datedTree) { this.rows = []; this.total = 0; this.done = true }
+      if (this.query.compare || this.query.datedTree || this.partition) { this.rows = []; this.total = 0; this.done = true }
       this.error = error instanceof ServiceFailure
         ? { code: error.code, subCode: error.subCode, text: error.message, data: error.data }
         : { code: 'UNAVAILABLE', text: describeError(error) }
@@ -254,7 +264,7 @@ export class TablePager {
     let total = 0
     let diagnostics: Diagnostic[] = []
     while (!done && rows.length < target) {
-      const page = await this.session.query(this.params(Math.min(MAX_PAGE, Math.max(PAGE, target - rows.length)), cursor))
+      const page = await this.page(Math.min(MAX_PAGE, Math.max(PAGE, target - rows.length)), cursor)
       if (generation !== this.generation) return
       rows.push(...page.rows)
       const cut = this.limited(rows)
@@ -281,7 +291,7 @@ export class TablePager {
     let total = 0
     const target = this.query.compare ? 20_000 : limit
     for (;;) {
-      const page = await this.session.query(this.params(Math.min(MAX_PAGE, target - rows.length), cursor))
+      const page = await this.page(Math.min(MAX_PAGE, target - rows.length), cursor)
       if (generation !== this.generation) return { rows: [], total: 0 }
       rows.push(...page.rows)
       total = page.total

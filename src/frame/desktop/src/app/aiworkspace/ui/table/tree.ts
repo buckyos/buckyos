@@ -14,6 +14,18 @@ import { placeRow } from './rowOrder'
 
 export type RowNode = TreeNode<QueryRow>
 
+export interface TablePartition { op: 'cmp'; field_id: string; operator: 'eq'; value: string | number | boolean }
+
+export function tablePartition(config?: Record<string, Json>): TablePartition | null | undefined {
+  const field_id = config?.partition_field
+  if (!field_id) return undefined
+  const defaults = config?.create_defaults
+  if (typeof field_id !== 'string' || !defaults || typeof defaults !== 'object' || Array.isArray(defaults)) return null
+  const value = defaults[field_id]
+  if (!(typeof value === 'string' && value || typeof value === 'number' || typeof value === 'boolean')) return null
+  return { op: 'cmp', field_id, operator: 'eq', value }
+}
+
 /** How far a level is indented, and the room of the fold arrow before a title (px). */
 export const TREE_INDENT = 18
 export const TREE_ARROW = 20
@@ -37,14 +49,14 @@ export function viewNodes(rows: readonly QueryRow[]): RowNode[] {
 
 /** A move needs the entire subtree, including folded rows, later pages and rows omitted by a filter.
  * Guard the read against a concurrent insertion or reparenting that cell-level revisions alone would miss. */
-export async function readTreeSnapshot(session: WorkspaceSession, sourceId: string) {
+export async function readTreeSnapshot(session: WorkspaceSession, sourceId: string, partition?: TablePartition) {
   const rows: QueryRow[] = []
   let cursor: string | undefined
   let rev: number | undefined
   for (let pages = 0; pages < 100; pages++) {
-    const page = await session.query({ source_id: sourceId, tree: false, limit: 1000, consistency: 'best_effort', ...(cursor ? { cursor } : {}) })
+    const page = await session.query({ source_id: sourceId, tree: false, filter: partition, limit: 1000, consistency: 'best_effort', ...(cursor ? { cursor } : {}) })
     rev ??= page.content_rev
-    if (page.content_rev !== rev) break
+    if (page.content_rev !== rev || (partition && page.rows.some(row => row.values[partition.field_id] !== partition.value))) break
     rows.push(...page.rows)
     if (!page.next_cursor) {
       if (rows.length !== page.total) break
@@ -63,6 +75,7 @@ export async function readAllRows(session: WorkspaceSession, sourceId: string): 
 
 /** What an edit of the tree works on. */
 export interface TreeEdit {
+  partition?: TablePartition
   sourceId: string
   decl: TreeDecl
   /** Explicitly configured date inherited from the root, independent of any time-of-day fields. */
@@ -101,7 +114,13 @@ function topmost(edit: TreeEdit, ids: Iterable<string>): QueryRow[] {
 
 const siblingsOf = (nodes: readonly RowNode[], parent: string | null) => nodes.filter((n) => (n.parent?.record_id ?? null) === parent)
 
-type Position = Pick<TreeEdit, 'sourceId' | 'decl' | 'nodes' | 'dateField' | 'dateBase'>
+type Position = Pick<TreeEdit, 'sourceId' | 'decl' | 'nodes' | 'dateField' | 'dateBase' | 'partition'>
+
+function checkPosition(edit: Position, ...ids: (string | null | undefined)[]) {
+  if (edit.partition && ids.some(id => id && !edit.nodes.some(node => node.row.record_id === id))) {
+    throw new Error(aiwsT('aiworkspace.datasource.contacts.changed'))
+  }
+}
 
 function dateOf(nodes: readonly RowNode[], field: string, id: string) {
   const value = nodes.find(n => n.row.record_id === id)?.row.values[field]
@@ -134,6 +153,7 @@ export function datedCellOps(edit: Position & { dateField: string }, id: string,
   if (!row) throw new Error(aiwsT('aiworkspace.datasource.contacts.changed'))
   const changedDate = field === dateField
   const parent = changedDate ? null : recordRefId(value, sourceId)
+  checkPosition(edit, parent)
   const day = changedDate ? (typeof value === 'string' ? value : null) : dateOf(nodes, dateField, parent ?? id)
   if (changedDate && day === (row.values[field] ?? null)) return []
   const changes: Record<string, Json> = {}
@@ -151,8 +171,10 @@ export function datedCellOps(edit: Position & { dateField: string }, id: string,
 export function orderedInsert(edit: Position, draft: Record<string, Json>) {
   const { nodes, decl, dateField, sourceId } = edit
   const parent = recordRefId(draft[decl.parent_field], sourceId)
+  checkPosition(edit, parent)
   const day = !dateField ? null : parent ? dateOf(nodes, dateField, parent) : (typeof draft[dateField] === 'string' ? draft[dateField] : null)
   const values = { ...draft }
+  if (edit.partition) values[edit.partition.field_id] = edit.partition.value
   if (parent && dateField) {
     if (day === null) delete values[dateField]
     else values[dateField] = day
@@ -171,6 +193,7 @@ export function orderedInsert(edit: Position, draft: Record<string, Json>) {
 
 function place(edit: TreeEdit, change: TreeChange, rows: QueryRow[], at: Place) {
   if (rows.length === 0) return
+  checkPosition(edit, at.parent, at.after, at.dateFrom)
   const field = edit.dateField
   const dateSource = at.parent ?? at.dateFrom ?? at.after
   const day = field && dateSource ? dateOf(edit.nodes, field, dateSource) : null
@@ -282,6 +305,7 @@ export function dropDepths(above: QueryRow | undefined, below: QueryRow | undefi
 
 /** The values a new sub-item of `parentId` starts with: its parent and, with an order field, the key of the last place. */
 export function childValues(edit: Position, parentId: string): Record<string, Json> {
+  checkPosition(edit, parentId)
   const key = orderKeyAt(edit.nodes, edit.decl, { parent: parentId })
   return { [edit.decl.parent_field]: recordRef(edit.sourceId, parentId) as unknown as Json,
     ...(edit.dateField ? { [edit.dateField]: dateOf(edit.nodes, edit.dateField, parentId) } : {}),
@@ -291,6 +315,7 @@ export function childValues(edit: Position, parentId: string): Record<string, Js
 /** The values a new record next to `anchorId` starts with: the same parent, and the key of the place before or after
  * it among its siblings. */
 export function siblingValues(edit: Position, anchorId: string, side: 'before' | 'after'): Record<string, Json> {
+  checkPosition(edit, anchorId)
   const node = edit.nodes.find((n) => n.row.record_id === anchorId)
   if (!node) return {}
   const parent = node.parent?.record_id ?? null
@@ -344,6 +369,7 @@ export function outlineSize(nodes: readonly OutlineNode[]): number {
 /** An indented list as records at `at`, level by level: one insert, parents before their sub-items. */
 export function outlineOps(edit: TreeEdit, fields: readonly FieldDef[], titleField: FieldDef, outline: readonly OutlineNode[], at: TreePlace, newId: () => string): { operation: Operation; ids: string[] } | null {
   const { decl, sourceId, core } = edit
+  checkPosition(edit, at.parent, at.after)
   const from = at.parent ?? at.after
   const day = edit.dateField && from ? dateOf(edit.nodes, edit.dateField, from) : null
   const local = atDate(edit, at.parent, day)
@@ -353,6 +379,7 @@ export function outlineOps(edit: TreeEdit, fields: readonly FieldDef[], titleFie
     const id = newId()
     const op = insertRecordOp(sourceId, fields, id, {
       [titleField.field_id]: node.text,
+      ...(edit.partition ? { [edit.partition.field_id]: edit.partition.value } : {}),
       ...(day && edit.dateField ? { [edit.dateField]: day } : {}),
       ...(parent ? { [decl.parent_field]: recordRef(sourceId, parent) as unknown as Json } : {}),
       ...(key && decl.order_field ? { [decl.order_field]: key } : {}),

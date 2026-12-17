@@ -18,6 +18,8 @@ import { openPermissions } from '../permissions/requests'
 import { ALL_AUTO } from '@controls/placement'
 import { requestCoverDialog } from '../cover/cover'
 import { openJarvis } from '../jarvis/open'
+import { CONTEXT_HEADER, objectUrl } from '../jarvis/context'
+import { panelAgent, sendToPanelSession } from '../jarvis/session'
 import { listDirectory } from '../directory/listing'
 import { instantiatePage } from './pages'
 import { readable } from '../canvas/reading'
@@ -27,7 +29,7 @@ import { canPresentMap, presentMap } from '../controls/schedule/state'
 import { extensionParams, watchParams, readOverrides, surfaceOf } from '../controls/schedule/params'
 import { numericPlacement } from '../canvas/layout'
 import { unwrap } from '../../api/client'
-import { bytesToBase64, randomId } from '../../api/ids'
+import { bytesToBase64, ID_PATTERN, randomId } from '../../api/ids'
 import type {
   CellPayload, EntityEnvelope, FieldDef, Json, KeyedContent, Operation, QueryPage, QueryParams, QueryRow, RecordContent, Reference, Result, RichTextContent, Selector, StoredPlacement, TableSourceContent,
 } from '../../api/types'
@@ -48,6 +50,7 @@ export type HtmlPanel =
 
 export interface BridgeTarget {
   canvas?: CanvasOutline | null
+  agentTasks?: boolean
   /** A standalone map starts its presenter for this map alone. Canvas runtimes may serve several maps. */
   placeDetails?: boolean | string
   showPanel?: (panel: HtmlPanel) => void
@@ -469,6 +472,36 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
       active()
       if (!interactive || !readable(store.outline.get(target.cell.entity_id))) throw new Error('Inactive control')
       if (name === 'confirm') return window.confirm(String(value))
+      if (name === 'focusBlock') {
+        const surface = surfaceOf(store, target.cell.entity_id)
+        if (!surface || !target.openEntity || typeof value !== 'string' || !available(value) ||
+          store.outline.get(value)?.type_id !== 'buckyos.cell' || surfaceOf(store, value) !== surface) return limit()
+        target.openEntity(value)
+        return null
+      }
+      if (name === 'sendToAgent') {
+        const { requestId, text } = (value ?? {}) as Record<string, Json>
+        const id = target.cell.entity_id
+        const check = () => {
+          if (!target.agentTasks || !available(id) || !store.outline.get(id)?.capabilities.includes('update')) limit()
+          if (store.session.status().kind !== 'live') throw new Error(aiwsT('aiworkspace.shell.needsOnline'))
+          if (store.session.offline?.pending().some(p => p.request.operations.some(op => {
+            const items = op.op === 'table.insert_records' ? op.records : op.op === 'table.set_values' ? op.values : null
+            return Array.isArray(items) && items.some(r => r?.record_id === requestId)
+          }))) throw new Error(aiwsT('aiworkspace.extension.snapshotNotSaved'))
+        }
+        check()
+        if (typeof requestId !== 'string' || !ID_PATTERN.test(requestId) ||
+          typeof text !== 'string' || !text.trim() || text.length > 12000) return limit()
+        const workspace = store.session.workspaceId
+        const message = [text, '', CONTEXT_HEADER, 'workspace: ' + objectUrl(workspace),
+          'block: ' + objectUrl(workspace, id), 'request: ' + requestId].join('\n')
+        if (!window.confirm(aiwsT('aiworkspace.foot.send') + '\n\n' + message)) return false
+        const agent = await panelAgent()
+        if (!agent) throw new Error(aiwsT('aiworkspace.jarvis.none') + ' ' + aiwsT('aiworkspace.jarvis.noneHint'))
+        await sendToPanelSession(agent, message, { workspace, requestId, check })
+        return true
+      }
       if (name === 'cover' && store.outline.get('root')?.capabilities.includes('manage')) {
         requestCoverDialog(store)
         return null

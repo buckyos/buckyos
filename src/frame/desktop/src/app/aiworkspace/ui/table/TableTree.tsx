@@ -111,10 +111,11 @@ export function useTableTree(a: TableTreeArgs): TableTree {
   /** The whole table as its tree, read now: every sibling and the versions an edit is expected at. */
   const readEdit = async (): Promise<TreeEdit | null> => {
     if (!decl) return null
-    const { rows, preconditions } = await readTreeSnapshot(store.session, sourceId)
+    const partition = pager.partition
+    const { rows, preconditions } = await readTreeSnapshot(store.session, sourceId, partition)
     return {
-      sourceId, decl, nodes: treeNodes(rows, decl, sourceId, a.rowOrder), view: pager.snapshot().rows, core: store.core, rowOrder: a.rowOrder,
-      ...(tasks || notice || pager.datedTree ? { preconditions } : {}),
+      sourceId, decl, partition, nodes: treeNodes(rows, decl, sourceId, a.rowOrder), view: pager.snapshot().rows, core: store.core, rowOrder: a.rowOrder,
+      ...(tasks || notice || pager.datedTree || partition ? { preconditions } : {}),
       ...(pager.datedTree ? { dateField: pager.datedTree.dateField, dateBase: pager.datedTree.dateBase } : {}),
       ordersRows: !decl.order_field && !a.sorted && (a.sourceMode || a.canEditView),
     }

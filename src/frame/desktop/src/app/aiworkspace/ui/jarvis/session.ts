@@ -47,8 +47,10 @@ export function panelSession(of: PanelAgent): Promise<string> {
 }
 
 /** A message of the viewer to the Agent in that conversation (a data source the owner asks it for). */
-export async function sendToPanelSession(of: PanelAgent, text: string): Promise<void> {
+export async function sendToPanelSession(of: PanelAgent, text: string, task?: { workspace: string; requestId: string; check?: () => void }): Promise<void> {
   const sessionId = await panelSession(of)
   const backend = await loadConversationBackend()
-  await backend.send(sessionId, { text })
+  if (!task) return backend.send(sessionId, { text })
+  task.check?.()
+  await backend.post(sessionId, { content: text, attachments: [], idempotencyKey: 'aiws:' + task.workspace + ':' + task.requestId })
 }

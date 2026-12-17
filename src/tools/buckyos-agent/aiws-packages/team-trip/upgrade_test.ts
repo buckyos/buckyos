@@ -137,7 +137,7 @@ Deno.test("mobile album defaults are confined to the two phone entries and never
   const source = { view: { type: "directory" }, source_ref: { entity_id: "another-dir" } };
   assert.equal(phonePhotoUpdate("photos", "page-photos", source, warnings), undefined);
   assert.deepEqual(warnings, ["photos: moved or modified"]);
-  for (const id of ["prep-photos", "stamps"]) {
+  for (const id of ["materials-1", "stamps"]) {
     assert.equal(Object.hasOwn((creates.get(id)!.payload as { config: object }).config, "mobile_album"), false);
   }
 });
@@ -155,9 +155,9 @@ Deno.test("Team Trip keeps its Notes page, independent preference table and surf
   assert.deepEqual(config.extend_to_edges, config.default_note_wall);
   assert(config.context_actions);
   assert.deepEqual(payload("tips-1").source_ref, { entity_id: "tips" });
-  for (const wish of ["places-wish-w", "itinerary-wish-w"]) {
-    assert((payload(wish).inputs as { entity_id: string }[]).some(e => e.entity_id === "tips"));
-  }
+  assert.equal(creates.has("places-wish-w"), false);
+  assert.equal(creates.has("itinerary-wish-w"), false);
+  assert.equal((payload("organizer").config as Record<string, unknown>).agent_tasks, true);
   const overview = payload("page-itinerary").config as { toolbar: { zones: { quick: { items: { action: string; target: unknown }[] } } } };
   assert.deepEqual(overview.toolbar.zones.quick.items.find(i => i.action === "note")?.target, { entity_id: "page-tips" });
   const template = JSON.parse(Deno.readTextFileSync(new URL("./aiws-manifest.json", import.meta.url))).workspace_templates[0];

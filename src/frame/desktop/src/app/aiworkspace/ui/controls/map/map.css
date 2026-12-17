@@ -203,7 +203,7 @@
 .aiws-ctl-sheet .aiws-map-segments .aiws-map-route-go { min-width: 40px; }
 .aiws-root .aiws-ctl-sheet .aiws-map-route-form :is(input, select, textarea) { font-size: 16px; min-height: 40px; }
 .aiws-map-new { display: flex; flex-direction: column; gap: 8px; }
-.aiws-map-new input { font: inherit; font-size: 14px; padding: 6px 8px; border: 1px solid var(--cp-border); border-radius: 6px; background: var(--cp-surface-opaque, var(--cp-surface)); color: var(--cp-text); }
+.aiws-map-new :is(input, textarea, select) { font: inherit; font-size: 14px; padding: 6px 8px; border: 1px solid var(--cp-border); border-radius: 6px; background: var(--cp-surface-opaque, var(--cp-surface)); color: var(--cp-text); }
 
 /* a printed page (no tiles there): the places by day */
 .aiws-map-print { flex: 1 1 auto; overflow: hidden; padding: 0 12px 12px; }

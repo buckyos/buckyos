@@ -116,6 +116,7 @@ import { Camera, type Rect } from './render/camera'
 import { RenderHost, type LayoutChange, type NodeMove } from './render/RenderHost'
 import { useSurfaceConfig } from './surfaceManage'
 import { createSurfaceOps, surfacesOf } from './surfaceOps'
+import { useRecordSets } from '../controls/data/records'
 import { useSurfaceLayout } from './useSurfaceLayout'
 import { WishLinks } from './wishLinks/WishLinks'
 import { ContextMenu, NearToolbar } from './tools'
@@ -260,9 +261,11 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   const [collapsedChoice, setCollapsed] = useState<boolean | null>(null)
   const collapsed = collapsedChoice ?? shell.size === 'narrow'
   const [camera] = useState(() => new Camera())
-  const [budget] = useState(() => createBudget(surface.layout?.mode === 'free' ? undefined : { editors: 200, html: 8 }))
   /** The page settings of the Surface (draw.io 导入 TODO §2.5): its background colour. */
   const surfaceLook = useSurfaceConfig(surfaceId)
+  const slots = surfaceLook.config.html_slots
+  const html = typeof slots === 'number' && Number.isInteger(slots) ? Math.max(4, Math.min(12, slots)) : 4
+  const budget = useMemo(() => createBudget(surface.layout?.mode === 'free' ? { editors: 6, html } : { editors: 200, html: 8 }), [html, surface.layout?.mode])
   const settings = useWorkspaceSettings()
   const pageParams = useSurfaceParams(surfaceId)
   const defaultWallId = (surfaceLook.config.default_note_wall as { entity_id?: string } | undefined)?.entity_id
@@ -300,7 +303,16 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   const isFree = surface.layout?.mode === 'free'
   const mainRef = useRef<HTMLDivElement>(null)
   const canLayout = policy.layout && surface.capabilities.includes('structure') && !readOnlyNow
-  const floating = useFloating(mainRef, surfaceId, available && !reading && shell.topMode === 'canvas', canLayout && !surface.locked, surfaceLook.config)
+  const visibility = surfaceLook.config.visible_when_populated ?? surface.config?.visible_when_populated
+  const rules = useMemo(() => {
+    const ids = (list: unknown) => Array.isArray(list) ? list.flatMap(ref => typeof ref?.entity_id === 'string' ? [ref.entity_id] : []) : []
+    return Array.isArray(visibility) ? visibility.flatMap(rule => rule && typeof rule === 'object' && !Array.isArray(rule)
+      ? [{ sources: ids(rule.sources), blocks: ids(rule.blocks) }] : []) : []
+  }, [visibility])
+  const { snapshots } = useRecordSets([...new Set<string>(rules.flatMap(rule => rule.sources))])
+  const inactive = useMemo(() => new Set<string>(rules.flatMap(({ sources, blocks }) =>
+    sources.length && !sources.some(id => snapshots.get(id)?.rows.length) ? blocks : [])), [rules, snapshots])
+  const floating = useFloating(mainRef, surfaceId, available && !reading && shell.topMode === 'canvas', canLayout && !surface.locked, surfaceLook.config, inactive)
   const secondaryRefs = surfaceLook.config.secondary
   const secondary = !isFree && Array.isArray(secondaryRefs)
     ? floating.roots.filter(r => r.placement.viewport.fill === 'alternate' &&
@@ -308,7 +320,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
     : []
   const showingSecondary = secondary.some(item => item.entity_id === floating.fullscreen)
   const isFloating = (e: EntityEnvelope | null | undefined) => floatingOn(e?.placement?.viewport, floating.device, !!floating.fullscreen)
-  const { laid, index, shapeBook } = useSurfaceLayout(surfaceId, floating.device, !!floating.fullscreen)
+  const { laid, index, shapeBook } = useSurfaceLayout(surfaceId, floating.device, !!floating.fullscreen, inactive)
   // Blocks of time-limited slots this viewer's time is up for (G19): hidden on their screen only
   const timedHidden = useTimedHidden(laid, mode)
   // the Editor of the Block being edited hands its tools to the near toolbar (标准对象的交互改进 §5.4)
@@ -429,7 +441,7 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
   const savedViewport = useUserState<Json>(viewportKey) as Viewport | undefined
   const restored = useRef<string | null>(null)
   const responsive = isFree && [...laid.values()].some((l) => l.entity.placement?.viewport?.fill)
-  const waitingForBars = reading || (responsive && !!floating.roots.length && !floating.safe.w)
+  const waitingForBars = reading || (responsive && (surfaceLook.loading || [...snapshots.values()].some(table => table.loading))) || (responsive && !!floating.roots.length && !floating.safe.w)
   useEffect(() => {
     if (restored.current === viewportKey || floating.fullscreen || waitingForBars) return
     const bounds = (phone || responsive) && !savedViewport ? surfaceBounds(laid) : null

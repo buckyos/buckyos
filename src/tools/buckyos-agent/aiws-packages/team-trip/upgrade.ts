@@ -1,6 +1,6 @@
 import { isDeepStrictEqual as equal } from "node:util";
 import { bookingConfig, bookingSecondary, tasks, notesDefaults, notesWall, phoneBar, phoneMap, photoDefaults, placeDetail, setDefinition, shareTargets, upgradeDefinitions,
-  checkin, visitBindings, visit_fields } from "./make.ts";
+  checkin, visitBindings, visit_fields, preparationIds, prepLayout } from "./make.ts";
 import { stations } from "./art.ts";
 import { active, filter, stopFields as defaults } from "./src/overview.ts";
 import { stopFields, stopOrder, strings, textOf } from "../../../../frame/aiworkspace/controls/stops.ts";
@@ -189,7 +189,7 @@ const newTables = ["trip_routes", "current_activities", "notices"];
 const newBlocks = ["planning", "prepare-map"];
 const existing = ["organizer", "trip-bar", "finish-trip", "prep-orders", "coverage", "overview-table", "places-map",
   "plan-1", "itinerary-1", "page-itinerary", "page-prep", "page-bookings", "page-photos",
-  "prep-photos", "photos", "all-photos"];
+  "photos", "all-photos"];
 
 export function phoneUpdates(table: Wire, page: Wire, map: Wire, bar: Wire) {
   const definition = bar.content.payload.def_ref?.entity_id;
@@ -464,6 +464,7 @@ async function planBookings(
   ] as const) {
     for (const field of create(source_id).payload.fields) {
       const { field_id } = field;
+      if (source_id === "bookings" ? field_id === "from_quote" : ["request", "item"].includes(field_id)) continue;
       const prior = current.fields.find((f: Wire) => f.field_id === field_id);
       if (!accounting && ["currency", "quote", "paid", "billing"].includes(field_id)) {
         if (prior) return skip("inconsistent accounting fields");
@@ -602,9 +603,100 @@ export async function upgrade(call: RPC, workspace_id: string, confirm?: string)
     patch(notesWall.parent_id, page, { config: { ...config, ...notesDefaults } });
   }
   const bookings = await planBookings(outline, warnings, read, rpc, head_seq, operations, patch);
+  async function legacyDefinition(definition: string) {
+    const version = (await read(definition)).payload.provenance?.version;
+    return version && /^0\.1\.(?:\d|[12]\d|3[01])$/.test(version);
+  }
+  async function enablePreparation(definition: string) {
+    if (ids.has("prep_jobs") && (await read("organizer")).payload.bindings?.prep_jobs?.entity_id === "prep_jobs") return [];
+    if (!definition || parents.get("organizer") !== "page-prep" || !ids.has("page-prep-content")) {
+      warnings.push("page-prep: custom organizer retained");
+      return [];
+    }
+    const collision = preparationIds.find(id => ids.has(id));
+    if (collision) throw Error("Conflicting preparation entity: " + collision);
+    if (await legacyDefinition(definition)) {
+      warnings.push("Upgrade the journey control to 0.1.32 or later and preview again to add preparation.");
+      return [];
+    }
+    setDefinition(definition);
+    const definitions: Wire[] = structuredClone(upgradeDefinitions());
+    const target = (id: string) => definitions.find(op => op.op === "entity.create" && op.entity_id === id)!.payload;
+    if (outline.find(e => e.entity_id === "bookings-1")?.source_id !== "bookings") {
+      for (const op of definitions) if (op.payload?.on?.order) delete op.payload.on.order;
+    }
+    const fields = {
+      trip: ["origin", "adoption", "style", "handbook"], places: ["reason", "request", "resources"],
+      plan: ["from_draft"], choices: ["from_draft"], bookings: ["from_quote"], todos: ["request", "item"],
+    };
+    for (const [source_id, names] of Object.entries(fields)) {
+      const old = await read(source_id);
+      for (const field_id of names) {
+        const field = target(source_id).fields.find((f: Wire) => f.field_id === field_id);
+        const current = old.fields.find((f: Wire) => f.field_id === field_id);
+        if (current && (current.type !== field.type || current.ref_table !== field.ref_table)) throw Error("Incompatible field " + source_id + "." + field_id);
+        if (!current && !operations.some(op => op.op === "table.add_field" && op.source_id === source_id && op.field.field_id === field_id)) {
+          operations.push({ op: "table.add_field", source_id, field });
+        }
+      }
+    }
+    const groups = plan.fields.find((f: Wire) => f.field_id === "group_ids") ??
+      operations.find(op => op.source_id === "plan" && op.field?.field_id === "group_ids")?.field;
+    const draft = target("draft_plan");
+    if (groups?.options) draft.fields.find((f: Wire) => f.field_id === "group_ids").options =
+      groups.options.map(({ option_id, label }: Wire) => ({ option_id, label }));
+    if (plan.payload.base_date) draft.base_date = plan.payload.base_date;
+    const siblings = outline.filter(e => e.parent_id === "page-prep");
+    let offset = 1800;
+    for (const block of siblings) {
+      const p = block.placement ?? (await entity(block.entity_id)).placement;
+      if (typeof p?.y === "number" && typeof p.h === "number") offset = Math.max(offset, p.y + p.h);
+    }
+    offset += 60;
+    delete target("research").config.start_on_adoption;
+    target("research").config.branch_top = offset + 1150;
+    for (const op of definitions) {
+      if (!preparationIds.includes(op.entity_id ?? op.source_id)) continue;
+      if (op.parent_id === "page-prep-content") op.parent_id = "data";
+      if (op.placement) op.placement.y += offset;
+      operations.push(op);
+    }
+    const page = await pendingPayload("page-prep");
+    const config = page.payload.config ?? {};
+    const params = config.params ?? {};
+    for (const entry of params.definitions ?? []) {
+      if (prepLayout.params.definitions.some(d => d.id === entry.id && !equal(d, entry))) throw Error("Conflicting surface parameter " + entry.id);
+    }
+    amend("page-prep", page, { config: { ...config, html_slots: prepLayout.html_slots, params: {
+      embedded: true, ...params, definitions: appendMissing(params.definitions ?? [], prepLayout.params.definitions, "id"),
+    } } });
+    const standard = target("organizer");
+    for (const id of ["organizer", "trip-bar", "overview-table"]) {
+      const block = await pendingPayload(id);
+      if (block.payload.def_ref?.entity_id !== definition) continue;
+      const config = { ...block.payload.config };
+      if (id === "organizer") Object.assign(config, { agent_tasks: true, branch_top: offset + 1150 });
+      if (id === "overview-table") {
+        for (const key of ["actions", "toolbar", "visit_fields", "active"]) config[key] ??= standard.config[key];
+      }
+      const on = { ...standard.on, ...block.payload.on };
+      if (!standard.on.order) delete on.order;
+      amend(id, block, { config, bindings: { ...standard.bindings, ...block.payload.bindings }, on });
+    }
+    if (ids.has("prep-photos")) {
+      const old = await pendingPayload("prep-photos");
+      if (old.payload.title === "共享素材" && old.payload.source_ref?.entity_id === "photos-d") amend("prep-photos", old, { title: "团队照片" });
+    }
+    if (ids.has("places-1")) {
+      const places = await pendingPayload("places-1");
+      if (places.payload.source_ref?.entity_id === "places") amend("places-1", places, { config: { ...target("places-1").config, ...places.payload.config } });
+    }
+    return preparationIds;
+  }
   async function submit(message: string, definition: string, preview: Wire) {
     const checkins = await enableCheckin();
     const details = await enablePlaceDetail();
+    const preparation = await enablePreparation(definition);
     if (!operations.length) return { ...stamp, status: "already_converted", definition, warnings };
     const request = { protocol_version: "1.3", epoch, idempotency_key: "team-trip-upgrade-" + head_seq + "-" + acl_rev,
       message: message + (notes ? " · Notes wall" : "") + (bookings ? " · Bookings" : "") + (checkins.length ? " · Check-in" : "") + (details ? " · Place details" : ""), operations, preconditions };
@@ -627,8 +719,8 @@ export async function upgrade(call: RPC, workspace_id: string, confirm?: string)
     if (confirm === undefined) {
       return { ...stamp, status: "preview", digest, definition, warnings, ...preview, checkins,
         ...notes, ...(bookings ? { bookings } : {}),
-        add: [...preview.add, ...(notes ? [notesWall.entity_id] : []), ...bookings?.add ?? []],
-        update: operations.filter(o => o.op === "entity.set_keys").map(o => o.entity_id),
+        add: [...preview.add, ...preparation, ...(notes ? [notesWall.entity_id] : []), ...bookings?.add ?? []],
+        update: operations.filter(o => o.op === "entity.set_keys" && ids.has(o.entity_id)).map(o => o.entity_id),
         fields: operations.filter(o => o.op === "table.add_field").map(o => o.source_id + "." + o.field.field_id) };
     }
     const result = await rpc("doc.commit", request);
@@ -668,7 +760,17 @@ export async function upgrade(call: RPC, workspace_id: string, confirm?: string)
   const definition = organizer.payload.def_ref?.entity_id;
   if (!definition) throw Error("Expected a 0.1.12 organizer with an HTML definition.");
   setDefinition(definition);
-  const definitions: Wire[] = upgradeDefinitions();
+  const definitions: Wire[] = structuredClone(upgradeDefinitions());
+  if (await legacyDefinition(definition)) {
+    for (const { payload } of definitions) {
+      if (payload?.def_ref?.entity_id !== definition) continue;
+      for (const [key, value] of Object.entries(payload.bindings ?? {})) {
+        if (preparationIds.includes((value as Wire).entity_id)) delete payload.bindings[key];
+      }
+      for (const k of ["place", "research", "materials", "tasks", "official"]) delete payload.on[k];
+      delete payload.config.agent_tasks;
+    }
+  }
   const create = (id: string) => structuredClone(definitions.find(op => op.op === "entity.create" && op.entity_id === id)!);
   const acl = await rpc("acl.groups");
   if (!acl.complete) throw Error("Preview with an account that can read all workspace groups.");
@@ -750,6 +852,11 @@ export async function upgrade(call: RPC, workspace_id: string, confirm?: string)
       else target.config = { ...target.config, ...config };
       if (target.bindings) target.bindings = { ...target.bindings, ...old.payload.bindings };
     }
+    if (from === "page-prep") {
+      delete target.config.visible_when_populated;
+      delete target.config.params;
+    }
+    if (id === "organizer") delete target.config.start_on_adoption;
     if (from === "page-itinerary" && id !== from) delete target.config.params;
     if (target.def_ref && old.payload.def_ref?.entity_id !== definition) throw Error("Custom HTML definition on " + id);
     if (target.source_ref && target.source_ref.entity_id !== old.payload.source_ref?.entity_id) {

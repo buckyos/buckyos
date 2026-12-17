@@ -12,6 +12,7 @@ import type { MessageObject, VoiceNote } from './msgobj'
  */
 export interface OutgoingPayload {
   signal?: AbortSignal
+  idempotencyKey?: string
   content: string
   attachments: ComposerAttachmentInput[]
   relatesTo?: ndn.MsgRelation

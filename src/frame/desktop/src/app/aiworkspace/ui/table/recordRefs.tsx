@@ -18,6 +18,7 @@ import { randomId } from '../../api/ids'
 import { describeError } from '../../api/session'
 import { DraftRecordForm, useDraftRecord } from './RecordForm'
 import { insertRecordOp, missingRecordFields } from './insert'
+import type { TablePartition } from './tree'
 import { useRecords, type RecordSnapshot } from '../controls/data/records'
 import { formatValue, type ValueDef } from '../values'
 import './recordRefs.css'
@@ -145,6 +146,7 @@ function useRecordSummary(tableId: string | null | undefined, recordId: string |
 const noSubscribe = () => () => {}
 const zero = () => 0
 
+export const RecordPartitionContext = createContext<TablePartition | undefined>(undefined)
 export const TravelContext = createContext<TravelMode | undefined>(undefined)
 export const travelMode = (value: unknown) => TRAVEL_MODES.find(mode => mode === value)
 
@@ -222,7 +224,9 @@ export function RecordPicker({ tableId, create, allowed, rank, value, noneLabel,
   const access = useWriteAccess(target, target?.capabilities.includes('append') ? 'append' : 'update')
   const { snapshot } = useRecords(tableId)
   const [adding, setAdding] = useState(false)
-  const canAdd = create && !allowed && target && !target.deleted && target.capabilities.includes('read') && access.editable &&
+  const scope = useContext(RecordPartitionContext)
+  const partition = scope && snapshot.fields.some(f => f.field_id === scope.field_id) ? scope : undefined
+  const canAdd = create && !(partition && snapshot.tree) && !allowed && target && !target.deleted && target.capabilities.includes('read') && access.editable &&
     !snapshot.error && !snapshot.loading && snapshot.schemaId !== 'buckyos.footprint@1'
   const placing = movingField === undefined || snapshot.tree?.parent_field === movingField
   const moving = placing ? placed : undefined
@@ -249,9 +253,9 @@ export function RecordPicker({ tableId, create, allowed, rank, value, noneLabel,
     return null
   }
   const q = query.trim().toLowerCase()
-  const listed = nodes.filter((n) => (!allowed || allowed.has(n.row.record_id)) && (!q || titleOf(n.row).toLowerCase().includes(q)))
+  const listed = nodes.filter((n) => (!partition || n.row.values[partition.field_id] === partition.value) && (!allowed || allowed.has(n.row.record_id)) && (!q || titleOf(n.row).toLowerCase().includes(q)))
   if (rank) listed.sort((a, b) => rank(a.row) - rank(b.row))
-  if (adding && canAdd) return <CreateReference tableId={tableId} source={snapshot} onPick={onPick} close={() => setAdding(false)} />
+  if (adding && canAdd) return <CreateReference partition={partition} tableId={tableId} source={snapshot} onPick={onPick} close={() => setAdding(false)} />
   return (
     <div className="aiws-record-picker" data-testid="aiws-record-picker">
       {nodes.length > 8 && <input type="search" className="aiws-record-search" value={query} placeholder={t('aiworkspace.table.ref.search')} aria-label={t('aiworkspace.table.ref.search')} onChange={(event) => setQuery(event.target.value)} />}
@@ -280,18 +284,19 @@ export function RecordPicker({ tableId, create, allowed, rank, value, noneLabel,
   )
 }
 
-function CreateReference({ tableId, source, onPick, close }: { tableId: string; source: RecordSnapshot; onPick: (id: string, title?: string) => void; close: () => void }) {
+function CreateReference({ partition, tableId, source, onPick, close }: { partition?: TablePartition; tableId: string; source: RecordSnapshot; onPick: (id: string, title?: string) => void; close: () => void }) {
   const store = useStore()
   const { t } = useAiwsText()
   const [record] = useState(() => randomId('r'))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const asked = source.fields.filter(f => !f.submitter && f.field_id !== source.tree?.order_field)
+  const asked = source.fields.filter(f => !f.submitter && f.field_id !== source.tree?.order_field && f.field_id !== partition?.field_id)
     .map(f => ({ id: f.field_id, name: f.name, def: f, fallback: f.default, sourceId: tableId, base: source.base, testId: 'aiws-ref-field-' + f.field_id }))
   const draft = useDraftRecord(asked)
   const submit = async () => {
     const fields = [...source.fields]
-    const missing = missingRecordFields(store.core, fields, source.schemaId, draft.values)
+    const values = partition ? { ...draft.values, [partition.field_id]: partition.value } : draft.values
+    const missing = missingRecordFields(store.core, fields, source.schemaId, values)
     const errors = { ...draft.invalid }
     for (const id of missing) errors[id] ??= t('aiworkspace.data.record.required', { name: fields.find(f => f.field_id === id)?.name ?? id })
     draft.setErrors(errors)
@@ -300,7 +305,7 @@ function CreateReference({ tableId, source, onPick, close }: { tableId: string; 
     setError('')
     try {
       const outcome = await store.submit({ editId: 'record:' + tableId + ':' + record, label: t('aiworkspace.data.record.add'),
-        operations: [insertRecordOp(tableId, fields, record, draft.values)] })
+        operations: [insertRecordOp(tableId, fields, record, values)] })
       if (outcome.status === 'accepted' || outcome.status === 'saved_locally') {
         const title = source.titleField && draft.values[source.titleField]
         onPick(record, typeof title === 'string' ? title : undefined)

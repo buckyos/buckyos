@@ -39,11 +39,11 @@ const routeIssue = (query, groups, fields, places) => {
 const placeTags = value => Array.isArray(value) ? strings(value) : strings(value).flatMap(s => s.split(/[\s,;，、]+/)).filter(Boolean)
 const localId = (value, table) => recordAt(value, bindings[table]?.entity_id)
 const localRef = (table, id) => ({ ...source(table), version: { mode: 'live_head' }, selector: { kind: 'table_record', record_id: id } })
-function chosenRows(rows, alternatives) {
-  const selected = new Map(alternatives.map(r => [r.record_id, localId(r.values.selected, 'stops')]))
+function chosenRows(rows, alternatives, table = 'stops', groups = 'choices') {
+  const selected = new Map(alternatives.map(r => [r.record_id, localId(r.values.selected, table)]))
   const seen = new Set()
   return rows.filter(r => {
-    if (seen.has(r.record_id) || r.tree?.context || r.values.choice && selected.get(localId(r.values.choice, 'choices')) !== r.record_id) return false
+    if (seen.has(r.record_id) || r.tree?.context || r.values.choice && selected.get(localId(r.values.choice, groups)) !== r.record_id) return false
     seen.add(r.record_id)
     return true
   })
@@ -82,11 +82,11 @@ function plannedTime(v, base, zone) {
   } catch {}
   return null
 }
-function checkPlan(rows, alternatives, locations, groups, summary, query = {}, roster = []) {
+function checkPlan(rows, alternatives, locations, groups, summary, query = {}, roster = [], table = 'stops', choiceTable = 'choices') {
   const aliases = identityMap(roster)
   const places = new Map(locations.map(p => [p.record_id, p.values]))
   const days = new Map()
-  for (const r of chosenRows(rows, alternatives)) {
+  for (const r of chosenRows(rows, alternatives, table, choiceTable)) {
     const v = r.values
     const day = resolveRelDate(v.date, { base: { date: summary.start_date } }) || v.date
     if (!day || query.day && day !== (resolveRelDate(query.day, { base: { date: summary.start_date } }) || query.day)) continue

@@ -1287,7 +1287,7 @@ export class MessageHubApiStore implements MessageHubStore {
       const pendingKey = `${sessionKey(context.ownerDid, sessionId)}:${await hashKey(`${text}\n${attachmentSignature}\n${relationSignature}`)}`
       // The idempotency key is reused when the composer retries the same payload,
       // so an unknown result (timeout) can never produce a second message.
-      const idempotencyKey = this.pendingSendKeys.get(pendingKey) ?? crypto.randomUUID()
+      const idempotencyKey = payload.idempotencyKey ?? this.pendingSendKeys.get(pendingKey) ?? crypto.randomUUID()
       this.pendingSendKeys.set(pendingKey, idempotencyKey)
       let uploads
       try {
@@ -1300,7 +1300,7 @@ export class MessageHubApiStore implements MessageHubStore {
       payload.signal?.throwIfAborted()
       const refs: ndn.RefItem[] = uploads.map(upload => ({ role: 'input', target: { type: 'data_obj', obj_id: upload.objId, uri_hint: `cyfs://${upload.objId}` }, label: upload.name }))
       const meta: OutgoingMeta = { ...(payload.relatesTo ? { relates_to: payload.relatesTo } : {}), ...(payload.mentions && (payload.mentions.all || payload.mentions.dids?.length) ? { mentions: payload.mentions } : {}), ...(payload.voice && refs.length === 1 ? { voice: payload.voice } : {}) }
-      await this.postOutgoing(context, session, { format: 'text/plain', content: text, ...(payload.machine ? { machine: payload.machine } : {}), ...(refs.length ? { refs } : {}) }, pendingKey, idempotencyKey, meta, { createdAtMs: payload.submittedAt, replaces: localId && pendingBubbleId(localId) })
+      await this.postOutgoing(context, session, { format: 'text/plain', content: text, ...(payload.machine ? { machine: payload.machine } : {}), ...(refs.length ? { refs } : {}) }, pendingKey, idempotencyKey, meta, { requireAcceptance: !!payload.idempotencyKey, createdAtMs: payload.submittedAt, replaces: localId && pendingBubbleId(localId) })
       releaseAttachmentUploads(payload.attachments)
     } finally {
       if (localId) this.sendingLocalIds.delete(localId)
@@ -1403,7 +1403,7 @@ export class MessageHubApiStore implements MessageHubStore {
     this.bump(data)
   }
 
-  private async postOutgoing(context: MessageHubContext, session: Session, content: ndn.MsgObject['content'], pendingKey: string, idempotencyKey: string, meta: OutgoingMeta = {}, placement: { createdAtMs?: number; replaces?: string } = {}) {
+  private async postOutgoing(context: MessageHubContext, session: Session, content: ndn.MsgObject['content'], pendingKey: string, idempotencyKey: string, meta: OutgoingMeta = {}, placement: { requireAcceptance?: boolean; createdAtMs?: number; replaces?: string } = {}) {
     const data = this.owner(context.ownerDid)
     const sessionId = session.id
     const target = this.sendTarget(session)
@@ -1445,6 +1445,7 @@ export class MessageHubApiStore implements MessageHubStore {
         // with the refusal, instead of the text bouncing back into the composer.
         data.histories.set(key, upsertMessages(data.histories.get(key) ?? emptyHistory, [{ ...optimistic, ui_delivery_status: 'failed', ui_delivery_reason: result.reason }]))
         this.notify()
+        if (placement.requireAcceptance) throw new Error('rejected: ' + result.reason)
         return
       }
       data.histories.set(key, removeMessage(data.histories.get(key) ?? emptyHistory, optimisticId))

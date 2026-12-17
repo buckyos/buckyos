@@ -206,6 +206,7 @@ function HtmlActive(context: RenderContext & { live?: boolean; action?: Json; de
   const cellId = context.cell.entity_id
   const mode = context.mode
   const interactive = context.interactive
+  const agentTasks = !!(source?.trusted && !context.action && !context.detailFor && context.payload.config?.agent_tasks === true && canChatWithAgent(identity))
   const openEntity = context.openEntity
   const deactivate = context.deactivateEditor
   useEffect(() => {
@@ -217,7 +218,7 @@ function HtmlActive(context: RenderContext & { live?: boolean; action?: Json; de
     // `emit` of this runtime only: a rebuild remounts with the new `html`, the old runtime's late events are dropped
     const onEmit = (name: string, params: Record<string, Json>) => (runtime.alive ? raiseEvent({ store, instanceId: cellId, event: name, params, mode, interactive, openEntity, phone, reading, alive: () => runtime.alive }) : Promise.resolve({ handled: false, event_id: null }))
     const runtime: HtmlRuntime = new HtmlRuntime(src, makeBridge(store, { cell, payload: context.payload, keyRevs: context.keyRevs, source: context.source, mode, interactive, onEmit, openEntity, expand: (h, w) => { setHeight(h); setWidth(w) }, openNote: ui?.showAnnotations,
-      showPanel, alive: () => runtime.alive, canvas: context.live && source?.trusted ? canvas : null,
+      agentTasks, showPanel, alive: () => runtime.alive, canvas: context.live && source?.trusted ? canvas : null,
       placeDetails: context.live && source?.trusted && (context.detailFor ?? true),
       pickPhotos: () => new Promise<File[]>(resolve => {
         const input = picker.current
@@ -250,7 +251,7 @@ function HtmlActive(context: RenderContext & { live?: boolean; action?: Json; de
     }).catch((error: unknown) => { if (!cancelled && runtime.alive) setFailure(error instanceof Error ? error.message : String(error)) })
     return () => { cancelled = true; offClock(); offForward(); offRecord(); runtime.dispose(); showPanel(undefined); if (runtimeRef.current === runtime) runtimeRef.current = null }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [store, htmlKey, cellId, mode, interactive, attempt, phone, reading, bindingKey, fullscreen, canvas, context.detailFor])
+  }, [store, htmlKey, cellId, mode, interactive, attempt, phone, reading, bindingKey, fullscreen, canvas, context.detailFor, agentTasks])
   useEffect(() => { runtimeRef.current?.pushInsets(insets) }, [insets])
   // the instance's properties as they change reach the running extension (H1)
   const configKey = JSON.stringify(context.payload.config ?? {})

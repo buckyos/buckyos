@@ -42,7 +42,10 @@ export function sceneBrief(info: TemplateSchemaInfo | null, steps: SceneWizardSt
   }
   const prompt = local(spec.prompt)
   if (!prompt) return null
-  return { pages, fields, prompt, summary: local(spec.summary), titleFrom: string(spec.title_from), suffix: local(spec.title_suffix) }
+  const job = spec.agent_request
+  const agentRequest = isObject(job) && string(job.table) && string(job.kind) && local(job.title)
+    ? { table: string(job.table), kind: string(job.kind), title: local(job.title) } : undefined
+  return { pages, fields, prompt, agentRequest, summary: local(spec.summary), titleFrom: string(spec.title_from), suffix: local(spec.title_suffix) }
 }
 
 export type SceneBrief = NonNullable<ReturnType<typeof sceneBrief>>

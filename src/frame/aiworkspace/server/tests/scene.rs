@@ -373,7 +373,7 @@ async fn add_theme_to_existing_workspace(srv: &mut Srv, pkg: &str) -> std::colle
 /// (src/tools/buckyos-agent/aiws-packages/team-trip/) installs, and complete data makes a workspace that is usable without
 /// a wish or a model: five pages, the companions group over the whole workspace, the place table with the lodging, the
 /// team tips, the trip summary, and the photo page's "Other" directory on which the companions add but neither change
-/// nor delete. Its wishes are there and have not run.
+/// nor delete. Preparing the trip starts no Agent job.
 #[test]
 #[ignore = "requires the generated team-trip package"]
 fn the_team_trip_package_makes_a_usable_workspace() {
@@ -487,7 +487,7 @@ fn the_team_trip_package_makes_a_usable_workspace() {
         assert_eq!(surfaces, vec!["page-prep", "page-itinerary", "page-bookings", "page-tips", "page-photos"], "{outline}");
         assert_ne!(ws, second);
         let info = srv.rpc("ws.get_info", json!({})).await;
-        assert_eq!(info["settings"]["default_surface"], "page-itinerary", "{info}");
+        assert_eq!(info["settings"]["default_surface"], "page-prep", "{info}");
         assert_eq!(info["settings"]["tags"], json!(["旅游"]));
         let theme = &info["settings"]["theme"];
         assert_eq!(theme["variant"], "plain");
@@ -511,10 +511,12 @@ fn the_team_trip_package_makes_a_usable_workspace() {
         };
         assert_eq!(viewport("trip-bar")["role"], "toolbar");
         assert_eq!(viewport("trip-bar")["phone"]["anchor"], "bottom-left");
-        for (id, fill) in [("overview-table", "primary"), ("places-map", "alternate"), ("bookings-1", "primary"), ("photos", "primary")] {
-            assert_eq!(viewport(id)["device"], "phone");
+        for (id, fill) in [("overview-table", "primary"), ("places-map", "alternate"), ("organizer", "primary"), ("photos", "primary")] {
+            assert_eq!(viewport(id)["device"], "phone", "{id}");
             assert_eq!(viewport(id)["fill"], fill);
         }
+        let bookings = srv.rpc("doc.read", json!({"entity_id":"page-bookings"})).await;
+        assert_eq!(bookings["content"]["payload"]["layout"]["mode"], "flow");
         let mut migration = json!({"pkg_id":pkg, "template_id":"team-trip", "parent_id":"data", "migration":true, "dry_run":true});
         let plan = srv.rpc("ext.add_from_template", migration.clone()).await;
         assert_eq!(plan["changes"], json!([]), "{plan}");
@@ -585,7 +587,11 @@ fn the_team_trip_package_makes_a_usable_workspace() {
         let summary = srv.records("trip").await;
         assert_eq!(summary[0]["values"], json!({ "title": "Trip to Kyoto", "destination": "Kyoto", "start_date": "2027-04-03", "end_date": "2027-04-07", "timezone": "Asia/Tokyo",
             "status":"preparing", "month":"", "days":"", "team_size":"", "team_type":"", "accounting":"", "currency":"", "note":"" }));
-        assert_eq!(srv.rpc("doc.read", json!({ "entity_id": "trip-1" })).await["content"]["payload"]["title"], "Kyoto");
+        let organizer = srv.rpc("doc.read", json!({ "entity_id": "organizer" })).await;
+        assert_eq!(organizer["content"]["payload"]["config"]["agent_tasks"], true);
+        for source in ["prep_jobs", "outlines", "drafts", "draft_plan", "budgets", "quotes", "plan"] {
+            assert!(srv.records(source).await.is_empty(), "{source}");
+        }
         assert!(made["template_data"]["obj_id"].as_str().is_some_and(|o| o.starts_with("team-trip:")), "{made}");
         let album = srv.rpc("doc.read",json!({"entity_id":"photos"})).await;
         assert_eq!(album["content"]["payload"]["config"]["target"], 3);
@@ -603,9 +609,8 @@ fn the_team_trip_package_makes_a_usable_workspace() {
         let (on_photos, on_tips) = (allowed(&photos), allowed(&tips));
         assert!(on_photos.contains(&"append".to_string()) && !on_photos.contains(&"update".to_string()) && !on_photos.contains(&"delete".to_string()) && !on_photos.contains(&"structure".to_string()), "{photos}");
         assert!(on_tips.contains(&"update".to_string()) && on_tips.contains(&"delete".to_string()), "{tips}");
-        // the wishes are there, none ran, no model was asked
         let wishes = outline["entities"].as_array().unwrap().iter().filter(|e| e["type_id"] == "buckyos.wish").count();
-        assert_eq!(wishes, 3);
+        assert_eq!(wishes, 0);
         let runs = srv.rpc("proc.list", json!({})).await;
         assert!(runs["runs"].as_array().is_none_or(Vec::is_empty), "no wish ran: {runs}");
         use std::sync::atomic::Ordering::SeqCst;

@@ -1,7 +1,7 @@
 const app = document.getElementById('app')
 const allRows = new Map()
 const rows = id => allRows.get(id) || []
-const data = name => rows(source(name).entity_id)
+const data = name => rows(bindings[name]?.entity_id)
 const can = name => context.interactive && bindings[name]?.capabilities?.includes('update')
 const summary = () => data('trip').find(r => r.record_id === 'summary')
 const dayOf = date => Math.round((Date.parse(date) - Date.parse(summary()?.values.start_date)) / 86400000)
@@ -32,7 +32,7 @@ const configure = (entity_id, props, revs) => ({
 })
 async function commit(label, operations, guards) {
   const outcome = await aiws.submit(operations, label, guards)
-  if (!['accepted', 'saved_locally'].includes(outcome.status)) throw new Error(outcome.detail || outcome.status + ' · ' + t('conflict'))
+  if (!['accepted', 'saved_locally'].includes(outcome.status)) throw new Error(outcome.errors?.[0]?.detail || outcome.detail || outcome.status + ' · ' + t('conflict'))
 }
 function orders() {
   const trip = summary()?.values
@@ -88,7 +88,8 @@ async function save() {
     }
   }
   if (zone !== current.values.timezone) {
-    for (const name of ['stops', 'todos', 'events']) {
+    for (const name of ['stops', 'todos', 'events', 'draft_plan']) {
+      if (!bindings[name]) continue
       const { payload, key_revs } = await read(source(name).entity_id)
       ops.push({ op: 'entity.set_keys', ...source(name), keys: [{ key: 'base_date', value: { ...payload.base_date, tz: zone }, expect: { rev: key_revs.base_date ?? 0 } }] })
     }
@@ -112,7 +113,7 @@ async function create(days) {
   if (failed.length) await refresh()
   else if (opened) await aiws.openPage(opened)
 }
-function prepare() {
+function tripSettings() {
   const row = summary()
   if (!row) throw new Error(t('unavailable'))
   const current = draft || { row, start: row.values.start_date, end: row.values.end_date, zone: row.values.timezone }
@@ -142,6 +143,7 @@ function prepare() {
   app.append(saveButton)
   if (draft && draft.row.rev !== row.rev) app.append(button(t('keepDraft') + ' · ' + [row.values.start_date, row.values.end_date, row.values.timezone].join(' / '),
     () => { draft.row = row; return refresh() }))
+  renderPlanHistory(app)
   const from = el('input'), to = el('input'), select = el('select'), text = el('textarea')
   from.type = to.type = 'number'
   from.min = '0'
@@ -283,6 +285,7 @@ async function dayPage() {
   const relative = 'D' + cfg.day
   const date = resolveRelDate(relative, { base: { date: summary()?.values.start_date } })
   app.append(el('strong', 'Day ' + cfg.day + ' · ' + (date || t('datePending'))))
+  handbookWarning(app, cfg, data('stops'), summary()?.values)
   const local = new Set((await aiws.outline(context.surface_id)).map(e => e.source_id))
   const moved = []
   for (const n of await linkedNotes()) {
@@ -297,21 +300,37 @@ async function refresh() {
   const ticket = ++generation
   try {
     const [values, groups, table] = await Promise.all([
-      Promise.all(dependencies.map(name => aiws.input(name).records(name === 'stops' ? { dateField: 'date' } : undefined))),
+      Promise.all(dependencies.map(name => aiws.input(name).records(['stops', 'draft_plan'].includes(name) ? { dateField: 'date' } : undefined))),
       aiws.groups().catch(() => ({ complete: false, groups: [] })),
       cfg.mode === 'planning' ? read(source('stops').entity_id) : null,
     ])
+    const params = cfg.mode === 'research' ? await aiws.params.get() : {}
     if (generation !== ticket) return
     team = groups
     planFields = table?.fields || []
     dependencies.forEach((name, i) => allRows.set(source(name).entity_id, values[i]))
+    const focused = document.activeElement
+    const selection = focused?.dataset.testid && [focused.dataset.testid, focused.selectionStart, focused.selectionEnd]
+    const expanded = [...app.querySelectorAll('details[open]')].map(d => d.dataset.testid).filter(Boolean)
     app.replaceChildren()
     if (context.action) await action(context.action)
     else if (cfg.mode === 'planning') await planning(ticket)
-    else if (cfg.mode === 'prepare') prepare()
+    else if (cfg.mode === 'prepare') await prepare()
+    else if (cfg.mode === 'research') research(params)
+    else if (cfg.mode === 'outline') outlinePanel()
+    else if (cfg.mode === 'draft') draftPanel()
+    else if (cfg.mode === 'materials') materialsPanel(app)
+    else if (cfg.mode === 'handbook') await handbookMedia(app)
     else if (cfg.mode === 'orders') orders()
     else if (cfg.mode === 'day') await dayPage()
     else await finish(cfg.mode === 'publish')
+    if (generation !== ticket) return
+    for (const d of app.querySelectorAll('details')) if (expanded.includes(d.dataset.testid)) d.open = true
+    if (selection && document.activeElement === document.body) {
+      const next = app.querySelector('[data-testid="' + CSS.escape(selection[0]) + '"]')
+      next?.focus({ preventScroll: true })
+      if (selection[1] != null && next?.setSelectionRange) next.setSelectionRange(selection[1], selection[2])
+    }
   } catch (e) {
     if (generation === ticket) app.replaceChildren(el('p', e.message))
   }
@@ -320,17 +339,31 @@ function mount() {
   document.body.className = 'panel'
   app.dataset.testid = 'trip-' + cfg.mode
   if (context.action) app.className = 'compact'
-  else if (cfg.mode === 'day') new ResizeObserver(() => aiws.expand(app.offsetHeight)).observe(app)
-  const orderInputs = ['trip', 'stops', 'bookings', 'coverage', 'roster']
+  else if (['day','handbook'].includes(cfg.mode)) new ResizeObserver(() => aiws.expand(app.offsetHeight)).observe(app)
+  const orderInputs = ['trip', 'stops', 'choices', 'bookings', 'coverage', 'roster']
   dependencies = {
+    prepare: ['trip', 'stops', 'todos', 'bookings', 'coverage', 'roster', 'places', 'outlines', 'drafts', 'draft_plan', 'choices', 'prep_jobs', 'budgets', 'quotes', 'plan_history'],
+    research: ['prep_jobs', 'places', 'outlines', 'drafts', 'media'],
+    outline: ['outlines', 'places', 'trip', 'drafts'],
+    draft: ['prep_jobs', 'drafts', 'draft_plan', 'draft_choices', 'budgets', 'quotes', 'trip', 'places', 'outlines', 'roster'],
+    materials: ['prep_jobs', 'trip', 'stops', 'places', 'media'], handbook: ['places'],
     calendar: ['trip'], record: context.action?.source === source('stops').entity_id ? ['current', 'roster', 'stops'] : ['todos'],
     planning: ['trip', 'stops', 'places', 'choices', 'routes', 'notices', 'roster'], discussion: ['stops', 'choices'], day: ['stops', 'trip'],
     finish: ['todos'], publish: ['todos', 'footprints', 'trip'],
     orders: cfg.accounting === 'off' ? orderInputs : [...orderInputs, 'expenses'],
   }[context.action?.kind || cfg.mode] || [...orderInputs, 'todos']
+  dependencies = dependencies.filter(name => bindings[name]?.capabilities.includes('read'))
   for (const name of dependencies) aiws.watch(name, refresh)
+  if (cfg.mode === 'research') aiws.params.watch(refresh)
+  if (cfg.mode === 'handbook') aiws.watch('$notes', refresh)
+  if (cfg.mode === 'materials' || cfg.mode === 'prepare') {
+    for (const dir of ['materials', 'stamps']) if (bindings[dir]) aiws.watch(dir, refresh)
+  }
   if (cfg.mode === 'planning') aiws.watch('$notes', () => { if (tab === 'notices') refresh() })
   if (cfg.mode === 'publish') aiws.watch('$root', refresh)
   aiws.ready()
+  if (cfg.mode === 'prepare' && cfg.start_on_adoption && !context.action) {
+    return read(context.surface_id).then(page => { prepState.manual = !page.payload.config?.visible_when_populated?.length }).then(refresh, refresh)
+  }
   return refresh()
 }

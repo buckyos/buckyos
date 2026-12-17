@@ -1,0 +1,72 @@
+.panel main.prep {
+  --pine: #12584e;
+  --line: #d8e3dd;
+  --subtle: #536e67;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  flex-wrap: nowrap;
+  gap: 12px;
+  padding: 20px 24px;
+  font-size: 14px;
+  color: #183e37;
+}
+.prep :is(p, section, textarea, article) { flex-basis: auto }
+.prep :is(label, small, p) { line-height: 1.5 }
+.prep strong { font-size: 19px; letter-spacing: .01em; font-weight: 650 }
+.prep small, .prep .prep-field { color: var(--subtle); font-size: 13px }
+.prep :is(input, textarea, select) { color: #183e37; padding: 7px 10px; border: 1px solid #c7d8d1 }
+.prep :is(input, textarea, select, button):focus-visible { outline: 2px solid #1a8b7d; outline-offset: 1px }
+.prep textarea { min-height: 62px; resize: vertical }
+.prep.brief textarea { min-height: 80px; font-size: 16px }
+.prep .prep-head, .prep .prep-actions, .prep-jobs > div {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px
+}
+.prep .prep-head { justify-content: space-between }
+.prep button { padding: 6px 12px; font-weight: 550; background: #fffefa }
+.prep button:hover { background: #e6f4ef }
+.prep button.prep-primary { color: #fff; border-color: var(--pine); background: var(--pine); padding-inline: 20px }
+.prep button.prep-primary:hover { background: #0b463e }
+.prep .prep-form { display: grid; gap: 10px 14px; grid-template-columns: repeat(3, minmax(0, 1fr)) }
+.prep .prep-field { display: grid; gap: 4px }
+.prep .prep-field:has(textarea) { grid-column: 1 / -1 }
+.prep .prep-scope {
+  position: absolute; inset: 0; display: flex; flex-direction: column; gap: 15px; padding: 28px;
+  z-index: 2; background: #fffefa; min-height: max-content;
+}
+.prep-scope button { text-align: left; font-size: 16px; padding: 14px 16px }
+.prep-scope button:first-of-type { background: #edf6f1; border-color: #538e7b }
+.prep-scope small { display: block; margin-top: 5px; font-weight: 400 }
+.prep details { padding-block: 5px }
+.prep summary { cursor: pointer; color: var(--pine); font-weight: 600 }
+.prep details[open] > summary { margin-bottom: 9px }
+.prep details > label { display: block; margin-block: 6px }
+.prep input[type=checkbox] { width: 17px; height: 17px; vertical-align: middle; accent-color: #147566; cursor: pointer }
+.prep.brief details input:not([type]) { width: 45% }
+.prep-jobs > div { padding: 7px 0; border-block-start: 1px solid var(--line) }
+.prep-jobs [data-state=failed], .prep-jobs [data-state=partial] { color: #9a481b }
+.prep .matrix-wrap, .day-board { overflow: auto }
+.place-matrix { border-spacing: 0; width: 100%; text-align: left }
+.place-matrix :is(td,th) { padding: 8px; border-block-end: 1px solid var(--line); vertical-align: top }
+.place-matrix :is(td,th):not(:first-child) { text-align: center; min-width: 80px; max-width: 142px }
+.place-matrix :is(td,th):first-child { min-width: 246px; background: #fffefa; position: sticky; left: 0 }
+.place-matrix th { font-size: 12px; color: var(--subtle) }
+.place-matrix td > button:first-child, .place-matrix th button { border: 0; padding: 0; font-size: 15px; font-weight: bold }
+.place-matrix small { display: block }
+.place-matrix summary { font-size: 12px }
+.place-matrix .reason { color: #986032; font-size: 13px }
+.prep.outline .prep-form { grid-template-columns: 1fr 1fr 1.5fr }
+.prep.outline .prep-actions { gap: 5px }
+.prep.outline .prep-form button { font-size: 12px; padding: 5px }
+.day-board { display: flex; gap: 10px; padding-block-end: 6px }
+.day-column { flex: 1 0 145px; padding: 8px 8px 24px; background: #edf4ef; border-radius: 10px }
+.day-grip { display: block; padding: 3px 6px; color: var(--pine) }
+.drag-stop { background: white; border: 1px solid var(--line); margin-top: 5px; border-radius: 6px; padding: 6px; font-size: 13px }
+.day-board [draggable=true] { cursor: grab }
+.day-board .drop-here { box-shadow: inset 0 3px 0 #d58735 }
+@media (max-width: 540px) {
+  .panel main.prep { padding: 12px }
+  .prep .prep-form, .prep.outline .prep-form { grid-template-columns: 1fr 1fr }
+  .prep.outline .prep-actions { grid-column: 1/-1 }
+  .prep .prep-scope { padding: 14px }
+}

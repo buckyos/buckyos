@@ -32,7 +32,7 @@ async function create(api: Api, empty = false, dates?: { start_date: string; end
   })
   expect(trip.workspace_id, JSON.stringify(trip)).toBeTruthy()
   const info = await api.rpc(alice, 'ws.get_info', { workspace_id: trip.workspace_id })
-  expect(info.settings.default_surface).toBe('page-itinerary')
+  expect(info.settings.default_surface).toBe('page-prep')
   expect(info.settings.tags).toEqual(['旅游'])
   const ws = { workspace_id: String(trip.workspace_id), epoch: String(info.epoch) }
   if (empty) return ws
@@ -191,6 +191,7 @@ test('Team trip wizard · direct creation preserves the brief, manual currency a
   const workspace_id = await page.getByTestId('aiws-workspace').getAttribute('data-workspace-id')
   const info = await api.rpc(alice, 'ws.get_info', { workspace_id })
   expect(info.title).toBe('Kyoto trip')
+  expect(info.settings.default_surface).toBe('page-prep')
   expect(info.template_data.schema).toBe('https://ndn.buckyos.org/schemas/team-trip/v0.json')
   const trip = (await api.table(alice, workspace_id!, { source_id: 'trip' })).rows[0].values
   expect(trip).toMatchObject({ accounting: 'on', currency: 'CNY', note: '中午留出午睡时间', month: '2027-04', days: '5', start_date: '', end_date: '' })
@@ -238,6 +239,11 @@ test('Team trip wizard · Agent receives the actual workspace, all requirements 
   expect(messages).toHaveLength(1)
   expect(messages[0]).toContain(preview)
   expect(messages[0]).toContain('obj://aiworkspace/' + id)
+  const jobs = (await api.table(alice, id, { source_id: 'prep_jobs' })).rows
+  expect(jobs).toHaveLength(1)
+  expect(jobs[0].values).toMatchObject({ kind: 'full', state: 'sent', author: 'alice' })
+  expect(messages[0]).toContain('request: ' + jobs[0].record_id)
+  expect((await api.table(alice, id, { source_id: 'plan' })).rows).toHaveLength(0)
   expect((await api.rpc(alice, 'ws.get_info', { workspace_id: id })).title).toBe('巴黎之旅')
   const bookings = (await api.read(alice, id, 'bookings')).content
   expect(bookings.fields.map((f: { field_id: string }) => f.field_id)).not.toContain('currency')
@@ -330,7 +336,7 @@ test('TR00–04, O01, B01, C07 · real template, isolated sources, projected vis
   const info = () => api.rpc(alice, 'ws.get_info', { workspace_id: ws.workspace_id })
   const count = (await info()).head_seq
   await page.clock.setFixedTime(new Date('2027-03-25T14:50:00+09:00'))
-  await openWorkspacePage(page, alice, ws.workspace_id)
+  await openWorkspacePage(page, alice, ws.workspace_id, 'page-itinerary')
   await expect(day(page)).toBeVisible()
   await day(page).selectOption('D1')
   await expect(pin(page, 'p1')).toHaveCount(1)
@@ -381,7 +387,7 @@ test('TR00–04, O01, B01, C07 · real template, isolated sources, projected vis
   await expect(control(page, 'page-memory-nav').getByTestId('trip-publish')).toBeVisible()
   expect((await info()).head_seq).toBe(count + 3)
   await picture(page, 'memory')
-  expect((await info()).settings.default_surface).toBe('page-itinerary')
+  expect((await info()).settings.default_surface).toBe('page-prep')
   const pages = (await api.rpc(alice, 'doc.outline', { workspace_id: ws.workspace_id })).entities.filter((e: { kind: string }) => e.kind === 'surface')
   expect(pages).toHaveLength(7)
   const cover = await api.uploadAsset(alice, ws.workspace_id, PNG)
@@ -443,7 +449,7 @@ test.describe('M01–02', () => {
       }
       const ws = await create(api)
       const before = await api.headSeq(bob, ws.workspace_id)
-      await openWorkspacePage(page, bob, ws.workspace_id)
+      await openWorkspacePage(page, bob, ws.workspace_id, 'page-itinerary')
       const map = page.getByTestId('aiws-floating-places-map')
       const toolbar = page.getByTestId('aiws-floating-trip-bar')
       const mode = schedule(page, 'switch')
@@ -575,7 +581,7 @@ test.describe('M01–02', () => {
       }
     })
     const requests = () => page.evaluate(() => performance.getEntriesByName('getCurrentPosition').length)
-    await openWorkspacePage(page, bob, ws.workspace_id)
+    await openWorkspacePage(page, bob, ws.workspace_id, 'page-itinerary')
     await schedule(page, 'switch').tap()
     const map = page.getByTestId('aiws-map-places-map')
     const locate = mapTool(page, 'show-location')
@@ -649,7 +655,7 @@ test.describe('M01–02', () => {
       expect: { rev: members['tea.webp'].rev }, link: { place: photoTarget('places', 'cafe') } }])
     expect(linked.status, JSON.stringify(linked)).toBe('accepted')
     const head = await api.headSeq(alice, ws.workspace_id)
-    await openWorkspacePage(page, alice, ws.workspace_id)
+    await openWorkspacePage(page, alice, ws.workspace_id, 'page-itinerary')
     await expect(itinerary(page).locator('.visit-number')).toHaveText(['1', '1', '2'])
     await selectRange(page, 'D1', 'all')
     const cards = async () => {
@@ -808,7 +814,7 @@ test.describe('M01–02', () => {
     ])
     expect(linked.status, JSON.stringify(linked)).toBe('accepted')
     const open = async () => {
-      await openWorkspacePage(page, bob, workspace_id)
+      await openWorkspacePage(page, bob, workspace_id, 'page-itinerary')
       await expect(itinerary(page)).toBeVisible()
       await openOutline(page)
       await page.getByRole('tab', { name: '地点列表' }).tap()
@@ -900,7 +906,7 @@ test.describe('M01–02', () => {
       actor: 'did:bns:hiker', kind: 'checkin', stamp: (await api.uploadAsset('tok-hiker', workspace_id, PNG)).object_id, place: { name: titles[4] },
     }), { place: place(5) })])
     expect(peer.status, JSON.stringify(peer)).toBe('accepted')
-    await openWorkspacePage(page, viewer, workspace_id)
+    await openWorkspacePage(page, viewer, workspace_id, 'page-itinerary')
     const visit = stations(page).filter({ hasText: '参观清水寺' })
     await visit.locator('.main-button').tap()
     await visit.getByTestId('trip-checkin').tap()
@@ -1046,7 +1052,7 @@ test.describe('M01–02', () => {
     }
     await set('trip', 'summary', 'status', 'travel')
     const before = await api.headSeq(alice, workspace_id)
-    await openWorkspacePage(page, viewer, workspace_id)
+    await openWorkspacePage(page, viewer, workspace_id, 'page-itinerary')
     const daily = ['1', '2', '1', '2', '1', '2', '3']
     await expect(itinerary(page).locator('.visit-number')).toHaveText(daily)
     await schedule(page, 'switch').tap()
@@ -1140,9 +1146,11 @@ test.describe('M01–02', () => {
     await expect(page.getByTestId('aiws-map-action-set')).toHaveCount(0)
   })
 
-  test('an undated empty trip opens on the itinerary, switches to the map and can start a memory from preparation', async ({ api, page }) => {
+  test('an undated empty trip opens in Prepare, switches to the itinerary and map and can start a memory from preparation', async ({ api, page }) => {
     const { workspace_id } = await create(api, true)
     await openWorkspacePage(page, alice, workspace_id)
+    await expect(control(page, 'organizer').getByTestId('trip-generate')).toBeVisible()
+    await pick(page, 'page-itinerary', true)
     await expect(itinerary(page)).toContainText('当天没有安排')
     await choosePlanDay(page, 'D0')
     await schedule(page, 'switch').tap()
@@ -1150,6 +1158,8 @@ test.describe('M01–02', () => {
     await selectRange(page, 'all', 'D0')
     await expect(schedule(page, 'switch')).toHaveAccessibleName('行程路线')
     await pick(page, 'page-prep', true)
+    await control(page, 'organizer').getByTestId('trip-show-tools').tap()
+    await expect(page.getByTestId('aiws-floating-plan-1')).toBeVisible()
     await showBlock(page, 'finish-trip')
     page.on('dialog', dialog => dialog.accept())
     await control(page, 'finish-trip').getByTestId('trip-memory').tap()
@@ -1733,7 +1743,7 @@ test('TR12 · clone and package round trip retain local references', async ({ ap
     expect(copy.workspace_id, JSON.stringify(copy)).toBeTruthy()
     expect(copy.workspace_id).not.toBe(workspace_id)
     const read = async (id: string) => (await api.read(alice, copy.workspace_id, id)).content.payload
-    expect((await api.rpc(alice, 'ws.get_info', { workspace_id: copy.workspace_id })).settings.default_surface).toBe('page-itinerary')
+    expect((await api.rpc(alice, 'ws.get_info', { workspace_id: copy.workspace_id })).settings.default_surface).toBe('page-prep')
     expect(await read('overview-table')).toMatchObject({
       view: { type: 'html' }, config: { mode: 'plan' }, source_ref: { entity_id: 'plan' }, bindings: { stops: { entity_id: 'plan' } },
     })
@@ -1747,7 +1757,15 @@ test('TR12 · clone and package round trip retain local references', async ({ ap
     expect((await read('tips-1')).source_ref.entity_id).toBe('tips')
     expect((await read('all-photos')).config.mobile_album.wall).toEqual({ entity_id: 'photos' })
     expect((await read('page-photos')).config.extend_to_edges).toEqual([{ entity_id: 'photos' }, { entity_id: 'all-photos' }])
-    for (const id of ['prep-photos', 'stamps']) expect((await read(id)).config.mobile_album).toBeUndefined()
+    for (const [id, dir] of [['materials-1', 'materials-d'], ['stamps', 'stamps-d']]) {
+      const fileBrowser = await read(id)
+      expect(fileBrowser.source_ref.entity_id).toBe(dir)
+      expect(fileBrowser.config?.mobile_album).toBeUndefined()
+    }
+    expect((await read('organizer')).bindings).toMatchObject({
+      prep_jobs: { entity_id: 'prep_jobs' }, draft_plan: { entity_id: 'draft_plan' },
+      materials: { entity_id: 'materials-d' }, photos: { entity_id: 'photos-d' },
+    })
     expect((await read('plan')).base_date.ref.entity_id).toBe('trip')
     expect((await read('page-itinerary')).config.toolbar.zones.quick.items[0].target.entity_id).toBe('photos-d')
     expect((await api.table(alice, copy.workspace_id, { source_id: 'plan' })).rows).toHaveLength(10)
@@ -1781,7 +1799,7 @@ async function resolveLunch(api: Api, page: Page, ws: { workspace_id: string }, 
 test('B04–06 · lunch lives in one Notes thread, changes choice only with confirmation', async ({ api, page }) => {
   const ws = await create(api)
   page.on('dialog', d => d.accept())
-  await openWorkspacePage(page, alice, ws.workspace_id)
+  await openWorkspacePage(page, alice, ws.workspace_id, 'page-itinerary')
   await day(page).selectOption('D1')
   await bar(page).getByTestId('aiws-schedule-open').click()
   await expect(control(page, 'trip-day-1-nav').getByTestId('trip-day')).toBeVisible()
@@ -1802,7 +1820,7 @@ test('B04–06 · lunch lives in one Notes thread, changes choice only with conf
 test('A wall post linked in the editor appears on its existing Day in the same commit', async ({ api, page }) => {
   const { workspace_id } = await create(api)
   page.on('dialog', d => d.accept())
-  await openWorkspacePage(page, alice, workspace_id)
+  await openWorkspacePage(page, alice, workspace_id, 'page-itinerary')
   await day(page).selectOption('D1')
   await schedule(page, 'open').click()
   await expect(control(page, 'trip-day-1-nav').getByTestId('trip-day')).toBeVisible()
@@ -1832,7 +1850,7 @@ test('A wall post linked in the editor appears on its existing Day in the same c
 test('An Overview post keeps one record link when its Day is created later and another member replies from Notes', async ({ api, page, browser }) => {
   const ws = await create(api)
   page.on('dialog', d => d.accept())
-  await openWorkspacePage(page, alice, ws.workspace_id)
+  await openWorkspacePage(page, alice, ws.workspace_id, 'page-itinerary')
   await day(page).selectOption('D1')
   await page.getByTestId('aiws-quick').click()
   await page.getByTestId('aiws-quick-record').selectOption('i2')
@@ -1912,6 +1930,9 @@ test('TR07, TR11 · only the linked to-do opens memories, shared audio and video
   await page.setViewportSize({ width: 2200, height: 1630 })
   const ws = await create(api, true)
   await openWorkspacePage(page, alice, ws.workspace_id, 'page-prep')
+  await control(page, 'organizer').getByTestId('trip-show-tools').click()
+  await expect(page.getByTestId('aiws-table-plan-1')).toBeVisible()
+  await fitAll(page)
   const todo = page.getByTestId('aiws-todo-head-todos-1')
   await expect(todo).toBeInViewport()
   const head = (await todo.boundingBox())!
@@ -1931,7 +1952,7 @@ test('TR07, TR11 · only the linked to-do opens memories, shared audio and video
   await open('memory')
   await detail.frameLocator('.aiws-context-action iframe').getByTestId('trip-memory').click()
   await expect(control(page, 'page-memory-nav').getByTestId('trip-publish')).toBeVisible()
-  expect((await api.rpc(alice, 'ws.get_info', { workspace_id: ws.workspace_id })).settings.default_surface).toBe('page-itinerary')
+  expect((await api.rpc(alice, 'ws.get_info', { workspace_id: ws.workspace_id })).settings.default_surface).toBe('page-prep')
   expect((await api.table(alice, ws.workspace_id, { source_id: 'todos' })).rows.find(r => r.record_id === 'memory')?.values.status).toBe('todo')
   const media = [
     { name: 'river.wav', by: bob, x: 450, type: 'audio' },
@@ -1977,7 +1998,7 @@ test('B01–03, C01–08 · two members share a day, a check-in, one original an
   const peer = await browser.newPage({ isMobile: true, hasTouch: true, userAgent: devices['Pixel 7'].userAgent, viewport: { width: 390, height: 844 }, timezoneId: 'Asia/Tokyo' })
   for (const p of [page, peer]) p.on('dialog', d => d.accept())
   try {
-    await Promise.all([openWorkspacePage(page, alice, ws.workspace_id), openWorkspacePage(peer, 'tok-foot', ws.workspace_id)])
+    await Promise.all([openWorkspacePage(page, alice, ws.workspace_id, 'page-itinerary'), openWorkspacePage(peer, 'tok-foot', ws.workspace_id, 'page-itinerary')])
     const head = async () => (await api.rpc(alice, 'ws.get_info', { workspace_id: ws.workspace_id })).head_seq
     const before = await head()
     await day(page).selectOption('D2')
@@ -2047,7 +2068,7 @@ test('B01–03, C01–08 · two members share a day, a check-in, one original an
       { op: 'table.set_values', source_id: 'plan', values: [{ record_id: 'i7', field_id: 'time', value: '15:10', expect: { rev: beforeTime.revs.time } }] },
     ])
     expect(edit.status, JSON.stringify(edit)).toBe('accepted')
-    await openWorkspacePage(page, alice, ws.workspace_id)
+    await openWorkspacePage(page, alice, ws.workspace_id, 'page-itinerary')
     await day(page).selectOption('D1')
     await bar(page).getByTestId('aiws-schedule-open').click()
     await expect(page.getByTestId('aiws-block-bridge-view')).toContainText('靠桥集合')
@@ -2139,7 +2160,7 @@ test('A02, B07–09 · partial ticket coverage, a shared hotel bill and an isola
   if (!await page.getByTestId('aiws-floating-coverage').isVisible()) await page.getByTestId('aiws-flow-open-coverage').click()
   await expect(control(page, 'coverage').getByTestId('trip-need-i0')).toHaveAttribute('data-state', 'review')
   expect((await transfer()).values.date).toBe('2027-03-24')
-  await openWorkspacePage(page, alice, workspace_id)
+  await openWorkspacePage(page, alice, workspace_id, 'page-itinerary')
   await day(page).selectOption('D1')
   await expect(itinerary(page)).toContainText('参观展览')
   const move = (await api.table(alice, workspace_id, { source_id: 'plan' })).rows.find(r => r.record_id === 'i3')!
@@ -2196,7 +2217,7 @@ test('V01–V06 · desktop map and itinerary stay side by side on the original c
     .filter(e => ['places-map', 'overview-table', 'trip-bar'].includes(e.entity_id)).map(e => e.placement)
   const layout = await positions()
   await page.setViewportSize({ width: 844, height: 390 })
-  await openWorkspacePage(page, alice, ws.workspace_id)
+  await openWorkspacePage(page, alice, ws.workspace_id, 'page-itinerary')
   await expect(page.getByTestId('aiws-surface-switch')).toBeVisible()
   await expect(page.getByTestId('aiws-floating-places-map')).toHaveCount(0)
   await day(page).selectOption('D5')
@@ -2233,7 +2254,7 @@ test.describe('V01–V04 mobile', () => {
         document.head.append(style)
       })
     })
-    await openWorkspacePage(page, alice, ws.workspace_id)
+    await openWorkspacePage(page, alice, ws.workspace_id, 'page-itinerary')
     const check = async (width: number, height: number) => {
       await expect(itinerary(page)).toBeVisible()
       await expect(schedule(page, 'switch')).toBeInViewport()
@@ -2314,7 +2335,7 @@ test.describe('V01–V04 mobile', () => {
     const peer = await browser.newPage({ ...devices['Pixel 7'], locale: 'zh-CN' })
     try {
       for (const [viewer, token, group] of [[page, bob, 'family-a'], [peer, alice, 'family-b']] as const) {
-        await openWorkspacePage(viewer, token, ws.workspace_id)
+        await openWorkspacePage(viewer, token, ws.workspace_id, 'page-itinerary')
         await schedule(viewer, 'switch').tap()
         await selectRange(viewer, 'D5', 'all')
         await openPhoneFilters(viewer)
@@ -2338,7 +2359,7 @@ test.describe('V01–V04 mobile', () => {
   test('D5 shares the selected family across the map and itinerary, with one dinner and a reset on D7', async ({ api, page }) => {
     const ws = await splitDay(api)
     const before = await api.headSeq(bob, ws.workspace_id)
-    await openWorkspacePage(page, bob, ws.workspace_id)
+    await openWorkspacePage(page, bob, ws.workspace_id, 'page-itinerary')
     const chip = (key: string) => schedule(page, key)
     const mode = chip('switch')
     const items = stations(page)
@@ -2421,7 +2442,7 @@ test.describe('V01–V04 mobile', () => {
   test('the title picker opens bookings flow, photos and a fixed Day without losing personal filters', async ({ api, page }) => {
     const { workspace_id } = await splitDay(api)
     page.on('dialog', dialog => dialog.accept())
-    await openWorkspacePage(page, alice, workspace_id)
+    await openWorkspacePage(page, alice, workspace_id, 'page-itinerary')
     await choosePlanDay(page, 'D5')
     await schedule(page, 'members').tap()
     await schedule(page, 'open').tap()
@@ -2494,7 +2515,7 @@ test('V05 · a heading font loads on demand, round trips by URL and falls back o
     downloads++
     await route.fulfill({ path: 'node_modules/pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf', contentType: 'font/ttf', headers })
   })
-  await openWorkspacePage(page, alice, ws.workspace_id)
+  await openWorkspacePage(page, alice, ws.workspace_id, 'page-itinerary')
   const title = page.locator('.aiws-read-header h1')
   await expect(title).toContainText('México')
   for (const key of ['mexico', 'kyoto', 'plain']) {
@@ -2527,7 +2548,7 @@ test('V05 · a heading font loads on demand, round trips by URL and falls back o
   }
   await page.unroute(url)
   await page.route(url, route => route.abort('internetdisconnected'))
-  await openWorkspacePage(page, alice, imported.workspace_id)
+  await openWorkspacePage(page, alice, imported.workspace_id, 'page-itinerary')
   await expect.poll(loaded).toBe('error')
   await expect(title).toContainText('México')
   await expect(title).toBeVisible()
@@ -2555,7 +2576,7 @@ test('T02 · an existing trip previews artwork and keeps its custom reading layo
   const info = () => api.rpc(alice, 'ws.get_info', { workspace_id })
   const before = (await info()).head_seq
   const beforePlan = (await api.table(alice, workspace_id, { source_id: 'plan' })).rows
-  await openWorkspacePage(page, alice, workspace_id)
+  await openWorkspacePage(page, alice, workspace_id, 'page-itinerary')
   await expect(page.getByTestId('aiws-block-overview-table')).toBeVisible()
   await mainMenu(page, 'aiws-menu-surface', 'aiws-menu-reading-style')
   const source = page.getByTestId('aiws-reading-template')
@@ -2803,7 +2824,7 @@ test('V09 · the wall groups readable photos by local day or place and leaves th
     link: { place: photoTarget('places', i < 2 ? 'p1' : 'p2'), date: '2027-03-25' },
   })))
   expect(attach.status, JSON.stringify(attach)).toBe('accepted')
-  await openWorkspacePage(page, alice, workspace_id)
+  await openWorkspacePage(page, alice, workspace_id, 'page-itinerary')
   await pick(page, 'page-photos')
   await fitAll(page)
   const wall = page.getByTestId('aiws-wall')
@@ -2843,7 +2864,7 @@ test('B15 · map photo stickers remain personal across zoom and reopen, and disa
   expect(link.status, JSON.stringify(link)).toBe('accepted')
   const head = async () => (await api.rpc(alice, 'ws.get_info', { workspace_id })).head_seq
   const before = await head()
-  await openWorkspacePage(page, bob, workspace_id)
+  await openWorkspacePage(page, bob, workspace_id, 'page-itinerary')
   await day(page).selectOption('D1')
   const sticker = page.getByTestId('aiws-map-sticker-places/p1')
   await expect(sticker).toBeVisible()
@@ -2869,7 +2890,7 @@ test('B15 · map photo stickers remain personal across zoom and reopen, and disa
   ] })
   expect(acl.ok, JSON.stringify(acl)).toBe(true)
   await expect(sticker).toHaveCount(0)
-  await openWorkspacePage(page, bob, workspace_id)
+  await openWorkspacePage(page, bob, workspace_id, 'page-itinerary')
   await expect(pin(page, 'p1')).toHaveCount(1)
   await expect(sticker).toHaveCount(0)
 })
@@ -2881,6 +2902,9 @@ test('Prepare · a pasted restaurant is saved once and reused for dinner on two 
   await page.route('https://tile.openstreetmap.org/**', route => route.abort())
   await page.setViewportSize({ width: 2700, height: 1500 })
   await openWorkspacePage(page, alice, workspace_id, 'page-prep')
+  await control(page, 'organizer').getByTestId('trip-show-tools').click()
+  await expect(page.getByTestId('aiws-table-plan-1')).toBeVisible()
+  await fitAll(page)
   const panel = page.getByTestId('aiws-table-record-panel')
   const field = (id: string) => panel.getByTestId('aiws-record-field-' + id)
   const start = async (source: string) => {
@@ -3026,7 +3050,7 @@ test('A1 A2 A7 · one ordered tree, two group queries, one guarded transfer betw
   const peer = await other.newPage()
   const select = async (target: Page, token: string, route: string) => {
     await target.route('https://tile.openstreetmap.org/**', r => r.abort())
-    await openWorkspacePage(target, token, ws.workspace_id)
+    await openWorkspacePage(target, token, ws.workspace_id, 'page-itinerary')
     await schedule(target, 'filters').click()
     await schedule(target, 'route').selectOption(route)
     await schedule(target, 'close').click()
@@ -3061,7 +3085,7 @@ test('A1 A2 A7 · one ordered tree, two group queries, one guarded transfer betw
     await another.getByTestId('trip-insert-gap').click()
     await Promise.all([prep, another].map(p => p.getByTestId('trip-confirm-transfer').click()))
     await expect.poll(async () => (await api.table(alice, ws.workspace_id, { source_id: 'plan' })).rows.length).toBe(8)
-    await openWorkspacePage(page, alice, ws.workspace_id)
+    await openWorkspacePage(page, alice, ws.workspace_id, 'page-itinerary')
     await expect.poll(() => ids(page)).toEqual(['i1', 'i2', 'i3', expect.stringMatching(/^segment-/), 'i5', 'i6', 'i7'])
     await expect.poll(() => ids(peer)).toEqual(['i1', 'i4', 'i5', 'i6', 'i7'])
     expect(await api.headSeq(alice, ws.workspace_id)).toBe(before + 1)
@@ -3089,7 +3113,7 @@ if (process.env.AIWS_E2E_PREVIOUS_WORKSPACE) test('P10 · convert the saved 0.1.
   const applied = await update(false)
   expect(applied.controls?.[0], JSON.stringify(applied)).toMatchObject({ action: 'upgraded', from: '0.1.12', to: process.env.AIWS_E2E_PACKAGE_VERSION })
   expect(await head()).toBe(before + 2)
-  await openWorkspacePage(page, alice, workspace_id)
+  await openWorkspacePage(page, alice, workspace_id, 'page-itinerary')
   await expect(day(page)).toBeVisible()
   const table = page.getByTestId('aiws-block-overview-table')
   await expect(table).toContainText('Dinner')
@@ -3131,7 +3155,7 @@ test('A5 · status, current scope and a readable notice are independent of the c
   await plan.getByTestId('trip-notice-title').fill('集合提醒')
   await plan.getByTestId('trip-publish-notice').click()
   await expect(plan.getByTestId('trip-toggle-notice')).toBeVisible()
-  await openWorkspacePage(page, alice, workspace_id)
+  await openWorkspacePage(page, alice, workspace_id, 'page-itinerary')
   await expect(schedule(page, 'status')).toHaveText('筹备中')
   const detail = controller(page).getByRole('dialog', { name: '再去河边集合' })
   const pointer = () => api.table(alice, workspace_id, { source_id: 'current_activities' }).then(response => response.rows[0]?.values.item)
@@ -3146,7 +3170,7 @@ test('A5 · status, current scope and a readable notice are independent of the c
   await selectEveryone()
   await detail.getByTestId('trip-set-current').click()
   await expect.poll(pointer).toMatchObject({ selector: { record_id: 'i7' } })
-  await openWorkspacePage(page, bob, workspace_id)
+  await openWorkspacePage(page, bob, workspace_id, 'page-itinerary')
   await schedule(page, 'now').click()
   await expect(schedule(page, 'go-i7')).toContainText('再去河边集合')
   await schedule(page, 'close').click()
@@ -3157,7 +3181,7 @@ test('A5 · status, current scope and a readable notice are independent of the c
   ] })
   expect(denied.ok, JSON.stringify(denied)).toBe(true)
   await expect(schedule(page, 'notice')).toHaveCount(0)
-  await openWorkspacePage(page, alice, workspace_id)
+  await openWorkspacePage(page, alice, workspace_id, 'page-itinerary')
   await selectEveryone()
   await detail.getByTestId('trip-clear-current').click()
   await expect.poll(pointer).toBeFalsy()
@@ -3167,7 +3191,7 @@ test('P4 · save, preview and delete a personal selection without copying activi
   const { workspace_id } = await create(api)
   page.on('dialog', d => d.accept())
   await page.setViewportSize({ width: 2700, height: 1500 })
-  await openWorkspacePage(page, alice, workspace_id)
+  await openWorkspacePage(page, alice, workspace_id, 'page-itinerary')
   await day(page).selectOption('D1')
   await schedule(page, 'filters').click()
   await schedule(page, 'tag').selectOption('河畔')
@@ -3190,7 +3214,7 @@ test('P4 · save, preview and delete a personal selection without copying activi
   await openWorkspacePage(page, alice, workspace_id, 'page-prep')
   await route.getByTestId('trip-delete-route').click()
   await expect.poll(saved).toHaveLength(0)
-  await openWorkspacePage(page, alice, workspace_id)
+  await openWorkspacePage(page, alice, workspace_id, 'page-itinerary')
   await schedule(page, 'filters').click()
   await expect(bar(page).getByText(/路线条件不可用/)).toBeVisible()
   await expect(itinerary(page)).toContainText('当天没有安排')
@@ -3219,7 +3243,7 @@ test.describe('A5 · mobile current activity and rotating notices', () => {
       })) },
     ])
     expect(seed.status, JSON.stringify(seed)).toBe('accepted')
-    await openWorkspacePage(page, 'tok-foot', ws.workspace_id)
+    await openWorkspacePage(page, 'tok-foot', ws.workspace_id, 'page-itinerary')
     const button = (key: string) => schedule(page, key)
     const clear = async (...ids: string[]) => {
       const rows = (await api.table(alice, ws.workspace_id, { source_id: 'current_activities' })).rows
@@ -3258,7 +3282,7 @@ test.describe('A5 · mobile current activity and rotating notices', () => {
 test('A4 · the second visit keeps its signed-in author, two attachments and snapshots after rescheduling', async ({ api, page }) => {
   const ws = await create(api)
   const token = 'tok-foot'
-  await openWorkspacePage(page, token, ws.workspace_id)
+  await openWorkspacePage(page, token, ws.workspace_id, 'page-itinerary')
   await setCanvasMode(page, 'view')
   await day(page).selectOption('D1')
   const panel = page.getByTestId('aiws-visit-panel')
@@ -3314,7 +3338,7 @@ test('A6 · two places with the same name keep separate colors, guides and candi
   expect(changed.status, JSON.stringify(changed)).toBe('accepted')
   const choice = (await api.table(alice, workspace_id, { source_id: 'choices' })).rows.find(r => r.record_id === 'g2')!
   expect(choice.values.selected).toMatchObject({ selector: { record_id: 'i8' } })
-  await openWorkspacePage(page, alice, workspace_id)
+  await openWorkspacePage(page, alice, workspace_id, 'page-itinerary')
   await setCanvasMode(page, 'view')
   await day(page).selectOption('D1')
   await expect(pin(page, 'p1').locator('path')).toHaveCSS('fill', 'rgb(13, 132, 100)')
@@ -3353,7 +3377,7 @@ test('Team Trip check-in keeps the selected place, colours, artwork and draft ac
     return { record_id: row.record_id, field_id: 'title', value, expect: { rev: row.revs.title } }
   }) }])
   expect(updated.status, JSON.stringify(updated)).toBe('accepted')
-  await openWorkspacePage(page, 'tok-foot', ws.workspace_id)
+  await openWorkspacePage(page, 'tok-foot', ws.workspace_id, 'page-itinerary')
   await setCanvasMode(page, 'view')
   await day(page).selectOption('D1')
   const panel = page.getByTestId('aiws-visit-panel')

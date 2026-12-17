@@ -396,7 +396,7 @@ await commitOps(aiws, workspace_id, [{ op: 'entity.delete', entity_id: 'note', e
 
 ### 完整的例子：团队旅行
 
-[`team-trip/`](../../src/tools/buckyos-agent/aiws-packages/team-trip/) 是仓库里最大的模板，五张画布、十几张表和一个 HTML 控件，做法和上面一样：
+[`team-trip/`](../../src/tools/buckyos-agent/aiws-packages/team-trip/) 使用五张初始画布、共享数据表和一个多用途 HTML 控件。
 
 | 文件 | 内容 |
 | --- | --- |
@@ -404,7 +404,12 @@ await commitOps(aiws, workspace_id, [{ op: 'entity.delete', entity_id: 'note', e
 | `src/` | 控件的源码，由 `make.ts` 拼成一个控件；`src/schemas/` 和 `src/creation.ts` 是新建向导要填的数据 |
 | `controls/`、`templates/`、`aiws-manifest.json` | 生成的结果，不要手工修改 |
 | `upgrade.ts` | 升级脚本，同样是先预览、再带着摘要执行 |
-| `planning_test.ts`、`bookings_test.ts`、`upgrade_test.ts` | 测试 |
+| `src/preparation.js`、`src/prep-agent.js` | 意图表单、任务快照、分支、地点选择与草案编辑 |
+| `src/adoption.js`、`src/bookings.js` | 分版本报价、正式采用、预订核对与历史记录 |
+| `src/materials.js`、`src/pages.js` | 素材选择、地点笔记、共享日页和手册 |
+| `*_test.ts` | 模板及升级回归测试 |
+
+0.1.32 通过 `page-prep` 的 `visible_when_populated` 控制初始画面。大纲只保存无序的地点 ID。每份草案有输入快照和独立的标准树表视图，表的筛选条件、分区和新建默认值使用同一个草案 ID。只在采用时向正式的 `plan` 和 `choices` 写入映射后的树。预算分析使用独立的 `budgets` 和 `quotes`，关闭记账的工作区也保留这些表。扩展包的宿主接口版本仍为 HTML 8，完整交互需要支持 `aiws.sendToAgent`、`aiws.focusBlock`、树表分区和画布可见性规则的 Desktop。
 
 `make.ts` 用到的 `aiworkspace` 和 `nfs_server` 两个程序要从 BuckyOS 源码构建，适合在这个仓库里开发的人。第三方开发者连开发 Zone 就行，像上面的 `make.mjs` 那样。
 

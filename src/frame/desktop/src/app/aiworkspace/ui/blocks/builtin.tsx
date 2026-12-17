@@ -83,6 +83,7 @@ function TableBlock(context: RenderContext) {
 
 function TableSimplified(context: RenderContext) {
   const { t } = useAiwsText()
+  if (context.payload.config?.zoom_preview === 'table') return <TableBlock {...context} />
   const name = context.cell.title ?? context.payload.title ?? context.source?.title ?? context.source?.name ?? ''
   return <div className="aiws-block-simplified">{t('aiworkspace.blocks.table.simplified', { name })}</div>
 }

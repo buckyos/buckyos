@@ -281,6 +281,30 @@ Team Trip 的 [PlanController](../../src/tools/buckyos-agent/aiws-packages/team-
 - `aiws.addPhotos(recordId)` 让用户选文件，加入 `photos` 目录的上传队列并关联该活动。需要目录的 `append` 权限。绑定 `places` 且能确定起点时也会关联地点。
 - `await aiws.input("photos").thumbnail(name, 140, 140)` 返回目录成员的缩略图数据 URL，无缩略图时返回 `null`。`aiws.previewFiles(dirId, names, start)` 在宿主中预览文件，`start` 是 `names` 中的一个文件名。目录需直接绑定，或由来源表的 `object_ref` 字段引用。
 
+### 用数据决定画布上显示哪些块
+
+在 Surface 的 `config.visible_when_populated` 中列出规则。每条规则含 `sources` 和 `blocks` 两个本地引用数组。来源中任一表有可读记录时显示对应块，全部为空时这些块不占用自由画布的初始缩放范围和手机浮动入口。没有规则的块始终保留。规则控制展示，实际访问权限仍由数据源和块的 ACL 决定。自由画布可以用 `config.html_slots` 调整 HTML 同时运行数量，默认 4，范围 4 到 12。标准表格块设 `config.zoom_preview` 为 `"table"` 后，在缩小画布比较方案时保留表格内容。尺寸小到只能显示占位符时，仍使用占位符。
+
+### 从标准表定位地点并维护多个选点集合
+
+给表格块设置 `config.focus_target`，指向同一画布、绑定本表且可读的地图。点一条记录时按来源表和记录 ID 定位，标题相同也能分别查看。只绑定地点的地图可以设置以下 `config.selection_list`。示例中的集合表为每个方案保存一个 JSON 数组，数组成员是地点的记录 ID。
+
+```json
+{
+  "selection_list": {
+    "source": { "entity_id": "shortlists" },
+    "field": "places",
+    "param": "selection",
+    "preview": "preview_point",
+    "description": "note",
+    "title": "加入列表",
+    "empty": "只添加地点"
+  }
+}
+```
+
+在画布 `config.params.definitions` 声明两个可公开的文本参数。将 `selection` 设为某条集合记录的 ID 会高亮对应图钉，空值默认使用第一条。将 `preview_point` 设为形如 `"35.1,135.7"` 的纬度和经度显示临时点，清空参数即可取消。右键新增时，`description` 指定简介写入哪个字段。若同时选择集合，宿主把新增地点和更新集合放在同一提交里，并检查集合字段的修订号。
+
 ### 扩展地图地点详情
 
 第 9 版 Map 契约中，`bindings.places` 绑定一张或多张 `buckyos.place@1` 表。点标记即可查看地点、导航、分享记录链接和讨论。附近多个地点按“表 ID、记录 ID”去重，标题页签切换地点。展开后 Overview 默认读取 `note` 和 `url`。照片目录绑定独立于活动表，`bindings.photos` 接受一个 `buckyos.dir` 引用。
@@ -374,6 +398,11 @@ async function openSession(number) {
 `aiws.context.principal` 是登录主体，`aiws.context.did` 可能为空。`await aiws.groups()` 返回当前调用者可见的组和 `complete`。每组带 `group_id`、`title`、本人是否属于该组的 `member` 和可读的 `members`。名单为 `null` 时保留未知状态。通过 `aiws.openPermissions()` 打开设置。使用 `aiws.watch("$notes", refresh)` 监听便签变化，重新检查读权限后再显示摘要。点开原讨论用 `aiws.openNote(entityId)`。
 
 普通控件可用 `aiws.expand(height, width?)` 临时展开。悬浮工具栏的可选宽度以锚点所在侧为准，受安全区限制。传入高度 0 即恢复原尺寸。`aiws.copy(text, true)` 把内容复制到剪贴板并在可用时打开 Agent 面板，用户核对后再发送。`aiws.context.manage` 为真时可用 `aiws.chooseCover()` 打开封面选择框。`aiws.bindings[name].capabilities` 可用来决定显示哪些按钮，最终权限以执行时服务端检查为准。
+
+API 8 的宿主可提供以下两个方法，调用前请先判断是否存在。
+
+- `aiws.focusBlock(id)` 定位当前画布上可读的 Block。适合定位运行时新增的分支。
+- `aiws.sendToAgent(text, requestId)` 仅供可信的交互式 HTML 控件使用，实例需声明 `config.agent_tasks: true`。调用者须有该控件的更新权限，且能使用个人 Agent。请在用户点击时调用。宿主补充当前工作区、控件和任务 ID，弹出消息确认，用户取消时返回 `false`。发送到个人 Agent 会话后返回 `true`，失败时抛错。结果需要在目标表另行核对。任务 ID 使用工作区内唯一的小写记录 ID，传输重试沿用原 ID，用户主动再次生成时分配新 ID。
 
 目录控件可用 `aiws.input("files").listing({places:"rooms",items:"sessions",item_fields:{place:"venue",title:"subject",date:"day",time:"starts",duration:"minutes",timezone:"zone"}})`。这里 `rooms` 和 `sessions` 是绑定名。调用 `dir.list` 或 `dir.query` 时使用实体 ID，可分别为自定义表传 `item_fields`、`place_fields`、`footprint_fields`。手工 `dir.link` 优先，多个候选冲突时不自动推断。
 
@@ -771,6 +800,8 @@ Team Trip 0.1.14 在随包导出的业务 schema 顶层增加 `x-buckyos:creatio
 
 最后一步汇总输入并展示可展开的任务预览，其中包含 `prompt` 和 `{title, template, data}`。用户选择“给 Agent 创建（推荐）”时，Desktop 先调用 `ext.create_from_template`，再通过工作区的 Agent 对话发送任务说明、填写的 JSON 和含工作区 URI 的 `[aiworkspace context]`。重发时复用已建的工作区。“直接创建”、CLI 和单独调用创建接口均不发送消息。
 
+向导可声明 `x-buckyos:creation.agent_request`，如 `{"table":"prep_jobs","kind":"full","title":{"zh":"生成全部计划","en":"Generate full plan"}}`。用户选择给 Agent 创建时，Desktop 在指定表追加任务，设置文本字段 `title`、`kind`、`author`、`created_at`、`snapshot`（本次 data 的 JSON 文本）和 `state`。任务记录 ID 随消息发出，重试沿用原 ID。状态由 `sending` 变为 `sent` 或 `failed`，已由执行方更新的状态保留。新建旅行时 Agent 先提交地点和大纲，再完成一份可编辑草案。组织者在筹备页另行决定估价、素材和采用。
+
 服务端在新建工作区时应用模板的 `meta.setup` 规则。每条规则按 `when` 指向的输入值与 `equals` 比较，匹配后按 ID 省去指定的块（`omit_cells`）和可选表字段（`omit_fields`），或按输入指针设置字段默认值（`defaults`）。例如，以下规则在关闭记账时移除费用块和订单表里的金额相关列，开启时为订单和费用设置默认货币。
 
 ```json
@@ -784,7 +815,7 @@ Team Trip 0.1.14 在随包导出的业务 schema 顶层增加 `x-buckyos:creatio
 
 ### 旅期未定的场景
 
-在 `team-trip/v0` 中，`month` 为年月，`days` 是表示 1 至 999 天的字符串，`team_size` 和 `team_type` 保留自然语言。关闭记账时省略 `currency`，开启时传三位大写货币代码。下面是一份可用的 `trip.json`。
+在 `team-trip/v0` 中，`month` 用文本保留季节、月份或 `YYYY-MM`，`days` 是表示 1 至 999 天的字符串，`team_size` 和选填的 `team_type` 保留自然语言。关闭记账时省略 `currency`，开启时传三位大写货币代码。下面是一份可用的 `trip.json`。
 
 ```json
 {
@@ -909,6 +940,7 @@ Surface 的 `config` 可为下列各项指定单个引用或引用数组。每�
 - `layout` 和 `card` 是绑定这张表的表格块的默认值，块自己的 `config.layout`、`config.card` 优先。`layout` 取 `grid`、`cards` 或 `board`（看板，需要一个单选字段；`config.board.field` 指定分栏字段，缺省用卡片的 `status` 字段，再缺省用第一个单选字段）。
 - `forms` 最多 32 份，`id` 唯一。`fields` 按顺序列出字段 ID，或 `{ "group": "标题", "fields": [...] }` 分组，或 `{ "editor": "map-point", "fields": { "lat": …, "lon": … } }` 把纬度和经度合成一行。可在任一栏或选点器中粘贴一对坐标（纬度在前），也可在地图上选点。两个值在一次提交里一起写，均为可选字段时可同时留空。`create`、`edit` 可分别给出新建和编辑用的字段列表。必填且没有默认值的字段即使没列出，新建时也会被问到。派生列和提交者字段不会出现在输入里。`form` 是默认表单的 `id`；表格块的 `config.form` 可改选另一份。普通地图从“添加地点”打开第一张绑定地点表的默认表单，编辑地点时用所属表的默认表单。`buckyos.place@1` 表单同时列出 `lat` 和 `lon` 两个普通字段时，宿主会自动合成一行。要从 Google 地图分享文本预填名称、地址、链接和主位置，在新建表单中保留 `title`、`address`、`url`、`lat`、`lon`。
 - `displays` 最多 32 份。一份展示定义是过滤、排序、`fixed`（`["sorts"]` 表示读者的个人排序不替换它）、块配置（`layout`、`card`）、表单和新建默认值（`create_defaults`，新建时预填，用户可改）。在块上选用展示定义是把它写进这个块（`filter`、`sorts` 和 `config.display/fixed/form/create_defaults/layout/card`），不是活引用：表上的定义以后再改，已经选用的块不变。
+- 多个方案共用一张树表时，可在单个表格块写 `config: {"partition_field":"draft","create_defaults":{"draft":"A1"}}`。分区字段取同名默认值，支持非空字符串、数字或布尔值。标准表格编辑器只显示该分区，锁定分区字段，新建和粘贴的每一层都带入该值。移动、改期和删除会读取本分区完整的树，包含折叠项和被其他筛选隐藏的项。记录选择器也会筛选带同名分区字段的关联表。请给块的 `filter` 同时写入相同等值条件，供其他视图查询使用。分区只约束该块的编辑操作，访问权限仍由表的 ACL 控制。
 - 定义写在表自己的 `config` 里，按这张表的字段 ID 书写。引用的字段不存在、过滤或默认值用了字段没有的选项时，这份展示定义不可选并列出缺的字段；表单里对不上的条目被略过，成对输入对不上时退回逐个字段输入。`schema_id` 说明定义是为哪种标准表写的。要把一份定义用到字段 ID 不同的同类表上（比如把“餐厅”搬到场馆表），先用 `src/frame/aiworkspace/controls/tabledefs.ts` 的 `bindRoles`、`bindDefinition` 把角色换成那张表的字段 ID 再写入；宿主第一期不自动做这一步。
 - 卡片的 `style` 取 `compact`（只有文字，不请求图片）、`media`（小图在旁）或 `cover`（16∶9 大图在上）；不写 `style` 的旧卡片保持原样。`thumbnail` 是本行的图片引用字段，可以是派生列。`thumbnail` 为空时可回退到关联照片。摘要图文卡在图片为空或不可读时显示选项图标或占位。
 - 卡片的 `appearance` 可写 `accent`、`primary`、`border`、`ink`、`card`（颜色：`#rrggbb`，或 `{ "field_id": "period" }` 取该记录在这个单选字段上所选选项自己的颜色）、`heading`、`body`（`sans`、`serif`、`mono`）、`size`（12–28）、`radius`（0–32）、`spacing`（4–32）、`shadow`（0–20）。字体和数值可以按记录变化：`{ "field_id": "period", "cases": { "evening": "serif" }, "default": "sans" }`。超出范围的数值被夹到范围内，引用不到的字段被忽略；对比度不够时宿主改用主题里可读的颜色。

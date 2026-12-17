@@ -91,7 +91,7 @@ function fallbackSize(e: { view_type?: string | null; kind?: string | null }): {
 export function layoutSurface(outline: OutlineModel, surfaceId: string, forms: (id: string) => TargetForm = () => RECT_FORM,
   folded: (containerId: string) => ReadonlySet<string> | undefined = () => undefined,
   projectionCount: (containerId: string, projection: string) => number | undefined = () => undefined,
-  local?: { root: EntityEnvelope; w: number; h: number }, device: ViewportDevice = 'print', fullscreen = false): Map<string, Laid> {
+  local?: { root: EntityEnvelope; w: number; h: number }, device: ViewportDevice = 'print', fullscreen = false, inactive?: ReadonlySet<string>): Map<string, Laid> {
   const out = new Map<string, Laid>()
   let paint = 0
   const add = (entity: EntityEnvelope, rect: Rect, rotation: number, depth: number, parentId: string, lockedAbove: boolean, extra: Partial<Laid> = {}): Laid => {
@@ -133,7 +133,7 @@ export function layoutSurface(outline: OutlineModel, surfaceId: string, forms: (
       ? [{ ...local.root, placement: { x: 0, y: 0, w: local.w, h: local.h } }]
       : outline.childrenOf(parentId)
     for (const entity of roots) {
-      if (floatingOn(entity.placement?.viewport, device, fullscreen)) continue
+      if (inactive?.has(entity.entity_id) || floatingOn(entity.placement?.viewport, device, fullscreen)) continue
       if (entity.type_id !== 'buckyos.cell' && !isCanvasContainer(entity)) continue
       const line = isConnector(entity)
       const def = isControlKind(entity.kind) ? controlRegistry.get(entity.kind) : undefined

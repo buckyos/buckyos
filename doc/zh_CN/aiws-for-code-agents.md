@@ -73,7 +73,7 @@ buckyos aiws cat "/data/plan" --workspace $WS             # 派生列和普通�
 
 如果收到 Desktop 创建向导发来的任务，先从 `[aiworkspace context]` 里的 `obj://aiworkspace/<workspace_id>` 取出工作区 ID，赋给 `WS`。工作区已经建好，直接在其中读取并完善行程。再次运行 `template create` 会创建另一份工作区。
 
-需要从头创建时，先在调用者的库中查找支持该 schema 的模板。`team-trip` 是独立包，可预装或手动安装，包里包含业务 schema、控件和素材。从 0.1.14 起，可用预计月份、天数、团队描述和记账偏好创建。以下命令只创建并配置工作区，不向 Agent 发送消息。
+需要从头创建时，先在调用者的库中查找支持该 schema 的模板。`team-trip` 是独立包，可预装或手动安装，包里包含业务 schema、控件和素材。可用预计季节或月份、天数、团队描述和记账偏好创建。旧版可能要求 `YYYY-MM`，以安装的 schema 为准。以下命令只创建并配置工作区，不向 Agent 发送消息。
 
 ```bash
 buckyos aiws template list --schema "https://ndn.buckyos.org/schemas/team-trip/v*"
@@ -84,9 +84,9 @@ printf '%s' '{"destination":{"name":"京都"},"month":"2027-04","days":"5","team
 
 把返回的 `workspace_id` 赋给 `WS`。`accounting` 设为 `"on"` 时需传三位大写货币代码，设为 `"off"` 时省略 `currency`，新工作区的订单表也会省去币种、报价和实付字段。已有名单时，仍可只传目的地和非空 `members` 数组。只提供名字的人列入名册，提供已核实的 `user_id` 或 `did` 的人还会加入同行者权限组。不要从团队描述推断账号。确切日期未定时省略整个 `dates`。若已确定，提供 `start_date`、`end_date` 两个 ISO 日期，结束日不得早于出发日。
 
-两种入口都先读取筹备页 `organizer` 实例的 `content.payload.bindings`。`trip`、`stops`、`bookings` 分别指向摘要表、计划表和订单表。核对权限、实际 ID、摘要和已有计划，保留手工修改。按向导任务先核实并补齐 `places`，再按预计天数从 D0 编排每日活动和交通，关联地点、标出预订需求，最后准备封面、地点配图和路线素材，调整整体风格。复查手机显示、地图和预订关联，返回页面链接与待核实事项。向导任务不授权代订、付款、邀请或对外发布。
+两种入口都先读取筹备页 `organizer` 实例的 `content.payload.bindings`。`trip`、`stops`、`bookings` 分别指向摘要表、计划表和订单表。核对权限、实际 ID、摘要和已有计划，保留手工修改。收到带 `request` 的任务时，按该 ID 读取 `prep_jobs` 的输入快照、目标、范围与状态。先检查同一请求已有的成果，重试时只补齐缺项。向导的完整计划先提交 `places` 和无序的 `outlines`，再向 `drafts`、`draft_plan`、`draft_choices` 写入可编辑草案。按 D0 起的相对日编排行程，保留当时的选点、住宿要求与备注。仅生成地点时交付大纲即停止。预算、核查和素材各自按请求范围处理。核对落表结果和权限，返回页面链接与待确认事项。生成任务不授权采用方案、代订、付款、邀请或对外发布。
 
-下面在新实例中增加一次散步和一项待安排的午餐，再将午餐定在 D1 中午。
+下面的命令会直接修改正式行程。仅在组织者明确要求修改正式行程时使用。示例增加一次散步和一项待安排的午餐，再将午餐定在 D1 中午。
 
 ```bash
 buckyos aiws read organizer --workspace "$WS"
@@ -134,6 +134,28 @@ buckyos aiws template migrate "$REF" --workspace "$WS" \
 
 新建行程中，`places-map` 的 `config.place_detail.presenter` 指向同一画布的 `trip-bar`。地图和实例都绑定 `photos-d`。现有工作区先在副本上预览包内 `upgrade.ts` 的变化，命令见下节。核对 `places-map` 的照片绑定、`place_detail` 和 `journey` 定义的版本，留意自定义绑定或布局产生的警告。重复预览时，已生效的详情设置不会再次写入。旧宿主沿用原来的进度操作。
 
+### 给旧旅行增加筹备面板
+
+Team Trip 0.1.32 新建的旅行以筹备为首页。旧实例可以保留现有首页、正式行程、共享日页和用户摆放的位置。无需从旧行程猜测最初的选点或还原任务历史。需要试排时，组织者在筹备页点“从当前行程另建草案”。
+
+先更新 Desktop 和服务，安装新版模板包。在副本上读取 `organizer` 的 `content.payload.def_ref.entity_id`，把这个定义 ID 赋给 `DEF`。用 `WS` 指定副本，把 `AIWS_ENDPOINT` 指向服务地址，令牌通过环境变量 `AIWS_TOKEN` 提供。先预览并核对要升级的控件。
+
+```bash
+buckyos aiws ext-upgrade "$DEF" --workspace "$WS" --dry-run
+buckyos aiws ext-upgrade "$DEF" --workspace "$WS"
+cd src/tools/buckyos-agent/aiws-packages/team-trip
+deno run --allow-env=AIWS_TOKEN --allow-net upgrade.ts --endpoint "$AIWS_ENDPOINT" --workspace "$WS"
+```
+
+脚本预览中的 `add` 列出大纲、草案、任务、预算、历史表、素材目录和新增控件。检查 `fields`、`update`、`warnings` 与布局。旧版控件尚未升级时，脚本会提示先升级控件，其他历史转换可能仍在预览里。确认后用本次结果的 `digest` 设置 `DIGEST`，应用并重新预览。
+
+```bash
+deno run --allow-env=AIWS_TOKEN --allow-net upgrade.ts --endpoint "$AIWS_ENDPOINT" --workspace "$WS" --apply "$DIGEST"
+deno run --allow-env=AIWS_TOKEN --allow-net upgrade.ts --endpoint "$AIWS_ENDPOINT" --workspace "$WS"
+```
+
+复查结果应为 `already_converted`。如有并发编辑、权限变化或自定义 ID 冲突，先检查副本再重新预览。用副本核对订单实付、私有目录、足迹、原日页、团队筛选与共享权限。旧的“共享素材”若仍指向实拍相册，会保留原绑定并改名为“团队照片”。新的素材库单独建立，不自动搬运旧文件。
+
 ### 为已有行程启用预订树和关联待办
 
 Team Trip 0.1.26 的预订页依次显示团队共享的预订备注、订单卡片和订单待办。备注写在 `booking-notes`，每条订单的提示写在 `bookings.tips`。尚未拿到商家单号也可以先添加订单。用 `bookings.parent` 关联父单，按同级的 `order` 排序。服务日期与状态由每一行独立维护。核对行程时仍读写 `booking-links` 的活动和订单引用。预订页列出有 `todos.booking` 引用或 `category = "booking"` 的任务。任务上下级单独使用 `todos.parent`。筹备页仍保留所有待办。
@@ -157,7 +179,7 @@ deno run --allow-env=AIWS_TOKEN --allow-net upgrade.ts --endpoint "$AIWS_ENDPOIN
 buckyos aiws ext-upgrade "$DEF" --workspace "$WS"
 ```
 
-数据转换只提交一次。重新预览应返回 `already_converted` 且没有警告。保留数据转换的 `commit_id` 供 `doc.undo` 撤销。检查移动端的滚动、成单状态、权限、关联和金额，核对副本与原件间的成员和授权差异。需要转换原工作区时，使用原 ID 重新预览并确认。任何版本变化均须重新预览。
+使用 0.1.32 及更新版本时，请在控件升级后按“给旧旅行增加筹备面板”再次预览并核对筹备数据。完成所有转换后重新预览应返回 `already_converted` 且没有警告。保留数据转换的 `commit_id` 供 `doc.undo` 撤销。检查移动端的滚动、成单状态、权限、关联和金额，核对副本与原件间的成员和授权差异。需要转换原工作区时，使用原 ID 重新预览并确认。任何版本变化均须重新预览。
 
 ### 为已有行程启用 Notes 便签墙
 

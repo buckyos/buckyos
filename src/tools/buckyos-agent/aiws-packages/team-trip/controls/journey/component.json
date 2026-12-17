@@ -16,6 +16,56 @@
     "h": 320
   },
   "bindings": {
+    "outlines": {
+      "accepts": [
+        "buckyos.table-source"
+      ]
+    },
+    "drafts": {
+      "accepts": [
+        "buckyos.table-source"
+      ]
+    },
+    "draft_plan": {
+      "accepts": [
+        "buckyos.table-source"
+      ]
+    },
+    "draft_choices": {
+      "accepts": [
+        "buckyos.table-source"
+      ]
+    },
+    "prep_jobs": {
+      "accepts": [
+        "buckyos.table-source"
+      ]
+    },
+    "budgets": {
+      "accepts": [
+        "buckyos.table-source"
+      ]
+    },
+    "quotes": {
+      "accepts": [
+        "buckyos.table-source"
+      ]
+    },
+    "plan_history": {
+      "accepts": [
+        "buckyos.table-source"
+      ]
+    },
+    "materials": {
+      "accepts": [
+        "buckyos.dir"
+      ]
+    },
+    "media": {
+      "accepts": [
+        "buckyos.table-source"
+      ]
+    },
     "routes": {
       "accepts": [
         "buckyos.table-source"
@@ -98,6 +148,26 @@
     }
   },
   "events": {
+    "place": {
+      "title": "place",
+      "params": {
+        "record": {
+          "type": "string"
+        }
+      }
+    },
+    "research": {
+      "title": "research"
+    },
+    "materials": {
+      "title": "materials"
+    },
+    "tasks": {
+      "title": "tasks"
+    },
+    "official": {
+      "title": "official"
+    },
     "preview": {
       "title": "preview",
       "params": {

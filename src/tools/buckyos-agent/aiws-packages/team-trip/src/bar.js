@@ -435,7 +435,7 @@
       if (empty && now.nearest != null) body.append(button(label(now.nearest), 'nearest', () => select('D' + now.nearest)))
     }
     if (selected != null && selected >= 0 && (!phone || panel)) {
-      const open = button(text('打开 Day ', 'Open Day ') + selected, 'open', () => openDay(selected))
+      const open = button(text('每日手册 D', 'Guide D') + selected, 'open', () => openDay(selected))
       if (phone) body.append(open)
       else controls.append(open)
     }

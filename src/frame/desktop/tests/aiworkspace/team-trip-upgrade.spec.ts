@@ -6,11 +6,15 @@ import { test, expect, openWorkspacePage, phoneRow, type Api } from './fixtures'
 
 const backup = process.env.AIWS_E2E_PREVIOUS_OVERVIEW
 const previousNotes = process.env.AIWS_E2E_PREVIOUS_NOTES
+const prepAdd = ['outlines', 'drafts', 'draft_plan', 'draft_choices', 'prep_jobs', 'budgets', 'quotes', 'plan_history', 'materials-d',
+  'research', 'research-map', 'materials-panel', 'materials-1']
+const prepUpdates = ['page-prep', 'places-1', 'prep-photos']
 const bookingAdd = ['booking-notes', 'booking-notes-1', 'booking-files', 'private-files', 'order-sources']
 const bookingUpdates = ['bookings', 'bookings-1', 'bookings-todos', 'page-bookings']
 const checkinAndMapUpdates = ['places-map', 'places', 'footprints-passport', 'footprints-timeline', 'plan-1', 'overview-table', 'page-itinerary',
-  'organizer', 'trip-bar', 'planning', 'finish-trip', 'prep-orders', 'coverage']
+  'organizer', 'trip-bar', 'planning', 'finish-trip', 'prep-orders', 'coverage', ...prepUpdates]
 const placeDetail = {
+  overview: { description: 'note', attachments: ['resources'] },
   actions: ['set', 'clear'], presenter: { entity_id: 'trip-bar' }, cover: 'cover',
   album: { page: { entity_id: 'page-photos' }, cell: { entity_id: 'all-photos' } },
 }
@@ -148,7 +152,7 @@ if (process.env.AIWS_E2E_PIKG) for (const custom of [false, true]) {
     expect(current.content.payload.config).toEqual(custom ? {
       ...config, place_detail: { ...overrides, cover: 'cover', presenter: placeDetail.presenter },
     } : config)
-    await openWorkspacePage(page, user, workspace_id)
+    await openWorkspacePage(page, user, workspace_id, 'page-itinerary')
     const bar = page.getByTestId('aiws-block-trip-bar').frameLocator('iframe.aiws-html-frame')
     await bar.getByTestId('aiws-schedule-switch').tap()
     await page.locator('[data-visit="morning"]').tap()
@@ -192,7 +196,7 @@ if (backup) test('Upgrade a copy of a 0.1.20 Overview and keep the itinerary, pe
   const applied = await update(false)
   expect(applied.controls?.[0], JSON.stringify(applied)).toMatchObject({ action: 'upgraded', from: '0.1.20', to: process.env.AIWS_E2E_PACKAGE_VERSION })
   const preview = run()
-  expect(preview.add).toEqual(['notes-wall', ...bookingAdd])
+  expect(preview.add).toEqual([...prepAdd, 'notes-wall', ...bookingAdd])
   expect(preview.update.sort()).toEqual(['page-tips', ...bookingUpdates, 'page-photos', 'photos', 'all-photos', ...checkinAndMapUpdates].sort())
   expect(preview.warnings).toEqual([])
   expect(preview.placement['trip-bar'].viewport.phone.h).toEqual(44)
@@ -368,6 +372,8 @@ if (previousNotes) for (const custom of [false, true]) {
     const info = () => api.rpc(user, 'ws.get_info', ws)
     const { epoch } = await info()
     const read = (id: string) => api.read(user, workspace_id, id)
+    const def_entity_id = (await read('organizer')).content.payload.def_ref.entity_id
+    await api.rpc(user, 'ext.upgrade', { workspace_id, items: [{ def_entity_id }], dry_run: false })
     const run = converter(api, workspace_id)
     expect((await read('page-tips')).content.payload.config.default_note_wall).toBeUndefined()
     const note = (entity_id: string, target?: object) => ({
@@ -413,7 +419,7 @@ if (previousNotes) for (const custom of [false, true]) {
     expect((await info()).head_seq).toBe(before.head_seq)
     if (custom) {
       expect(current.status).toBe('preview')
-      expect(current.add).toEqual(bookingAdd)
+      expect(current.add).toEqual([...prepAdd, ...bookingAdd])
       expect(current.update.sort()).toEqual([...bookingUpdates, ...checkinAndMapUpdates].sort())
       expect(current.warnings).toEqual(['page-tips: custom layout or placement retained'])
       expect((await read('page-tips')).content.payload.config.default_note_wall).toBeUndefined()
@@ -422,7 +428,7 @@ if (previousNotes) for (const custom of [false, true]) {
       console.log('Notes migration', JSON.stringify({ custom, preview: current }))
       return
     }
-    expect(current.add).toEqual(['notes-wall', ...bookingAdd])
+    expect(current.add).toEqual([...prepAdd, 'notes-wall', ...bookingAdd])
     expect(current.update.sort()).toEqual(['page-tips', ...bookingUpdates, ...checkinAndMapUpdates].sort())
     expect(current.move).toEqual([
       expect.objectContaining({ entity_id: 'z-first', source_id: 'first', slot: 's0' }),
@@ -486,7 +492,7 @@ for (const [accounting, previous] of [[true, process.env.AIWS_E2E_PREVIOUS_BOOKI
     const roots = (await rows('bookings')).map(row => row.record_id)
     expect((await read('page-bookings')).content.payload.layout.mode).toBe('free')
     const preview = run()
-    expect(preview.add).toEqual(bookingAdd)
+    expect(preview.add).toEqual([...prepAdd, ...bookingAdd])
     expect(preview.update.sort()).toEqual([...bookingUpdates, ...checkinAndMapUpdates].sort())
     expect(preview.bookings).toMatchObject({ accounting, roots, linked_reviews: ['review-flight'] })
     expect(preview.warnings).toEqual([])
@@ -533,6 +539,8 @@ if (previousBookings) for (const change of ['placement', 'source', 'field']) {
     const { workspace_id } = await api.importPackage(user, new Uint8Array(readFileSync(previousBookings)).buffer, 'new')
     const info = () => api.rpc(user, 'ws.get_info', { workspace_id })
     const { epoch } = await info()
+    const def_entity_id = (await api.read(user, workspace_id, 'organizer')).content.payload.def_ref.entity_id
+    await api.rpc(user, 'ext.upgrade', { workspace_id, items: [{ def_entity_id }], dry_run: false })
     const entity_id = 'bookings-1'
     const read = () => api.read(user, workspace_id, entity_id)
     const old = await read()
@@ -552,3 +560,62 @@ if (previousBookings) for (const change of ['placement', 'source', 'field']) {
     expect((await info()).head_seq).toBe(before.head_seq)
   })
 }
+
+const nextPrep = process.env.AIWS_E2E_NEXT_PREP
+if (nextPrep) test('0.1.31 copy · add preparation once without moving the original trip or importing personal files', async ({ api, page }) => {
+  const user = 'tok-alice'
+  const original = await api.rpc(user, 'ext.create_from_template', {
+    pkg_id: 'team-trip.buckyos.bns.did', template_id: 'team-trip',
+    data: { destination: { name: 'Kyoto' }, members: [{ name: 'Alice', user_id: 'alice' }] },
+  })
+  expect(original.workspace_id, JSON.stringify(original)).toBeTruthy()
+  const { workspace_id } = await api.rpc(user, 'ws.clone', { workspace_id: original.workspace_id })
+  expect(workspace_id).not.toEqual(original.workspace_id)
+  const read = (id: string) => api.read(user, workspace_id, id)
+  const info = () => api.rpc(user, 'ws.get_info', { workspace_id })
+  const { epoch } = await info()
+  const organizer = await read('organizer')
+  const def_entity_id = organizer.content.payload.def_ref.entity_id
+  const insert = (source_id: string, values: object) => ({ op: 'table.insert_records', source_id, records: [{ record_id: 'old', values }] })
+  const asset = await api.uploadAsset(user, workspace_id, new TextEncoder().encode('private voucher'))
+  const seed = await api.rpc(user, 'doc.commit', { workspace_id, epoch, protocol_version: '1.3', idempotency_key: 'legacy', operations: [
+    { op: 'tree.place', entity_id: 'organizer', placement: { ...organizer.placement, x: 71, y: 2012 }, expect: { rev: organizer.struct_rev } },
+    { op: 'entity.set_props', entity_id: 'root', key: 'config', props: { default_surface: 'page-tips' } },
+    insert('places', { title: '车站', lat: 35, lon: 135 }),
+    insert('plan', { title: '集合', date: 'D1', place: { entity_id: 'places', selector: { kind: 'table_record', record_id: 'old' } } }),
+    insert('bookings', { title: '车票', status: 'booked', paid: 2400, currency: 'JPY' }),
+    insert('todos', { title: '带相机', status: 'done' }),
+    { op: 'dir.set_member', entity_id: 'private-files', name: 'proof.txt', member: { kind: 'file', object_id: asset.object_id }, expect: { rev: 0 } },
+  ] })
+  expect(seed.status, JSON.stringify(seed)).toBe('accepted')
+  const snapshot = async () => ({
+    root: (await read('root')).content.payload.config.default_surface,
+    layout: await Promise.all(['organizer', 'places-1', 'plan-1', 'prep-photos', 'places-map'].map(async id => (await read(id)).placement)),
+    groups: await api.rpc(user, 'acl.groups', { workspace_id }),
+    acl: (await api.rpc(user, 'acl.query', { workspace_id, by: 'all' })).entries,
+    files: await Promise.all(['photos-d', 'private-files'].map(async id => (await read(id)).content.payload.members)),
+    rows: await Promise.all(['plan', 'trip_routes', 'places', 'bookings', 'todos'].map(async source_id => (await api.table(user, workspace_id, { source_id })).rows)),
+  })
+  const before = await snapshot()
+  const pikg = await api.bind(user, 'exports', 'upgrade.pikg', readFileSync(nextPrep))
+  const installed = await api.rpc('tok-alice-cli', 'ext.install', { mode: 'dev', pikg })
+  expect(installed.pkg_id, JSON.stringify(installed)).toBe('team-trip.buckyos.bns.did')
+  const update = await api.rpc(user, 'ext.upgrade', { workspace_id, items: [{ def_entity_id }], dry_run: false })
+  expect(update.controls?.[0], JSON.stringify(update)).toMatchObject({ action: 'upgraded', from: '0.1.31', to: installed.version })
+  const run = converter(api, workspace_id)
+  const preview = run()
+  expect(preview.add).toContain('draft_plan')
+  expect(run('--apply', preview.digest).status).toBe('accepted')
+  const head = await info()
+  expect(run().status).toBe('already_converted')
+  expect((await info()).head_seq).toBe(head.head_seq)
+  expect(await snapshot()).toEqual(before)
+  expect(Object.keys((await read('materials-d')).content.payload.members)).toHaveLength(0)
+  expect((await read('research')).placement.y).toBeGreaterThan(2012 + organizer.placement.h)
+  expect((await api.table(user, workspace_id, { source_id: 'drafts' })).rows).toHaveLength(0)
+  await openWorkspacePage(page, user, workspace_id, 'page-prep')
+  const panel = page.getByTestId('aiws-block-organizer').frameLocator('iframe.aiws-html-frame')
+  await panel.getByTestId('trip-copy-plan').tap()
+  await expect.poll(async () => (await api.table(user, workspace_id, { source_id: 'draft_plan' })).rows.length).toBe(1)
+  expect(await snapshot()).toEqual(before)
+})

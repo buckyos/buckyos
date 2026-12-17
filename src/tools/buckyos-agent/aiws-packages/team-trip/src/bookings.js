@@ -48,7 +48,8 @@ function bookingNeeds(trip, rows, start) {
   const aliases = identityMap(rows(trip.roster.entity_id))
   const roster = rows(trip.roster.entity_id).map(r => ({ id: String(r.values.did || r.values.user_id || r.values.title), name: String(r.values.title) }))
   const links = rows(trip.coverage.entity_id)
-  return rows(trip.stops.entity_id).filter(r => r.values.needs_booking).map(stop => {
+  const choices = trip.choices ? rows(trip.choices.entity_id) : []
+  return chosenRows(rows(trip.stops.entity_id), choices).filter(r => r.values.needs_booking).map(stop => {
     const v = stop.values
     const date = resolveRelDate(String(v.date ?? ''), { base: { date: start || null } })
     const groupIds = v.audience === 'members' ? idsOf(v.group_ids).sort() : []

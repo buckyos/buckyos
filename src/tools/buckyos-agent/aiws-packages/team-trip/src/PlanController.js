@@ -48,6 +48,7 @@ function PlanController() {
         await aiws.params.set({ day: key })
       }, 'day-' + key)
       b.className = theme
+      colorDay(b, key)
       b.append(el('time', when), el('span', when === title ? '' : title))
       b.setAttribute('aria-pressed', String(key === model.day))
       if (key === model.day) b.append(planIcon('Check'))
@@ -57,9 +58,16 @@ function PlanController() {
     header.querySelector('button').setAttribute('aria-expanded', 'true')
     list.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest' })
   }
+  function colorDay(node, key) {
+    const color = artColor(model.summary.style?.days?.[key]?.color)
+    if (color) node.style.setProperty('--accent', color)
+    else node.style.removeProperty('--accent')
+    return color
+  }
   function banner() {
     const { when, title, caption, theme } = planDayInfo(model, model.day)
     header.className = theme
+    header.style.borderBottomColor = colorDay(header, model.day)
     const scene = el('div')
     scene.className = 'scene'
     scene.innerHTML = { sun: dayArt, air: airArt, night: nightArt, town: townArt }[theme]
@@ -73,7 +81,24 @@ function PlanController() {
     b.append(el('span', title), planIcon('ChevronDown'))
     day.append(small, b)
     day.title = [when, title].join(' · ')
-    header.replaceChildren(scene, day)
+    const handbook = action(tr('手册', 'Guide'), 'FileText', () => {
+      const content = el('div')
+      handbookChooser(content, model.days, model.summary, model.day)
+      popup(tr('每日旅行手册', 'Daily travel handbook'), content)
+    }, 'guide')
+    handbook.className = 'guide-open'
+    header.replaceChildren(scene, day, handbook)
+    const style = model.summary.style
+    const cover = style?.days?.[model.day]?.banner || style?.banner
+    if (cover?.object_id) {
+      const file = model.art.find(f => f.object_id === cover.object_id)
+      if (file) {
+        const image = el('img')
+        image.alt = file.name
+        image.onload = () => { scene.classList.add('custom'); scene.replaceChildren(image) }
+        aiws.input('materials').thumbnail(file.name, 720, 220).then(url => { if (url) image.src = url }).catch(() => {})
+      }
+    }
   }
 
   function showMembers() {
@@ -141,6 +166,16 @@ function PlanController() {
       info.append(docs)
       documents(docs, v.materials.entity_id)
     }
+    const places = new Map([v.origin || v.place || v.effective_place, v.destination].flatMap(ref => {
+      const key = localId(ref, 'places')
+      return model.places.has(key) ? [[key, model.places.get(key)]] : []
+    }))
+    if (places.size) {
+      const links = el('div')
+      info.append(links)
+      model.notes ||= publicPlaceNotes(new Set(model.places.keys()))
+      showPlaceLinks(links, places, model.notes).catch(() => {})
+    }
     const photos = model.photos.get(id)
     if (photos?.length) info.append(album(photos))
     const actions = el('div')
@@ -192,10 +227,12 @@ function PlanController() {
       if (model.day === 'all') {
         const date = el('h3', when + (model.days.number(day) != null && when !== day ? ' · ' + day : ''))
         date.className = theme
+        colorDay(date, day)
         content.append(date)
       }
       const route = planRoute(items, { ...model, icon: planIcon, open: expanded, detail, toggle, members: showMembers })
       route.classList.add(theme)
+      colorDay(route, day)
       content.append(route)
       observer.observe(route)
     }
@@ -244,6 +281,8 @@ function PlanController() {
       ])
       if (ticket !== sequence) return
       const summary = trip.find(r => r.record_id === 'summary')?.values || {}
+      const art = summary.style ? await materialFiles().catch(() => []) : []
+      if (ticket !== sequence) return
       const rows = chosenRows(stops, choices)
       const days = planDays(stops, summary, table.base?.date, params?.day)
       const photos = new Map()
@@ -260,7 +299,7 @@ function PlanController() {
       allRows.set(source('stops').entity_id, stops)
       allRows.set(source('roster').entity_id, roster)
       model = {
-        rows, days, summary, routes, roster, locations, photos, visited, groups: acl.groups, fields: table.fields,
+        rows, days, summary, art, routes, roster, locations, photos, visited, groups: acl.groups, fields: table.fields,
         base: table.base?.date || summary.start_date, zone: table.base?.tz || summary.timezone || 'UTC',
         byDay: Map.groupBy(rows, r => days.key(r.values.date)), places: new Map(locations.map(r => [r.record_id, r.values])),
         ...planMembers(roster, pointers, acl.groups, rows),
@@ -275,5 +314,7 @@ function PlanController() {
   aiws.on('record', ({ record }) => reveal(record))
   aiws.params.watch(() => refresh().catch(error))
   for (const name of ['stops', 'trip', 'places', 'choices', 'routes', 'current', 'roster', 'footprints', 'photos']) aiws.watch(name, reload)
+  if (bindings.materials) aiws.watch('materials', reload)
+  aiws.watch('$notes', reload)
   reload().finally(() => aiws.ready())
 }

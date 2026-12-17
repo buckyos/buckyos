@@ -40,7 +40,7 @@ test.beforeEach(async ({ page }) => {
 test('the itinerary explains an empty plan with no departure date and keeps relative days usable', async ({ api, page }) => {
   const trip = await create(api, false)
   const empty = await trip.head()
-  await openWorkspacePage(page, alice, trip.workspace_id)
+  await openWorkspacePage(page, alice, trip.workspace_id, 'page-itinerary')
   await control(page, 'now').click()
   const panel = control(page, 'panel-now')
   await expect(panel).toContainText('出发日未定')
@@ -73,7 +73,7 @@ test('the current stop crosses Tokyo midnight and expires exactly at the end of 
   ])
   const head = await trip.head()
   await page.clock.setFixedTime(new Date('2027-03-25T00:10:00+09:00'))
-  await openWorkspacePage(page, alice, trip.workspace_id)
+  await openWorkspacePage(page, alice, trip.workspace_id, 'page-itinerary')
   await control(page, 'now').click()
   const panel = control(page, 'panel-now')
   await expect(panel).toContainText(/D1.*Asia\/Tokyo/)
@@ -108,7 +108,7 @@ test('member, route and exact place tags narrow both the itinerary and map witho
   })), [{ record_id: 'river', values: { title: '河线', filter: { day: 'D1', tag: '樱花' } } }])
   const head = await trip.head()
   await page.clock.setFixedTime(new Date('2027-03-25T09:50:00+09:00'))
-  await openWorkspacePage(page, alice, trip.workspace_id)
+  await openWorkspacePage(page, alice, trip.workspace_id, 'page-itinerary')
   const visible = async (...ids: string[]) => {
     for (const { id, title } of stops) {
       if (ids.includes(id)) await expect(itinerary(page)).toContainText(title)
@@ -125,7 +125,7 @@ test('member, route and exact place tags narrow both the itinerary and map witho
   await visible('park')
   await control(page, 'tag').selectOption('樱花')
   await visible('park')
-  await page.reload()
+  await openWorkspacePage(page, alice, trip.workspace_id, 'page-itinerary')
   await expect(control(page, 'day')).toHaveValue('D1')
   await visible('park')
   expect((await api.rpc(alice, 'ws.get_user_state', { workspace_id: trip.workspace_id }))
@@ -154,7 +154,7 @@ test.describe('phone toolbar', () => {
       { record_id: 'museum', values: { title: '博物馆', tags: '艺术', lat: 35.02, lon: 135.76 } },
     ], [{ record_id: 'north', values: { title: '北', filter: { day: 'D0' } } }])
     const head = await trip.head()
-    await openWorkspacePage(page, alice, trip.workspace_id)
+    await openWorkspacePage(page, alice, trip.workspace_id, 'page-itinerary')
     const button = (id: string) => control(page, id)
     await expect(itinerary(page)).toContainText('花园散步')
     await button('switch').tap()
@@ -249,7 +249,7 @@ test.describe('PlanController', () => {
     const head = await trip.head()
     const payload = (await api.rpc(alice, 'doc.read', { workspace_id: trip.workspace_id, entity_id: 'overview-table' })).content.payload
     expect(payload).toMatchObject({ view: { type: 'html' }, source_ref: { entity_id: 'plan' }, config: { mode: 'plan' } })
-    await openWorkspacePage(page, alice, trip.workspace_id)
+    await openWorkspacePage(page, alice, trip.workspace_id, 'page-itinerary')
     const picker = controller(page).getByTestId('trip-choose-day')
     await picker.tap()
     await controller(page).getByTestId('trip-day-D0').tap()
@@ -290,7 +290,7 @@ test.describe('PlanController', () => {
       { record_id: 'group-stop', values: { title: '全团', scope_type: 'all', scope_id: 'all', item: ref('plan', 'hall') } },
     ] }])
     expect(added.status).toBe('accepted')
-    await openWorkspacePage(page, alice, workspace_id)
+    await openWorkspacePage(page, alice, workspace_id, 'page-itinerary')
     await station(page, 'museum').locator('.avatars').tap()
     const people = controller(page).getByRole('dialog')
     await expect(people).toContainText('玛雅厅')
@@ -329,7 +329,7 @@ test.describe('PlanController', () => {
     expect(added.status, JSON.stringify(added)).toBe('accepted')
     await trip.insert([{ record_id: 'lunch', values: { title: '午饭', date: 'D0', kind: 'meal',
       materials: { entity_id: 'menus', version: { mode: 'live_head' }, selector: { kind: 'entity' } } } }])
-    await openWorkspacePage(page, alice, workspace_id)
+    await openWorkspacePage(page, alice, workspace_id, 'page-itinerary')
     await heading(page, 'lunch').tap()
     const menu = station(page, 'lunch').locator('.document')
     await expect(menu).toContainText('menu.png')

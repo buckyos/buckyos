@@ -48,7 +48,7 @@ export async function setSurfaceIcon(store: WorkspaceStore, surface: EntityEnvel
 }
 
 /** A Surface's page settings (`config`, draw.io 导入 TODO §2.5): background colour and page size, read wide. */
-export interface SurfaceLook { background: string | null; pageSize: { w: number; h: number } | null; config: Record<string, Json>; rev: number }
+export interface SurfaceLook { loading: boolean; background: string | null; pageSize: { w: number; h: number } | null; config: Record<string, Json>; rev: number }
 
 export function useSurfaceConfig(surfaceId: string): SurfaceLook {
   const store = useStore()
@@ -59,7 +59,7 @@ export function useSurfaceConfig(surfaceId: string): SurfaceLook {
   const bg = typeof config.background === 'string' && /^#[0-9a-f]{6}$/i.test(config.background) ? config.background.toLowerCase() : null
   const size = config.page_size as { w?: unknown; h?: unknown } | undefined
   const pageSize = size && typeof size.w === 'number' && typeof size.h === 'number' && size.w > 0 && size.h > 0 ? { w: size.w, h: size.h } : null
-  return { background: bg, pageSize, config, rev: read.data?.entity_id === surfaceId ? read.data.content.key_revs?.config ?? 0 : 0 }
+  return { loading: !read.error && read.data?.entity_id !== surfaceId, background: bg, pageSize, config, rev: read.data?.entity_id === surfaceId ? read.data.content.key_revs?.config ?? 0 : 0 }
 }
 
 /** Set (null: remove) the Surface's background colour. */

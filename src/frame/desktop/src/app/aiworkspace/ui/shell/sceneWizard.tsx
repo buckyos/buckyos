@@ -10,6 +10,8 @@ import { SceneValidator } from 'buckyos/aiws_scene'
 import { Sparkles } from 'lucide-react'
 import { ServiceFailure, unwrap, type AiwsClient } from '../../api/client'
 import { describeError } from '../../api/session'
+import { randomId } from '../../api/ids'
+import { PROTOCOL_VERSION, type Operation, type QueryRow } from '../../api/types'
 import type { Json, WorkspaceSummary, SceneProblem, SceneWizardStep, Subject, TemplateParam, TemplateSchemaInfo } from '../../api/types'
 import { createDemoWorkspace, TemplateFailure } from '../../api/demos'
 import { createSampleWorkspace } from '../../api/sample'
@@ -78,6 +80,46 @@ export function TemplateParams({ params, values, onChange }: { params?: Record<s
   )
 }
 
+type SceneDelivery = {
+  id: string
+  epoch: string
+  agent: PanelAgent
+  message: string
+  job?: { table: string; id: string; values: Record<string, string> }
+}
+
+async function deliverScene(client: AiwsClient, request: SceneDelivery) {
+  const { agent, message, job, id, epoch } = request
+  if (!job) return sendToPanelSession(agent, message)
+  const ws = { workspace_id: id }
+  const { id: record_id, table: source_id, values } = job
+  const commit = async (step: string, operation: Operation) => {
+    const result = await client.commit({
+      ...ws, epoch, protocol_version: PROTOCOL_VERSION, idempotency_key: record_id + '/' + step,
+      session_id: 'wizard', origin: 'human', message: values.title, operations: [operation],
+    })
+    if (result.status !== 'accepted') throw new Error(result.code)
+  }
+  await commit('request', { op: 'table.insert_records', source_id, records: [{ record_id, values }] })
+  const read = async () => unwrap(await client.read<QueryRow>(ws, source_id, { kind: 'table_record', record_id })).content
+  const before = await read()
+  if (!['sending', 'failed'].includes(String(before.values.state))) return
+  const update = async (state: string) => {
+    const row = await read()
+    if (row.rev !== before.rev) return
+    await commit(state + '-' + row.rev, { op: 'table.set_values', source_id, values: [
+      { record_id, field_id: 'state', value: state, expect: { rev: row.revs.state } },
+    ] })
+  }
+  try {
+    await sendToPanelSession(agent, message, { workspace: id, requestId: record_id })
+  } catch (error) {
+    await update('failed')
+    throw error
+  }
+  await update('sent')
+}
+
 export function TemplateWizard({ client, item, cover, onBack, onOpen }: {
   client: AiwsClient
   item: WorkspaceTemplate
@@ -100,7 +142,7 @@ export function TemplateWizard({ client, item, cover, onBack, onOpen }: {
   const [params, setParams] = useState<Record<string, string>>({})
   const [creating, setCreating] = useState<'agent' | 'direct' | null>(null)
   const busy = creating !== null
-  const [pending, setPending] = useState<{ id: string; agent: PanelAgent; message: string } | null>(null)
+  const [pending, setPending] = useState<SceneDelivery | null>(null)
   const [failure, setFailure] = useState<{ text: string; workspace?: WorkspaceSummary } | null>(null)
   const heading = useRef<HTMLHeadingElement>(null)
 
@@ -165,7 +207,7 @@ export function TemplateWizard({ client, item, cover, onBack, onOpen }: {
   const deliver = async (request: NonNullable<typeof pending>) => {
     setCreating('agent')
     try {
-      await sendToPanelSession(request.agent, request.message)
+      await deliverScene(client, request)
     } catch {
       setPending(request)
       setCreating(null)
@@ -196,8 +238,14 @@ export function TemplateWizard({ client, item, cover, onBack, onOpen }: {
         : item.builtin ? await createDemoWorkspace(client, item.builtin, workspaceTitle)
           : unwrap(await client.extCreateFromTemplate(item.pkgId, template.id, workspaceTitle, Object.keys(typed).length ? typed : undefined, scene ? data : undefined))
       if (agent) {
-        const message = [seed, '', CONTEXT_HEADER, 'workspace: ' + workspaceTitle + ' ' + objectUrl(made.workspace_id)].join('\n')
-        await deliver({ id: made.workspace_id, agent, message })
+        const task = brief?.agentRequest
+        const job = task && { table: task.table, id: randomId('r-'), values: {
+          kind: task.kind, title: task.title, snapshot: JSON.stringify(data), state: 'sending',
+          author: client.transport.principalHint || '', created_at: new Date().toISOString(),
+        } }
+        const lines = [seed, '', CONTEXT_HEADER, 'workspace: ' + workspaceTitle + ' ' + objectUrl(made.workspace_id)]
+        if (job) lines.push('request: ' + job.id)
+        await deliver({ id: made.workspace_id, epoch: made.epoch, agent, message: lines.join('\n'), job })
       } else onOpen(made.workspace_id)
     } catch (error) {
       setCreating(null)

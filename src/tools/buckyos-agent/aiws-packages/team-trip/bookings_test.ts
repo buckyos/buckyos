@@ -8,7 +8,7 @@ async function review(accounting?: "on" | "off", mode = "orders") {
   const row = (record_id: string, values: object) => ({ record_id, values });
   const tables = new Map([
     ["trip", [row("summary", accounting ? { accounting, currency: "JPY" } : {})]],
-    ["stops", []], ["roster", []], ["coverage", []], ["footprints", []],
+    ["stops", []], ["choices", []], ["roster", []], ["coverage", []], ["footprints", []],
     ["todos", [row("memory", { title: "旅行回忆" })]],
     ["bookings", [row("hotel", { paid: 300, quote: 400 }), row("train", { paid: 50, currency: "eur" })]],
     ["expenses", [row("hotel-bill", { currency: "JPY", paid: 300, budget: 500,
@@ -18,14 +18,14 @@ async function review(accounting?: "on" | "off", mode = "orders") {
   const host = {
     locale: "zh", context: { config: { mode, task: "memory", accounting: mode === "orders" ? accounting : undefined } },
     read: (id: string) => { reads.add(id); return { content: { payload: {} } }; },
-    bindings: Object.fromEntries([...tables.keys()].map(entity_id => [entity_id, { entity_id }])),
+    bindings: Object.fromEntries([...tables.keys()].map(entity_id => [entity_id, { entity_id, capabilities: ["read"] }])),
     input: (name: string) => ({ records: () => { reads.add(name); return tables.get(name); } }),
     groups: () => Promise.resolve({ complete: true, groups: [] }),
     watch: (name: string) => watched.add(name), ready: () => {},
   };
   const lines: string[] = [];
   const app = {
-    dataset: {}, replaceChildren: () => { lines.length = 0; },
+    dataset: {}, querySelectorAll: () => [], replaceChildren: () => { lines.length = 0; },
     append: (...nodes: { textContent: string }[]) => lines.push(...nodes.map(n => n.textContent)),
   };
   const document = { body: {}, getElementById: () => app, createElement: () => ({ dataset: {} }) };
@@ -48,7 +48,7 @@ Deno.test("both booking reviews and the memory page skip expense reads and watch
     assert.ok(!watched.has("expenses") && !reads.has("expenses"));
   }
   const { lines, watched, reads } = await review("off");
-  assert.ok(watched.has("coverage") && reads.has("bookings"));
+  assert.ok(watched.has("coverage") && reads.has("bookings") && watched.has("choices"));
   assert.ok(!watched.has("expenses") && !reads.has("expenses"));
   assert.ok(lines.includes("预订核对"));
   assert.doesNotMatch(lines.join("\n"), /报价|预算|实付|货币/);
@@ -69,7 +69,7 @@ Deno.test("existing trips without accounting settings keep the unlabelled totals
 
 const row = (record_id: string, values: Record<string, unknown>) => ({ record_id, values, revs: {} });
 const ref = (entity_id: string, record_id: string) => ({ entity_id, version: { mode: "live_head" }, selector: { kind: "table_record", record_id } });
-const bindings = Object.fromEntries(["bookings", "coverage", "todos", "roster", "stops"].map(entity_id => [entity_id, { entity_id }]));
+const bindings = Object.fromEntries(["bookings", "coverage", "todos", "roster", "stops", "choices"].map(entity_id => [entity_id, { entity_id, capabilities: ["read"] }]));
 const { totals, reviewTask, bookingNeeds } = new Function("aiws", "document", source + "\nreturn { totals, reviewTask, bookingNeeds }")(
   { locale: "zh", context: { config: {} }, bindings }, { getElementById: () => ({}) },
 );
@@ -128,7 +128,7 @@ Deno.test("coverage counts linked travellers across orders, not parents or assig
   ];
   const link = (id: string) => row(id, { booking: ref("bookings", id), item: ref("stops", "flight") });
   const coverage: ReturnType<typeof row>[] = [];
-  const tables = new Map([["roster", roster], ["stops", stops], ["bookings", orders], ["coverage", coverage]]);
+  const tables = new Map([["roster", roster], ["stops", stops], ["choices", []], ["bookings", orders], ["coverage", coverage]]);
   const need = (start = "2027-04-12") => bookingNeeds(bindings, (id: string) => tables.get(id), start)[0];
   assert.equal(need().status, "missing");
   coverage.push(link("first"));
@@ -145,4 +145,17 @@ Deno.test("coverage counts linked travellers across orders, not parents or assig
   assert.equal(need().status, "partial");
   orders[1].values.status = orders[2].values.status = "cancelled";
   assert.equal(need().status, "cancelled");
+});
+
+Deno.test("the booking review follows the selected alternative and ignores abandoned choices", () => {
+  const choice = ref("choices", "dinner");
+  const stops = ["a", "b"].map(id => row(id, { date: "D1", needs_booking: true, choice }));
+  const dinner = row("dinner", {});
+  const tables = new Map([["stops", stops], ["choices", [dinner]]]);
+  const active = () => bookingNeeds(bindings, (id: string) => tables.get(id) ?? []).map(({ stop }: { stop: typeof dinner }) => stop.record_id);
+  assert.deepEqual(active(), []);
+  dinner.values.selected = ref("stops", "b");
+  assert.deepEqual(active(), ["b"]);
+  dinner.values.selected = ref("stops", "a");
+  assert.deepEqual(active(), ["a"]);
 });

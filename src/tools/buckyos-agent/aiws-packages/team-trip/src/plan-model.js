@@ -18,7 +18,7 @@ function planDays(rows, summary, baseDate, selection) {
   const days = new Set(Array.from({ length: end + 1 }, (_, i) => 'D' + i))
   for (const r of rows) if (r.values.date) days.add(key(r.values.date))
   const keys = [...days].sort((a, b) => (number(a) ?? Infinity) - (number(b) ?? Infinity) || a.localeCompare(b))
-  return { keys, end, key, date, number, base }
+  return { keys, end, key, date, number, base, style: summary.style }
 }
 
 function planSelection(rows, params, routes, groups, fields, places, roster, days) {
@@ -67,7 +67,8 @@ function planProjection(rows, params, routes, groups, fields, locations, roster,
   const colors = { none: '#697783' }
   for (const key of days.keys) {
     const n = days.number(key) ?? Math.floor(Date.parse(key) / 86400000)
-    colors[key] = palette[(n % palette.length + palette.length) % palette.length]
+    const chosen = days.style?.days?.[key]?.color
+    colors[key] = /^#[0-9a-f]{6}$/i.test(chosen) ? chosen : palette[(n % palette.length + palette.length) % palette.length]
   }
   return { all, visible, visits, numbers, colors }
 }
