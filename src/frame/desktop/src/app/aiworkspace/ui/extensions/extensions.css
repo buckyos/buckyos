@@ -111,6 +111,7 @@
   .aiws-root .aiws-ext-manager .aiws-tool { min-width: 44px; height: 44px; }
 }
 .aiws-html-active[data-api="8"] :is(.aiws-html-host,.aiws-html-frame) { min-height: 0; display: block; background: transparent; }
+.aiws-floating-frame .aiws-html-active[data-api="8"] > .aiws-html-host { overflow: clip; }
 .aiws-read-block[data-view=html] .aiws-html-active:not([data-expanded]) { height: 420px; }
 .aiws-frame-block:has(.aiws-html-active[data-expanded]) { overflow: visible; z-index: 12; }
 .aiws-frame-block:has(.aiws-html-active[data-expanded]) > .aiws-block-body { overflow: visible; }

@@ -239,7 +239,7 @@ function HtmlActive(context: RenderContext & { live?: boolean; action?: Json; de
     // declared actions forwarded to the running HTML (H2): the request `action:<id>`
     let offForward: () => void = () => undefined
     let offRecord: () => void = () => undefined
-    runtime.mount(host, insets).then(() => {
+    runtime.mount(host, insets, phone).then(() => {
       if (cancelled) return
       runtime.pushClock(clock.now() - Date.now())
       if (context.detailFor) return

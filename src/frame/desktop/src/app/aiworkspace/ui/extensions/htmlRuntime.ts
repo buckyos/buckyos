@@ -107,6 +107,10 @@ function bootstrap(nonce: string, locale: string, version: number, canPresent: b
   }
   window.addEventListener('message', function(event){
     var m = event.data; if (!m || m.aiws !== nonce) return;
+    if (m.type === 'viewport') {
+      requestAnimationFrame(function(){ send('viewport', [innerWidth, innerHeight, devicePixelRatio], m.id); });
+      return;
+    }
     if (m.type === 'result') { var w = waiting[m.id]; if (!w) return; delete waiting[m.id]; if (m.error) w.reject(new Error(m.error)); else w.resolve(m.payload); return; }
     if (m.type === 'event') { var list = watchers[m.payload && m.payload.name] || []; list.forEach(function(cb){ try { cb(m.payload); } catch (e) { setTimeout(function(){ throw e; }, 0); } }); return; }
     if (m.type === 'activate') {
@@ -256,9 +260,35 @@ function bootstrap(nonce: string, locale: string, version: number, canPresent: b
 })();`
 }
 
+// A sandboxed frame can keep the desktop page zoom in a phone emulator. Compare both
+// CSS and painted sizes. The emulated window.devicePixelRatio need not be the actual
+// number of display pixels per CSS pixel in the host.
+function fitPhoneFrame(frame: HTMLIFrameElement, box: ResizeObserverEntry, viewport: Json | undefined) {
+  if (!Array.isArray(viewport) || viewport.length !== 3 || !viewport.every(v => typeof v === 'number' && Number.isFinite(v) && v > 0)) return
+  const [w, h, dpr] = viewport as number[]
+  const { width, height } = box.contentRect
+  const pixels = box.devicePixelContentBoxSize?.[0]
+  if (!pixels || width < 32 || height < 32 || !frame.isConnected) return
+  // Only correct uniform scaling. Keyboard, scrollbars and a transient resize can
+  // change a single dimension. Allow for rounding of the inner window size.
+  if (Math.abs(width - w) <= 2 && Math.abs(height - h) <= 2) return
+  if (Math.abs(w * height - h * width) > 2 * Math.max(width, height)) return
+  const wide = width >= height
+  const density = wide ? pixels.inlineSize / width : pixels.blockSize / height
+  const zoom = Number(getComputedStyle(frame).zoom) * density / dpr
+  const bounds = frame.getBoundingClientRect()
+  const painted = (wide ? w : h) * dpr
+  const expected = (wide ? bounds.width : bounds.height) * density
+  const size = Math.abs(expected - painted) <= 2 * dpr ? 1 : expected / painted
+  if (!(zoom >= 0.4 && zoom <= 2 && size >= 0.5 && size <= 2)) return
+  frame.style.zoom = String(zoom)
+  frame.style.width = frame.style.height = (size * 100) + '%'
+}
+
 export class HtmlRuntime {
   readonly nonce = Math.random().toString(36).slice(2)
   private frame: HTMLIFrameElement | null = null
+  private viewport?: { id: number; box: ResizeObserverEntry }
   private insets = { top: 0, bottom: 0, toolbarBottom: 0 }
   private readonly pending = new Map<number, Pending>()
   private seq = 0
@@ -303,7 +333,7 @@ export class HtmlRuntime {
   }
 
   /** Mount into `container` (visible) or into the body hidden (headless executor). */
-  mount(container: HTMLElement | null, insets = this.insets): Promise<void> {
+  mount(container: HTMLElement | null, insets = this.insets, phone = false): Promise<void> {
     if (this.disposed) return Promise.reject(new Error(aiwsT('aiworkspace.extension.unloaded')))
     if (this.frame) return this.readyPromise
     const frame = document.createElement('iframe')
@@ -322,6 +352,16 @@ export class HtmlRuntime {
     this.insets = insets
     frame.addEventListener('load', () => {
       if (this.insets !== insets) this.post('insets', null, this.insets)
+      if (phone && this.version >= 8 && !this.disposed && container?.closest('.aiws-floating-frame')) {
+        // Probe once per host size, never in response to changing the frame itself.
+        const observer = new ResizeObserver(([box]) => {
+          if (!box?.devicePixelContentBoxSize?.length) return
+          this.viewport = { id: ++this.seq, box }
+          this.post('viewport', this.seq, null)
+        })
+        observer.observe(container)
+        this.unwatch.push(() => observer.disconnect())
+      }
     }, { once: true })
     frame.srcdoc = this.document()
     ;(container ?? document.body).appendChild(frame)
@@ -402,6 +442,12 @@ export class HtmlRuntime {
     const message = event.data as { aiws?: string; type?: string; id?: number; name?: string; payload?: Json; error?: string } | null
     if (!message || message.aiws !== this.nonce || event.source !== this.frame?.contentWindow) return
     switch (message.type) {
+      case 'viewport':
+        if (this.frame && this.viewport && this.viewport.id === message.id) {
+          fitPhoneFrame(this.frame, this.viewport.box, message.payload)
+          this.viewport = undefined
+        }
+        return
       case 'gesture':
         if (this.version >= 8 && navigator.userActivation?.isActive) this.gestured = true
         return

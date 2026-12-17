@@ -2219,6 +2219,42 @@ test('V01–V06 · desktop map and itinerary stay side by side on the original c
 
 test.describe('V01–V04 mobile', () => {
   test.use({ isMobile: true, hasTouch: true, userAgent: devices['Pixel 7'].userAgent, viewport: { width: 390, height: 844 } })
+  test('sandboxed itinerary and toolbar fit their phone slots across zoom, resize and map switches', async ({ api, page, browserName }) => {
+    test.skip(browserName !== 'chromium', 'Chromium device emulation with independent frame zoom')
+    const ws = await create(api)
+    const before = await api.headSeq(alice, ws.workspace_id)
+    await page.setViewportSize({ width: 393, height: 852 })
+    // Reproduce a zoomed subframe with a shrunken paint area, leaving the shell at its normal size.
+    await page.addInitScript(() => {
+      if (window === top) window.addEventListener('DOMContentLoaded', () => {
+        const style = document.createElement('style')
+        style.textContent = '.aiws-floating-frame .aiws-html-frame { width: 66.6667%; height: 66.6667%; zoom: 1.25 }'
+        document.head.append(style)
+      })
+    })
+    await openWorkspacePage(page, alice, ws.workspace_id)
+    const check = async (width: number, height: number) => {
+      await expect(itinerary(page)).toBeVisible()
+      await expect(schedule(page, 'switch')).toBeInViewport()
+      for (const [id, w, h] of [['overview-table', width, height], ['trip-bar', 132, 44]] as const) {
+        const slot = page.getByTestId('aiws-block-' + id)
+        await expect.poll(() => slot.locator('iframe').evaluate(el => {
+          const rect = el.getBoundingClientRect()
+          return [Math.round(rect.width), Math.round(rect.height)]
+        })).toEqual([w, h])
+        await expect.poll(() => control(page, id).locator('body').evaluate(() => [innerWidth, innerHeight])).toEqual([w, h])
+      }
+    }
+    await check(393, 852)
+    await page.setViewportSize({ width: 375, height: 790 })
+    await check(375, 790)
+    await schedule(page, 'switch').tap()
+    await expect(page.getByTestId('aiws-map-places-map')).toBeVisible()
+    await schedule(page, 'switch').tap()
+    await check(375, 790)
+    expect(await api.headSeq(alice, ws.workspace_id)).toBe(before)
+  })
+
   test('Notes opens on the wall and keeps wizard preferences accessible without creating discussions', async ({ api, page }) => {
     const { workspace_id } = await api.rpc(alice, 'ext.create_from_template', {
       pkg_id: 'team-trip.buckyos.bns.did', template_id: 'team-trip', title: 'Notes ' + Date.now(),
