@@ -15,6 +15,7 @@ import { openWorkspacePage } from '../app/aiworkspace/launch'
 import { AuthPageFrame } from '../auth/AuthPageFrame'
 import { loginWithPassword } from '../auth/passwordLogin'
 import { endSessionInPlace } from '../auth/signOut'
+import { useSignInAction, type SignInAction } from './useSignInAction'
 import { useI18n } from '../i18n/provider'
 import { useDocumentTitle } from '../presentation/documentHead'
 import { currentZoneHost } from '../presentation/zone'
@@ -126,18 +127,26 @@ function MethodButton({
   )
 }
 
-export function RegisterForm({ service, entryId, redirectUrl, onCancel }: { service: EntryService; entryId: string; redirectUrl?: string; onCancel: () => void }) {
+export function RegisterForm({ service, entryId, redirectUrl, onCancel, sharedAction }: {
+  service: EntryService
+  entryId: string
+  redirectUrl?: string
+  onCancel: () => void
+  sharedAction?: SignInAction
+}) {
   const { t } = useI18n()
   const [userId, setUserId] = useState('')
   const [showName, setShowName] = useState('')
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
-  const [busy, setBusy] = useState(false)
+  const action = useSignInAction(sharedAction)
+  const busy = !!action.pending
   const [fieldError, setFieldError] = useState<{ field: 'userId' | 'password' | 'confirm'; text: string } | null>(null)
   const [failure, setFailure] = useState<Failure | null>(null)
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
+    if (busy) return
     // Hashed with the exact account name the server stores.
     const id = userId.trim().toLowerCase()
     if (!USER_ID_PATTERN.test(id) || RESERVED_USER_IDS.has(id)) {
@@ -154,7 +163,7 @@ export function RegisterForm({ service, entryId, redirectUrl, onCancel }: { serv
     }
     setFieldError(null)
     setFailure(null)
-    setBusy(true)
+    if (!action.start('register')) return
     const { data, error } = await registerAccount({
       service,
       entryId,
@@ -167,11 +176,11 @@ export function RegisterForm({ service, entryId, redirectUrl, onCancel }: { serv
         window.location.assign(await loginWithPassword(data.user_id, password, redirectUrl ?? joinUrl()))
       } catch (loginError) {
         setFailure(failureOf(loginError))
-        setBusy(false)
+        action.finish()
       }
       return
     }
-    setBusy(false)
+    action.finish()
     if (data?.status === 'name_taken') setFieldError({ field: 'userId', text: t('sso.register.nameTaken', 'This user name is taken. Choose another one.') })
     else if (data?.status === 'denied') setFailure({ kind: 'denied', denial: data.denial })
     else setFailure(failureOf(error))

@@ -23,3 +23,10 @@ export function isSysDesktopPage(address: string, zoneOrigin: string): boolean {
   if (!URL.canParse(address) || !URL.canParse(zoneOrigin)) return false
   return new URL(address).origin === sysDesktopOrigin(zoneOrigin)
 }
+
+export function resourceShareLoginId(address: string, origin: string): string | null {
+  if (!URL.canParse(address)) return null
+  const url = new URL(address)
+  if (url.origin !== origin || url.username || url.password) return null
+  return /^\/sso\/share\/(inv-[A-Za-z0-9_-]{32})$/.exec(url.pathname)?.[1] ?? null
+}

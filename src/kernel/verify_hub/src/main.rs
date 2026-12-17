@@ -1164,7 +1164,7 @@ impl VerifyHubServer {
             .zone
             .user_settings(username)
             .await?
-            .ok_or_else(|| RPCErrors::ReasonError("user info not found".to_string()))?;
+            .ok_or(RPCErrors::InvalidPassword)?;
         reject_root_user_settings(&user_settings)?;
 
         if user_settings.password_state == PasswordState::Unset {

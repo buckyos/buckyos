@@ -449,7 +449,8 @@ test('a collaborator from another Zone shows their picture in the workspace', as
     await expect(consent).toBeVisible()
     await peerPage.getByTestId('sso-federate-remember').getByRole('checkbox').uncheck()
     await peerPage.getByTestId('sso-federate-approve').click()
-    await peerPage.getByRole('button', { name: `Accept as ${peerDid}`, exact: true }).click()
+    await expect(peerPage.getByTestId('sso-share-identity')).toHaveText(peerDid)
+    await peerPage.getByTestId('sso-share-accept').click()
     await peerPage.waitForURL((url) => url.host === workspaceHost && url.pathname !== '/sso_callback', { timeout: 60_000 })
     await expect(peerPage.getByTestId('aiws-principal')).toHaveAttribute('data-principal', peerDid, { timeout: 60_000 })
 

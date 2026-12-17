@@ -1552,12 +1552,14 @@ async fn password_login_checks_password_state_and_restricted_sudo() {
     assert!((1800..=1802).contains(&long_lifetime), "{long_lifetime}");
     let clamped_lifetime = sudo_lifetime(Some(86400)).await;
     assert!((1800..=1802).contains(&clamped_lifetime), "{clamped_lifetime}");
-    let nonce = login_nonce();
-    assert!(matches!(
-        hub.handle_login_by_password(&hal, &password_proof("wrong", nonce), &target, nonce)
-            .await,
-        Err(RPCErrors::InvalidPassword)
-    ));
+    for username in [&hal, &unique_user("missing")] {
+        let nonce = login_nonce();
+        assert!(matches!(
+            hub.handle_login_by_password(username, &password_proof("wrong", nonce), &target, nonce)
+                .await,
+            Err(RPCErrors::InvalidPassword)
+        ));
+    }
     zone.update_user(&hal, |user| {
         user.state = UserState::Suspended("test".into())
     });

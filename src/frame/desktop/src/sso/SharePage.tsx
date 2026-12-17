@@ -1,207 +1,334 @@
-import type { PublicOAuthSource } from 'buckyos'
-import { useEffect, useMemo, useState } from 'react'
-import { Alert, Button, CircularProgress } from '@mui/material'
-import { useParams } from 'react-router-dom'
+import { accessDenialOf, type CurrentIdentity, type SsoPublicConfig } from 'buckyos'
+import { useEffect, useState, type ReactNode } from 'react'
+import { Alert, Button, CircularProgress, Divider, FormControlLabel, Radio, RadioGroup } from '@mui/material'
+import { ChevronRight, UserRound } from 'lucide-react'
+import { useLocation, useParams } from 'react-router-dom'
 import {
   acceptShare,
   describeShare,
   fetchSsoConfig,
   type ResourceShareDescription,
   type ShareIdentities,
+  type ShareSource,
   shareIdentities,
 } from '../api/sso'
 import { AuthPageFrame } from '../auth/AuthPageFrame'
 import { endSessionInPlace } from '../auth/signOut'
 import { useI18n } from '../i18n/provider'
-import { RegisterForm } from './EntryPage'
+import { useDocumentTitle } from '../presentation/documentHead'
+import { useZonePresentation } from '../presentation/zone'
+import { denialText } from './denial'
 import { DidLoginForm } from './DidLoginForm'
-import { invitationReturnUrl, rememberSharePage } from './shareReturn'
+import { RegisterForm } from './EntryPage'
+import { identityDisplayName, useCurrentIdentity } from './identity'
 import { OAuthButtons } from './OAuthButtons'
-import { useCurrentIdentity } from './identity'
+import { shareChoices, shareMethods } from './shareOptions'
+import { invitationReturnUrl, rememberSharePage } from './shareReturn'
+import { useSignInAction } from './useSignInAction'
 
-type Source = 'session' | 'native' | 'oauth'
 interface ShareView {
   share: ResourceShareDescription
   identities: ShareIdentities
-  providers: PublicOAuthSource[]
-  didEnabled: boolean
+  config: SsoPublicConfig
+  identity: CurrentIdentity
 }
+
 export default function SharePage() {
   const { inviteId = '' } = useParams()
   const { t } = useI18n()
+  useDocumentTitle(t('sso.share.title'))
+  return (
+    <AuthPageFrame title={t('sso.share.title')} testId="sso-share-page">
+      <Invitation key={inviteId} inviteId={inviteId} />
+    </AuthPageFrame>
+  )
+}
+
+function Invitation({ inviteId }: { inviteId: string }) {
+  const { t } = useI18n()
   const { identity, reload } = useCurrentIdentity()
-  const signedIn = !!identity && identity.kind !== 'anonymous'
-  // A different invitation or identity must hide the previous acceptance choices immediately.
-  const request = useMemo(() => ({ inviteId, identity, t }), [inviteId, identity, t])
-  const [loaded, setLoaded] = useState<{ request: typeof request; data?: ShareView; error?: string }>()
-  const { data, error } = loaded?.request === request ? loaded : {}
-  const setError = (error: string) => setLoaded(current => current?.request === request ? { ...current, error } : current)
-  const [busy, setBusy] = useState(false)
-  const [register, setRegister] = useState(false)
+  const [view, setView] = useState<ShareView | null>()
+  const location = useLocation()
+  const [switched, setSwitched] = useState(location.state?.verifyShareDid === true)
   useEffect(() => {
-    const { inviteId, identity, t } = request
     if (!identity) return
     let live = true
-    void Promise.all([describeShare(inviteId), shareIdentities(inviteId, signedIn), fetchSsoConfig()]).then(
-      ([share, ids, config]) => {
-        if (!live) return
-        if (!share.data || !ids.data || !config.data) {
-          setLoaded({
-            request,
-            error: String(share.error || ids.error || config.error || t('sso.share.unavailable', 'Invitation unavailable')),
-          })
-          return
-        }
-        setLoaded({
-          request,
-          data: {
-            share: share.data,
-            identities: ids.data,
-            providers: config.data.oauth_sources ?? [],
-            didEnabled: config.data.did_login_enabled,
-          },
-        })
-      },
-    )
-    return () => {
-      live = false
+    void Promise.all([
+      describeShare(inviteId), shareIdentities(inviteId, identity.kind === 'account'), fetchSsoConfig(),
+    ]).then(([{ data: share }, { data: identities }, { data: config }]) => {
+      if (!live) return
+      setView(share && identities && config ? { share, identities, config, identity } : null)
+    })
+    return () => { live = false }
+  }, [inviteId, identity])
+
+  if (view === null) return <Alert severity="error">{t('sso.share.unavailable')}</Alert>
+  if (!view || view.identity !== identity) return <CircularProgress size={24} />
+  return (
+    <ShareCard
+      view={view}
+      switched={switched && identity.kind === 'anonymous'}
+      onSignOut={() => {
+        setView(undefined)
+        setSwitched(true)
+        reload()
+      }}
+    />
+  )
+}
+
+function ShareDetails({ share }: { share: ResourceShareDescription }) {
+  const { t } = useI18n()
+  return (
+    <div className="space-y-3">
+      <h2 className="text-xl font-semibold">{share.title}</h2>
+      <dl className="grid grid-cols-[fit-content(40%)_1fr] gap-x-4 gap-y-2 text-sm">
+        <dt style={{ color: 'var(--cp-muted)' }}>{t('sso.share.sharer')}</dt>
+        <dd>{share.sharer}</dd>
+        <dt style={{ color: 'var(--cp-muted)' }}>{t('sso.share.host')}</dt>
+        <dd dir="ltr">{new URL(share.target_url).host}</dd>
+        <dt style={{ color: 'var(--cp-muted)' }}>{t('sso.share.permissions')}</dt>
+        <dd>{share.operations.join(', ')}</dd>
+      </dl>
+      {share.audience.kind === 'directed' && (
+        <p className="text-sm">{t('sso.share.recipient', undefined, { did: share.audience.did })}</p>
+      )}
+    </div>
+  )
+}
+
+function hasExpired(expires: number | null) {
+  return expires !== null && expires <= Date.now()
+}
+
+function ShareCard({ view, switched, onSignOut }: { view: ShareView; switched: boolean; onSignOut: () => void }) {
+  const { t } = useI18n()
+  const zone = useZonePresentation()
+  const { share, identities, config, identity } = view
+  const { invite_id: inviteId } = share
+  const methods = shareMethods(share, identities, config)
+  const { recipient, providers, did, password, guest, register } = methods
+  const choices = shareChoices(methods, identities, identity)
+  const signedIn = identity.kind !== 'anonymous'
+  const action = useSignInAction()
+  const busy = !!action.pending
+  const accepting = action.pending === 'accept'
+  const [panel, setPanel] = useState<'review' | 'verify' | 'switch' | 'register'>(switched ? 'verify' : 'review')
+  const [selected, setSelected] = useState<ShareSource | null>(choices.length === 1 ? choices[0].source : null)
+  const [outcome, setOutcome] = useState<'unknown' | 'refresh' | null>(null)
+  const unknown = outcome === 'unknown'
+  const [error, setError] = useState('')
+  const expires = share.expires_at == null ? null : share.expires_at * 1000
+  const [expired, setExpired] = useState(() => hasExpired(expires))
+  const back = invitationReturnUrl(window.location.href)
+  const didError = new URLSearchParams(window.location.search).get('did_error')
+  const unavailable = !!share.unavailable_reason || expired
+  const canVerify = did || password || guest || !!register || providers.length > 0
+  const mismatch = identity.kind === 'external' || !!identities.mismatches?.includes('session')
+  const mustSwitch = signedIn && (mismatch || didError === 'identity_conflict' || (!did && !providers.length))
+  const reviewing = choices.length > 0 && panel === 'review'
+  const choice = choices.find(item => item.source === selected)
+
+  useEffect(() => {
+    if (expires === null) return
+    let timer: number
+    const check = () => {
+      const remaining = expires - Date.now()
+      if (remaining <= 0) setExpired(true)
+      else timer = window.setTimeout(check, Math.min(remaining, 2_147_483_647))
     }
-  }, [request, signedIn])
-  const accept = async (source: Source) => {
-    setBusy(true)
+    check()
+    return () => window.clearTimeout(timer)
+  }, [expires])
+
+  const accept = async () => {
+    if (!reviewing || !choice || unavailable) return
+    if (hasExpired(expires)) {
+      setExpired(true)
+      return
+    }
+    if (!action.start('accept')) return
     setError('')
-    const { data: result, error } = await acceptShare(inviteId, source, signedIn)
-    if (result?.callback_url && data) {
-      rememberSharePage(data.share.target_url, inviteId)
-      window.location.assign(result.callback_url)
-    } else {
-      setError(String(error || t('sso.share.retry', 'Delivery failed. Try again.')))
-      setBusy(false)
+    let timer: number | undefined
+    try {
+      const timeout = new Promise<null>(resolve => { timer = window.setTimeout(() => resolve(null), 30_000) })
+      const result = await Promise.race([acceptShare(inviteId, choice, signedIn), timeout])
+      if (result?.data?.callback_url) {
+        rememberSharePage(share.target_url, inviteId)
+        window.location.assign(result.data.callback_url)
+        return
+      }
+      const denial = accessDenialOf(result?.error)
+      if (denial) {
+        setError(denial.detail === 'identity_conflict' ? t('sso.share.changed') : denialText(t, denial))
+        setOutcome('refresh')
+      } else {
+        setOutcome('unknown')
+      }
+    } catch {
+      setOutcome('unknown')
+    } finally {
+      window.clearTimeout(timer)
     }
+    action.finish()
   }
-  /** Clears `did_error` too: the next sign-in starts from a browser that speaks for nobody. */
-  const switchAccount = async () => {
-    setBusy(true)
+
+  const signOut = async () => {
+    if (!action.start('signOut')) return
     setError('')
     try {
       await endSessionInPlace()
-      window.history.replaceState(window.history.state, '', invitationReturnUrl(window.location.href))
-      reload()
+      window.history.replaceState(window.history.state, '', back)
+      onSignOut()
     } catch {
-      setError(t('sso.userInvite.signOutFailed', 'Could not sign out. Try again.'))
-    } finally {
-      setBusy(false)
+      setError(t('sso.userInvite.signOutFailed'))
+      action.finish()
     }
   }
-  const recipient = data?.share.audience.kind === 'directed' ? data.share.audience.did : undefined
-  const required = data?.identities.required_source
-  // The callbacks refuse a proof while another account is signed in here, so only switching helps.
-  const sessionConflict = signedIn && !!data?.identities.mismatches?.includes('session')
-  const providers = data?.share.methods.oauth && !sessionConflict
-    ? data.providers.filter((p) => !required || required === p.id)
-    : []
-  const back = invitationReturnUrl(window.location.href)
-  const didError = new URLSearchParams(window.location.search).get('did_error')
-  const interrupted = didError === null
-    ? null
-    : didError === 'identity_conflict'
-    ? t(
-      'sso.share.identityConflict',
-      'This browser is signed in as another account. Switch accounts, then sign in as the invited identity.',
+
+  const navigate = (url: string) => {
+    if (action.start('navigate')) window.location.assign(url)
+  }
+  const switchButton = (
+    <Button
+      variant={!reviewing && mustSwitch ? 'contained' : 'text'}
+      size={reviewing ? 'small' : 'medium'}
+      sx={reviewing ? { color: 'primary.main', px: 0.5 } : undefined}
+      disabled={busy}
+      onClick={() => {
+        setError('')
+        setPanel(signedIn ? 'switch' : 'verify')
+      }}
+      data-testid="sso-share-switch"
+    >
+      {t('sso.share.switch')}
+    </Button>
+  )
+
+  let body: ReactNode
+  if (unavailable && !accepting) {
+    body = <Alert severity="warning">{t('sso.share.unavailable')}</Alert>
+  } else if (outcome === 'refresh') {
+    body = (
+      <Button fullWidth variant="contained" disabled={busy} onClick={() => window.location.reload()}>
+        {t('sso.common.refresh')}
+      </Button>
     )
-    : t('sso.share.interrupted', 'Sign-in did not complete. You can retry this invitation or switch accounts.')
-  return (
-    <AuthPageFrame title={t('sso.share.title', 'Resource invitation')} testId='sso-share-page'>
-      {interrupted && <Alert severity='warning' data-testid='sso-share-interrupted'>{interrupted}</Alert>}
-      {error && <Alert severity='error' role='alert'>{error}</Alert>}
-      {!data && !error && <CircularProgress size={24} />}
-      {data && (
-        <div className='space-y-4'>
-          <h2 className='text-lg font-semibold'>{data.share.title}</h2>
-          <p>
-            {t('sso.share.from', '{{sharer}} invites you to {{host}}.', {
-              sharer: data.share.sharer,
-              host: new URL(data.share.target_url).host,
-            })}
-          </p>
-          <p>{data.share.operations.join(', ')}</p>
-          {data.share.unavailable_reason && <Alert severity='warning'>{data.share.unavailable_reason}</Alert>}
-          {recipient && <p>{t('sso.share.recipient', 'Recipient: {{did}}', { did: recipient })}</p>}
-          {!!data.identities.mismatches?.length && (
-            <Alert severity='warning' data-testid='sso-share-mismatch'>
-              {t(
-                'sso.share.mismatch',
-                'This invitation is for a different identity. Switch accounts or cancel.',
-              )}
-            </Alert>
+  } else if (panel === 'switch') {
+    body = (
+      <>
+        <Alert severity="info">{t('sso.entry.switchConfirm', undefined, { name: identityDisplayName(identity) })}</Alert>
+        <Button fullWidth variant="contained" disabled={busy} onClick={() => void signOut()} data-testid="sso-share-confirm-switch">
+          {t('sso.entry.switchConfirmButton')}
+        </Button>
+      </>
+    )
+  } else if (reviewing) {
+    const single = unknown ? choice : choices.length === 1 ? choices[0] : undefined
+    body = (
+      <>
+        <div className="flex flex-wrap items-center gap-2">
+          {single && (
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full"
+              style={{ background: 'color-mix(in srgb, var(--cp-accent) 12%, transparent)', color: 'var(--cp-accent)' }}>
+              <UserRound size={20} />
+            </span>
           )}
-          {(['session', 'native', 'oauth'] as const).map((source) =>
-            !data.identities.mismatches?.includes(source) && data.identities[source] && (
-              <Button
-                fullWidth
-                variant='contained'
-                disabled={busy}
-                key={source}
-                onClick={() => void accept(source)}
-              >
-                {t('sso.share.accept', 'Accept as {{did}}', { did: data.identities[source] })}
-              </Button>
-            )
-          )}
-          {signedIn && (
-            <Button
-              variant={sessionConflict ? 'contained' : 'text'}
-              disabled={busy}
-              onClick={() => void switchAccount()}
-              data-testid='sso-share-switch'
-            >
-              {t('sso.share.switch', 'Switch account')}
-            </Button>
-          )}
-          {!data.share.unavailable_reason && data.share.methods.guest && data.share.audience.kind === 'open' &&
-            data.share.target.kind === 'system' && data.share.target.service_id === 'aiworkspace' &&
-            (
-              <Button
-                href={'/sso/entry?' +
-                  new URLSearchParams({ service: 'aiworkspace', entry: data.share.resource_id })}
-              >
-                {t('sso.entry.method.guest', 'Continue as guest')}
-              </Button>
-            )}
-          {!signedIn && data.share.methods.password && (
-            <Button href={'/login?redirect_url=' + encodeURIComponent(back)}>
-              {t('sso.share.local', 'Use a local account')}
-            </Button>
-          )}
-          {!signedIn && !data.share.unavailable_reason && data.share.methods.self_register && data.share.audience.kind === 'open' &&
-            data.share.target.kind === 'system' &&
-            (data.share.target.service_id === 'aiworkspace' || data.share.target.service_id === 'msg-center') &&
-            (register
-              ? (
-                <RegisterForm
-                  service={data.share.target.service_id}
-                  entryId={data.share.invite_id}
-                  redirectUrl={back}
-                  onCancel={() => setRegister(false)}
-                />
-              )
-              : (
-                <Button onClick={() => setRegister(true)}>
-                  {t('sso.entry.method.selfRegister', 'Create an account here')}
-                </Button>
-              ))}
-          {!sessionConflict && !required && data.share.methods.did_login && data.didEnabled && (
-            <DidLoginForm redirectUrl={back} requiredDid={recipient} purpose='share' inviteId={inviteId} />
-          )}
-          {!sessionConflict && required && providers.length === 0 && (
-            <Alert severity='warning'>
-              {t('sso.share.sourceDisabled', 'The login provider for this invitation is disabled.')}
-            </Alert>
-          )}
-          <OAuthButtons sources={providers} purpose='share' redirectUrl={back} inviteId={inviteId} />
-          <Button href='/'>{t('sso.common.cancel', 'Cancel')}</Button>
+          <div className="min-w-32 flex-1">
+            <p className="text-sm" style={{ color: 'var(--cp-muted)' }}>{t(single ? 'sso.share.identity' : 'sso.share.select')}</p>
+            {single && <p className="font-semibold" data-testid="sso-share-identity" dir="ltr">{single.did}</p>}
+          </div>
+          {!unknown && canVerify && switchButton}
         </div>
+        {!single && (
+          <RadioGroup aria-label={t('sso.share.select')} value={selected ?? ''}>
+            {choices.map(({ source, did }) => (
+              <FormControlLabel key={source} value={source} disabled={busy}
+                control={<Radio onChange={() => { setSelected(source); setError('') }} />}
+                label={<span dir="ltr" data-testid="sso-share-identity">{did}</span>}
+              />
+            ))}
+          </RadioGroup>
+        )}
+        {unknown && <Alert severity="warning">{t('sso.share.unknown')}</Alert>}
+        <Button
+          fullWidth size="large" variant="contained"
+          disabled={busy || !choice}
+          sx={accepting ? { '&.Mui-disabled': { bgcolor: 'primary.main', color: 'primary.contrastText' } } : undefined}
+          onClick={() => void accept()}
+          startIcon={accepting ? <CircularProgress size={18} color="inherit" /> : undefined}
+          data-testid="sso-share-accept"
+        >
+          {t(accepting ? 'sso.share.accepting' : unknown ? 'sso.share.retryAs' : 'sso.share.accept')}
+        </Button>
+      </>
+    )
+  } else if (!canVerify) {
+    body = <Alert severity="warning">{t(identities.required_source ? 'sso.share.sourceDisabled' : 'sso.entry.noMethods')}</Alert>
+  } else if (mustSwitch) {
+    body = switchButton
+  } else if (panel === 'register' && register) {
+    body = (
+      <RegisterForm service={register} entryId={inviteId} redirectUrl={back} sharedAction={action}
+        onCancel={() => setPanel('verify')} />
+    )
+  } else {
+    body = (
+      <>
+        {did && <DidLoginForm redirectUrl={back} requiredDid={recipient} purpose="share" inviteId={inviteId} sharedAction={action} />}
+        {did && (providers.length > 0 || (!signedIn && (password || register || guest))) && (
+          <Divider sx={{ color: 'text.secondary', fontSize: 13 }}>{t('sso.share.or')}</Divider>
+        )}
+        {!signedIn && password && (
+          <Button fullWidth variant="outlined" disabled={busy} endIcon={<ChevronRight size={18} />}
+            sx={{ textAlign: 'start', justifyContent: 'space-between', py: 1 }}
+            onClick={() => navigate('/login?redirect_url=' + encodeURIComponent(back))} data-testid="sso-share-password">
+            <span>
+              <span className="block font-semibold">{t('sso.login.zone', undefined, { zone: zone.title })}</span>
+              <span className="block text-xs font-normal" style={{ color: 'var(--cp-muted)' }}>
+                {t('sso.share.localOnly', undefined, { zone: zone.title })}
+              </span>
+            </span>
+          </Button>
+        )}
+        <OAuthButtons sources={providers} purpose="share" redirectUrl={back} inviteId={inviteId} sharedAction={action} />
+        {signedIn && switchButton}
+        {!signedIn && register && <Button fullWidth variant="text" disabled={busy} onClick={() => setPanel('register')}>{t('sso.entry.method.selfRegister')}</Button>}
+        {!signedIn && guest && (
+          <Button fullWidth variant="outlined" disabled={busy} data-testid="sso-share-guest"
+            onClick={() => navigate('/sso/entry?' + new URLSearchParams({ service: 'aiworkspace', entry: share.resource_id }))}>
+            {t('sso.entry.method.guest')}
+          </Button>
+        )}
+      </>
+    )
+  }
+
+  const showMismatch = panel === 'review' && !choices.length && (mismatch || !!identities.mismatches?.length)
+  return (
+    <div className="space-y-4 [overflow-wrap:anywhere]" aria-busy={busy}>
+      <ShareDetails share={share} />
+      <Divider />
+      {!unavailable && (showMismatch || didError !== null) && (
+        <Alert severity="warning" data-testid={showMismatch ? 'sso-share-mismatch' : undefined}>
+          {didError !== null
+            ? <span data-testid="sso-share-interrupted">{t(didError === 'identity_conflict' ? 'sso.share.identityConflict' : 'sso.share.interrupted')}</span>
+            : t('sso.share.mismatch')}
+        </Alert>
       )}
-    </AuthPageFrame>
+      {error && <Alert severity="error">{error}</Alert>}
+      {body}
+      {(panel !== 'register' || unavailable) && (
+        <Button fullWidth variant="text" disabled={busy} sx={{ color: 'text.secondary' }} data-testid="sso-share-cancel"
+          onClick={() => {
+            if (panel === 'switch' || (panel === 'verify' && choices.length)) {
+              setError('')
+              setPanel('review')
+            } else navigate('/')
+          }}>
+          {t('sso.common.cancel')}
+        </Button>
+      )}
+    </div>
   )
 }

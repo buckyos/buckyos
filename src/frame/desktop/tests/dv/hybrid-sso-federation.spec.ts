@@ -214,9 +214,9 @@ test('a DID from another Zone joins an editor group and edits on the workspace o
   await ownerPage.getByLabel('Username').fill(resourceUser)
   await ownerPage.getByLabel('Password').fill(password)
   await ownerPage.getByRole('button', { name: 'Sign In', exact: true }).click()
-  await expect(ownerPage.getByTestId('sso-share-page')).toContainText('This invitation is for a different identity.')
-  await expect(ownerPage.getByRole('button', { name: /Accept as/ })).toHaveCount(0)
-  await ownerPage.getByRole('link', { name: 'Cancel', exact: true }).click()
+  await expect(ownerPage.getByTestId('sso-share-mismatch')).toBeVisible()
+  await expect(ownerPage.getByTestId('sso-share-accept')).toHaveCount(0)
+  await ownerPage.getByTestId('sso-share-cancel').click()
   await ownerContext.close()
 
   await page.goto(inviteUrl)
@@ -224,7 +224,8 @@ test('a DID from another Zone joins an editor group and edits on the workspace o
   await reachConsent(page, workspaceHost)
   await page.getByTestId('sso-federate-remember').getByRole('checkbox').uncheck()
   await page.getByTestId('sso-federate-approve').click()
-  await page.getByRole('button', { name: `Accept as ${homeDid}`, exact: true }).click()
+  await expect(page.getByTestId('sso-share-identity')).toHaveText(homeDid)
+  await page.getByTestId('sso-share-accept').click()
   await page.waitForURL((url) => url.host === workspaceHost && url.pathname !== '/sso_callback')
   await expect(page).toHaveURL(deepLink)
   await expect(page.getByTestId('aiws-workspace')).toHaveAttribute('data-workspace-id', workspaceId)
@@ -420,7 +421,8 @@ test('an open workspace invitation retains a distinct grant for each native DID'
       await reachConsent(page, target, user, host)
       await page.getByTestId('sso-federate-remember').getByRole('checkbox').uncheck()
       await page.getByTestId('sso-federate-approve').click()
-      await page.getByRole('button', { name: 'Accept as did:bns:' + user, exact: true }).click()
+      await expect(page.getByTestId('sso-share-identity')).toHaveText('did:bns:' + user)
+      await page.getByTestId('sso-share-accept').click()
       await page.waitForURL((url) => url.host === target && url.pathname === '/' + title)
       const token = (await context.cookies('https://' + target)).find((c) =>
         c.name === 'buckyos_session_token'
@@ -474,7 +476,8 @@ test('a system-qualified DID gains access to a private workspace only after acce
     return_path: '/' + title,
   }, owner)
   await page.goto(String((share.entry as JsonRecord).share_url))
-  await page.getByRole('button', { name: 'Accept as ' + String(identity.did), exact: true }).click()
+  await expect(page.getByTestId('sso-share-identity')).toHaveText(String(identity.did))
+  await page.getByTestId('sso-share-accept').click()
   await page.waitForURL((u) => u.host === target && u.pathname === '/' + title)
   const token = (await page.context().cookies('https://' + target)).find((c) => c.name === 'buckyos_session_token')
     ?.value

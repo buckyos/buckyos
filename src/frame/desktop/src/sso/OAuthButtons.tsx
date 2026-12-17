@@ -2,27 +2,30 @@ import type { PublicOAuthSource } from 'buckyos'
 import { useState } from 'react'
 import { Alert, Button } from '@mui/material'
 import { beginOAuthLogin, type LoginPurpose } from '../api/sso'
+import { useSignInAction, type SignInAction } from './useSignInAction'
 import { useI18n } from '../i18n/provider'
 
 export function OAuthButtons(
-  { sources, purpose, redirectUrl, inviteId }: {
+  { sources, purpose, redirectUrl, inviteId, sharedAction }: {
     sources: PublicOAuthSource[]
     purpose: LoginPurpose
     redirectUrl: string
     inviteId?: string
+    sharedAction?: SignInAction
   },
 ) {
   const { t } = useI18n()
-  const [busy, setBusy] = useState(false)
+  const action = useSignInAction(sharedAction)
+  const busy = !!action.pending
   const [failed, setFailed] = useState(false)
   const start = async (id: string) => {
-    setBusy(true)
+    if (!action.start('oauth')) return
     setFailed(false)
     const { data } = await beginOAuthLogin(id, redirectUrl, purpose, inviteId)
     if (data?.status === 'redirect') window.location.assign(data.url)
     else {
       setFailed(true)
-      setBusy(false)
+      action.finish()
     }
   }
   if (!sources.length) return null

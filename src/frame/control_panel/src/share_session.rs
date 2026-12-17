@@ -59,6 +59,39 @@ pub(super) fn attach_proofs(req: &mut RPCRequest, cookies: Option<&str>) {
     }
 }
 
+fn identity_conflict() -> RPCErrors {
+    AccessDenial::new(DenyReason::CredentialState)
+        .with_detail("identity_conflict")
+        .into_rpc_error()
+}
+
+fn check_expected_did(params: &serde_json::Value, did: &str) -> Result<(), RPCErrors> {
+    if params
+        .get("expected_did")
+        .is_some_and(|expected| expected.as_str() != Some(did))
+    {
+        return Err(identity_conflict());
+    }
+    Ok(())
+}
+
+async fn matches_share_session(
+    kv: &dyn AgentKv,
+    session: Option<&str>,
+    source: &str,
+    did: &str,
+    native_account: Option<&str>,
+) -> Result<bool, RPCErrors> {
+    let Some(held) = session.filter(|held| *held != did) else {
+        return Ok(true);
+    };
+    Ok(match source {
+        "native" => native_account == Some(held),
+        "oauth" => crate::oauth::bound_account_did(kv, did).await?.as_deref() == Some(held),
+        _ => false,
+    })
+}
+
 impl ControlPanelServer {
     pub(crate) async fn save_native_invite_identity(
         &self,
@@ -198,6 +231,21 @@ impl ControlPanelServer {
                     }
                 }
             }
+            for (kind, proof) in [("native", &native), ("oauth", &oauth_did)] {
+                if let Some(did) = proof.as_deref().filter(|_| !mismatches.contains(&kind)) {
+                    if !matches_share_session(
+                        &kv,
+                        session_did.as_deref(),
+                        kind,
+                        did,
+                        native_account.as_deref(),
+                    )
+                    .await?
+                    {
+                        mismatches.push(kind);
+                    }
+                }
+            }
             return Ok(RPCResponse::new(
                 RPCResult::Success(json!({
                     "native":native, "oauth":oauth_did, "session":session_did,
@@ -224,20 +272,20 @@ impl ControlPanelServer {
             ),
             _ => return Err(missing()),
         };
-        let linked_external = match session_did.as_ref().filter(|held| *held != &did) {
-            Some(held) if upstream.is_some() => {
-                crate::oauth::bound_account_did(&kv, &did).await?.as_ref() == Some(held)
-            }
-            Some(held) if source == "native" => native_account.as_ref() == Some(held),
-            _ => false,
-        };
-        if session_did.as_ref().is_some_and(|held| held != &did) && !linked_external {
-            return Err(AccessDenial::new(DenyReason::CredentialState)
-                .with_detail("identity_conflict")
-                .into_rpc_error());
+        check_expected_did(&req.params, &did)?;
+        if !matches_share_session(
+            &kv,
+            session_did.as_deref(),
+            &source,
+            &did,
+            native_account.as_deref(),
+        )
+        .await?
+        {
+            return Err(identity_conflict());
         }
         let parent_session = account
-            .filter(|_| !linked_external)
+            .filter(|_| session_did.as_ref() == Some(&did))
             .and_then(|_| Self::extract_rpc_session_token(&req));
         let oauth_source_id = if method != AuthMethod::OAuth {
             None
@@ -265,7 +313,14 @@ impl ControlPanelServer {
             return Err(AccessDenial::new(DenyReason::ZoneMethodDisabled).into_rpc_error());
         }
         let callback_url = self
-            .accept_and_issue_share(&share, did, method, upstream, oauth_source_id, parent_session)
+            .accept_and_issue_share(
+                &share,
+                did,
+                method,
+                upstream,
+                oauth_source_id,
+                parent_session,
+            )
             .await?;
         Ok(RPCResponse::new(
             RPCResult::Success(json!({"status":"ready","callback_url":callback_url})),
@@ -312,5 +367,52 @@ impl ControlPanelServer {
             .store_new_pending_sso_login(pair.session_token, pair.refresh_token, &resolved)
             .await;
         Self::sso_callback_url(&resolved, nonce)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn share_proofs_must_match_the_active_account_or_its_binding() {
+        let kv = crate::agent_mgr::tests::MemoryKv::default();
+        let session = Some("did:bns:bob");
+        let other = "did:bns:carol";
+        for source in ["native", "oauth"] {
+            assert!(matches_share_session(&kv, None, source, other, None)
+                .await
+                .unwrap());
+            assert!(
+                matches_share_session(&kv, session, source, "did:bns:bob", None)
+                    .await
+                    .unwrap()
+            );
+            assert!(!matches_share_session(&kv, session, source, other, None)
+                .await
+                .unwrap());
+        }
+        assert!(
+            matches_share_session(&kv, session, "native", other, session)
+                .await
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn share_accept_checks_the_confirmed_identity_when_supplied() {
+        let did = "did:bns:bob";
+        check_expected_did(&json!({}), did).unwrap();
+        check_expected_did(&json!({"expected_did": did}), did).unwrap();
+
+        for expected in [json!("did:bns:alice"), json!(null), json!(42)] {
+            let error = check_expected_did(&json!({"expected_did": expected}), did).unwrap_err();
+            assert_eq!(
+                AccessDenial::from_rpc_error(&error),
+                Some(
+                    AccessDenial::new(DenyReason::CredentialState).with_detail("identity_conflict")
+                )
+            );
+        }
     }
 }

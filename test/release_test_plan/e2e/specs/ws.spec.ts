@@ -1264,7 +1264,8 @@ test('WS-06.6 邀请另一个 Zone 的用户编辑', async ({ rt }) => {
   }
   await expect(consent).toBeVisible({ timeout: 60_000 })
   await other.page.getByTestId('sso-federate-approve').click()
-  await other.page.getByRole('button', { name: new RegExp(`Accept as|接受`) }).click()
+  await expect(other.page.getByTestId('sso-share-identity')).toHaveText(did)
+  await other.page.getByTestId('sso-share-accept').click()
   await expect(other.page.getByTestId('aiws-workspace')).toBeVisible({ timeout: 60_000 })
   await expect(other.page.getByTestId('aiws-principal')).toHaveAttribute('data-principal', did)
   await rt.shot(other.page, '另一个 Zone 的用户打开了工作区')

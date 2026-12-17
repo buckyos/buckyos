@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { expect, type Page, test } from '@playwright/test'
+import { expect, type Page, type Request, test } from '@playwright/test'
 
 const zone = process.env.BUCKYOS_SHARE_ZONE || 'bob.web3.devtests.org'
 const owner = process.env.BUCKYOS_SHARE_OWNER || 'bob'
@@ -71,6 +71,13 @@ async function acceptNative(
   identity = { did: expectedDid, host: home, user: visitor },
   remember = false,
 ) {
+  const accepts: Params[] = []
+  const recordAccept = (request: Request) => {
+    if (request.method() !== 'POST' || !request.url().endsWith('/kapi/control-panel')) return
+    const rpc = request.postDataJSON()
+    if (rpc.method === 'auth.share.accept') accepts.push(rpc.params)
+  }
+  page.on('request', recordAccept)
   await page.goto(url)
   const field = page.getByTestId('sso-did-input')
   if (await field.isEnabled()) await field.fill(identity.did)
@@ -89,8 +96,16 @@ async function acceptNative(
   await expect(page.getByTestId('sso-federate-risk')).toContainText(targetHost)
   await page.getByTestId('sso-federate-remember').getByRole('checkbox').setChecked(remember)
   await page.getByTestId('sso-federate-approve').click()
-  await page.getByRole('button', { name: 'Accept as ' + identity.did, exact: true }).click()
+  await expect(page.getByTestId('sso-share-identity')).toHaveText(identity.did)
+  await expect(page).toHaveURL(url)
+  await expect(page.getByTestId('sso-did-form')).toHaveCount(0)
+  expect(accepts).toHaveLength(0)
+  await page.getByTestId('sso-share-accept').click()
   await page.waitForURL((u) => u.host === targetHost && u.pathname !== '/sso_callback')
+  page.off('request', recordAccept)
+  expect(accepts).toEqual([{
+    invite_id: new URL(url).pathname.split('/').pop(), source: 'native', expected_did: identity.did,
+  }])
   const cookies = await page.context().cookies()
   expect(cookies.some((c) => c.name === cookie && c.domain === zone)).toBe(false)
   const targetSession = cookies.find((c) => c.name === cookie && c.domain === targetHost)
@@ -378,7 +393,8 @@ test('remembered consent for one installation still requires disclosure on the o
     await acceptNative(page, links[0][0], firstHost, signed, true)
     await page.goto(links[0][1])
     await page.getByTestId('sso-did-submit').click()
-    await page.getByRole('button', { name: 'Accept as ' + expectedDid, exact: true }).click()
+    await expect(page.getByTestId('sso-share-identity')).toHaveText(expectedDid)
+    await page.getByTestId('sso-share-accept').click()
     await page.waitForURL((u) => u.host === firstHost && u.pathname.startsWith('/docs/'))
     await acceptNative(page, links[1][0], secondHost)
   } finally {
@@ -548,7 +564,7 @@ test('an open Workspace invitation admits an anonymous reader until the owner cl
     const entry = issued.entry
     expect(new URL(entry.share_url).pathname).toMatch(/^\/sso\/share\/inv-/)
     await page.goto(entry.share_url)
-    const guestChoice = page.getByRole('link', { name: /continue as (a )?guest/i })
+    const guestChoice = page.getByTestId('sso-share-guest')
     await expect(page.getByRole('button', { name: 'Create an account here' })).toBeVisible()
     await guestChoice.click()
     await page.getByTestId('sso-entry-method-guest').click()
@@ -576,15 +592,15 @@ test('an open Workspace invitation admits an anonymous reader until the owner cl
     const result = (await (await createdAccount).json()).result
     registered = result?.status === 'created'
     expect(result?.status).toBe('created')
-    const accept = applicant.getByRole('button', { name: /^Accept as did:/ })
-    await expect(accept).toBeVisible()
-    expect(applicant.url()).toBe(entry.share_url)
-    const did = (await accept.textContent())!.replace(/^Accept as /, '').trim()
+    await expect(applicant.getByTestId('sso-share-identity')).toHaveText(/^did:/)
+    await expect(applicant).toHaveURL(entry.share_url)
     const rootCookie = (await accountContext.cookies(root)).find((c) => c.name === cookie && c.domain === zone)
     if (!rootCookie) throw Error('Missing registered account session on its own Zone')
     const accountIdentity = await rpc(applicant, 'control-panel', 'auth.current_identity', {}, rootCookie.value)
-    expect(accountIdentity).toMatchObject({ kind: 'account', user_id: accountId, did })
-    await accept.click()
+    expect(accountIdentity).toMatchObject({ kind: 'account', user_id: accountId })
+    const did = accountIdentity.did
+    await expect(applicant.getByTestId('sso-share-identity')).toHaveText(did)
+    await applicant.getByTestId('sso-share-accept').click()
     await applicant.waitForURL((url) => url.hostname === workspaceHost && url.pathname === '/' + title)
     const appSession = (await accountContext.cookies('https://' + workspaceHost)).find((c) =>
       c.name === cookie && c.domain === workspaceHost
@@ -614,7 +630,8 @@ test('an open Workspace invitation admits an anonymous reader until the owner cl
     const closed = await closedContext.newPage()
     await closed.goto(entry.share_url)
     await expect(closed.getByTestId('sso-share-page').getByRole('alert')).toBeVisible()
-    await expect(closed.getByRole('link', { name: /continue as (a )?guest/i })).toHaveCount(0)
+    await expect(closed.getByTestId('sso-share-accept')).toHaveCount(0)
+    await expect(closed.getByTestId('sso-share-guest')).toHaveCount(0)
     await expect(closed.getByRole('button', { name: 'Create an account here' })).toHaveCount(0)
     const entryUrl = new URL('/sso/entry', root)
     entryUrl.search = new URLSearchParams({ service: 'aiworkspace', entry: entry.entry_id }).toString()

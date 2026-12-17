@@ -380,7 +380,8 @@ for (const { kind, origin } of providers) {
     await providerLogin(page, source, origin, 'unverified')
     await assertInvitationError('oauth_validation_failed')
     await providerLogin(page, source, origin)
-    await page.getByRole('button', { name: 'Accept as ' + did, exact: true }).click()
+    await expect(page.getByTestId('sso-share-identity')).toHaveText(did)
+    await page.getByTestId('sso-share-accept').click()
     await verifyApp(page, ws, did, 'oauth')
     const sourceZone = zoneOf(ws.token)
     expect(await rpc(home, 'system_config', resolver, { did, source_zone: sourceZone }, ws.token)).toEqual({
@@ -392,15 +393,14 @@ for (const { kind, origin } of providers) {
     )
 
     await page.goto(url)
+    await page.getByTestId('sso-share-switch').click()
     await providerLogin(page, source, origin, 'replacement')
     expect(new URL(page.url()).searchParams.get('did_error')).toBe('oauth_identity_conflict')
     const changedUrl = await issue(ws, { kind: 'directed' }, { source_id: source, email: 'changed@company.test' })
     await page.goto(changedUrl)
     await providerLogin(page, source, origin, 'renamed')
-    await expect(
-      page.getByRole('alert').filter({ hasText: 'This invitation is for a different identity' }),
-    ).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Accept as ' + did, exact: true })).toHaveCount(0)
+    await expect(page.getByTestId('sso-share-mismatch')).toBeVisible()
+    await expect(page.getByTestId('sso-share-accept')).toHaveCount(0)
     const refusal = await page.evaluate(async (inviteId) => {
       const result = await fetch('/kapi/control-panel', {
         method: 'POST',
@@ -420,7 +420,8 @@ for (const { kind, origin } of providers) {
     const open = await issue(ws, { kind: 'open' })
     await page.goto(open)
     await providerLogin(page, source, origin)
-    await page.getByRole('button', { name: 'Accept as ' + did, exact: true }).click()
+    await expect(page.getByTestId('sso-share-identity')).toHaveText(did)
+    await page.getByTestId('sso-share-accept').click()
     await verifyApp(page, ws, did, 'oauth')
   })
 }
@@ -473,7 +474,8 @@ test('a Zone without the provider refuses the external DID and accepts an invite
   await page.getByRole('button', { name: 'Sign In', exact: true }).click()
   await expect(page.getByTestId('sso-federate-did')).toHaveText(did)
   await page.getByTestId('sso-federate-approve').click()
-  await page.getByRole('button', { name: 'Accept as ' + did, exact: true }).click()
+  await expect(page.getByTestId('sso-share-identity')).toHaveText(did)
+  await page.getByTestId('sso-share-accept').click()
   await verifyApp(page, ws, did, 'did_federation')
 })
 
@@ -525,7 +527,8 @@ test('a dedicated Google test account accepts an admin invite and federates as i
     await page.getByTestId('sso-did-submit').click()
     await expect(page.getByTestId('sso-federate-did')).toHaveText(did)
     await page.getByTestId('sso-federate-approve').click()
-    await page.getByRole('button', { name: 'Accept as ' + did, exact: true }).click()
+    await expect(page.getByTestId('sso-share-identity')).toHaveText(did)
+    await page.getByTestId('sso-share-accept').click()
     await verifyApp(page, ws, did, 'did_federation')
   } finally {
     await context.close()

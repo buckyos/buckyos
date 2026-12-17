@@ -3,6 +3,7 @@ import { MOCK_APP_LAUNCH_KEY, routeAppHost } from '../fixtures/desktop'
 
 const MOCK_CONTROL_PANEL = 'buckyos.mock.control-panel.v1'
 const homeConsent = 'https://bob.web3.buckyos.ai/sso/federate'
+const resourceInvite = '/sso/share/inv-MockDirectedShareForBob000000000?flag&note=a%20b&mode=edit#comments'
 
 async function seedControlPanel(page: Page, state: Record<string, unknown>) {
   await page.addInitScript(([key, value]) => {
@@ -48,6 +49,61 @@ test.describe('login page', () => {
     await page.getByLabel('Password').fill('a-password')
     await page.getByRole('button', { name: 'Sign In', exact: true }).click()
     await expect(page.getByTestId('login-error')).toHaveText('This account has no password yet. Open the invitation link you received to sign in.')
+  })
+
+  test('password errors for resource invitations stay generic and lead back to DID verification', async ({ page, baseURL }) => {
+    await seedControlPanel(page, {
+      session: { kind: 'anonymous' },
+      zone_presentation: { display_name: 'Home Lab' },
+      sso: { settings: { did_login_enabled: true, oauth_sources: [{ id: 'example', display_name: 'Example', enabled: true }] } },
+    })
+    const invite = new URL(resourceInvite, baseURL)
+    const stale = invite.href.replace('&note=', '&did_error=access_denied&note=')
+    await page.goto('/login?redirect_url=' + encodeURIComponent(stale))
+    await expect(page.getByText('Sign in to Home Lab', { exact: true })).toBeVisible()
+    await expect(page.getByText('Only accounts from Home Lab can sign in here.')).toBeVisible()
+    const back = page.getByTestId('login-back-to-share')
+    await expect(back).toHaveText('Return to the invitation to verify with a DID')
+    await expect(page.getByTestId('login-use-did')).toHaveCount(0)
+    await expect(page.getByText('Continue with Example')).toHaveCount(0)
+    for (const username of ['no-such-account', 'acme-c1']) {
+      await page.getByLabel('Username').fill(username)
+      await page.getByLabel('Password').fill('a-password')
+      await page.getByRole('button', { name: 'Sign In', exact: true }).click()
+      await expect(page.getByTestId('login-error')).toHaveText('Sign-in failed. Use an account from Home Lab.')
+      await expect(page.locator('input[aria-invalid="true"]')).toHaveCount(0)
+    }
+    await back.click()
+    await expect(page).toHaveURL(invite.href)
+    await expect(page.getByTestId('sso-did-input')).toHaveValue('did:bns:bob')
+  })
+
+  test('a local account returns to the same resource invitation for confirmation', async ({ page, baseURL }) => {
+    await seedControlPanel(page, { session: { kind: 'anonymous' }, zone_presentation: { display_name: 'Home Lab' } })
+    await page.goto(resourceInvite)
+    const password = page.getByTestId('sso-share-password')
+    await expect(password).toContainText('Sign in to Home Lab')
+    await password.click()
+    await expect(page.getByText('Sign in to Home Lab', { exact: true })).toBeVisible()
+    await page.getByLabel('Username').fill('bob')
+    await page.getByLabel('Password').fill('a-password')
+    await page.getByRole('button', { name: 'Sign In', exact: true }).click()
+    await expect(page).toHaveURL(new URL(resourceInvite, baseURL).href)
+    await expect(page.getByTestId('sso-share-identity')).toContainText('did:bns:bob')
+    await expect(page.getByTestId('sso-share-accept')).toBeEnabled()
+    await expect(page.getByTestId('sso-did-form')).toHaveCount(0)
+  })
+
+  test('a resource invitation can be revisited without offering a disabled DID method', async ({ page, baseURL }) => {
+    await seedControlPanel(page, { session: { kind: 'anonymous' }, sso: { settings: { did_login_enabled: false } } })
+    const invite = new URL(resourceInvite, baseURL)
+    await page.goto('/login?redirect_url=' + encodeURIComponent(invite.href))
+    const back = page.getByTestId('login-back-to-share')
+    await expect(back).toHaveText('Return to the invitation')
+    await back.click()
+    await expect(page).toHaveURL(invite.href)
+    await expect(page.getByTestId('sso-share-password')).toBeVisible()
+    await expect(page.getByTestId('sso-did-form')).toHaveCount(0)
   })
 
   test('shows the DID callback error and offers DID login only when the Zone allows it', async ({ page }) => {

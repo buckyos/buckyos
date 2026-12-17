@@ -94,19 +94,26 @@ export const beginOAuthLogin = (sourceId: string, redirectUrl: string, purpose: 
 export interface ResourceShareDescription extends ResourceShare {
   unavailable_reason?: string | null
 }
+export type ShareSource = 'session' | 'native' | 'oauth'
+export interface ShareChoice {
+  source: ShareSource
+  did: string
+}
 export interface ShareIdentities {
   session: string | null
   native: string | null
   oauth: string | null
-  mismatches?: ('session' | 'native' | 'oauth')[]
+  mismatches?: ShareSource[]
   required_source?: string | null
 }
 export const describeShare = (inviteId:string): RpcResult<ResourceShareDescription> =>
   callPublic('auth.share.describe', {invite_id:inviteId})
 export const shareIdentities = (inviteId:string, signedIn:boolean): RpcResult<ShareIdentities> =>
   (signedIn ? callSession<ShareIdentities> : callPublic<ShareIdentities>)('auth.share.identity', {invite_id:inviteId})
-export const acceptShare = (inviteId:string, source:'session'|'native'|'oauth', signedIn:boolean): RpcResult<{callback_url:string}> =>
-  (signedIn ? callSession<{callback_url:string}> : callPublic<{callback_url:string}>)('auth.share.accept',{invite_id:inviteId,source})
+export const acceptShare = (inviteId: string, choice: ShareChoice, signedIn: boolean): RpcResult<{ callback_url: string }> =>
+  (signedIn ? callSession<{ callback_url: string }> : callPublic<{ callback_url: string }>)('auth.share.accept', {
+    invite_id: inviteId, source: choice.source, expected_did: choice.did,
+  })
 
 export interface SsoSettings {
   oauth_sources?: OAuthSource[]

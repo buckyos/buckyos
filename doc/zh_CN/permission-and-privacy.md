@@ -98,6 +98,10 @@ verify-hub 是单实例服务，`sessions.db` 只在它所在的节点上，不�
 
 Zone 的 SSO 设置保存在 `system/sso/settings`：可以登记 OAuth 来源，可以关闭自助注册和 DID 登录。
 
+打开资源邀请（`/sso/share/<invite_id>`）时，先核对邀请人、访问地址和权限。来自其他 Zone 的访客可以用自己的 DID 前往归属 Zone 验证。邀请页标出的密码登录入口只验证该 Zone 的账号。登录失败时，页面不会说明用户名是否存在。邀请允许 DID 登录时，可以返回原邀请改用 DID。
+
+验证身份后回到邀请页，仍需本人确认接受。已有可用身份的访客直接确认，有多个身份时先选一个。定向邀请的受邀 DID 不能修改，服务端会检查身份及其绑定关系。提交结果不明时，页面保留所选身份，由访客决定是否重试。过期、撤销或不可用的邀请不能在此页面接受。
+
 用户在 Desktop（WebUI）里打开一个应用时，Control Panel 用用户当前的会话为这个应用实例换发一份新的会话（`delegate_user_session`）。换发同样要经过应用可用性检查。
 
 ### sudo：短时提权
@@ -369,6 +373,7 @@ BuckyOS 的出发点是用户自己拥有存放数据的设备。隐私边界因
 - `src/frame/control_panel/src/app_servcie_mgr.rs`、`src/frame/control_panel/src/app_installer.rs`：应用可用性策略的修改与重置
 - `src/frame/control_panel/src/app_install_frontdoor.rs`：安装应用需要管理员
 - `src/frame/control_panel/src/sso_entry.rs`、`sso_settings.rs`、`oauth.rs`、`federation.rs`、`exclusive_invite.rs`、`app_login.rs`、`resource_share.rs`：自助注册、SSO 设置、外部 OAuth、DID 联合、专属邀请、应用代登录、资源分享
+- `src/frame/desktop/src/sso/SharePage.tsx`、`src/frame/desktop/src/auth/LoginPage.tsx`、`src/frame/control_panel/src/share_session.rs`：资源邀请的登录入口、身份确认和会话签发
 - `src/frame/control_panel/src/agent_mgr.rs`：Agent 创建时的权限模式
 - `src/frame/nfs_server/src/acl.rs`、`auth.rs`、`access.rs`：文件的路径 ACL 与主体识别
 - `src/frame/nfs_server/src/share/`：分享链接与公开目录

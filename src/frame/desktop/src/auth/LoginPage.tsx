@@ -1,7 +1,7 @@
 import { buildJumpUrl, formatInvokeUrl } from 'buckyos/invoke'
 import { drawQr } from '../../../jump/qr.js'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { Link as RouterLink, useSearchParams } from 'react-router-dom'
 import { accessDenialOf, ANONYMOUS_IDENTITY, DENY_REASONS, type AccessDenial, type DenyReason, type PublicOAuthSource } from 'buckyos'
 import {
   Alert,
@@ -16,18 +16,19 @@ import {
 } from '@mui/material'
 import { Eye, EyeOff, ExternalLink, Fingerprint } from 'lucide-react'
 import { requestServiceLaunch } from '../api/app_launch'
-import { describeLoginTarget, fetchSsoConfig } from '../api/sso'
+import { describeLoginTarget, describeShare, fetchSsoConfig, shareIdentities } from '../api/sso'
 import { isZoneWorkspaceUrl } from '../app/aiworkspace/links'
 import { useI18n } from '../i18n/provider'
 import { useDocumentTitle } from '../presentation/documentHead'
 import { useZonePresentation } from '../presentation/zone'
 import { denialText } from '../sso/denial'
 import { loadCurrentIdentity } from '../sso/identity'
-import { rememberedSharePage } from '../sso/shareReturn'
+import { shareMethods } from '../sso/shareOptions'
+import { invitationReturnUrl, rememberedSharePage } from '../sso/shareReturn'
 import { OAuthButtons } from '../sso/OAuthButtons'
 import { DidLoginForm } from '../sso/DidLoginForm'
 import { AuthPageFrame } from './AuthPageFrame'
-import { isSysDesktopPage, sysDesktopOrigin } from './loginTarget'
+import { isSysDesktopPage, resourceShareLoginId, sysDesktopOrigin } from './loginTarget'
 import { loginWithPassword } from './passwordLogin'
 import { isMockRuntime } from '../runtime'
 
@@ -54,6 +55,7 @@ function ResetOwnerLinks() {
 type LoginError =
   | { kind: 'denied'; denial: AccessDenial }
   | { kind: 'empty_fields' }
+  | { kind: 'share_failed' }
   | { kind: 'invalid_redirect' }
   | { kind: 'init_failed'; detail: string }
   | { kind: 'invalid_password' }
@@ -116,10 +118,12 @@ const classifyError = (error: unknown): LoginError => {
   return { kind: 'unknown', detail: message }
 }
 
-const errorMessage = (err: Exclude<LoginError, { kind: 'denied' }>, t: ReturnType<typeof useI18n>['t']): string => {
+const errorMessage = (err: Exclude<LoginError, { kind: 'denied' }>, t: ReturnType<typeof useI18n>['t'], zone: string): string => {
   switch (err.kind) {
     case 'empty_fields':
       return t('sso.login.error.empty_fields')
+    case 'share_failed':
+      return t('sso.share.loginFailed', 'Sign-in failed. Use an account from {{zone}}.', { zone })
     case 'invalid_redirect':
       return t('sso.login.error.invalid_redirect')
     case 'init_failed':
@@ -199,10 +203,12 @@ function loginDestination(params: URLSearchParams): string {
 const LoginPage = () => {
   const { t } = useI18n()
   const [searchParams] = useSearchParams()
-  const redirectUrl = useMemo(
+  const destination = useMemo(
     () => loginDestination(searchParams),
     [searchParams],
   )
+  const shareId = resourceShareLoginId(destination, window.location.origin)
+  const redirectUrl = shareId ? invitationReturnUrl(destination) : destination
   const didErrorText = useDidErrorText(searchParams.get('did_error') ?? '')
   const didReturned = searchParams.get('did_return') === '1'
   const service = handoffService(redirectUrl)
@@ -235,7 +241,7 @@ const LoginPage = () => {
 
   useEffect(() => {
     let live = true
-    void fetchSsoConfig().then(({ data }) => {
+    void fetchSsoConfig().then(async ({ data }) => {
       if (!live) return
       if (data?.zone_origin && window.location.origin !== data.zone_origin &&
           window.location.hostname === 'sys.' + new URL(data.zone_origin).hostname) {
@@ -257,12 +263,25 @@ const LoginPage = () => {
           window.location.replace(login.href)
         })
       }
-      const remembered = rememberedSharePage(redirectUrl,window.location.hash)
+      const remembered = !shareId && rememberedSharePage(redirectUrl, window.location.hash)
       if (remembered) { window.location.replace(remembered); return }
-      if (live) { setDidLoginEnabled(data?.did_login_enabled === true); setProviders(data?.oauth_sources ?? []) }
+      if (shareId && data?.did_login_enabled) {
+        const [{ data: share }, { data: identities }] = await Promise.all([
+          describeShare(shareId),
+          shareIdentities(shareId, false),
+        ])
+        if (live) {
+          const canVerify = share && !share.unavailable_reason && identities
+            && shareMethods(share, identities, data).did
+          setDidLoginEnabled(!!canVerify)
+        }
+      } else {
+        setDidLoginEnabled(data?.did_login_enabled === true)
+        setProviders(data?.oauth_sources ?? [])
+      }
     })
     return () => { live = false }
-  }, [redirectUrl])
+  }, [redirectUrl, shareId])
 
   // A page on a Workspace's own origin (`aiws-<id>.<zone>`, AI Workspace T4-8) sent its
   // visitor here: someone already signed in on this host is handed over through the Control Panel's launch — the
@@ -306,6 +325,11 @@ const LoginPage = () => {
         // re-enabled button would allow a second login round-trip (new nonce,
         // second pending SSO login on the server) before the page unloads.
       } catch (err) {
+        if (shareId) {
+          setError({ kind: 'share_failed' })
+          setSubmitting(false)
+          return
+        }
         console.error('[login] error caught:', err)
         const classified = classifyError(err)
         if (
@@ -318,7 +342,7 @@ const LoginPage = () => {
         setSubmitting(false)
       }
     },
-    [username, password, submitting, redirectUrl],
+    [username, password, submitting, redirectUrl, shareId],
   )
 
   const disabled = submitting
@@ -359,7 +383,9 @@ const LoginPage = () => {
             color="text.secondary"
             sx={{ mt: 0.5 }}
           >
-            {t('sso.login.credentials')}
+            {shareId
+              ? t('sso.share.localOnly', 'Only accounts from {{zone}} can sign in here.', { zone: zone.title })
+              : t('sso.login.credentials')}
           </Typography>
           {requesterName && (
             <Box
@@ -409,11 +435,34 @@ const LoginPage = () => {
           onClose={() => setError(null)}
           data-testid="login-error"
         >
-          {error.kind === 'denied' ? denialText(t, error.denial) : errorMessage(error, t)}
+          {error.kind === 'denied' ? denialText(t, error.denial) : errorMessage(error, t, zone.title)}
         </Alert>
       )}
 
-      {showDidLogin ? (
+      {shareId && (
+        <Box sx={{ textAlign: 'center', mb: 2.5, pb: 1.5, borderBottom: '1px solid var(--cp-border)' }}>
+          {didLoginEnabled && (
+            <Typography variant="body2" color="text.secondary">
+              {t('sso.share.otherZone', 'Is your account in another Zone?')}
+            </Typography>
+          )}
+          <Button
+            variant="text"
+            disabled={disabled}
+            component={RouterLink}
+            to={redirectUrl}
+            state={{ verifyShareDid: didLoginEnabled }}
+            sx={{ color: 'primary.main' }}
+            data-testid="login-back-to-share"
+          >
+            {didLoginEnabled
+              ? t('sso.share.backToDid', 'Return to the invitation to verify with a DID')
+              : t('sso.share.backToInvitation', 'Return to the invitation')}
+          </Button>
+        </Box>
+      )}
+
+      {showDidLogin && !shareId ? (
         <DidLoginForm
           redirectUrl={didRedirectUrl}
           purpose={service === 'aiworkspace' ? 'workspace' : undefined}
@@ -535,8 +584,8 @@ const LoginPage = () => {
             )}
           </Button>
 
-          <OAuthButtons sources={providers} purpose="login" redirectUrl={didRedirectUrl} />
-          {didLoginEnabled && (
+          {!shareId && <OAuthButtons sources={providers} purpose="login" redirectUrl={didRedirectUrl} />}
+          {!shareId && didLoginEnabled && (
             <Button
               fullWidth
               variant="text"
