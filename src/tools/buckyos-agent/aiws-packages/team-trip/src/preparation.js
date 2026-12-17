@@ -312,7 +312,20 @@ function research(params) {
     select.onchange = () => aiws.params.set({ selection: select.value }).catch(error)
     head.append(el('span', tr('地图高亮', 'Highlight')), select)
   }
-  app.append(head, pointForm())
+  app.append(head)
+  const unlocated = data('places').filter(r => !prepLocated(r.values))
+  if (unlocated.length) {
+    const actions = prepNode('div', 'prep-actions')
+    actions.append(el('small', tr(unlocated.length + ' 处待定位', unlocated.length + ' unlocated')))
+    const places = unlocated.filter(r => r.values.lat == null && r.values.lon == null).slice(0, 20)
+      .map(({ record_id: id, values: { title, address, url } }) => ({ id, title, address, url }))
+    if (places.length && can('places') && can('prep_jobs')) {
+      actions.append(button(tr('请 Jarvis 补全坐标', 'Ask Jarvis to locate') + ' · ' + places.length,
+        () => requestPrep('locate', { places }), 'locate-places'))
+    }
+    app.append(actions)
+  }
+  app.append(pointForm())
   const categories = { sight: tr('游玩', 'Sights'), food: tr('美食', 'Food'), lodging: tr('住宿', 'Lodging'), transport: tr('交通', 'Transit'), shop: tr('购物', 'Shops'), other: tr('其他', 'Other') }
   const table = prepNode('table', 'place-matrix')
   const header = table.createTHead().insertRow()
@@ -331,7 +344,7 @@ function research(params) {
       const tags = [categories[v.category], v.tags].filter(Boolean).join(' · ')
       if (![tags, v.title, v.category, v.note, v.reason].join(' ').toLocaleLowerCase().includes(term)) continue
       const line = body.insertRow(), cell = line.insertCell()
-      const located = Number.isFinite(v.lat) && Number.isFinite(v.lon)
+      const located = prepLocated(v)
       cell.append(button(v.title, () => aiws.emit('place', { record: row.record_id }), 'place-' + row.record_id),
         el('small', [tags, v.address, located ? '' : tr('待定位', 'Unlocated')].filter(Boolean).join(' · ')))
       if (v.note) cell.append(el('p', v.note))

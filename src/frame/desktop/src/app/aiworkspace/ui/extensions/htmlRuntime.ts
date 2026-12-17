@@ -255,7 +255,13 @@ function bootstrap(nonce: string, locale: string, version: number, canPresent: b
   window.aiws.outline.set = function(spec, cb){ return present('outline', null, spec, cb); };
   window.aiws.outline.clear = function(){ return present('outline', null, null); };
   window.aiws.mapPresentation = function(id, state, cb){ return present('map', id, state, cb); };` : ''}
-  ${version >= 8 ? `['pointerdown','pointerup','click','keydown'].forEach(function(name){ window.addEventListener(name, function(e){ if(e.isTrusted) send('gesture', null); }, true); });` : ''}
+  ${version >= 8 ? `['pointerdown','pointerup','click','keydown'].forEach(function(name){
+    window.addEventListener(name, function(e){
+      if (!e.isTrusted) return;
+      var action = name === 'click' && e.target.closest?.('button, [role="button"], input[type="button"], input[type="submit"]');
+      send('gesture', action ? 'action' : name);
+    }, true);
+  });` : ''}
   window.addEventListener('pagehide', function(){ Object.keys(assets).forEach(function(k){ assets[k].then(function(u){ URL.revokeObjectURL(u); }, function(){}); }); });
   window.addEventListener('error', function(event){ send('crash', { message: String(event.message || 'error') }); });
   window.addEventListener('unhandledrejection', function(event){ send('crash', { message: String(event.reason && event.reason.message || event.reason || 'rejection') }); });
@@ -454,7 +460,8 @@ export class HtmlRuntime {
       case 'gesture':
         if (this.version >= 8 && navigator.userActivation?.isActive) {
           this.gestured = true
-          this.agentGesture = true
+          if (message.payload === 'action') this.agentGesture = true
+          else if (message.payload === 'click' || message.payload === 'keydown') this.agentGesture = false
         }
         return
       case 'ready':

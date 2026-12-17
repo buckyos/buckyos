@@ -402,7 +402,7 @@ async function openSession(number) {
 API 8 的宿主可提供以下两个方法，调用前请先判断是否存在。
 
 - `aiws.focusBlock(id)` 定位当前画布上可读的 Block。适合定位运行时新增的分支。
-- `aiws.sendToAgent(text, requestId)` 仅供可信的交互式 HTML 控件使用，实例需声明 `config.agent_tasks: true`。调用者须有该控件的更新权限，且能使用个人 Agent。请在用户点击时调用。宿主补充当前工作区、控件和任务 ID，弹出消息确认，用户取消时返回 `false`。发送到个人 Agent 会话后返回 `true`，失败时抛错。结果需要在目标表另行核对。任务 ID 使用工作区内唯一的小写记录 ID，传输重试沿用原 ID，用户主动再次生成时分配新 ID。
+- `aiws.sendToAgent(text, requestId)` 仅供可信的交互式 HTML 控件使用，实例需声明 `config.agent_tasks: true`。调用者须有该控件的更新权限，且能使用个人 Agent。在按钮上说明将交给 Agent 的任务和范围，需要取消时让用户在点按钮前选择。每次真实按钮点击只允许发送一次。宿主补充当前工作区、控件和任务 ID，直接投递到个人 Agent 会话。投递成功后自动打开 Jarvis 对话并返回 `true`，失败时抛错。结果需要在目标表另行核对。任务 ID 使用工作区内唯一的小写记录 ID，传输重试沿用原 ID，用户主动再次生成时分配新 ID。
 
 目录控件可用 `aiws.input("files").listing({places:"rooms",items:"sessions",item_fields:{place:"venue",title:"subject",date:"day",time:"starts",duration:"minutes",timezone:"zone"}})`。这里 `rooms` 和 `sessions` 是绑定名。调用 `dir.list` 或 `dir.query` 时使用实体 ID，可分别为自定义表传 `item_fields`、`place_fields`、`footprint_fields`。手工 `dir.link` 优先，多个候选冲突时不自动推断。
 
