@@ -243,7 +243,7 @@ uv run start.py --reinstall release
 
 各平台的启动方式不同：
 
-- Linux：文件以当前用户的身份更新，清空数据、运行 `node_updater migrate` 和启动 `node_daemon` 通过 `sudo` 以 root 执行。未加 `--wipe-data` 时，重装会保留 `.node-updater/` 和 `migrate-backups/` 的属主。不要对整个运行时目录递归执行 `chown`，否则迁移程序会因 `.node-updater/` 的属主不匹配而拒绝启动。当前用户需要运行时目录的写权限和 sudo 权限。不要用 `sudo` 包住整个脚本，否则仓库里会留下属主是 root 的文件。
+- Linux：文件以当前用户的身份更新，清空数据、运行 `node_updater migrate` 和启动 `node_daemon` 通过 `sudo` 以 root 执行。未加 `--wipe-data` 时，重装会保留 `.node-updater/` 和 `migrate-backups/` 的属主。`.node-updater/` 必须属于 root 或运行时目录的属主，否则迁移程序拒绝启动。当前用户需要运行时目录的写权限和 sudo 权限。不要用 `sudo` 包住整个脚本，否则仓库里会留下属主是 root 的文件。
 - macOS：在图形会话里，`start.py` 为当前用户注册并启动 LaunchAgent `com.buckyos.runtime`；在 sudo 或 SSH 会话里，退回直接启动进程，这时没有桌面相关的能力。
 - Windows：在 PowerShell 里运行同样的命令。
 
