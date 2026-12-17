@@ -159,6 +159,11 @@ fn private_dir(path: &Path) -> io::Result<()> {
     sync_dir(path.parent().unwrap())
 }
 
+#[cfg(unix)]
+fn trusted_owner(state: u32, installation: u32, process: u32) -> bool {
+    state == process || (process == 0 && state == installation)
+}
+
 fn remove(path: &Path) -> Result<()> {
     if let Some(meta) = metadata(path)? {
         if meta.is_dir() {
@@ -322,7 +327,11 @@ impl Store {
             ensure!(
                 owner.is_dir()
                     && owner.mode() & 0o077 == 0
-                    && owner.uid() == rustix::process::geteuid().as_raw(),
+                    && trusted_owner(
+                        owner.uid(),
+                        fs::metadata(root)?.uid(),
+                        rustix::process::geteuid().as_raw()
+                    ),
                 "migration state directory has unsafe ownership or permissions"
             );
         }
@@ -784,6 +793,20 @@ mod tests {
             assert_eq!((attrs.uid(), attrs.gid()), (owner.uid(), owner.gid()));
             assert_eq!(attrs.mode() & 0o777, mode);
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn root_shares_the_state_directory_with_the_owner_of_the_installation() {
+        let (root, desktop, other) = (0, 501, 502);
+        assert!(trusted_owner(root, root, root));
+        assert!(trusted_owner(root, desktop, root));
+        assert!(trusted_owner(desktop, desktop, desktop));
+        assert!(trusted_owner(desktop, desktop, root));
+        assert!(!trusted_owner(other, desktop, root));
+        assert!(!trusted_owner(desktop, root, root));
+        assert!(!trusted_owner(root, desktop, desktop));
+        assert!(!trusted_owner(desktop, desktop, other));
     }
 
     #[test]
