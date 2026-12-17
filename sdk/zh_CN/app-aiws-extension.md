@@ -605,6 +605,8 @@ Desktop 的控件详情里会出现“升级…”。
 
 ## 模板
 
+从头做一个模板的步骤、开发循环和升级办法见[开发工作区模板](app-aiws-template.md)，这一节是各项能力的参考。
+
 模板是一份工作区或画布的快照，随控件包发布。它包括选中的画布、画布引用的数据、用到的控件定义（含依赖和源码快照）和指定的数据。
 
 导出模板：Desktop 主菜单“画布”里的“保存为模板…”，或者：
@@ -673,8 +675,6 @@ buckyos aiws template create <pkg_id>#<模板 id> --workspace $WS --parent /surf
   }
 }
 ```
-从头做一个模板的步骤、开发循环和升级办法见[开发工作区模板](app-aiws-template.md)，这一节是各项能力的参考。
-
 
 `kind` 取单选项的图标，`end_date` 接受日期或日期时间，`assignee` 接受单人或多人。金额角色接受 `number`、`decimal`、`currency`，优先展示非空的 `paid`（含零），其次是 `quote`，可配文本或单选的 `currency`。可选角色引用的列隐藏、缺失或类型不匹配时省略该项。树表保留父子顺序，不按字段分组。`expand_depth` 与 `add_label` 写在 Block 的 `config` 中。树形摘要卡的搜索框查找标题和摘要中的文本。
 

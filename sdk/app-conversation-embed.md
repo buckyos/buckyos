@@ -1,4 +1,4 @@
-<!-- source: sdk/zh_CN/app-conversation-embed.md blob: 85278b87b0874130f3080beaf19772f2764a1767 -->
+<!-- source: sdk/zh_CN/app-conversation-embed.md blob: d5249681dab68033205959e1c50257a88340dac1 -->
 # Embedding a conversation with an Agent in your app
 
 When an app wants users to talk to an Agent inside its own page, it does not have to write a chat interface: it can embed the system conversation page provided by the Zone in an iframe. This article is for developers of web apps. It covers when this approach fits, the minimum code to write, how to choose the session to open, how to attach content, how the system determines the app's identity, what the app can and cannot get, and ends with the table of protocol messages and a complete example. You should first know the sign-in methods described in [Static web apps](app-static-web.md) and [BuckyOS Runtime](runtime.md).
@@ -32,6 +32,7 @@ const embed = new ConversationEmbed({
   onTurn: (mode) => console.log('turn', mode),
   onError: (code) => console.log('error', code),
 })
+iframe.allow = 'clipboard-write'  // before setting src; lets the Copy button in the conversation page write to the clipboard
 iframe.src = embed.url
 
 // Send a message on the user's behalf; calls made before the handshake completes are queued and sent in order afterwards
@@ -43,6 +44,7 @@ embed.dispose()                   // call when removing the iframe
 
 - `systemOrigin` is the Zone's root domain, for example `https://test.buckyos.io`. The protocol must match the app page's, so build it with `location.protocol`. Call `getZoneHostName()` after `initBuckyOS()`.
 - `init` is handed to the system page during the handshake: `target` decides which session to open (next section); `theme` is `light` or `dark`; `locale` is a language code, and the system page picks a language it supports, falling back to English when nothing matches; `placeholder` is the hint text of the input box, at most 200 characters.
+- `allow="clipboard-write"` delegates writing to the clipboard to the system page; set it before `src`. The system page does not read the clipboard, so `clipboard-read` is not needed. Without the delegation, the system page copies text through the browser's older interface; when both are refused, it asks the user to copy by hand.
 - The system page fills the height of the iframe. On phones, the input box stays above the soft keyboard when it opens.
 
 ## Which session to open: `target`
@@ -189,6 +191,7 @@ export function discuss(notePath: string, panel: HTMLElement, button: HTMLButton
   if (!embed) {
     const iframe = document.createElement('iframe')
     iframe.style.cssText = 'width:100%;height:100%;border:0'
+    iframe.allow = 'clipboard-write'
     panel.replaceChildren(iframe)
     embed = new ConversationEmbed({
       systemOrigin: `${location.protocol}//${buckyos.getZoneHostName()}`,

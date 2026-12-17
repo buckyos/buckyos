@@ -107,6 +107,42 @@ test('an App may only open the conversations it started, and a malformed target 
   await other.close()
 })
 
+/** Opens a conversation in the fixture, whose iframe does not delegate `clipboard-write`, and points at a message. */
+async function pointAtMessage(page: Page) {
+  // The browser's own permission is there: only the missing delegation refuses the write (#865).
+  await page.context().grantPermissions(['clipboard-write'])
+  const embed = await openFixture(page, { kind: 'session', sessionId: ASKING }, { [`${SELF}\n${ASKING}`]: 'chat-fixture' })
+  await expect(page.locator('#session')).toHaveText(ASKING)
+  const bubble = embed.getByTestId('message-bubble').filter({ has: embed.getByTestId('message-copy') }).last()
+  await bubble.hover()
+  return { embed, bubble, copy: bubble.getByTestId('message-hover-bar').getByTestId('message-copy') }
+}
+
+test('a message is copied in a frame the App did not delegate the clipboard to', async ({ page }) => {
+  const { embed, bubble, copy } = await pointAtMessage(page)
+  await page.evaluate(() => { const area = document.createElement('textarea'); area.id = 'paste'; document.body.append(area) })
+  await copy.click()
+  await expect(copy).toHaveAttribute('data-copied', 'true')
+  await expect(embed.getByRole('alert')).toHaveCount(0)
+  expect(await embedFrame(page).evaluate(() => navigator.clipboard.writeText('refused').then(() => '', (error: DOMException) => error.name))).toBe('NotAllowedError')
+
+  await page.locator('#paste').click()
+  await page.keyboard.press('ControlOrMeta+V')
+  const pasted = await page.locator('#paste').inputValue()
+  expect(pasted.trim()).not.toBe('')
+  const words = (text: string) => text.replace(/[\s*`#>-]+/g, '')
+  expect(words((await bubble.textContent())!)).toContain(words(pasted).slice(0, 20))
+})
+
+test('a refused copy says so, not that the group service refused', async ({ page }) => {
+  const { embed, copy } = await pointAtMessage(page)
+  await embedFrame(page).evaluate(() => { document.execCommand = () => false })
+  await copy.click()
+  await expect(embed.getByRole('alert')).toHaveText('Could not copy. Select the text and copy it by hand.')
+  await expect(copy).not.toHaveAttribute('data-copied')
+  await expect(embed.getByText('group service')).toHaveCount(0)
+})
+
 test.describe('phone', () => {
   test.use({ viewport: { width: 360, height: 640 }, isMobile: true, hasTouch: true })
 

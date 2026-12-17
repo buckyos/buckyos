@@ -1,4 +1,4 @@
-<!-- source: sdk/zh_CN/app-conversation-embed.md blob: 85278b87b0874130f3080beaf19772f2764a1767 -->
+<!-- source: sdk/zh_CN/app-conversation-embed.md blob: d5249681dab68033205959e1c50257a88340dac1 -->
 # Intégrer une conversation avec un Agent dans votre application
 
 Quand une application veut que l’utilisateur converse avec un Agent dans sa propre page, elle n’a pas besoin d’écrire une interface de discussion : elle peut intégrer dans une iframe la page de conversation système fournie par la Zone. Cet article s’adresse aux développeurs d’applications web. Il explique quand cette approche convient, le code minimal à écrire, comment choisir la session à ouvrir, comment joindre du contenu, comment le système détermine l’identité de l’application, ce que l’application peut obtenir et ce qu’elle ne peut pas obtenir, puis donne le tableau des messages du protocole et un exemple complet. Vous devez d’abord connaître les méthodes de connexion décrites dans [Applications web statiques](app-static-web.md) et [BuckyOS Runtime](runtime.md).
@@ -32,6 +32,7 @@ const embed = new ConversationEmbed({
   onTurn: (mode) => console.log('turn', mode),
   onError: (code) => console.log('error', code),
 })
+iframe.allow = 'clipboard-write'  // avant de définir src ; permet au bouton Copier de la page de conversation d’écrire dans le presse-papiers
 iframe.src = embed.url
 
 // Envoyer un message au nom de l’utilisateur ; les appels faits avant la fin de la poignée de main sont mis en file d’attente, puis envoyés dans l’ordre
@@ -43,6 +44,7 @@ embed.dispose()                   // à appeler quand on retire l’iframe
 
 - `systemOrigin` est le domaine racine de la Zone, par exemple `https://test.buckyos.io`. Le protocole doit être le même que celui de la page de l’application : construisez-le donc avec `location.protocol`. Appelez `getZoneHostName()` après `initBuckyOS()`.
 - `init` est transmis à la page système lors de la poignée de main : `target` détermine la session à ouvrir (section suivante) ; `theme` vaut `light` ou `dark` ; `locale` est un code de langue, et la page système choisit une langue qu’elle prend en charge, l’anglais à défaut de correspondance ; `placeholder` est le texte d’indication du champ de saisie, 200 caractères au plus.
+- `allow="clipboard-write"` délègue à la page système l’écriture dans le presse-papiers ; à définir avant `src`. La page système ne lit pas le presse-papiers : `clipboard-read` n’est pas nécessaire. Sans cette délégation, la page système copie le texte par l’ancienne interface du navigateur ; quand les deux sont refusées, elle demande à l’utilisateur de copier à la main.
 - La page système occupe toute la hauteur de l’iframe. Sur téléphone, le champ de saisie reste au-dessus du clavier virtuel quand celui-ci s’ouvre.
 
 ## Quelle session ouvrir : `target`
@@ -189,6 +191,7 @@ export function discuss(notePath: string, panel: HTMLElement, button: HTMLButton
   if (!embed) {
     const iframe = document.createElement('iframe')
     iframe.style.cssText = 'width:100%;height:100%;border:0'
+    iframe.allow = 'clipboard-write'
     panel.replaceChildren(iframe)
     embed = new ConversationEmbed({
       systemOrigin: `${location.protocol}//${buckyos.getZoneHostName()}`,

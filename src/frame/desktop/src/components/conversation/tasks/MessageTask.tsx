@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Ban, Check, ChevronDown, ChevronRight, CircleAlert, CircleCheck, CirclePause, CircleX, Clock, Copy, LoaderCircle, RefreshCw } from 'lucide-react'
 import { useI18n } from '../../../i18n/provider'
+import { copyText } from '../../delivery'
 import type { TaskWatchNode } from '../../../api/task_mgr'
 import { messageAgentTaskId, type MessageObject } from '../model/msgobj'
 import { relativeActivity } from '../model/activity'
@@ -129,14 +130,22 @@ function artifactRefs(result: unknown): string[] {
 
 export function CopyValue({ label, value, testId }: { label: string; value: string; testId?: string }) {
   const { t } = useI18n()
-  const [copied, setCopied] = useState(false)
-  const copy = () => { void navigator.clipboard.writeText(value).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500) }, () => undefined) }
+  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
+  useEffect(() => {
+    if (state !== 'copied') return
+    const timer = setTimeout(() => setState('idle'), 1500)
+    return () => clearTimeout(timer)
+  }, [state])
+  const copied = state === 'copied'
   const title = t(copied ? 'messagehub.message.copied' : 'messagehub.message.copy')
   return (
-    <div className="flex min-w-0 items-center gap-1 text-xs">
-      <span className="shrink-0 text-[color:var(--cp-muted)]">{label}</span>
-      <code className="min-w-0 flex-1 truncate" title={value} data-testid={testId}>{value}</code>
-      <button type="button" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[color:var(--cp-muted)] hover:bg-[color:color-mix(in_srgb,var(--cp-text)_6%,transparent)]" aria-label={`${title}: ${label}`} title={title} onClick={copy}>{copied ? <Check size={14} /> : <Copy size={14} />}</button>
+    <div className="min-w-0 text-xs">
+      <div className="flex min-w-0 items-center gap-1">
+        <span className="shrink-0 text-[color:var(--cp-muted)]">{label}</span>
+        <code className="min-w-0 flex-1 truncate" title={value} data-testid={testId}>{value}</code>
+        <button type="button" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[color:var(--cp-muted)] hover:bg-[color:color-mix(in_srgb,var(--cp-text)_6%,transparent)]" aria-label={`${title}: ${label}`} title={title} onClick={() => void copyText(value).then(() => setState('copied'), () => setState('failed'))}>{copied ? <Check size={14} /> : <Copy size={14} />}</button>
+      </div>
+      {state === 'failed' ? <p role="alert" className="text-[color:var(--cp-danger)]">{t('messagehub.message.copyFailed')}</p> : null}
     </div>
   )
 }

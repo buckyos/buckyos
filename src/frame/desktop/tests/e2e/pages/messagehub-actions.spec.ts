@@ -14,6 +14,7 @@ const OWN = { viewerDid: SELF, ownerDid: SELF, mode: 'self' as const }
 const BOB = 'did:buckyos:person:bob'
 const ALICE = 'did:buckyos:person:alice'
 const RELEASE_HUB = 'did:buckyos:entity:service-release-hub'
+const TEAM = 'did:buckyos:group:product-team'
 
 async function openHub(page: Page, entityId: string) {
   await page.route('https://upload.wikimedia.org/**', route => route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"/>' }))
@@ -166,4 +167,31 @@ test('a session can define its own panel content', async ({ page }) => {
   await panel.getByTestId('session-panel-toggle').click()
   await expect(panel.getByTestId('session-panel-text')).toContainText('sign-off from QA')
   await page.screenshot({ path: 'test-results/messagehub-panel-custom.png' })
+})
+
+test('a refused action names the group service in a group only', async ({ page }) => {
+  const react = async (entityId: string) => {
+    await openHub(page, entityId)
+    const bubble = page.getByTestId('conversation-history').locator('[data-testid="message-bubble"]:has([data-reaction])').last()
+    await bubble.hover()
+    await page.evaluate(() => window.__messageHubMock.configure({ failNext: 'rejected: custom-refusal' }))
+    await bubble.getByTestId('message-hover-bar').locator('[data-reaction]').nth(1).click()
+    return bubble.getByRole('alert')
+  }
+  await expect(await react(BOB)).toHaveText('That did not work. Please try again.')
+  await expect(await react(TEAM)).toHaveText('The group service rejected the request (custom-refusal).')
+})
+
+test('a refused copy in the message details says so', async ({ page }) => {
+  await page.addInitScript(() => {
+    navigator.clipboard.writeText = () => Promise.reject(new DOMException('blocked', 'NotAllowedError'))
+    document.execCommand = () => false
+  })
+  await openHub(page, BOB)
+  const bubble = page.getByTestId('conversation-history').locator('[data-testid="message-bubble"]', { hasText: 'Ah makes sense' })
+  await bubble.hover()
+  await bubble.getByTestId('message-details').first().click()
+  const details = page.getByTestId('message-details-pane')
+  await details.getByRole('button', { name: /^Copy: / }).first().click()
+  await expect(details.getByRole('alert')).toHaveText('Could not copy. Select the text and copy it by hand.')
 })

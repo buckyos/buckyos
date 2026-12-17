@@ -1,5 +1,5 @@
 import { createGroupSchema, formatInviteLink, groupIdSchema, sortSessionParticipants, suggestGroupId } from '../../src/app/messagehub/groupModel.ts'
-import { groupErrorText, parseGroupNotice, withinWindow } from '../../src/components/conversation/model/groupNotice'
+import { groupErrorText, messageActionErrorText, parseGroupNotice, withinWindow } from '../../src/components/conversation/model/groupNotice'
 import { displayedContent, foldMessageRelations, isHiddenRelationMessage, mentionsViewer, messageObjId, messageRelations, ownReactionId } from '../../src/components/conversation/history/relations.ts'
 import { applyMention, collectMentions, matchMentionCandidates, mentionQueryAt } from '../../src/components/conversation/input/mentions.ts'
 import type { MessageObject } from '../../src/components/conversation/model/msgobj.ts'
@@ -34,6 +34,16 @@ Deno.test('group error texts know the post-proof reason codes and keep unknown o
   equal(groupErrorText(t, Error('revision-conflict:abc')), 'messagehub.groupError.revision-conflict')
   equal(groupErrorText(t, Error('member-proof-required')), 'messagehub.groupError.generic:{"reason":"member-proof-required"}')
   equal(groupErrorText(t, Error('agent_observer')), 'messagehub.reason.agent_observer')
+})
+
+Deno.test('a failed message action names the group service only in a group', () => {
+  for (const error of [Error('Failed to fetch'), Error('rejected: relation-target-not-found'), Error('not-found'), Error('permission_denied')]) {
+    equal(messageActionErrorText(t, error, false), 'messagehub.message.actionFailed')
+    equal(messageActionErrorText(t, error, true), groupErrorText(t, error))
+  }
+  // These say nothing about a group.
+  for (const [message, code] of [['rejected: post-not-allowed', 'post-not-allowed'], ['rejected: rate-limited', 'rate-limited'], ['rejected: session-archived', 'session-archived'], ['unavailable', 'unavailable']]) equal(messageActionErrorText(t, Error(message), false), `messagehub.groupError.${code}`)
+  equal(messageActionErrorText(t, Error('agent_observer'), false), 'messagehub.reason.agent_observer')
 })
 
 Deno.test('invite links are formatted from the group DID and token; edit windows', () => {

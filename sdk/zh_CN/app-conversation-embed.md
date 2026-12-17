@@ -31,6 +31,7 @@ const embed = new ConversationEmbed({
   onTurn: (mode) => console.log('turn', mode),
   onError: (code) => console.log('error', code),
 })
+iframe.allow = 'clipboard-write'  // 在设置 src 之前；让会话页里的“复制”按钮能写剪贴板
 iframe.src = embed.url
 
 // 以用户的名义发一条消息；握手完成之前调用会排队，之后按顺序发出
@@ -42,6 +43,7 @@ embed.dispose()                   // 移除 iframe 时调用
 
 - `systemOrigin` 是 Zone 根域名，例如 `https://test.buckyos.io`。协议要和应用页面一致，所以用 `location.protocol` 拼。`getZoneHostName()` 要在 `initBuckyOS()` 之后调用。
 - `init` 在握手时交给系统页：`target` 决定打开哪个会话（下一节）；`theme` 是 `light` 或 `dark`；`locale` 是语言代码，系统页选一种它支持的语言，没有匹配的就用英文；`placeholder` 是输入框的提示文字，最多 200 个字符。
+- `allow="clipboard-write"` 把写剪贴板的权限委派给系统页，要在设置 `src` 之前写上。系统页不读剪贴板，不用委派 `clipboard-read`。没有委派时，系统页改用浏览器的旧接口复制文字；两种都被拒绝时，它会提示用户手动复制。
 - 系统页填满 iframe 的高度。在手机上，软键盘弹出时输入框保持在键盘上方。
 
 ## 打开哪个会话：`target`
@@ -188,6 +190,7 @@ export function discuss(notePath: string, panel: HTMLElement, button: HTMLButton
   if (!embed) {
     const iframe = document.createElement('iframe')
     iframe.style.cssText = 'width:100%;height:100%;border:0'
+    iframe.allow = 'clipboard-write'
     panel.replaceChildren(iframe)
     embed = new ConversationEmbed({
       systemOrigin: `${location.protocol}//${buckyos.getZoneHostName()}`,

@@ -72,6 +72,14 @@ export function groupErrorText(t: (key: string, fallback?: string, variables?: R
   return knownGroupErrors.has(reason) ? t(`messagehub.groupError.${reason}`) : t('messagehub.groupError.generic', undefined, { reason })
 }
 
+/** Refusals whose text holds in any conversation; the others speak of a group. */
+const conversationErrors = new Set(['agent_observer', 'post-not-allowed', 'rate-limited', 'session-archived', 'unavailable'])
+
+/** User-facing text for a failed message action: outside a group there is no group service to name. */
+export function messageActionErrorText(t: Parameters<typeof groupErrorText>[0], error: unknown, isGroup: boolean): string {
+  return isGroup || conversationErrors.has(groupErrorCode(error)) ? groupErrorText(t, error) : t('messagehub.message.actionFailed')
+}
+
 /** Whether an edit / recall window (`EditRule`) still allows acting on a message sent at `start`. */
 export function withinWindow(windowMs: number | undefined, start: number, now: number): boolean {
   return windowMs === undefined || (windowMs > 0 && now - start <= windowMs)

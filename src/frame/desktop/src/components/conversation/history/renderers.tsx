@@ -1,6 +1,6 @@
 import { useI18n } from '../../../i18n/provider'
 import { isActionMessage } from '../model/activity'
-import { groupErrorText } from '../model/groupNotice'
+import { groupErrorText, messageActionErrorText } from '../model/groupNotice'
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
@@ -30,6 +30,7 @@ import { senderInk } from '../../../presentation/senderTone'
 import { attachmentKindOf, attachmentMediaType, attachmentOfRef, isHttpUri, objectContextOf, type AttachmentKind, type MessageAttachment } from '../media/source'
 import { ConversationMessageActionsContext } from './actions'
 import { importableItems, importToAiws, useAiwsImportWay } from '../../aiwsImport'
+import { copyText } from '../../delivery'
 import { attachmentImportItems } from '../media/aiwsImport'
 import { bodyTextClass, bubbleStyle, bubbleWidthClass, framelessStyle, rowClass, type MessageRenderContext } from './bubble'
 import { registeredRenderers, type MessageRenderer } from './messageRenderers'
@@ -288,21 +289,25 @@ function useDismiss(open: boolean, root: React.RefObject<HTMLElement | null>, cl
   }, [open, root, close])
 }
 
-/** Runs one relation action and keeps the failure text of the last one. */
-function useRelationRunner() {
+/** Runs one message action. `failureText`: what to say when an action that does not go through the conversation fails. */
+type ActionRunner = (operation: () => Promise<void> | void, failureText?: string) => void
+
+/** Runs one message action and keeps the failure text of the last one. */
+function useActionRunner() {
   const { t } = useI18n()
+  const { isGroup = false } = useContext(ConversationMessageActionsContext)
   const [error, setError] = useState('')
-  const run = useCallback((operation: () => Promise<void> | void) => {
+  const run = useCallback<ActionRunner>((operation, failureText) => {
     setError('')
-    void Promise.resolve(operation()).catch(failure => setError(groupErrorText(t, failure)))
-  }, [t])
+    void Promise.resolve(operation()).catch(failure => setError(failureText ?? messageActionErrorText(t, failure, isGroup)))
+  }, [t, isGroup])
   return { run, error }
 }
 
 const popoverStyle: React.CSSProperties = { background: 'var(--cp-surface-opaque, var(--cp-surface))', border: '1px solid var(--cp-border)', color: 'var(--cp-text)' }
 
 /** One emoji button that adds the viewer's reaction, or removes it when it is already theirs. */
-function ReactionToggle({ message, selfDid, reactionKey, className, role, run, onDone }: { message: MessageObject; selfDid?: string; reactionKey: string; className?: string; role?: 'menuitem'; run: (operation: () => Promise<void> | void) => void; onDone?: () => void }) {
+function ReactionToggle({ message, selfDid, reactionKey, className, role, run, onDone }: { message: MessageObject; selfDid?: string; reactionKey: string; className?: string; role?: 'menuitem'; run: ActionRunner; onDone?: () => void }) {
   const { t } = useI18n()
   const { relations } = useContext(ConversationMessageActionsContext)
   const own = !!selfDid && !!ownReactionId(message, selfDid, reactionKey)
@@ -311,7 +316,7 @@ function ReactionToggle({ message, selfDid, reactionKey, className, role, run, o
 }
 
 /** The emoji grid behind "Add reaction". */
-function ReactionPicker({ message, selfDid, run, onDone }: { message: MessageObject; selfDid?: string; run: (operation: () => Promise<void> | void) => void; onDone: () => void }) {
+function ReactionPicker({ message, selfDid, run, onDone }: { message: MessageObject; selfDid?: string; run: ActionRunner; onDone: () => void }) {
   const { t } = useI18n()
   return <div role="menu" className="mh-reaction-picker" aria-label={t('messagehub.message.addReaction')} data-testid="reaction-picker">
     {REACTION_PALETTE.map(key => <ReactionToggle key={key} message={message} selfDid={selfDid} reactionKey={key} role="menuitem" run={run} onDone={onDone} />)}
@@ -322,7 +327,7 @@ function ReactionPicker({ message, selfDid, run, onDone }: { message: MessageObj
 function ReactionChips({ message, isSelf, selfDid }: { message: MessageObject; isSelf: boolean; selfDid?: string }) {
   const { t } = useI18n()
   const { relations, displayName } = useContext(ConversationMessageActionsContext)
-  const { run, error } = useRelationRunner()
+  const { run, error } = useActionRunner()
   const reactions = messageRelations(message)?.reactions ?? []
   if (reactions.length === 0) return null
   const canReact = relations?.capabilities(message).react ?? false
@@ -373,14 +378,10 @@ function useMessageActionSet(message: MessageObject, mode: ActionMode) {
   }
 }
 
-async function copyMessage(message: MessageObject) {
-  await navigator.clipboard.writeText(messageSummaryText(message))
-}
-
 type ActionPopover = 'picker' | 'menu' | 'delete' | null
 
 /** Reply / copy / forward / delete as icon buttons, shared by the hover bar and the touch menu. */
-function MessageActionIcons({ message, mode, run, open, setOpen, buttonClass }: { message: MessageObject; mode: ActionMode; run: (operation: () => Promise<void> | void) => void; open: ActionPopover; setOpen: (update: (value: ActionPopover) => ActionPopover) => void; buttonClass?: string }) {
+function MessageActionIcons({ message, mode, run, open, setOpen, buttonClass }: { message: MessageObject; mode: ActionMode; run: ActionRunner; open: ActionPopover; setOpen: (update: (value: ActionPopover) => ActionPopover) => void; buttonClass?: string }) {
   const { t } = useI18n()
   const { relations, forward, openDetails } = useContext(ConversationMessageActionsContext)
   const can = useMessageActionSet(message, mode)
@@ -394,7 +395,7 @@ function MessageActionIcons({ message, mode, run, open, setOpen, buttonClass }: 
   const copyLabel = t(copied ? 'messagehub.message.copied' : 'messagehub.message.copy')
   return <>
     {can.reply ? <button type="button" className={buttonClass} aria-label={t('messagehub.message.reply')} title={t('messagehub.message.reply')} onClick={() => { close(); run(() => relations?.reply(message)) }} data-testid="message-reply"><Reply size={16} /></button> : null}
-    {can.copy ? <button type="button" className={buttonClass} aria-label={copyLabel} title={copyLabel} onClick={() => run(async () => { await copyMessage(message); setCopied(true) })} data-testid="message-copy" data-copied={copied || undefined}>{copied ? <Check size={16} /> : <Copy size={16} />}</button> : null}
+    {can.copy ? <button type="button" className={buttonClass} aria-label={copyLabel} title={copyLabel} onClick={() => run(async () => { await copyText(messageSummaryText(message)); setCopied(true) }, t('messagehub.message.copyFailed'))} data-testid="message-copy" data-copied={copied || undefined}>{copied ? <Check size={16} /> : <Copy size={16} />}</button> : null}
     {can.forward ? <button type="button" className={buttonClass} aria-label={t('messagehub.message.forward')} title={t('messagehub.message.forward')} onClick={() => { close(); forward?.(message) }} data-testid="message-forward"><Forward size={16} /></button> : null}
     {can.remove || can.redact ? <button type="button" className={buttonClass} aria-haspopup="menu" aria-expanded={open === 'delete'} aria-label={t('messagehub.message.deleteAction')} title={t('messagehub.message.deleteAction')} onClick={() => setOpen(value => value === 'delete' ? null : 'delete')} data-testid="message-delete"><Trash2 size={16} /></button> : null}
     {can.details ? <button type="button" className={buttonClass} aria-label={t('messagehub.message.details')} title={t('messagehub.message.details')} onClick={() => { close(); openDetails?.(message) }} data-testid="message-details"><Info size={16} /></button> : null}
@@ -408,7 +409,7 @@ const menuItemClass = 'flex min-h-9 w-full items-center px-3 text-left text-[13p
  * delete the message (`redact`, honoured by their clients by default); where
  * the viewer may not ask, it only removes the message from their own view.
  */
-function DeleteMenuItems({ message, mode, run, onDone }: { message: MessageObject; mode: ActionMode; run: (operation: () => Promise<void> | void) => void; onDone: () => void }) {
+function DeleteMenuItems({ message, mode, run, onDone }: { message: MessageObject; mode: ActionMode; run: ActionRunner; onDone: () => void }) {
   const { t } = useI18n()
   const { relations, remove } = useContext(ConversationMessageActionsContext)
   const can = useMessageActionSet(message, mode)
@@ -420,7 +421,7 @@ function DeleteMenuItems({ message, mode, run, onDone }: { message: MessageObjec
 }
 
 /** The less common actions behind "more": edit, pin, and importing the attachments into AI Workspace. */
-function MoreMenuItems({ message, mode, run, onDone }: { message: MessageObject; mode: ActionMode; run: (operation: () => Promise<void> | void) => void; onDone: () => void }) {
+function MoreMenuItems({ message, mode, run, onDone }: { message: MessageObject; mode: ActionMode; run: ActionRunner; onDone: () => void }) {
   const { t } = useI18n()
   const { relations, pin } = useContext(ConversationMessageActionsContext)
   const can = useMessageActionSet(message, mode)
@@ -439,7 +440,7 @@ function MessageHoverBar({ message, isSelf, selfDid, mode }: { message: MessageO
   const close = useCallback(() => setOpen(null), [])
   const root = useRef<HTMLDivElement>(null)
   useDismiss(open !== null, root, close)
-  const { run, error } = useRelationRunner()
+  const { run, error } = useActionRunner()
   const can = useMessageActionSet(message, mode)
   const hasMore = can.edit || can.pin || !!can.importAiws
   if (!can.react && !can.reply && !can.copy && !can.forward && !can.remove && !can.redact && !can.details && !hasMore) return null
@@ -466,7 +467,7 @@ function MessageActionsMenu({ message, isSelf, selfDid, mode, selfTone }: { mess
   const close = useCallback(() => setOpen(null), [])
   const root = useRef<HTMLDivElement>(null)
   useDismiss(open !== null, root, close)
-  const { run, error } = useRelationRunner()
+  const { run, error } = useActionRunner()
   const can = useMessageActionSet(message, mode)
   const hasIcons = can.reply || can.copy || can.forward || can.remove || can.redact || can.details
   if (!can.react && !hasIcons && !can.edit && !can.pin && !can.importAiws) return null

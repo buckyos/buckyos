@@ -25,6 +25,8 @@ export interface MessageRelationCapabilities {
 
 /** Per-message actions offered by the conversation (absent when read only). */
 export interface ConversationMessageActions {
+  /** The conversation is a group's: a refused action is the group's answer. */
+  isGroup?: boolean
   resend?: (message: MessageObject) => Promise<void>
   /** Display name of a DID referenced by Action Log events and notices. */
   displayName?: (did: DID) => string

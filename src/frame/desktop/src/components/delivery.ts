@@ -158,14 +158,47 @@ export function copyImage(load: () => Promise<Blob>): Promise<void> {
   })
 }
 
-/** Plain text on the clipboard (a path, an object ID, a link); a refusal is reported, never swallowed. */
-export async function copyText(text: string): Promise<void> {
-  if (typeof navigator === 'undefined' || typeof navigator.clipboard?.writeText !== 'function') throw new DeliveryError('unsupported', 'The clipboard is not available')
+/**
+ * Copies `text` through a selected field. The browser allows this while it handles the user's click, also in a frame
+ * whose embedder did not delegate `clipboard-write` (#865) and on a page without HTTPS.
+ */
+function copyThroughSelection(text: string): boolean {
+  if (typeof document === 'undefined') return false
+  const focused = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  const field = document.createElement('textarea')
+  field.value = text
+  field.readOnly = true
+  field.setAttribute('aria-hidden', 'true')
+  field.style.cssText = 'position:fixed;top:0;left:-9999px;opacity:0'
+  // Inside an open dialog: a focus trap or a modal does not let a field outside it take the focus.
+  ;(focused?.closest('dialog, [role="dialog"]') ?? document.body).append(field)
   try {
-    await navigator.clipboard.writeText(text)
-  } catch (error) {
-    throw new DeliveryError('denied', error instanceof Error ? error.message : String(error))
+    field.focus({ preventScroll: true })
+    field.select()
+    return document.execCommand('copy')
+  } catch {
+    return false
+  } finally {
+    field.remove()
+    focused?.focus({ preventScroll: true })
   }
+}
+
+/**
+ * Plain text on the clipboard (a path, an object ID, a link, a message); a refusal is reported, never swallowed. Call it
+ * inside the click or key handler.
+ */
+export async function copyText(text: string): Promise<void> {
+  let failure = new DeliveryError('unsupported', 'The clipboard is not available')
+  if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text)
+      return
+    } catch (error) {
+      failure = new DeliveryError('denied', error instanceof Error ? error.message : String(error))
+    }
+  }
+  if (!copyThroughSelection(text)) throw failure
 }
 
 // ─── D: send a copy ───

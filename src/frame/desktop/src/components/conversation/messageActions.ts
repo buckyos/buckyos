@@ -36,6 +36,7 @@ export function buildMessageActions(source: ConversationSource, host: Conversati
   const timeline = source.reader.timeline ?? []
   return {
     ...source.messageActions,
+    isGroup,
     resend: canSend ? source.resend : undefined,
     displayName: (did: DID) => did === selfDid ? state.you : source.displayName(did),
     openEntity: host.onOpenEntity,
