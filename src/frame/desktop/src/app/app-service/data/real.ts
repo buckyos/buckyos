@@ -19,6 +19,7 @@ import type {
   DidPublication,
   ShelfItem,
   ShelfPublishResult,
+  ShelfShare,
   StagedPackage,
   UpgradeCheck,
   UpgradeState,
@@ -216,6 +217,20 @@ function shelfItemOf(value: unknown): ShelfItem | null {
   }
 }
 
+function shelfShareOf(method: string, value: unknown): ShelfShare {
+  const share = isRecord(value) ? value : {}
+  const shareId = text(share.share_id)
+  const status = share.status
+  const createdAt = count(share.created_at)
+  const expiresAt = count(share.expires_at)
+  const url = status === 'active' ? text(share.url) : null
+  if (!shareId || (status !== 'active' && status !== 'stopped' && status !== 'expired') ||
+      createdAt === null || expiresAt === null) {
+    throw new ManagementError(method, 'Invalid installation link')
+  }
+  return { shareId, status, createdAt, expiresAt, url }
+}
+
 function didPublicationOf(value: unknown): DidPublication | null {
   if (!isRecord(value)) return null
   const appDid = text(value.app_did)
@@ -319,6 +334,24 @@ export const realManagement: AppManagementOps = {
     },
     async unpublish(item, auth) {
       await rpc('apps.shelf.unpublish', { content_id: item.contentId }, auth)
+    },
+    async listShares(contentId) {
+      const method = 'apps.shelf.share.list'
+      const value = await rpc<Json>(method, { content_id: contentId })
+      if (!Array.isArray(value.items)) throw new ManagementError(method, 'Invalid installation links')
+      return value.items.map((share) => shelfShareOf(method, share)).sort((a, b) => b.createdAt - a.createdAt)
+    },
+    async createShare(contentId, expiresIn, auth) {
+      const method = 'apps.shelf.share.create'
+      const value = await rpc<Json>(method, { content_id: contentId, expires_in: expiresIn }, auth)
+      const share = shelfShareOf(method, value.share)
+      if (!share.url) throw new ManagementError(method, 'Missing installation link URL')
+      return share
+    },
+    async revokeShare(contentId, shareId, auth) {
+      const method = 'apps.shelf.share.revoke'
+      const value = await rpc<Json>(method, { content_id: contentId, share_id: shareId }, auth)
+      if (value.ok !== true) throw new ManagementError(method, 'Installation link was not revoked')
     },
   },
 }

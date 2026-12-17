@@ -143,6 +143,14 @@ export interface ShelfPublishResult {
   did: DidPublication | null
 }
 
+export interface ShelfShare {
+  shareId: string
+  status: 'active' | 'stopped' | 'expired'
+  createdAt: number
+  expiresAt: number
+  url: string | null
+}
+
 /** A `.pikg` from the Zone, staged and checked, ready to be put on the shelf. */
 export interface StagedPackage {
   handle: string
@@ -186,5 +194,8 @@ export interface AppManagementOps {
     release(handle: string): Promise<void>
     publish(handle: string, auth: Authorization): Promise<ShelfPublishResult>
     unpublish(item: ShelfItem, auth: Authorization): Promise<void>
+    listShares(contentId: string): Promise<ShelfShare[]>
+    createShare(contentId: string, expiresIn: number, auth: Authorization): Promise<ShelfShare>
+    revokeShare(contentId: string, shareId: string, auth: Authorization): Promise<void>
   }
 }

@@ -3,8 +3,8 @@
  * unpublishing are for administrators, with sudo (§3.7). Publishing also publishes the App DID when its name belongs to
  * this Zone (notepads/shelf-publish-app-did-todo.md §2.6): the list marks the version the DID names. */
 
-import { useCallback, useEffect, useState } from 'react'
-import { AlertTriangle, ArrowLeft, Loader2, PackageOpen, Upload } from 'lucide-react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { AlertTriangle, ArrowLeft, Link2, Loader2, PackageOpen, Upload } from 'lucide-react'
 import { useI18n } from '../../../i18n/provider'
 import { useMobileHeader, useWindowMenu } from '../../../desktop/windows/MobileNavContext'
 import { useWindowDialog } from '../../../desktop/windows/dialogs'
@@ -14,6 +14,7 @@ import { formatBytes } from '../../settings/components/shared/format'
 import type { AppServiceNav } from '../components/layout/navigation'
 import { errorText, getAppManagement, useManagementAccess, type DidPublication, type ShelfItem, type StagedPackage, type ZoneFile } from '../data'
 import { useManagementSudo } from '../data/sudo'
+import { ShelfLinks } from './ShelfLinks'
 
 type Translate = ReturnType<typeof useI18n>['t']
 
@@ -57,16 +58,22 @@ function PublishConfirm({ staged, onDone }: { staged: StagedPackage; onDone: (pu
   )
 }
 
-function ShelfRow({ item, canChange, onUnpublish }: { item: ShelfItem; canChange: boolean; onUnpublish: () => void }) {
+function ShelfRow({ item, canChange, onShare, onUnpublish, children }: {
+  item: ShelfItem
+  canChange: boolean
+  onShare: () => void
+  onUnpublish: () => void
+  children: ReactNode
+}) {
   const { t, locale } = useI18n()
   const published = item.publishedAt ? new Date(item.publishedAt).toLocaleDateString(locale, { year: 'numeric', month: 'short', day: 'numeric' }) : null
   return (
     <li className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3" data-testid="app-service-shelf-item" data-content-id={item.contentId}>
-      <div className="min-w-0 flex-1">
-        <p className="flex min-w-0 items-center gap-2 text-sm font-semibold" style={{ color: 'var(--cp-text)' }}>
-          <span className="truncate">{item.name}</span>
+      <div className="min-w-0 flex-[1_1_18rem]">
+        <p className="flex min-w-0 flex-wrap items-center gap-2 text-sm font-semibold" style={{ color: 'var(--cp-text)' }}>
+          <span className="break-all">{item.name}</span>
           {item.didCurrent && (
-            <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-medium" style={{ color: 'var(--cp-accent)', border: '1px solid var(--cp-border)' }} data-testid="app-service-shelf-did-current">
+            <span className="rounded-full px-2 py-0.5 text-xs font-medium" style={{ color: 'var(--cp-accent)', border: '1px solid var(--cp-border)' }} data-testid="app-service-shelf-did-current">
               {t('appServiceManage.shelf.didCurrent')}
             </span>
           )}
@@ -82,6 +89,18 @@ function ShelfRow({ item, canChange, onUnpublish }: { item: ShelfItem; canChange
       </div>
       <button
         type="button"
+        data-testid="app-service-shelf-share"
+        aria-expanded={!!children}
+        disabled={!canChange}
+        onClick={onShare}
+        title={canChange ? undefined : t('appServiceManage.adminOnly')}
+        className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-[var(--cp-border)] px-3.5 text-sm font-semibold text-[var(--cp-accent)] aria-expanded:bg-[var(--cp-surface-2)] disabled:opacity-40"
+      >
+        <Link2 size={16} aria-hidden="true" />
+        {t('appServiceManage.shelf.share')}
+      </button>
+      <button
+        type="button"
         disabled={!canChange}
         onClick={onUnpublish}
         title={canChange ? undefined : t('appServiceManage.adminOnly')}
@@ -90,6 +109,7 @@ function ShelfRow({ item, canChange, onUnpublish }: { item: ShelfItem; canChange
       >
         {t('appServiceManage.shelf.unpublish')}
       </button>
+      {children}
     </li>
   )
 }
@@ -111,6 +131,7 @@ export function ShelfPage({ onNavigate }: { onNavigate: (nav: AppServiceNav) => 
   const sudo = useManagementSudo()
   const { isAdmin, known } = useManagementAccess()
   const [items, setItems] = useState<ShelfItem[] | null>(null)
+  const [sharing, setSharing] = useState<string | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [notice, setNotice] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null)
@@ -201,6 +222,7 @@ export function ShelfPage({ onNavigate }: { onNavigate: (nav: AppServiceNav) => 
     if (!auth) return
     setNotice(null)
     setBusy(t('appServiceManage.shelf.unpublish'))
+    setSharing((current) => current === item.contentId ? null : current)
     try {
       await getAppManagement().shelf.unpublish(item, auth)
       load()
@@ -276,7 +298,17 @@ export function ShelfPage({ onNavigate }: { onNavigate: (nav: AppServiceNav) => 
         </div>
       ) : (
         <ul className="divide-y overflow-hidden rounded-[18px]" style={{ background: 'var(--cp-surface)', border: '1px solid var(--cp-border)', borderColor: 'var(--cp-border)' }}>
-          {items.map((item) => <ShelfRow key={item.contentId} item={item} canChange={isAdmin && !busy} onUnpublish={() => void unpublish(item)} />)}
+          {items.map((item) => (
+            <ShelfRow
+              key={item.contentId}
+              item={item}
+              canChange={isAdmin && !busy}
+              onShare={() => setSharing(sharing === item.contentId ? null : item.contentId)}
+              onUnpublish={() => void unpublish(item)}
+            >
+              {isAdmin && sharing === item.contentId && <ShelfLinks item={item} busy={!!busy} setBusy={setBusy} sudo={sudo} />}
+            </ShelfRow>
+          ))}
         </ul>
       )}
     </div>

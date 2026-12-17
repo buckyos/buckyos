@@ -11,6 +11,7 @@
 //! snapshot credentials (`obj:` subtrees) open here, never live-subtree caps.
 
 use super::db::{AccessEvent, CapRow, PolicyRow, ShareRow};
+use super::rpc::shelf;
 use super::snapshot::{self, Resolved};
 use super::{ShareMgr, UNLOCK_TTL_SECS};
 use crate::fsutil::unix_now;
@@ -94,9 +95,37 @@ fn resolve_link(state: &SharedState, token: &str) -> Option<Link> {
     if share.status != "active" || share.kind != "link" {
         return None;
     }
+    if shelf::is_shelf(&share) && (grant.expires_at.is_none() || grant.subtree.strip_prefix("obj:")? != share.obj_id) {
+        return None;
+    }
     let policy = state.db.share_policy(&share.share_id).ok()??;
     let cap = CapRow { cap_id: grant.cap_id, subtree: grant.subtree, expires_at: grant.expires_at, revoked: false };
     Some(Link { share, cap, policy, token_hash })
+}
+
+fn unavailable(link: &Link) -> Response {
+    if shelf::is_shelf(&link.share) {
+        json_response(StatusCode::GONE, json!({"reason": "shelf_package_unavailable"}))
+    } else {
+        not_found()
+    }
+}
+
+async fn resolve_target<'a>(
+    state: &'a SharedState,
+    link: &Link,
+    segs: &[String],
+) -> Result<(&'a named_store::NamedDataMgr, Resolved, Option<Value>), Response> {
+    let store = state.share.store(&state.config).await.map_err(|_| unavailable(link))?;
+    if shelf::is_shelf(&link.share) {
+        if !segs.is_empty() {
+            return Err(not_found());
+        }
+        let (file, install) = shelf::package(state, &link.share.obj_id).await.map_err(|_| unavailable(link))?;
+        return Ok((store, Resolved::File(file), Some(install)));
+    }
+    let target = snapshot::resolve(store, &link.share.obj_id, segs).await.map_err(|_| not_found())?;
+    Ok((store, target, None))
 }
 
 fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -198,8 +227,11 @@ pub async fn meta(
         record(&state, &link, &headers, "meta", StatusCode::UNAUTHORIZED, 0, None, false);
         return json_response(StatusCode::UNAUTHORIZED, json!({"locked": true, "requires_password": true}));
     }
-    let Ok(store) = state.share.store(&state.config).await else { return not_found() };
     let Some(segs) = segments(q.get("p").map(String::as_str).unwrap_or("")) else { return not_found() };
+    let (store, target, install) = match resolve_target(&state, &link, &segs).await {
+        Ok(resolved) => resolved,
+        Err(response) => return response,
+    };
     let version = state.db.share_version_get(&link.share.obj_id).ok().flatten();
     let mut out = json!({
         "title": link.share.title,
@@ -212,17 +244,19 @@ pub async fn meta(
         "allow_download": link.policy.allow_download,
         "path": segs.join("/"),
     });
-    match snapshot::resolve(store, &link.share.obj_id, &segs).await {
-        Ok(Resolved::Dir(dir)) => {
+    if let Some(install) = install {
+        out["install"] = install;
+    }
+    match target {
+        Resolved::Dir(dir) => {
             out["kind"] = json!("folder");
             out["items"] = json!(snapshot::list_dir(store, &dir).await);
         }
-        Ok(Resolved::File(file)) => {
+        Resolved::File(file) => {
             out["kind"] = json!("file");
             let mime = file.meta.get("mime").and_then(|v| v.as_str()).map(String::from).unwrap_or_else(|| snapshot::base_mime(&file.name));
             out["file"] = json!({"name": file.name, "size": file.size, "mime": mime});
         }
-        Err(_) => return not_found(),
     }
     record(&state, &link, &headers, "meta", StatusCode::OK, 0, None, false);
     json_response(StatusCode::OK, out)
@@ -307,10 +341,10 @@ async fn serve(state: SharedState, token: String, inner: String, q: HashMap<Stri
         return json_response(StatusCode::UNAUTHORIZED, json!({"locked": true}));
     }
     let Some(segs) = segments(&inner) else { return not_found() };
-    let Ok(store) = state.share.store(&state.config).await else { return not_found() };
-    let file = match snapshot::resolve(store, &link.share.obj_id, &segs).await {
-        Ok(Resolved::File(f)) => f,
-        _ => return not_found(),
+    let (store, file) = match resolve_target(&state, &link, &segs).await {
+        Ok((store, Resolved::File(file), _)) => (store, file),
+        Ok(_) => return not_found(),
+        Err(response) => return response,
     };
     let want_download = q.contains_key("download");
     if want_download && !link.policy.allow_download {
@@ -337,7 +371,7 @@ async fn serve(state: SharedState, token: String, inner: String, q: HashMap<Stri
             Ok(reader) => Body::from_stream(reader_stream(reader, content_len)),
             Err(e) => {
                 log::warn!("share {}: content unavailable: {}", link.share.share_id, e);
-                return not_found();
+                return unavailable(&link);
             }
         }
     };

@@ -115,6 +115,12 @@ async fn release_app(state: &SharedState, store: &BucketStore, appid: &str, owne
 }
 
 pub async fn dispatch(state: &SharedState, session: &Session, method: &str, p: &Value) -> BucketResult<Value> {
+    if method.starts_with("share.shelf.") {
+        if !matches!(session, Session::Service { service, .. } if service == buckyos_api::CONTROL_PANEL_SERVICE_NAME) {
+            return Err(BucketError::PermissionDenied("shelf links require the control-panel service".into()));
+        }
+        return crate::share::rpc::shelf::dispatch(state, method, p).await;
+    }
     let store = state.buckets.store(state).await?.clone();
     let caller = caller_of(state, session, opt::<String>(p, "access_token")?).await;
     let c = &caller;

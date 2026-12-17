@@ -74,7 +74,7 @@ flowchart LR
 2. 写代码。在项目里 `npm install buckyos`，同一个包提供 SDK 和 `buckyos` 命令。推荐用 TypeScript，原因见 [优先使用 TypeScript 进行开发](typescript-first.md)。
 3. 打包。`buckyos pikg init` 生成打包元数据 `dapp_meta/`，`pikg build`、`pikg pack` 产出 `.pikg`，`pikg info` 离线校验。这几步不需要运行中的 Zone。需要证明发布者身份时，用 `pikg sign` 签名。
 4. 在开发 Zone 上测试。首次安装先 `buckyos app fetch <包> --plan <计划文件>` 生成安装计划，再 `buckyos app install <包> --plan <计划文件>`。之后改代码、升版本号、重新打包，再 `buckyos app install <新包>` 就是升级。版本号相同而内容不同的包会被拒绝。
-5. 交给用户。把 `.pikg` 文件或它的 HTTP(S) 地址交给用户。在 Desktop 里打开 `.pikg` 会进入系统统一的安装对话框，显示检查结果、签名人、安全等级和风险等级，由管理员确认；管理员也可以用命令行安装。`buckyos app publish` 可以把包上架到本 Zone 的仓库（Repo）。
+5. 交给用户。可以直接发送 `.pikg`，也可以先用 `buckyos app publish` 上架，再到“应用服务 → 我上架的包”找到对应版本，选择“分享此版本 → 创建安装链接”，复制给试用者。每条链接只提供创建时选中的版本。试用者从分享页下载包，在自己的 Desktop 里打开 `.pikg`，由管理员核对签名人、版本、风险和权限后确认安装。管理员也可以用命令行安装下载的文件。
 
    > **规划（部分实现）：** 安装端已经能按 App DID（形如 `did:bns:<名字>.<发布者>`）解析应用目录、检查更新；把包发布到其他 Zone 也能取到的位置、更新 BNS 记录，目前还没有命令。现在分发应用就是分发 `.pikg` 文件或下载地址。
 

@@ -173,6 +173,235 @@ fn token_of(url: &str) -> String {
     url.rsplit("/s/").next().unwrap().to_string()
 }
 
+mod shelf {
+    use super::*;
+    use bucket_store::{BucketError, Caller, PutRequest};
+    use ndn_lib::{ChunkHasher, FileObject, NamedObject};
+    use nfs_server::bucket::{rpc::dispatch, spec, Session};
+    use sha2::{Digest, Sha256};
+
+    const APP_ID: &str = "binder.test.zone";
+
+    async fn server() -> Server {
+        let srv = start_with(|config| {
+            let repo = config.bucket_specs.entry(REPO_SERVICE_SERVICE_NAME.into()).or_default();
+            repo.buckets = repo_service_bucket_decls();
+            repo.storage_quota_mib = Some(REPO_SERVICE_STORAGE_QUOTA_MIB);
+        })
+        .await;
+        spec::ensure(&srv.state, &repo_service_packages_bucket()).await.unwrap();
+        srv
+    }
+
+    fn service(name: &str) -> Session {
+        Session::Service { service: name.into(), subject: "ood1".into(), app: name.into(), token: String::new() }
+    }
+
+    async fn package(srv: &Server, version: &str, bytes: &[u8], publish: bool) -> Value {
+        let doc_id = ndn_lib::build_obj_id(OBJ_TYPE_APP_DOC, version);
+        bind_package(srv, APP_ID, version, &doc_id, bytes, publish).await
+    }
+
+    async fn bind_package(srv: &Server, app_id: &str, version: &str, doc_id: &ndn_lib::ObjId, bytes: &[u8], publish: bool) -> Value {
+        let store = srv.state.share.store(&srv.state.config).await.unwrap();
+        let chunk = ChunkHasher::new(None).unwrap().calc_mix_chunk_id_from_bytes(bytes).unwrap();
+        store.put_chunk(&chunk, bytes).await.unwrap();
+        let mut file = FileObject::new(format!("{app_id}.pikg"), bytes.len() as u64, chunk.to_string());
+        let digest = format!("sha256:{}", hex::encode(Sha256::digest(bytes)));
+        file.meta.insert(SHELF_META_APP_ID.into(), json!(app_id));
+        file.meta.insert(SHELF_META_PIKG_DIGEST.into(), json!(digest));
+        file.meta.insert("version".into(), json!(version));
+        file.meta.insert("app_doc_id".into(), json!(doc_id.to_string()));
+        file.meta.insert("app_type".into(), json!("web"));
+        let (id, body) = file.gen_obj_id();
+        store.put_object(&id, &body).await.unwrap();
+        if publish {
+            let buckets = srv.state.buckets.store(&srv.state).await.unwrap();
+            let req = PutRequest { key: format!("{}/{version}", file.name), obj_id: id.to_string(), ..Default::default() };
+            buckets.put(&repo_service_packages_bucket(), &Caller::system(), req).await.unwrap();
+        }
+        json!({
+            "source_zone": "test.zone", "app_id": app_id, "version": version, "app_doc_object_id": doc_id.to_string(),
+            "content_id": id.to_string(), "size": bytes.len(), "pikg_digest": digest
+        })
+    }
+
+    async fn call(srv: &Server, method: &str, params: Value) -> bucket_store::BucketResult<Value> {
+        dispatch(&srv.state, &service(CONTROL_PANEL_SERVICE_NAME), method, &params).await
+    }
+
+    async fn create(srv: &Server, pkg: &Value, seconds: u64) -> Value {
+        let args = json!({"owner": "alice", "content_id": pkg["content_id"], "expires_in": seconds});
+        let link = call(srv, "share.shelf.create", args).await.unwrap()["share"].clone();
+        assert_eq!(link["status"], "active");
+        assert!(link["share_id"].is_string());
+        assert!(link["url"].as_str().unwrap().starts_with(&format!("{}/s/", srv.base)));
+        let lifetime = link["expires_at"].as_i64().unwrap() - link["created_at"].as_i64().unwrap();
+        assert!((lifetime - seconds as i64).abs() < 10, "{link}");
+        link
+    }
+
+    async fn assert_unavailable(link: &Value) {
+        let url = link["url"].as_str().unwrap();
+        for path in ["meta", "d"] {
+            assert_eq!(reqwest::get(format!("{url}/{path}")).await.unwrap().status(), 404, "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn signed_pikg_round_trip_through_the_control_panel_service_session() {
+        use buckyos_api::pikg::PikgReader;
+        let srv = server().await;
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../test/app_installer_test/pikg_samples/vectors/signed.pikg");
+        let original = PikgReader::open(&path, None).await.unwrap();
+        let doc = &original.inspection().app_doc;
+        let app_id = AppId::from_app_did(doc.app_did()).unwrap();
+        let bytes = std::fs::read(path).unwrap();
+        let pkg = bind_package(&srv, app_id.as_str(), &doc.version, &original.inspection().app_doc_object_id, &bytes, true).await;
+        let token = token_for(
+            CONTROL_PANEL_SERVICE_NAME,
+            TokenPrincipalKind::System,
+            AuthTarget::system(SystemServiceId::parse(CONTROL_PANEL_SERVICE_NAME).unwrap()),
+        );
+        let client = BucketClient::new(kRPC::kRPC::new(&format!("{}/kapi/nfs-server", srv.base), Some(token)));
+        let result = client.call("share.shelf.create", json!({
+            "owner": "alice", "content_id": pkg["content_id"], "expires_in": 604800,
+        })).await.unwrap();
+        let url = result["share"]["url"].as_str().unwrap();
+        let meta: Value = reqwest::get(format!("{url}/meta")).await.unwrap().json().await.unwrap();
+        assert_eq!(meta["install"], pkg);
+        let range = reqwest::Client::new().get(format!("{url}/d")).header("Range", "bytes=0-15").send().await.unwrap();
+        assert_eq!(range.status(), 206);
+        assert_eq!(range.bytes().await.unwrap().as_ref(), &bytes[..16]);
+        assert_eq!(reqwest::get(format!("{url}/d/other.pikg")).await.unwrap().status(), 404);
+        let download = reqwest::get(format!("{url}/d?download=1")).await.unwrap().bytes().await.unwrap();
+        assert_eq!(download.as_ref(), bytes.as_slice());
+        let received = srv._tmp.path().join("received.pikg");
+        std::fs::write(&received, download).unwrap();
+        let reader = PikgReader::open(&received, meta["install"]["pikg_digest"].as_str()).await.unwrap();
+        assert!(reader.inspection().signature.is_some());
+        assert_eq!(reader.inspection().app_doc_object_id, original.inspection().app_doc_object_id);
+    }
+
+    #[tokio::test]
+    async fn links_keep_the_original_package_and_revoke_by_version() {
+        let srv = server().await;
+        let old = package(&srv, "0.1.14", b"Binder 14", true).await;
+        let query = json!({"owner": "alice", "content_id": old["content_id"]});
+        assert_eq!(call(&srv, "share.shelf.list", query.clone()).await.unwrap()["items"], json!([]));
+        let first = create(&srv, &old, 86400).await;
+        let new = package(&srv, "0.1.15", b"Binder 15", true).await;
+        let latest = create(&srv, &new, 604800).await;
+        for (link, pkg, bytes) in [(&first, &old, b"Binder 14"), (&latest, &new, b"Binder 15")] {
+            let url = link["url"].as_str().unwrap();
+            let meta: Value = reqwest::get(format!("{url}/meta")).await.unwrap().json().await.unwrap();
+            assert_eq!(meta["install"], *pkg);
+            let data = reqwest::get(format!("{url}/d")).await.unwrap().bytes().await.unwrap();
+            assert_eq!(data.as_ref(), bytes);
+            assert_eq!(pkg["pikg_digest"], format!("sha256:{}", hex::encode(Sha256::digest(data))));
+        }
+        assert_eq!(call(&srv, "share.shelf.list", query.clone()).await.unwrap()["items"], json!([first]));
+        let bob = json!({"owner": "bob", "content_id": old["content_id"]});
+        assert_eq!(call(&srv, "share.shelf.list", bob.clone()).await.unwrap()["items"], json!([]));
+        for (owner, id) in [("bob", &old["content_id"]), ("alice", &new["content_id"])] {
+            let wrong = json!({"owner": owner, "content_id": id, "share_id": first["share_id"]});
+            assert!(call(&srv, "share.shelf.revoke", wrong).await.is_err());
+        }
+        let other = create(&srv, &old, 2592000).await;
+        let revoke = json!({"owner": "alice", "content_id": old["content_id"], "share_id": first["share_id"]});
+        assert_eq!(call(&srv, "share.shelf.revoke", revoke).await.unwrap()["ok"], true);
+        assert_unavailable(&first).await;
+        let listed = call(&srv, "share.shelf.list", query).await.unwrap();
+        let stopped = listed["items"].as_array().unwrap().iter().find(|item| item["share_id"] == first["share_id"]).unwrap();
+        assert_eq!(stopped["status"], "stopped");
+        assert!(stopped.get("url").is_none());
+
+        let alice = srv.client("alice").await;
+        let visible = alice.ok("share.list", json!({"include_hidden": true})).await;
+        assert_eq!(visible["items"], json!([]));
+        for method in ["share.get", "share.update", "share.stop", "share.hide"] {
+            alice.err(method, json!({"share_id": other["share_id"], "revision": 1, "changes": {"expires_at": null}, "hidden": true})).await;
+        }
+        let download = |link: &Value| reqwest::get(format!("{}/d", link["url"].as_str().unwrap()));
+        assert_eq!(download(&other).await.unwrap().status(), 200);
+        let ordinary = alice.create("home/alice/report.txt", json!({"access": "holder"})).await;
+        for _ in 0..2 {
+            assert_eq!(call(&srv, "share.shelf.revoke_all", bob.clone()).await.unwrap()["ok"], true);
+        }
+        assert_unavailable(&other).await;
+        let buckets = srv.state.buckets.store(&srv.state).await.unwrap();
+        let key = format!("{APP_ID}.pikg/0.1.14");
+        buckets.delete(&repo_service_packages_bucket(), &Caller::system(), &key, None, None).await.unwrap();
+        let republished = package(&srv, "0.1.14", b"Binder 14", true).await;
+        assert_eq!(republished, old);
+        assert_unavailable(&other).await;
+        let fresh = create(&srv, &republished, 86400).await;
+        assert_ne!(fresh["url"], other["url"]);
+        assert_eq!(download(&fresh).await.unwrap().text().await.unwrap(), "Binder 14");
+        assert_eq!(download(&latest).await.unwrap().text().await.unwrap(), "Binder 15");
+        assert_eq!(download(&ordinary).await.unwrap().text().await.unwrap(), "hello share world");
+    }
+
+    #[tokio::test]
+    async fn only_control_panel_can_manage_links_for_published_objects() {
+        let srv = server().await;
+        let pkg = package(&srv, "0.1.14", b"Binder 14", true).await;
+        let other = package(&srv, "0.1.14", b"unpublished", false).await;
+        let unbound = json!({"owner": "alice", "content_id": other["content_id"], "expires_in": 86400});
+        assert!(call(&srv, "share.shelf.create", unbound).await.is_err());
+        let invalid = json!({"owner": "alice", "content_id": pkg["content_id"], "expires_in": 0});
+        assert!(call(&srv, "share.shelf.create", invalid).await.is_err());
+        let link = create(&srv, &pkg, 86400).await;
+        let user = nfs_server::bucket::session_of(&srv.state, Some(&user_token("alice"))).await.unwrap();
+        for session in [Session::Anonymous, Session::Open, user, service(REPO_SERVICE_SERVICE_NAME)] {
+            for method in ["share.shelf.create", "share.shelf.list", "share.shelf.revoke", "share.shelf.revoke_all"] {
+                let args = json!({"owner": "alice", "content_id": pkg["content_id"], "share_id": link["share_id"], "expires_in": 86400});
+                let result = dispatch(&srv.state, &session, method, &args).await;
+                assert!(matches!(result, Err(BucketError::PermissionDenied(_))), "{method}: {result:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_or_replaced_package_never_falls_back_to_another_object() {
+        let srv = server().await;
+        let pkg = package(&srv, "0.1.14", b"Binder 14", true).await;
+        let link = create(&srv, &pkg, 86400).await;
+        let url = link["url"].as_str().unwrap();
+        let buckets = srv.state.buckets.store(&srv.state).await.unwrap();
+        let key = format!("{APP_ID}.pikg/0.1.14");
+        buckets.delete(&repo_service_packages_bucket(), &Caller::system(), &key, None, None).await.unwrap();
+        for replace in [false, true] {
+            if replace {
+                package(&srv, "0.1.14", b"different package", true).await;
+            }
+            for path in ["meta", "d"] {
+                let resp = reqwest::get(format!("{url}/{path}")).await.unwrap();
+                assert_eq!(resp.status(), 410, "{path}");
+                assert_eq!(resp.json::<Value>().await.unwrap()["reason"], "shelf_package_unavailable");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn expired_links_fail_before_the_sweeper_runs() {
+        let srv = server().await;
+        let pkg = package(&srv, "0.1.14", b"Binder 14", true).await;
+        let link = create(&srv, &pkg, 86400).await;
+        let id = link["share_id"].as_str().unwrap();
+        srv.state.db.share_update(id, 1, |tx, row| {
+            assert_eq!(tx.execute("UPDATE grants SET expires_at=1 WHERE cap_id=?1", [&row.cap_id])?, 1);
+            Ok(())
+        }).unwrap().unwrap();
+        assert_unavailable(&link).await;
+        let args = json!({"owner": "alice", "content_id": pkg["content_id"]});
+        let listed = call(&srv, "share.shelf.list", args).await.unwrap();
+        assert_eq!(listed["items"][0]["status"], "expired");
+        assert!(listed["items"][0].get("url").is_none());
+    }
+}
+
 #[tokio::test]
 async fn file_share_lifecycle() {
     let srv = start().await;
@@ -204,6 +433,7 @@ async fn file_share_lifecycle() {
     assert!(page.text().await.unwrap().contains("<title>report.txt</title>"));
     let meta: Value = srv.get(&format!("/s/{token}/meta")).send().await.unwrap().json().await.unwrap();
     assert_eq!(meta["kind"], "file");
+    assert!(meta.get("install").is_none());
     assert_eq!(meta["file"]["mime"], "text/plain");
     let body = srv.get(&format!("/s/{token}/d")).send().await.unwrap();
     assert_eq!(body.headers()["content-type"], "text/plain; charset=utf-8");

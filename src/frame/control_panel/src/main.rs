@@ -527,6 +527,7 @@ struct ControlPanelServer {
     install_engine: Arc<app_install_engine::InstallEngine>,
     install_runner: Arc<app_install_runner::InstallRunner>,
     running_update_batch_tasks: Arc<tokio::sync::Mutex<HashSet<String>>>,
+    shelf_changes: Arc<RwLock<()>>,
     staging_store: Arc<app_staging::PikgStagingStore>,
     agent_drives: Arc<std::sync::Mutex<HashMap<String, bool>>>,
 }
@@ -573,6 +574,7 @@ impl ControlPanelServer {
             install_engine,
             install_runner,
             running_update_batch_tasks: Arc::new(tokio::sync::Mutex::new(HashSet::new())),
+            shelf_changes: Arc::default(),
             staging_store,
             agent_drives: Arc::new(std::sync::Mutex::new(HashMap::new())),
         }
@@ -1501,6 +1503,9 @@ impl ControlPanelServer {
             "apps.shelf.publish" => Box::pin(self.handle_apps_shelf_publish(req, principal)),
             "apps.shelf.list" => Box::pin(self.handle_apps_shelf_list(req, principal)),
             "apps.shelf.unpublish" => Box::pin(self.handle_apps_shelf_unpublish(req, principal)),
+            "apps.shelf.share.create" | "apps.shelf.share.list" | "apps.shelf.share.revoke" => {
+                Box::pin(self.handle_apps_shelf_share(req, principal))
+            }
             "apps.rollback" => Box::pin(self.handle_apps_rollback(req, principal)),
             "apps.reconfigure" => Box::pin(self.handle_apps_reconfigure(req, principal)),
 

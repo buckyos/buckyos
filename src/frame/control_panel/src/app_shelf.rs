@@ -5,8 +5,8 @@
 //! Publishing also publishes the App DID when it is a child name of this Zone (`app_did_publication`):
 //! other Zones then resolve it to this AppDoc and can check who published a package they were handed.
 //! A package already on the shelf is published again the same way (a DID that did not go out is
-//! retried). Unpublishing leaves the App DID as it is. Offering the content to other Zones
-//! (`announce`, `serve`) is not part of this round.
+//! retried). Explicit share links grant access to a single version. Unpublishing revokes those
+//! links and leaves the App DID as it is.
 
 use crate::app_install_frontdoor::{require_package_actor, PackageActor, PackageChange};
 use crate::{ControlPanelServer, RpcAuthPrincipal};
@@ -15,7 +15,7 @@ use buckyos_api::{
     get_buckyos_api_runtime, AppDidPublication, AppId, AppShelfEntry, AppType, PikgStagingPurpose, RepoClient,
     RepoListFilter, RepoRecord, REPO_META_PUBLISHED_BY, REPO_ORIGIN_LOCAL, REPO_STATUS_PINNED,
     SHELF_META_APP_ID, SHELF_META_PIKG_DIGEST, SHELF_META_RISK_LEVEL, SHELF_META_SHOW_NAME,
-    SHELF_META_SIGNER,
+    SHELF_META_SIGNER, SHELF_SHARE_DURATIONS,
 };
 use ndn_lib::{load_named_obj_and_verify, FileObject, NamedObject};
 use serde_json::{json, Value};
@@ -147,6 +147,70 @@ async fn shelf_entries(
     Ok(entries)
 }
 
+enum ShareAction<'a> {
+    List,
+    Create(i64),
+    Revoke(&'a str),
+}
+
+fn required<'a>(req: &'a RPCRequest, key: &str) -> Result<&'a str, RPCErrors> {
+    meta_str(&req.params, key)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| RPCErrors::ParseRequestError(format!("{key} is required")))
+}
+
+impl<'a> ShareAction<'a> {
+    fn parse(req: &'a RPCRequest) -> Result<Self, RPCErrors> {
+        match req.method.as_str() {
+            "apps.shelf.share.list" => Ok(Self::List),
+            "apps.shelf.share.create" => {
+                let seconds = match req.params.get("expires_in") {
+                    None => SHELF_SHARE_DURATIONS[1],
+                    Some(value) => value.as_i64()
+                        .filter(|s| SHELF_SHARE_DURATIONS.contains(s))
+                        .ok_or_else(|| RPCErrors::ParseRequestError(
+                            "expires_in must be 1, 7 or 30 days in seconds".to_string(),
+                        ))?,
+                };
+                Ok(Self::Create(seconds))
+            }
+            "apps.shelf.share.revoke" => Ok(Self::Revoke(required(req, "share_id")?)),
+            _ => Err(RPCErrors::UnknownMethod(req.method.clone())),
+        }
+    }
+
+    fn nfs_request(
+        &self,
+        principal: &RpcAuthPrincipal,
+        entry: &AppShelfEntry,
+    ) -> Result<(&'static str, Value), RPCErrors> {
+        let owner = principal.owner_user_id.as_str();
+        if entry.published_by.as_deref() != Some(owner) {
+            return Err(RPCErrors::NoPermission("only the publisher can manage these links".into()));
+        }
+        if !matches!(self, Self::List) {
+            let risk = entry.risk_level.unwrap_or(buckyos_api::pikg_trust::PikgRiskLevel::High);
+            require_shelf_actor(principal, PackageChange::commit(risk))?;
+        }
+        let mut params = json!({"owner": owner, "content_id": entry.content_id});
+        let method = match self {
+            Self::List => "share.shelf.list",
+            Self::Create(seconds) => {
+                if entry.pikg_digest.is_none() || entry.version.is_empty() {
+                    return Err(reason("the shelf entry is missing its package digest or version"));
+                }
+                params["expires_in"] = json!(seconds);
+                "share.shelf.create"
+            }
+            Self::Revoke(id) => {
+                params["share_id"] = json!(id);
+                "share.shelf.revoke"
+            }
+        };
+        Ok((method, params))
+    }
+}
+
 impl ControlPanelServer {
     /// `apps.shelf.publish { staging_handle }` → `{ ok, already_published, entry, did }`; `did` is the
     /// [`AppDidPublication`]. A DID that could not be published does not undo the shelving.
@@ -185,6 +249,7 @@ impl ControlPanelServer {
         require_shelf_actor(principal, PackageChange::commit(trust.risk_level))
             .map_err(|error| crate::app_install_frontdoor::with_signing_hint(error, &trust))?;
         let repo = runtime.get_repo_client().await.map_err(reason)?;
+        let _guard = self.shelf_changes.write().await;
         let entries = shelf_entries(&repo, None).await?;
         if let Some(existing) = shelf_conflict(
             &entries,
@@ -287,6 +352,33 @@ impl ControlPanelServer {
         ))
     }
 
+    pub(crate) async fn handle_apps_shelf_share(
+        &self,
+        req: RPCRequest,
+        principal: Option<&RpcAuthPrincipal>,
+    ) -> Result<RPCResponse, RPCErrors> {
+        let principal = Self::require_rpc_principal(principal)?;
+        let action = ShareAction::parse(&req)?;
+        let change = match action {
+            ShareAction::List => PackageChange::PLAN,
+            _ => PackageChange::COMMIT,
+        };
+        let actor = require_shelf_actor(principal, change)?;
+        let content_id = required(&req, "content_id")?;
+        let runtime = get_buckyos_api_runtime()?;
+        let repo = runtime.get_repo_client().await.map_err(reason)?;
+        let _guard = self.shelf_changes.read().await;
+        let entry = shelf_entries(&repo, Some(&actor.owner_user_id))
+            .await?
+            .into_iter()
+            .find(|entry| entry.content_id == content_id)
+            .ok_or_else(|| reason("shelf_package_unavailable: this version is no longer on your shelf"))?;
+        let (method, params) = action.nfs_request(principal, &entry)?;
+        let nfs = runtime.get_bucket_client().await.map_err(reason)?;
+        let result = nfs.call(method, params).await?;
+        Ok(RPCResponse::new(RPCResult::Success(result), req.seq))
+    }
+
     /// `apps.shelf.unpublish { content_id } | { app_id, version }` → `{ ok, entry }`. The Repo keeps
     /// the record (collected, no content) and its proofs; installed copies keep running. The App DID
     /// is not touched: copies installed in other Zones can still check it.
@@ -309,6 +401,7 @@ impl ControlPanelServer {
             .get_repo_client()
             .await
             .map_err(reason)?;
+        let _guard = self.shelf_changes.write().await;
         let entry = shelf_entries(&repo, None)
             .await?
             .into_iter()
@@ -323,6 +416,13 @@ impl ControlPanelServer {
             principal,
             PackageChange::commit(entry.risk_level.unwrap_or(buckyos_api::pikg_trust::PikgRiskLevel::High)),
         )?;
+        let nfs = get_buckyos_api_runtime()?.get_bucket_client().await.map_err(reason)?;
+        let revoked = nfs.call("share.shelf.revoke_all", json!({
+            "owner": actor.owner_user_id, "content_id": entry.content_id,
+        })).await?;
+        if revoked["ok"] != true {
+            return Err(reason("could not revoke package links before unpublishing"));
+        }
         repo.unpin(&entry.content_id, true).await?;
         log::info!(
             "{} unpublished {} {} ({}) from the shelf",
@@ -415,5 +515,72 @@ mod tests {
             .is_some());
         let refused = shelf_conflict(&entries, "notes.alice.bns.did", "0.2.0", "cd").unwrap_err();
         assert!(refused.to_string().contains("same_version_different_content"));
+    }
+
+    fn publisher() -> RpcAuthPrincipal {
+        RpcAuthPrincipal {
+            username: "alice".into(),
+            owner_user_id: "alice".into(),
+            authenticated_app_id: "system:control-panel".into(),
+            user_type: buckyos_api::UserType::Admin,
+            owner_did: "did:bns:alice".into(),
+            is_user_session: true,
+            is_control_panel_session: true,
+            principal_kind: buckyos_api::TokenPrincipalKind::User,
+            agent_permission_mode: None,
+            session: crate::PrincipalSession { is_sudo: true, ..Default::default() },
+        }
+    }
+
+    #[test]
+    fn links_use_the_publisher_and_exact_shelf_object() {
+        let mut entry = shelf_entry(&record(REPO_STATUS_PINNED, json!({
+            "version": "0.1.14", "app_type": "web", "app_doc_id": "appdoc:1",
+            "pikg_digest": "sha256:ab", "published_by": "alice",
+        }))).unwrap();
+        let mut user = publisher();
+        let req = RPCRequest::new("apps.shelf.share.create", json!({
+            "owner": "mallory", "version": "0.1.15", "content_id": "file:1",
+            "url": "https://example.invalid", "share_id": "other", "expires_at": null,
+        }));
+        let create = ShareAction::parse(&req).unwrap();
+        assert_eq!(create.nfs_request(&user, &entry).unwrap(), (
+            "share.shelf.create",
+            json!({"owner": "alice", "content_id": "file:1", "expires_in": 604800}),
+        ));
+        let revoke = ShareAction::Revoke("link1");
+        assert_eq!(revoke.nfs_request(&user, &entry).unwrap(), (
+            "share.shelf.revoke",
+            json!({"owner": "alice", "content_id": "file:1", "share_id": "link1"}),
+        ));
+        user.session.is_sudo = false;
+        assert!(create.nfs_request(&user, &entry).is_err());
+        assert!(revoke.nfs_request(&user, &entry).is_err());
+        assert!(ShareAction::List.nfs_request(&user, &entry).is_ok());
+        user.session.is_sudo = true;
+        entry.pikg_digest = None;
+        assert!(create.nfs_request(&user, &entry).is_err());
+        for owner in [Some("bob".to_string()), None] {
+            entry.published_by = owner;
+            for action in [&ShareAction::List, &create, &revoke] {
+                assert!(matches!(action.nfs_request(&user, &entry), Err(RPCErrors::NoPermission(_))));
+            }
+        }
+    }
+
+    #[test]
+    fn shelf_link_rpc_allows_only_explicit_finite_durations_and_individual_revocation() {
+        for duration in [json!(0), json!(-1), json!(null), json!("86400"), json!(31536000)] {
+            let req = RPCRequest::new("apps.shelf.share.create", json!({"expires_in": duration}));
+            assert!(ShareAction::parse(&req).is_err());
+        }
+        for duration in SHELF_SHARE_DURATIONS {
+            let req = RPCRequest::new("apps.shelf.share.create", json!({"expires_in": duration}));
+            assert!(matches!(ShareAction::parse(&req), Ok(ShareAction::Create(s)) if s == duration));
+        }
+        for method in ["apps.shelf.share.revoke", "apps.shelf.share.revoke_all"] {
+            let req = RPCRequest::new(method, json!({"share_id": "  "}));
+            assert!(ShareAction::parse(&req).is_err());
+        }
     }
 }

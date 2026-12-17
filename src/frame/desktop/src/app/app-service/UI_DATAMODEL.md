@@ -1,6 +1,6 @@
 # App Service / App Installer UI DataModel
 
-更新：2026-12-02；源码复核基线：`fe7a75898`。App Service 和系统安装对话框接真实后端（PIKG 冻结与安装器，`b304afb1b`）。`VITE_CP_USE_MOCK` 下跑的是 beta 2.2 的 Mock 原型，只给 e2e 用；§4–§9 记的是原型的模型，真实模式不用它们。
+更新：2026-12-16。App Service 和系统安装对话框接真实后端（PIKG 冻结与安装器，`b304afb1b`）。`VITE_CP_USE_MOCK` 下跑的是 beta 2.2 的 Mock 原型，只给 e2e 用；§4–§9 记的是原型的模型，真实模式不用它们。
 
 依据：[PRD](../../../../../../product/app_service/BuckyOS_App_Service_PRD.md)、[Sys Dlg](../../../../../../product/BuckyOS%20Sys%20Dlg.md)、[权威安装协议](../../../../../../design/App%20安装协议.md)、[PIKG 类型登记](../../../../../../design/pikg/types.md)。从本目录到仓库根是六层。真实模式的单一事实来源是 `src/sysdlg/app_installer/wire.ts`（后端的返回形状，计划原样回送）和 [data/types.ts](./data/types.ts)（管理操作的视图类型）；原型的是 [types.ts](./types.ts)、[schemas.ts](./schemas.ts)。
 
@@ -12,7 +12,7 @@
 | `pages/HomePage.tsx` | 应用卡片、任务条、“我上架的包”入口（桌面在页头，手机在“更多”菜单） |
 | `pages/DetailPage.tsx` | 启停、部署、撤销提示、Settings（只读）、谁能用、资源邀请、App 登录、管理区（升级、改安装选项、回到上一个版本、卸载） |
 | `pages/InstallWizard.tsx` | 来源页：“选择应用包”拉起系统选择器，或拖入文件；原型的 fixture 来源只在 Mock 下显示 |
-| `pages/ShelfPage.tsx` | 我上架的包：列出、上架、下架 |
+| `pages/ShelfPage.tsx`、`pages/ShelfLinks.tsx` | 我上架的包：列出、上架、按版本分享、下架 |
 | `data/index.ts` | 选实现（`real.ts` / `mock.ts`）；`useManagementAccess`、`useAppManagementState`；跟踪启停、卸载的任务直到结束（离开页面也继续）；首页任务条 `useAppTasks` |
 | `data/real.ts` | App Service 在 Zone 上的全部 Control Panel 与 TaskMgr 调用，以及到视图类型的映射 |
 | `data/mock.ts` | 同一接口的原型实现 |
@@ -76,6 +76,7 @@
 | `AppTaskView` | taskId、kind（install / update / uninstall / lifecycle / batch / other）、title（安装和升级任务取 `apps.install.status` 的应用名和版本）、ownerUserId、state、updatedAt、followInInstaller |
 | `ShelfItem` | appId、name、version、appType、size、publishedAt、publishedBy、appDocObjectId、contentId、didCurrent（`did_current`：App DID 当前指向这一版，行上标“当前发布版本”） |
 | `ShelfPublishResult` | item（`entry`）、did（`{ appDid, published, reason }`，`apps.shelf.publish` 的 `did`） |
+| `ShelfShare` | shareId（`share_id`）、status（active / stopped / expired）、createdAt 和 expiresAt（`created_at`、`expires_at`，均为 Unix 秒）、url（只有有效链接可复制） |
 | `StagedPackage` | handle、fileName、size、name、version、appType、securityLevel、publishesDid（App DID 是本 Zone 的子名字、AppDoc 的 owner 是本 Zone；本 Zone DID 取自 `zone.presentation.get`）（上架确认页用） |
 
 ### 3.2 规则
@@ -86,6 +87,8 @@
 - 首页任务条：`app.install/v1`、`app.update/v1`、`app.uninstall/v1`、`app.start/v1`、`app.update_batch/v1` 各取最近 10 条；留进行中的和 30 分钟内结束的；有进行中的 4 秒一刷，否则 15 秒。
 - 升级：`apps.upgrade` 回 `batch_upgrade` 时按错误处理（那是不带 selector 的批量形式）；同一次检查用同一个幂等键，失败后再点会重放同一个任务。
 - 上架：Zone 文件 → `apps.staging.finalize { zone_path, purpose: 'install', source: { kind: 'zone_file' } }` → `apps.inspect`（只读出名称、版本、类型、签名等级；安装的阻塞不挡上架）→ 确认 → sudo → `apps.shelf.publish { staging_handle }`；取消或失败时释放 staging。只收 Zone 文件。`publishesDid` 时确认页多一句“上架后，其他 Zone 可以核对这个应用的发布者”；完成提示按返回的 `did` 说 App DID 发布了没有、为什么没有（`not_in_zone` 是在本 Zone 自用的常见情形，只给普通提示）。
+- 安装链接：管理员在某个版本上展开“分享此版本”时，才读取这个 `content_id` 的链接。上架不会创建链接。用户选择 1、7（默认）或 30 天，确认授权后创建，可分别复制和撤销多条链接。链接只保存在打开的面板内，关闭后再展开会重新查询。到期或撤销后隐藏链接地址和复制按钮。
+- 持有链接的人可以下载对应版本的包。接收方的安装器仍会独立检查版本和信任策略。下架前提示该版本的所有安装链接都会失效，已安装的副本不受影响。
 
 ### 3.3 应用列表与运行证据
 
@@ -383,6 +386,7 @@ AppDoc v1 输入预检样本：
 | 升级 | `apps.upgrade.check { selector }`；`apps.upgrade { selector, idempotency_key }` | 只建一个等待确认的 `app.update` 任务，不要 sudo；确认在对话框里 |
 | 卸载 | `apps.uninstall { selector, data_disposition, idempotency_key }` | sudo |
 | 我上架的包 | `apps.shelf.list { mine: true }`；`apps.shelf.publish { staging_handle }`；`apps.shelf.unpublish { content_id }` | 上架、下架要 sudo |
+| 安装链接 | `apps.shelf.share.list { content_id }` → `{ items }`，`apps.shelf.share.create { content_id, expires_in }` → `{ share }`，`apps.shelf.share.revoke { content_id, share_id }` → `{ ok: true }` | 创建和撤销要 sudo，`expires_in` 为秒数 |
 | 首页任务条 | TaskMgr `listTasks { schema_id, newest_first, limit: 10 }` | 五个 App 任务 schema |
 | 应用列表 | `apps.list`，每个应用一次 `apps.status` | 最多四个并发 |
 | 谁能用、资源邀请 | `apps.availability.get/set`、`apps.share.get/set` | |
@@ -403,6 +407,8 @@ AppDoc v1 输入预检样本：
 “稳定”指 UI 语义；后端字段以 `buckyos-api` 的 `app_install.rs`、`pikg_trust`、`app_lifecycle.rs` 为准。
 
 ## 12. 变更与验证
+
+2026-12-16 增加固定版本安装链接。管理页面对每个展开的版本只发一次列表请求，创建和撤销后直接更新该列表，用户可手动刷新。`app-service-manage.spec.ts` 覆盖桌面和手机交互、各版本隔离、到期和撤销，以及实际 RPC 适配层的请求参数和异常响应。
 
 2026-12-02：接真实后端。新增 `src/sysdlg/app_installer/`（真实对话框，按类型分流）与 `data/`（管理操作，真实与原型两份实现）；来源页改用系统选择器，删除 `components/installer/FilePickerDialog.tsx` 与 Personal Server 来源；详情页加启停、部署、撤销提示、升级、改安装选项、回退、卸载；加 `pages/ShelfPage.tsx`；首页任务条读 TaskMgr。原型模型（§4–§9）不变，保留给 e2e。
 

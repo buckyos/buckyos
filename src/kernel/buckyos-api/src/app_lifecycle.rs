@@ -471,6 +471,7 @@ pub const SHELF_META_PIKG_DIGEST: &str = "pikg_digest";
 pub const SHELF_META_SIGNER: &str = "signer_did";
 /// The risk level assessed when it was published: what an Agent taking it off the shelf is measured by (rule A).
 pub const SHELF_META_RISK_LEVEL: &str = "risk_level";
+pub const SHELF_SHARE_DURATIONS: [i64; 3] = [86_400, 604_800, 2_592_000];
 
 /// One package on the shelf (`apps.shelf.list`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

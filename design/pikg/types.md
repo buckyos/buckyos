@@ -286,7 +286,17 @@ skill 的 `references/`、plan skill、goal skill 不冻结进会话，只有点
 - 别的 Zone 安装时：DID 指向的版本和包不一致，拒绝，`PUBLISHED_VERSION_MISMATCH`（details 带 `published_version`、`package_version`）；DID 还没发布（missing）而包由 App DID 的上级受信签名时，和无签名包一样把包内 AppDoc 当本地依据，安全等级照样是 `trusted`，并带警告 `app_did_not_published`。
 - 解析侧：AppDoc 没有 `id` 字段，name-client 把 `did` 当文档主体（buckyos-base `ParsedDocument`，协议冻结讨论 §8.3）。别的 Zone 从发布者 Zone 的解析服务（普通来源）取到文档，按 Zone 托管签名验签；did:bns 的权威（SN 上的 BNS）只认上链的名字，对 Zone 子名字的 `app` 类型总回答 missing。安装器的规则是：权威说 missing、但别的来源给出了实际验签通过的文档时，当作已发布（control-panel `app_install_resolver.rs` `status_of`）；两处都取不到文档才是 missing。
 
-Desktop 的入口是 App Service 里“我上架的包”一页。站在收录者角度的上架（把别人的包放上来给 Zone 里的人装）、让别的 Zone 取到包，这一版都没有。
+**分享货架上的一个版本。** Desktop 在“应用服务 → 我上架的包”里按 `content_id` 选择版本。上架不会自动分享。control-panel 从会话取得上架人，只接受本人仍在架上的本地条目。创建和撤销按规则 A 使用上架时的风险等级，查询不用 sudo。
+
+| control-panel 方法 | 参数 | 返回 |
+| --- | --- | --- |
+| `apps.shelf.share.create` | `content_id`、`expires_in`（秒，86400、604800 或 2592000，默认 604800） | `{share}` |
+| `apps.shelf.share.list` | `content_id` | `{items: [share]}` |
+| `apps.shelf.share.revoke` | `content_id`、`share_id` | `{ok: true}` |
+
+每条记录包含 `share_id`、`status`（`active`、`expired`、`stopped`）、`created_at`、`expires_at`（Unix 秒）。有效且已配置分享域名时才返回 `url`。nfs-server 的 `share.shelf.*` kRPC 只接受 control-panel 服务会话。它在已有分享桶中保留同一个 FileObject，使用 `repo:<content_id>` 标识来源。普通文件分享接口不列出或管理这些链接。下架前用 `share.shelf.revoke_all` 撤销该对象的全部货架链接，再执行 `unpin`。后一步失败时，已经撤销的链接不会恢复。
+
+持有人访问 `share.<zone>/s/<token>`。同一路径下的 `/meta` 在原有响应中增加 `install`，包含来源 Zone 域名 `source_zone`、`app_id`、`version`、`app_doc_object_id`、`content_id`、字节数 `size` 和 `pikg_digest`（`sha256:<hex>`）。`/d` 返回该版本的原始 PIKG。两个请求都检查令牌和 Repo 的原始对象绑定。令牌过期、撤销或无效返回 404，令牌有效但原包不可用返回 410。App DID 更新不会让旧链接改版。用户下载后在自己的 Zone 走原有安装流程，`NORMAL` 仍会拒绝与当前发布版本不符的包。
 
 ## 11. 下一轮
 
