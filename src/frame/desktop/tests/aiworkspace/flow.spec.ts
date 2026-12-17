@@ -415,11 +415,12 @@ test('FP08 the table as a database grid: required fields for new rows, a typed f
   await expect.poll(async () => (await rows()).length).toBe(7)
   await expect(all.getByTestId('aiws-row').filter({ hasText: '第二条新任务' })).toBeVisible()
   await all.getByTestId('aiws-fields-cell-all-tasks').click()
-  const manager = all.getByTestId('aiws-field-manager')
+  const manager = page.getByRole('dialog').getByTestId('aiws-field-manager')
   await manager.getByLabel('新字段名').fill('已复核')
   await manager.getByLabel('新字段类型').selectOption('boolean')
   await manager.getByTestId('aiws-add-field').click()
   await all.getByTestId('aiws-fields-cell-all-tasks').click()
+  await expect(manager).toHaveCount(0)
   await expect(all.locator('.aiws-th').filter({ hasText: '已复核' })).toBeVisible()
   const fieldId = ((await api.read(ALICE, ws.workspace_id, 'tasks')).content.fields as { field_id: string; name: string }[]).find((f) => f.name === '已复核')?.field_id as string
   // a tick box writes with one click

@@ -184,6 +184,39 @@ export function moveEntry<T>(list: readonly T[], from: number, to: number): T[] 
 // ---- conditions
 
 export interface SessionView { filter: FilterNode | null; sorts: SortSpec[] | null }
+
+export function recordSearch(core: WorkspaceStore['core'], fields: readonly FieldDef[], text: string): FilterNode | null {
+  const term = text.trim()
+  if (!term || !fields.length) return null
+  const args: FilterNode[] = []
+  for (const field of fields) {
+    const { field_id, type } = field
+    if (type === 'text') {
+      args.push({ op: 'cmp', field_id, operator: 'contains', value: term })
+    } else if (type === 'select' || type === 'multi_select') {
+      const ids = field.options?.filter(option => option.label.includes(term)).map(option => option.option_id)
+      if (ids?.length) args.push({ op: 'cmp', field_id, operator: type === 'select' ? 'in' : 'has_any', value: ids })
+    } else {
+      let value: Json = term
+      if (type === 'boolean') {
+        if (term === aiwsT('aiworkspace.common.yes') || term === 'true') value = true
+        else if (term === aiwsT('aiworkspace.common.no') || term === 'false') value = false
+        else continue
+      } else if (type === 'number' || type === 'currency' || type === 'datetime') {
+        const parsed = parseInput(field, term)
+        if (!parsed.ok || parsed.value === UNSET) continue
+        value = parsed.value
+      }
+      const { name, scale, currency, ref_purpose, ref_table } = field
+      const def = { field_id, name, type, scale, currency, ref_purpose, ref_table }
+      try { core.normalize_value_in(JSON.stringify(def), JSON.stringify(value), true) } catch { continue }
+      args.push({ op: 'cmp', field_id, operator: 'eq', value })
+    }
+  }
+  if (!args.length) return { op: 'and', args: ['is_empty', 'is_not_empty'].map(operator => ({ op: 'cmp', field_id: fields[0].field_id, operator })) }
+  return args.length === 1 ? args[0] : { op: 'or', args }
+}
+
 export type Condition = Extract<FilterNode, { op: 'cmp' }>
 
 export function personalView(view: SessionView, fields: readonly FieldDef[]): SessionView {

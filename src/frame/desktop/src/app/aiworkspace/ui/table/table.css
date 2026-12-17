@@ -73,6 +73,25 @@
 .aiws-table-record-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding-top: 8px; border-top: 1px solid var(--cp-border); position: sticky; bottom: calc(-16px - env(safe-area-inset-bottom)); background: var(--cp-surface-opaque, var(--cp-surface)); padding-bottom: 4px; }
 .aiws-root .aiws-table-record-actions button { min-height: 34px; padding: 4px 14px; }
 
+.aiws-modal-backdrop.aiws-record-backdrop { z-index: 75; align-items: center; overflow: hidden; padding: 16px; }
+.aiws-record-backdrop > .aiws-dialog.aiws-record-create {
+  width: min(592px, 100%); max-height: min(720px, 100%); padding: 0; gap: 0; overflow: hidden; overflow-wrap: anywhere;
+}
+.aiws-record-create .aiws-table-record-head { flex: none; padding: 10px 12px 10px 16px; }
+.aiws-record-create .aiws-table-record-title { font-size: 16px; }
+.aiws-record-create > form { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.aiws-record-create .aiws-table-record-body { overscroll-behavior: contain; padding: 18px 20px; }
+.aiws-record-create .aiws-table-record-body > * { flex: none; }
+.aiws-root .aiws-record-create button.aiws-record-expand { display: inline-flex; align-items: center; align-self: flex-start; gap: 4px; min-height: 32px; }
+.aiws-record-create > form > :is([role='status'], [role='alert']) { margin: 0 20px 12px; overflow: auto; max-height: 5em; }
+.aiws-record-create .aiws-table-record-actions { position: static; flex: none; align-items: center; padding: 12px 20px; }
+.aiws-modal-backdrop.aiws-record-backdrop[data-phone] { padding: var(--aiws-dialog-top) 0 var(--aiws-dialog-bottom); }
+.aiws-record-backdrop[data-phone] > .aiws-dialog.aiws-record-create { width: 100%; height: 100%; max-height: 100%; border: none; border-radius: 0; }
+.aiws-record-backdrop[data-phone] .aiws-table-record-head { padding: 0 8px; }
+.aiws-record-backdrop[data-phone] .aiws-table-record-actions { padding: 10px 12px; }
+.aiws-root .aiws-record-backdrop[data-phone] button.aiws-record-expand { min-height: 44px; }
+.aiws-record-backdrop ~ .aiws-point-picker { inset: 0; }
+
 /* the record form: label above the control, side by side when there is room */
 .aiws-record-form { display: flex; flex-direction: column; gap: 10px; container-type: inline-size; min-width: 0; }
 .aiws-record-row { display: grid; grid-template-columns: 1fr; gap: 4px; min-width: 0; }
@@ -119,6 +138,30 @@
 .aiws-table-pop-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .aiws-table-pop .aiws-filter-panel, .aiws-table-pop .aiws-fields { border: none; padding: 0; margin: 0; }
 
+.aiws-table-search { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; gap: 8px; }
+.aiws-table-heading > .aiws-table-search { margin-inline-start: 10px; width: 260px; flex-wrap: nowrap; }
+.aiws-table-heading > .aiws-table-search .aiws-muted { white-space: nowrap; }
+.aiws-table-heading > .aiws-table-search .aiws-table-search-box input[type='search'] { min-height: 30px; }
+.aiws-table > .aiws-table-search { flex: none; padding: 2px 2px 8px; }
+.aiws-table-search > .aiws-muted { font-size: 12px; font-variant-numeric: tabular-nums; }
+.aiws-table-search > select { max-width: 40%; min-height: 34px; }
+.aiws-table-search-box { position: relative; flex: 1 1 9em; min-width: 0; display: flex; align-items: center; }
+.aiws-table > .aiws-table-search .aiws-table-search-box { max-width: 320px; }
+.aiws-table-search-box > svg { position: absolute; left: 10px; pointer-events: none; color: var(--cp-muted); }
+.aiws-root .aiws-table-search-box input[type='search'] { width: 100%; min-height: 34px; box-sizing: border-box; padding: 4px 34px; border-radius: 8px; }
+.aiws-table-search-box input::-webkit-search-cancel-button { display: none; }
+.aiws-table-search-box > button { position: absolute; right: 1px; }
+.aiws-table-chips .aiws-search-chip { margin-block: 2px; background: var(--aiws-selected-bg); }
+.aiws-root .aiws-search-chip button.aiws-link { min-width: 0; display: inline-flex; gap: 6px; align-items: center; text-decoration: none; }
+.aiws-search-chip svg { flex: none; }
+.aiws-search-chip button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aiws-search-chip .aiws-table-chip-remove { flex: none; }
+@media (pointer: coarse) {
+  .aiws-root .aiws-table-search-box input[type='search'], .aiws-table-search > select { min-height: 44px; font-size: 16px; }
+  .aiws-root .aiws-table-search-box input[type='search'] { padding-right: 44px; }
+  .aiws-root .aiws-search-chip button.aiws-table-chip-remove { width: 36px; height: 36px; }
+}
+
 /* filter and sort */
 .aiws-filter-panel { gap: 6px; }
 .aiws-filter-title { font-weight: 500; color: var(--cp-muted); font-size: 12px; }
@@ -128,6 +171,12 @@
 .aiws-root .aiws-filter-panel button.aiws-link { display: inline-flex; align-items: center; gap: 4px; }
 
 /* fields: the list and a field's details */
+.aiws-ctl-panel.aiws-fields-dialog { position: absolute; z-index: 74; width: min(392px, calc(100% - 16px)); max-height: min(600px, calc(100% - 16px)); overflow: hidden; }
+.aiws-fields-dialog .aiws-ctl-panel-head { cursor: grab; touch-action: none; user-select: none; }
+.aiws-fields-dialog .aiws-ctl-panel-head:active { cursor: grabbing; }
+.aiws-fields-dialog .aiws-fields { overflow-wrap: anywhere; }
+.aiws-fields-dialog .aiws-field-add > input:first-child { flex: 1 1 8em; min-width: 0; }
+.aiws-fields-dialog .aiws-field-add select { max-width: 100%; }
 .aiws-fields { border: 1px solid var(--cp-border); border-radius: 8px; padding: 6px 8px; margin-bottom: 4px; display: flex; flex-direction: column; gap: 6px; }
 .aiws-fields-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .aiws-field-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
@@ -148,11 +197,12 @@
 .aiws-field-section > span:first-child { color: var(--cp-muted); font-size: 12px; }
 .aiws-field-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .aiws-field-row button[role='radio'][aria-checked='true'] { background: var(--aiws-selected-bg); border-color: var(--aiws-selected-border); font-weight: 600; }
-.aiws-root .aiws-field-section.aiws-field-toggle, .aiws-field-toggle { flex-direction: row; align-items: center; gap: 8px; }
+.aiws-root .aiws-field-section.aiws-field-toggle, .aiws-field-toggle { display: flex; flex-direction: row; align-items: center; gap: 8px; }
 .aiws-field-migration { border: 1px solid var(--cp-border); border-radius: 6px; padding: 6px 8px; }
 .aiws-option-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .aiws-option-item { display: flex; gap: 4px; align-items: center; }
 .aiws-option-item input { flex: 1 1 auto; min-width: 0; }
+.aiws-option-item button { flex: none; white-space: nowrap; }
 .aiws-root .aiws-option-add input { width: auto; flex: 1 1 auto; }
 .aiws-option-add { display: flex; gap: 4px; }
 .aiws-field-confirm { display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--cp-danger); border-radius: 8px; padding: 8px 10px; }
@@ -311,7 +361,7 @@
 .aiws-table-heading-slot { min-width: 0; }
 /* A canvas title and the column tools occupy the same space above the field names. */
 .aiws-table > .aiws-table-heading:has(+ [data-heading-rail]) { position: absolute; inset: 0 auto auto 0; z-index: 4; }
-.aiws-table > .aiws-table-heading:has(+ [data-heading-rail] > .aiws-grid-edge.is-right) { top: 12px; }
+.aiws-table > .aiws-table-heading:not(:has(> .aiws-table-search)):has(+ [data-heading-rail] > .aiws-grid-edge.is-right) { top: 12px; }
 .aiws-table > .aiws-table-heading:has(+ [data-heading-rail]) .aiws-fblock-title { padding-block: 0; }
 /* Leave the field label below the grip tappable before a column is selected. */
 .aiws-table-heading + [data-heading-rail] { --idle-grip-offset: min(50%, 11px); }

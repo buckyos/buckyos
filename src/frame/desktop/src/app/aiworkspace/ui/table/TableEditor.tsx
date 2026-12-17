@@ -21,7 +21,7 @@ import { LiveField, type FormField } from './RecordForm'
 import { RecordRelations } from './RecordRelations'
 import { relationsOf } from './relations'
 import { useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { CalendarClock, ClipboardCopy, Columns3, IndentDecrease, IndentIncrease, Kanban, LayoutGrid, ListChecks, ListFilter, ListTree, Lock, MoreHorizontal, Plus, Rows3, X } from 'lucide-react'
+import { CalendarClock, ClipboardCopy, Columns3, IndentDecrease, IndentIncrease, Kanban, LayoutGrid, ListChecks, ListFilter, ListTree, Lock, MoreHorizontal, Plus, Rows3, Search, X } from 'lucide-react'
 import { LockScope } from '../blocks/editors'
 import { BlockTitle } from '../blocks/BlockTitle'
 import { useFlowBlock } from '../blocks/flowContext'
@@ -49,7 +49,7 @@ import { paramExpression, useViewParams } from '../controls/schedule/params'
 import { useLinkedRecord, chronological } from '../controls/schedule/state'
 import { viewKey } from '../controls/data/viewState'
 import { useTableBase } from '../baseDate'
-import { FieldManager } from '../FieldManager'
+import { FieldManager, FloatingFields } from '../FieldManager'
 import { quickColumnOps, insertColumnId } from '../fieldOps'
 import { copyDeferredWithCommand } from '../canvas/transfer'
 import { COPY_LIMIT, tableClipboard } from '../import/copyTable'
@@ -59,7 +59,7 @@ import { TablePager, isFolded, type Folding, type PagerQuery } from '../tablePag
 import { PhoneEditBar } from './EditBar'
 import { FilterSortPanel } from './FilterPanel'
 import {
-  blockColumns, cellEditId, writeCell, conditionText, conditionsOf, layoutsFor, listedOf, personalColumns, personalOf, personalView, recordTitle, sortText, titleFieldOf, withoutCondition,
+  blockColumns, cellEditId, writeCell, conditionText, conditionsOf, layoutsFor, listedOf, personalColumns, personalOf, personalView, recordSearch, recordTitle, sortText, titleFieldOf, withoutCondition,
   type Column, type ColumnEntry, type PersonalColumns, type SessionView, type TableEditorSize, type TableLayout,
 } from './model'
 import { publishTableCurrent } from './current'
@@ -176,10 +176,14 @@ function useTableData({ cell, sourceMode }: TableEditorBodyProps) {
     [config?.card, entries, payload.group])
   const summaryTree = asTree && card?.mode === 'summary'
   const [query, setQuery] = useState('')
-  const textFields = summaryTree ? [...new Set([card.title, card.summary].flatMap(f => f?.type === 'text' ? [f.field_id] : []))] : []
-  const search: FilterNode | null = textFields.length && query.trim()
-    ? { op: 'or', args: textFields.map(field_id => ({ op: 'cmp', field_id, operator: 'contains', value: query.trim() })) } : null
-  const searching = Boolean(summaryTree && (search || sessionView.filter || payload.filter))
+  const [fieldId, setFieldId] = useState('')
+  const searchFields = useMemo(() => summaryTree
+    ? [...new Set([card.title, card.summary].flatMap(f => f?.type === 'text' ? [f] : []))]
+    : entries.filter(({ field, shown }) => shown && field.type !== 'json' && (field.type !== 'object_ref' || field.ref_purpose === 'record')).map(e => e.field),
+  [summaryTree, card, entries])
+  const searchField = searchFields.length > 32 ? searchFields.find(f => f.field_id === fieldId) ?? searchFields[0] : undefined
+  const search = useMemo(() => recordSearch(store.core, searchField ? [searchField] : searchFields, query), [store, searchFields, searchField, query])
+  const searching = Boolean(search || (summaryTree && (sessionView.filter || payload.filter)))
   const parentId = summaryTree && !searching && !partition ? decl?.parent_field : undefined
   const countRoots = useMemo(() => async () => parentId ? (await store.session.query({ source_id: sourceId, tree: false, limit: 1, fields: [parentId],
     filter: { op: 'cmp', field_id: parentId, operator: 'is_empty' } })).total : undefined, [store, sourceId, parentId])
@@ -295,7 +299,7 @@ function useTableData({ cell, sourceMode }: TableEditorBodyProps) {
   }, [schemaKey, pager])
 
   return {
-    invalidPartition, tableConfig, ownConfig, config, entries, fields, card, summaryTree, searchEnabled: !!textFields.length, searching,
+    invalidPartition, tableConfig, ownConfig, config, entries, fields, card, summaryTree, searchFields, searchField, setFieldId, searching,
     query, setQuery, topCount: parentId && !rootCount.error ? rootCount.data : undefined,
     tableBase, parameterValues: bound.values, stopFields: mapped.view_order ? mapped : undefined,
     schedule, fixedDay, fixed, isFixed, cellId, payload, sourceId, source, prefKey, pref, writePref, sessionView, setSessionView, sessionKey,
@@ -319,13 +323,13 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
   const titleRelease = useRef<number | undefined>(undefined)
   useEffect(() => () => window.clearTimeout(titleRelease.current), [])
   const interactiveStatic = Boolean(compact && block?.mode === 'edit' && block.depth === 0)
-  const activeBlock = (action: TableIntent) => {
+  const activeBlock = (action: TableIntent | 'add') => {
     if (!interactiveStatic || !block) return
     requestIntent(store, block.cell.entity_id, action)
     block.activateEditor()
   }
   const {
-    tableConfig, ownConfig, config, entries, fields, card, summaryTree, searchEnabled, searching, query, setQuery, topCount,
+    tableConfig, ownConfig, config, entries, fields, card, summaryTree, searchFields, searchField, setFieldId, searching, query, setQuery, topCount,
     schedule, fixedDay, fixed, isFixed, cellId, payload, sourceId, source, prefKey, pref, writePref, sessionView, setSessionView, sessionKey,
     rowOrder, pager, viewportRef, rows, rowLimit, limited, shown, decl, flat, asTree, folding, setFolded,
   } = data
@@ -351,12 +355,14 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
   const [panel, setPanel] = useState<Panel>('none')
   const [record, setRecord] = useState<RecordPanelState | null>(null)
   const [selection, setSelection] = useState<Set<string> | null>(null)
+  const [searchGroups, setSearchGroups] = useState<{ key: string; folded: string[] }>()
+  const foldedGroups = searching ? (searchGroups?.key === sessionKey ? searchGroups.folded : undefined) : pref?.foldedGroups
   const [phoneCell, setPhoneCell] = useState<CellRef | null>(null)
   const [editBar, setEditBar] = useState<CellRef | null>(null)
   const [quickEdit, setQuickEdit] = useState<{ row: QueryRow; id: string; at: AnchorRect } | null>(null)
   if (quickEdit && !shown.rows.some(row => row.record_id === quickEdit.row.record_id && !row.tree?.context)) setQuickEdit(null)
   const [reveal, setReveal] = useState<{ record: string; nonce: number }>()
-  const pops = usePop<'menu' | 'delete-selected' | 'base-date' | 'cards'>()
+  const pops = usePop<'menu' | 'delete-selected' | 'base-date' | 'cards' | 'find'>()
   // a toolbar button pressed while the Block was only selected names what to open (标准对象的交互改进 §5.2)
   const intentKey = compact && !reading ? '' : cellId
   const intent = useIntent(intentKey)
@@ -375,7 +381,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
     if (asTree || occurrence === 'card') setReveal({ record, nonce })
     if (searching) {
       setQuery('')
-      if (sessionView.filter) setSessionView({ ...sessionView, filter: null })
+      if (summaryTree && sessionView.filter) setSessionView({ ...sessionView, filter: null })
     }
     if (occurrence === 'card') { setRecord(null); return }
     if (interactiveStatic) activeBlock({ action: 'openRecord', recordId: record })
@@ -699,11 +705,18 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
       setRecord((current) => (current?.kind === 'edit' && ids.includes(current.recordId) ? null : current))
     },
   })
+  const newRecord = () => {
+    if (interactiveStatic) { activeBlock('add'); return }
+    if (!canAppend || inserting.current || record?.kind === 'new') return
+    anchor.current = null
+    setPanel('none')
+    setRecord({ kind: 'new' })
+  }
   const insertRow = async (anchorId?: string, side: Side = 'after', rowIndex?: number) => {
     const index = rowIndex ?? (anchorId ? rows.rows.findIndex((r) => r.record_id === anchorId) : undefined)
     if (interactiveStatic) { activeBlock({ action: 'insertRow', recordId: anchorId, side, rowIndex: index }); return }
     if (!canAppend || !fields || inserting.current || record?.kind === 'new') return
-    if (isFootprint) { setRecord({ kind: 'new' }); return }
+    if (isFootprint) { newRecord(); return }
     inserting.current = true
     try {
       // next to a row of a tree: its sibling, by the table's own order where it has one
@@ -777,8 +790,9 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
     }
     if (task.action === 'openRecord' && task.recordId) setRecord({ kind: 'edit', recordId: task.recordId })
   }
-  const writeByIntent = useEffectEvent(async (task: TableIntent) => {
-    if (task.action === 'insertColumn') await insertColumn(task.fieldId, task.side)
+  const writeByIntent = useEffectEvent(async (task: TableIntent | 'add') => {
+    if (task === 'add') newRecord()
+    else if (task.action === 'insertColumn') await insertColumn(task.fieldId, task.side)
     else if (task.action === 'deleteRows') await deleteRecords(task.ids ?? [])
     else if (task.action === 'deleteColumns') await deleteFields(task.ids ?? [])
     else await insertRow(task.recordId, task.side, task.rowIndex)
@@ -788,10 +802,10 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
     if (!readyIntent || consumed.current === readyIntent.seq) return
     consumed.current = readyIntent.seq
     consumeIntent(store, intentKey, readyIntent)
-    const task = readyIntent.value === 'add' ? { action: 'insertRow' as const } : readyIntent.table
+    const task = readyIntent.table
     if (task?.rowIndex !== undefined) pager.ensure(task.rowIndex)
     // eslint-disable-next-line react-hooks/set-state-in-effect -- deliver the pending canvas click once the editor holds its lock
-    if (task && WRITE_INTENTS.has(task.action)) void writeByIntent(task).catch((e) => store.notify('error', String(e)))
+    if (readyIntent.value === 'add' || (task && WRITE_INTENTS.has(task.action))) void writeByIntent(task ?? 'add').catch((e) => store.notify('error', String(e)))
   }, [readyIntent, intentKey, pager, store])
   /** This view lists the tree table flat, or as its tree again. */
   const setFlat = async (next: boolean) => {
@@ -821,6 +835,23 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
   const togglePanel = (next: Panel) => setPanel(panel === next ? 'none' : next)
   const filtered = Boolean(sessionView.filter || sessionView.sorts)
   const canFields = canStructure || columnsReason === null
+  const searchEnabled = searchFields.length > 0
+  const showSearch = searchEnabled && (typeof config?.show_search === 'boolean' ? config.show_search : summaryTree)
+  const canShareHeading = showSearch && !phone && !summaryTree && !searchField && !isFootprint && (!flow || !!flow.tableHeading)
+  const [wide, setWide] = useState(false)
+  useLayoutEffect(() => {
+    if (!root || !canShareHeading) return
+    const observer = new ResizeObserver(([entry]) => setWide(entry.contentRect.width >= 560))
+    observer.observe(root)
+    return () => observer.disconnect()
+  }, [root, canShareHeading])
+  const searchInHeading = canShareHeading && wide
+  const changeQuery = (value: string) => {
+    setReveal(undefined)
+    setSelection(null)
+    setQuery(value)
+  }
+  const findRecords = () => pops.openAt('find', pops.pop?.anchor ?? anchorOf(root))
   const filterLabel = filtered ? t('aiworkspace.data.table.filterSortSession') : payload.filter || payload.sorts?.length ? t('aiworkspace.data.table.filterSortSaved') : t('aiworkspace.data.table.filterSort')
   // what the table is: a tree, a table whose dates count from a base date
   const setupItems: (MenuItem | 'separator')[] = compact || !source.data ? [] : [
@@ -838,7 +869,8 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
       ? { id: 'table-layout-cards', label: t('aiworkspace.table.layout.showCards'), icon: <LayoutGrid size={14} />, run: () => setLayout('cards') }
       : { id: 'table-layout-grid', label: t('aiworkspace.table.layout.showGrid'), icon: <Rows3 size={14} />, run: () => setLayout('grid') },
     ...(layout !== 'board' && boardBy ? [{ id: 'table-layout-board', label: t('aiworkspace.table.layout.showBoard'), icon: <Kanban size={14} />, run: () => setLayout('board') }] : []),
-    ...(allowRow ? [{ id: 'table-add', label: t('aiworkspace.table.newRecord'), icon: <Plus size={14} />, run: () => { void insertRow() } }] : []),
+    ...(allowRow ? [{ id: 'table-add', label: t('aiworkspace.table.newRecord'), icon: <Plus size={14} />, run: newRecord }] : []),
+    ...(searchEnabled ? [{ id: 'table-find', label: t('aiworkspace.table.find'), icon: <Search size={14} />, run: findRecords }] : []),
     ...(phone && canFields ? [{ id: 'table-fields', label: t('aiworkspace.data.table.fields'), icon: <Columns3 size={14} />, run: () => togglePanel('fields') }] : []),
     { id: 'table-select', label: t('aiworkspace.table.selection.start'), icon: <ListChecks size={14} />, run: () => setSelection(new Set()) },
     { id: 'table-copy', label: t('aiworkspace.data.table.copyAsTable'), icon: <ClipboardCopy size={14} />, run: () => copyRows(null) },
@@ -848,7 +880,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
   const tools: ToolbarItem[] | null = compact || !source.data ? null : [
     { kind: 'button', id: 'table-filter', icon: ListFilter, label: filterLabel, active: panel === 'filter' || filtered, run: () => togglePanel('filter') },
     ...(canFields ? [{ kind: 'button' as const, id: 'table-fields', icon: Columns3, label: t('aiworkspace.data.table.fields'), active: panel === 'fields', run: () => togglePanel('fields') }] : []),
-    ...(canAppend ? [{ kind: 'button' as const, id: 'table-add', icon: Plus, label: t('aiworkspace.data.record.add'), active: record?.kind === 'new', run: () => { void insertRow() } }] : []),
+    ...(canAppend ? [{ kind: 'button' as const, id: 'table-add', icon: Plus, label: t('aiworkspace.data.record.add'), active: record?.kind === 'new', run: newRecord }] : []),
     { kind: 'button', id: 'table-copy', icon: ClipboardCopy, label: t('aiworkspace.data.table.copyAsTable'), run: () => copyRows(null) },
     { kind: 'menu', id: 'table-more', icon: MoreHorizontal, label: t('aiworkspace.table.more'), onPick: (value) => (menuItems.find((item) => item !== 'separator' && item.id === value) as MenuItem | undefined)?.run(),
       items: menuItems.flatMap((item) => (item === 'separator' || item.id === 'table-copy' || item.id === 'table-fields' || item.disabled ? [] : [{ value: item.id, label: item.label }])) },
@@ -938,7 +970,7 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
   const maxHeight = size !== 'embedded' || canvasGrid ? null : compact ? 220 : phone ? 520 : 420
   const filterPanel = (
     <FilterSortPanel
-      key={sessionKey}
+      key={JSON.stringify(sessionView)}
       fields={fields}
       session={sessionView}
       base={base}
@@ -1015,12 +1047,36 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
   const showTopCount = summaryTools && (searching || topCount !== undefined)
   const mobileActions = summaryTools && layout === 'cards' && flow && phone && !inlineTools
   const countLabel = searching ? t('aiworkspace.table.card.matches', { count: rows.matched }) : t('aiworkspace.table.card.roots', { count: topCount ?? 0 })
+  const activeSearch = searchEnabled && !!query.trim()
+  const searchLabel = t(summaryTree ? 'aiworkspace.table.card.search' : 'aiworkspace.table.search')
+  const searchInput = (dialog: boolean) => (
+    <div className="aiws-table-search" onKeyDown={event => event.stopPropagation()} onPaste={event => event.stopPropagation()}>
+      {searchField && <select aria-label={t('aiworkspace.table.searchField')} value={searchField.field_id}
+        onChange={e => { setFieldId(e.target.value); changeQuery(query) }}>
+        {searchFields.map(f => <option key={f.field_id} value={f.field_id}>{f.name}</option>)}
+      </select>}
+      <div className="aiws-table-search-box">
+        <Search size={15} aria-hidden="true" />
+        <input type="search" autoFocus={dialog} aria-label={searchLabel} placeholder={searchLabel}
+          data-testid={dialog ? 'aiws-table-find-input' : summaryTree ? 'aiws-card-search' : `aiws-table-search-${tableId}`}
+          value={query} onChange={e => changeQuery(e.target.value)}
+          onKeyDown={e => {
+            if (e.nativeEvent.isComposing) return
+            if (e.key === 'Escape') { e.preventDefault(); changeQuery('') }
+            if (e.key === 'Enter' && dialog) { e.preventDefault(); pops.close() }
+          }} />
+        {query && <button type="button" className="aiws-table-btn" aria-label={t('aiworkspace.table.clearSearch')} title={t('aiworkspace.table.clearSearch')}
+          onClick={e => { e.currentTarget.parentElement?.querySelector('input')?.focus(); changeQuery('') }}><X size={15} aria-hidden="true" /></button>}
+      </div>
+      {activeSearch && !rows.error && !rows.loading && (dialog || !summaryTools) && <span role="status" className="aiws-muted">{countLabel}</span>}
+    </div>
+  )
   const focusTarget = (payload.config?.focus_target as { entity_id?: string } | undefined)?.entity_id
   const heading = <TableHeading setupCards={(canEditView || sourceMode) ? at => pops.openAt('cards', at) : undefined} layout={layout} setLayout={setLayout} layouts={boardBy ? layouts : layouts.filter((mode) => mode !== 'board')}
     displays={sourceMode ? undefined : displays} display={typeof payload.config?.display === 'string' ? payload.config.display : undefined}
     applyDisplay={canEditView && !partition ? (id) => { void applyDisplay(id).catch((e) => store.notify('error', describeError(e))) } : undefined}
     saveDisplay={canEditView && canStructure && !sourceMode ? saveDisplay : undefined} fields={fields.length} records={source.data.content.record_count} source={entity?.title ?? entity?.name ?? sourceId}
-    styles={styles} itemStyle={appearance.itemStyle} defaultLayout={appearance.layout} reason={reason} showHeader={appearance.showHeader} style={appearance.style}
+    styles={styles} itemStyle={appearance.itemStyle} defaultLayout={appearance.layout} reason={reason} showHeader={appearance.showHeader} showSearch={searchEnabled ? showSearch : undefined} style={appearance.style}
     setAppearance={canEditView || sourceMode ? (patch) => { void saveAppearance(patch).catch((e) => store.notify('error', String(e))) } : undefined}
     title={block ? <BlockTitle cell={block.cell} title={title} canRename={canRename}
       select={flow ? undefined : selectTitle} finishRename={!flow && block.editorActive ? block.deactivateEditor : undefined} /> : <strong>{title}</strong>}>
@@ -1029,10 +1085,12 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
     </span>}
     {itemFields && payload.bindings?.footprints && (itemFields.mine || checkin) &&
       <FootprintActions cellId={cellId} bindings={payload.bindings} source={sourceId} fields={itemFields} item={visit} close={() => setVisit(undefined)} />}
-    {isFootprint && allowRow && <button type="button" className="aiws-table-btn aiws-foot-shortcut" data-testid="aiws-add-footprint" onClick={() => void insertRow()}><Plus size={14} />{t('aiworkspace.foot.add')}</button>}
+    {isFootprint && allowRow && <button type="button" className="aiws-table-btn aiws-foot-shortcut" data-testid="aiws-add-footprint" onClick={newRecord}><Plus size={14} />{t('aiworkspace.foot.add')}</button>}
+    {searchInHeading && searchInput(false)}
     {inlineTools && tableTools}
-    {(compact || layout === 'cards' || !rows.total) && (!inlineTools || !tableTools) && !flow && <button type="button" className="aiws-table-tool" aria-label={t('aiworkspace.table.more')} data-testid={`aiws-table-heading-menu-${tableId}`}
-      onClick={(e) => pops.open('menu', e.currentTarget)}><MoreHorizontal size={16} /></button>}
+    {(compact || layout === 'cards' || !rows.total) && (!inlineTools || !tableTools) && (!flow || (compact && searchEnabled && block?.mode === 'view')) &&
+      <button type="button" className="aiws-table-tool" aria-label={t('aiworkspace.table.more')} data-testid={`aiws-table-heading-menu-${tableId}`}
+        onClick={(e) => pops.open('menu', e.currentTarget)}><MoreHorizontal size={16} /></button>}
   </TableHeading>
   return (
     <RecordPartitionContext.Provider value={partition}>
@@ -1071,17 +1129,23 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
         roster={payload.bindings?.roster?.entity_id} filter={sessionView.filter} set={filter => setSessionView({ ...sessionView, filter })} />}
       {addedOutside && <div role="status">{t('aiworkspace.table.insertedElsewhere')} <button type="button" onClick={() => setRecord({ kind: 'edit', recordId: addedOutside })}>{t('aiworkspace.table.openInserted')}</button></div>}
       {!inlineTools && !mobileActions && tableTools}
+      {showSearch && !summaryTools && !searchInHeading && searchInput(false)}
       {summaryTools && <div className="aiws-card-tools">
-        {searchEnabled && <input type="search" data-testid="aiws-card-search" aria-label={t('aiworkspace.table.card.search')} placeholder={t('aiworkspace.table.card.search')}
-          value={query} onChange={e => { setReveal(undefined); setQuery(e.target.value) }} />}
+        {showSearch && searchInput(false)}
         {mobileActions && tableTools}
-        {allowRow && <button type="button" className="aiws-link" data-testid="aiws-card-add" onClick={() => void insertRow()}>
+        {allowRow && <button type="button" className="aiws-link" data-testid="aiws-card-add" onClick={newRecord}>
           <Plus size={15} />{typeof config?.add_label === 'string' ? config.add_label : t('aiworkspace.table.newRecord')}
         </button>}
         {!mobileActions && !rows.loading && showTopCount && <span className="aiws-muted" data-testid="aiws-card-count">{countLabel}</span>}
       </div>}
-      {((!compact && (showReason || chips.length > 0)) || (compact && filtered)) && (
+      {((!showSearch && activeSearch) || (!compact && (showReason || chips.length > 0)) || (compact && filtered)) && (
         <div className="aiws-table-chips" data-testid={`aiws-table-chips-${tableId}`}>
+          {!showSearch && activeSearch && <span className="aiws-chip aiws-table-chip aiws-search-chip">
+            <button type="button" className="aiws-link" onClick={e => pops.open('find', e.currentTarget)} title={t('aiworkspace.table.find')}>
+              <Search size={13} aria-hidden="true" /><span>{searchField ? searchField.name + ' · ' : ''}{query.trim()}</span>
+            </button>
+            <button type="button" className="aiws-table-chip-remove" aria-label={t('aiworkspace.table.clearSearch')} onClick={() => changeQuery('')}><X size={12} aria-hidden="true" /></button>
+          </span>}
           {showReason && <span className="aiws-chip aiws-table-reason" data-testid={`aiws-table-readonly-${tableId}`} title={reason ?? undefined}><Lock size={12} aria-hidden="true" />{reason}</span>}
           {chips.filter(chip => !compact || chip.kind === 'session').map((chip) => (
             <span key={chip.key} className={`aiws-chip aiws-table-chip${chip.kind === 'session' ? ' aiws-chip-warn' : ''}`} data-testid="aiws-table-chip" data-kind={chip.kind} title={chip.kind === 'session' ? t('aiworkspace.data.table.sessionConditions') : t('aiworkspace.table.chip.saved')}>
@@ -1106,7 +1170,9 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
       )}
       {tree.note}
       {panel === 'filter' && !inSheet && filterPanel}
-      {panel === 'fields' && !inSheet && fieldManager}
+      {panel === 'fields' && !inSheet && (
+        <FloatingFields table={root} label={t('aiworkspace.data.table.fields')} onClose={() => setPanel('none')}>{fieldManager}</FloatingFields>
+      )}
       {panel !== 'none' && inSheet && (
         <SheetPanel label={panel === 'filter' ? t('aiworkspace.data.table.filterSort') : t('aiworkspace.data.table.fields')} testId={`aiws-table-sheet-${panel}`} onClose={() => setPanel('none')}>
           {panel === 'filter' ? filterPanel : fieldManager}
@@ -1138,11 +1204,12 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
           else setRecord({ kind: 'edit', recordId: row.record_id, focusField: field.field_id })
         } : undefined} stopFields={data.stopFields} onCheckin={checkin} card={card} reading={reading} singleDay={fixedDay !== null || schedule.params.definitions.some(d => d.type === 'date' && schedule.params.values[d.id] != null && schedule.params.values[d.id] !== d.all_value)}
           bindings={payload.bindings} itemFields={payload.config?.item_fields}
-          foldedGroups={pref?.foldedGroups} onFoldGroup={(id, fold) => {
-            const next = new Set(pref?.foldedGroups)
+          foldedGroups={foldedGroups} onFoldGroup={(id, fold) => {
+            const next = new Set(foldedGroups)
             if (fold) next.add(id)
             else next.delete(id)
-            writePref({ foldedGroups: next.size ? [...next] : undefined })
+            if (searching) setSearchGroups({ key: sessionKey, folded: [...next] })
+            else writePref({ foldedGroups: next.size ? [...next] : undefined })
           }}
           highlight={highlight} revealKey={reveal?.nonce} key={itemStyle?.id} itemStyle={itemStyle} sourceId={sourceId} tableId={tableId} fields={fields} columns={columns} titleField={columns.some(c => c.field.field_id === titleField?.field_id) ? titleField : undefined} rows={shown} pager={pager} scrollRef={scrollRef} maxHeight={maxHeight}
           selection={selection} onToggle={toggle} onStartSelect={(id) => setSelection(new Set([id]))} onOpen={(id) => { if (interactiveStatic && !reading) activeBlock({ action: 'openRecord', recordId: id }); else setRecord({ kind: 'edit', recordId: id }) }} annotatedRecords={annotatedSet}
@@ -1177,10 +1244,10 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
           onCopy={(recordIds, fieldIds) => copyRows(recordIds ? new Set(recordIds) : null, fieldIds)}
           base={base} tree={tree.grid} onAskDeleteRows={!interactiveStatic && tree.askDelete ? tree.askDelete : undefined} />
       )}
-      {(!compact || reading || typeof payload.config?.empty_text === 'string') && !rows.error && !pending && rows.done && rows.total === 0 &&
+      {(!compact || reading || activeSearch || typeof payload.config?.empty_text === 'string') && !rows.error && !pending && rows.done && rows.total === 0 &&
         <div className="aiws-muted aiws-table-empty" data-testid={`aiws-table-empty-${tableId}`}>
           {isFootprint && itemStyle?.id === 'footprint.passport' && <b data-testid="aiws-passport-empty">{t('aiworkspace.foot.stamp')} · 0 </b>}
-          {typeof payload.config?.empty_text === 'string' ? payload.config.empty_text :
+          {activeSearch ? t('aiworkspace.table.noMatches') : typeof payload.config?.empty_text === 'string' ? payload.config.empty_text :
             canAppend ? t('aiworkspace.table.emptyAdd') : t('aiworkspace.table.empty')}
         </div>}
       {selection ? (
@@ -1207,6 +1274,14 @@ function TableEditorSession({ cell, sourceMode, size, awaitingLock, readOnly, re
         </div>
       )}
       {pops.pop?.kind === 'menu' && <TableMenu anchor={pops.pop.anchor} onClose={pops.close} label={t('aiworkspace.table.more')} items={menuItems} testId={`aiws-table-menu-pop-${tableId}`} />}
+      {pops.pop?.kind === 'find' && searchEnabled && (
+        <TablePop anchor={pops.pop.anchor} onClose={pops.close} label={t('aiworkspace.table.find')} testId="aiws-table-find-dialog" width={368}>
+          {searchInput(true)}
+          <div className="aiws-table-pop-actions">
+            <button type="button" className="is-primary" onClick={pops.close}>{t('aiworkspace.table.viewMatches')}</button>
+          </div>
+        </TablePop>
+      )}
       {pops.pop?.kind === 'delete-selected' && selection && (
         <ConfirmPop anchor={pops.pop.anchor} title={t('aiworkspace.table.selection.deleteAsk', { count: selection.size })} detail={t('aiworkspace.table.undoHint')} confirm={t('aiworkspace.common.delete')}
           onConfirm={() => { void deleteSelected() }} onClose={pops.close} />

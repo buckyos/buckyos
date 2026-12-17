@@ -311,7 +311,7 @@ test('annotations, field and option management, migration pre-check, broken view
 
   // rename a field in its details (UI 框架 PRD §7.3): same field_id, both views and the annotation keep pointing at it (V08)
   await page.getByTestId('aiws-fields-cell-all-tasks').click()
-  const manager = all.getByTestId('aiws-field-manager')
+  const manager = page.getByRole('dialog').getByTestId('aiws-field-manager')
   const detail = async (fieldId: string) => { await manager.getByTestId(`aiws-field-open-${fieldId}`).click(); await expect(manager.getByTestId('aiws-field-detail')).toHaveAttribute('data-field-id', fieldId) }
   const back = () => manager.getByTestId('aiws-field-back').click()
   await detail('owner')
@@ -755,21 +755,23 @@ test('a new table from the UI: add record, boolean / multi-select / datetime / n
   const first = created[0].record_id
 
   await page.getByTestId(`aiws-fields-${cellId}`).click()
+  const manager = page.getByRole('dialog').getByTestId('aiws-field-manager')
   for (const [name, type] of [['完成', 'boolean'], ['标签', 'multi_select'], ['提醒', 'datetime'], ['数量', 'number']]) {
-    await page.getByLabel('新字段名').fill(name)
-    await page.getByLabel('新字段类型').selectOption(type)
-    await page.getByTestId('aiws-add-field').click()
+    await manager.getByLabel('新字段名').fill(name)
+    await manager.getByLabel('新字段类型').selectOption(type)
+    await manager.getByTestId('aiws-add-field').click()
     await expect(frame.locator('.aiws-th').filter({ hasText: name })).toBeVisible()
   }
   const fields = (await api.rpc(ALICE, 'doc.read', { workspace_id: workspaceId, entity_id: sourceId })).content.fields as { field_id: string; name: string }[]
   const id = (name: string) => fields.find((field) => field.name === name)?.field_id as string
-  await frame.getByTestId(`aiws-field-open-${id('标签')}`).click()
+  await manager.getByTestId(`aiws-field-open-${id('标签')}`).click()
   for (const label of ['家', '工作']) {
-    await page.getByLabel(`新选项 ${id('标签')}`).fill(label)
-    await page.getByLabel(`新选项 ${id('标签')}`).press('Enter')
-    await expect(frame.getByTestId('aiws-field-detail').locator('.aiws-option-item input').last()).toHaveValue(label)
+    await manager.getByLabel(`新选项 ${id('标签')}`).fill(label)
+    await manager.getByLabel(`新选项 ${id('标签')}`).press('Enter')
+    await expect(manager.getByTestId('aiws-field-detail').locator('.aiws-option-item input').last()).toHaveValue(label)
   }
   await page.getByTestId(`aiws-fields-${cellId}`).click()
+  await expect(manager).toHaveCount(0)
   const checkbox = frame.getByTestId(`aiws-cell-${first}-${id('完成')}`).getByRole('checkbox')
   await checkbox.check()
   await expect(checkbox).toBeChecked()

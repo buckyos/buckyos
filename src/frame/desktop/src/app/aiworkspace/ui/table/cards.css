@@ -152,7 +152,7 @@
 .aiws-card-actions > .aiws-link:last-child { margin-inline-start: auto; }
 .aiws-card-actions button[aria-label] { min-width: 34px; justify-content: center; }
 .aiws-card-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 6px; }
-.aiws-root .aiws-card-tools input[type=search] { flex: 1 1 10em; min-width: 0; max-width: 100%; min-height: 36px; }
+.aiws-card-tools .aiws-table-search { flex: 1 1 10em; }
 .aiws-card-tools .aiws-link { display: inline-flex; align-items: center; gap: 3px; min-height: 36px; font-weight: 600; }
 .aiws-card-tools .aiws-muted { font-size: .85em; }
 .aiws-card-tail .aiws-pill, .aiws-card-options .aiws-pill {
@@ -162,14 +162,13 @@
 .aiws-flow .aiws-fblock:has(.aiws-card-tools .aiws-table-bar) > .aiws-blockui-titleline { margin-right: 0; }
 .aiws-flow .aiws-fblock:has(.aiws-card-tools .aiws-table-bar) .aiws-fblock-title { white-space: normal; overflow-wrap: anywhere; }
 .aiws-flow .aiws-fblock[data-view=table] .aiws-card-tools > .aiws-table-bar { position: static; flex: none; gap: 0; }
-.aiws-root .aiws-flow .aiws-card-tools:has(.aiws-table-bar) input[type=search] { flex-basis: 6em; }
+.aiws-flow .aiws-card-tools:has(.aiws-table-bar) .aiws-table-search { flex-basis: 6em; }
 .aiws-table-heading .aiws-card-badge {
   order: -1; flex: none; font-size: .82em; font-weight: 600; padding: 2px 6px; border-radius: 6px;
   color: var(--cp-muted); background: var(--cp-surface-2);
 }
 .aiws-table-heading:has(.aiws-card-badge) .aiws-table-heading-title { order: -2; }
 .aiws-flow .aiws-fblock:has(.aiws-card-tools) .aiws-table-heading { padding-inline: 0; }
-.aiws-card-tools input[type=search] { box-sizing: border-box; }
 .aiws-mapped-cards[data-mode=summary] .aiws-table-card-item:has(.aiws-card-actions:not(:empty)) > .aiws-table-card { padding-block-end: 3px; }
 .aiws-card-body[data-mode=summary] .aiws-card-tail { gap: 2px; }
 @container card (min-width: 318px) and (max-width: 31em) {

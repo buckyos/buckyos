@@ -2,8 +2,10 @@
  * record form, the previous / next record of the view, and the record's ⋯ — comment, copy its link, delete (asked
  * first). A new record's empty form adds it in one Commit, or adds it and starts the next. */
 
-import { useWorkspaceRoot } from '../window'
-import { useMobileBackHandler } from '../../../../desktop/windows/MobileNavContext'
+import FocusTrap from '@mui/material/Unstable_TrapFocus'
+import { inFront, useWorkspaceRoot, useWorkspaceWindow } from '../window'
+import { useMobileBackHandler, useMobileHeader } from '../../../../desktop/windows/MobileNavContext'
+import { usePhoneViewport } from '../phone/titleRow'
 import { VisitPhotos } from '../controls/schedule/LinkedPhotos'
 import { LinkedFootprints } from '../controls/data/LinkedFootprints'
 import { FootprintLayer, FootprintPanel } from './FootprintPanel'
@@ -85,10 +87,14 @@ export interface TableRecordPanelProps {
 }
 
 export function TableRecordPanel(props: TableRecordPanelProps) {
+  const { t } = useAiwsText()
   const phone = usePhone()
   const footprint = props.schemaId === 'buckyos.footprint@1'
   const checkin = footprint && props.state.kind === 'new'
-  useOverlayMounted(phone && !checkin)
+  const creating = !footprint && props.state.kind === 'new'
+  const viewport = usePhoneViewport(phone && creating)
+  useMobileHeader(phone && creating ? {} : null, undefined, { cover: true, keepTitle: true })
+  useOverlayMounted(creating || (phone && !checkin))
   const { onClose } = props
   const record = useRef<HTMLDivElement>(null)
   useMobileBackHandler(phone && !checkin ? () => {
@@ -97,19 +103,28 @@ export function TableRecordPanel(props: TableRecordPanelProps) {
     else onClose()
   } : null)
   const root = useWorkspaceRoot()
+  const windowId = useWorkspaceWindow()
+  const active = useCallback(() => inFront(windowId), [windowId])
   const host = props.host ?? root
   const body = footprint ? <FootprintPanel key={props.state.kind === 'edit' ? props.state.recordId : 'new'} {...props} /> : props.state.kind === 'new' ? <NewRecord {...props} /> : <EditRecord {...props} recordId={props.state.recordId} />
   const panel = (
-    <div ref={record} className={`aiws-table-record${phone ? ' is-phone' : ''}`} role="dialog" aria-modal={phone || checkin ? 'true' : undefined} data-testid="aiws-table-record-panel"
+    <div ref={record} className={creating ? 'aiws-dialog aiws-record-create' : `aiws-table-record${phone ? ' is-phone' : ''}`} role="dialog" aria-modal={phone || props.state.kind === 'new' || undefined}
+      aria-label={creating ? t('aiworkspace.table.record.newTitle') : undefined} tabIndex={creating ? -1 : undefined} data-testid="aiws-table-record-panel"
       data-mode={props.state.kind} data-record-id={props.state.kind === 'edit' ? props.state.recordId : undefined}
-      onKeyDown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented) { event.stopPropagation(); onClose() } }}
+      onKeyDown={(event) => { if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing) { event.stopPropagation(); onClose() } }}
       onPointerDown={(event) => event.stopPropagation()}>
       {body}
     </div>
   )
+  if (creating) return createPortal(
+    <div ref={viewport} className="aiws-modal-backdrop aiws-record-backdrop" data-phone={phone || undefined}
+      onPointerDown={event => event.stopPropagation()}
+      onKeyDown={event => event.stopPropagation()}
+      onClick={event => { event.stopPropagation(); if (event.target === event.currentTarget) onClose() }}>
+      <FocusTrap open isEnabled={active}>{panel}</FocusTrap>
+    </div>, host)
   return createPortal(checkin ? <FootprintLayer active onClose={onClose}>{panel}</FootprintLayer> : panel, host)
 }
-
 
 function PanelHead({ title, onClose, children }: { title: string; onClose: () => void; children?: ReactNode }) {
   const { t } = useAiwsText()
@@ -280,7 +295,7 @@ function NewRecord({ state, sourceId, fields, titleField, schemaId, canAppend, r
   const unseen = Object.fromEntries(Object.entries(starts ?? {}).filter(([id]) => !asked.some((field) => field.id === id)))
   const values = { ...unseen, ...preset, ...draft.values }
   const missing = missingRecordFields(store.core, fields, schemaId, values)
-  const [expanded, setExpanded] = useState(false)
+  const [expanded, setExpanded] = useState(missing.length === 0)
   const visible = form || schemaId === PLACE_SCHEMA_ID ? asked : asked.filter((field) => expanded || missing.includes(field.id) || field.id in draft.drafts || field.id in draft.errors)
   const pairs = plan.entries.flatMap((entry) => (entry.kind === 'editor' ? [[asked.find((f) => f.id === entry.fields.lat.field_id), asked.find((f) => f.id === entry.fields.lon.field_id)] as const] : []))
   const [status, setStatus] = useState<{ kind: 'error' | 'info'; text: string } | null>(null)
@@ -340,17 +355,19 @@ function NewRecord({ state, sourceId, fields, titleField, schemaId, canAppend, r
   return (
     <>
       <PanelHead title={t('aiworkspace.table.record.newTitle')} onClose={onClose} />
-      <form className="aiws-table-record-body" onSubmit={(event) => { event.preventDefault(); void add(false) }}>
-        {!canAppend && <div className="aiws-muted aiws-table-record-note">{readOnlyReason ?? t('aiworkspace.table.readOnly.noAppend')}</div>}
-        {place && <PlacePasteInput key={recordId} paste={paste} autoFocus={focusPaste} disabled={pending} sourceId={sourceId} titleField={titleField} onOpen={onOpen} />}
-        {parent && <div className="aiws-record-row" data-testid="aiws-record-parent">
-          <span className="aiws-record-label">{parent.name}</span>
-          <RecordRefDisplay field={parent} value={preset[parent.field_id]} variant="name" />
-        </div>}
-        {visible.length === 0 && <div className="aiws-muted">{t('aiworkspace.data.record.noRequired')}</div>}
-        <DraftRecordForm key={round} autoFocusFirst={!focusPaste} prefill={form?.prefill_title_from && titleField ? { from: form.prefill_title_from, title: titleField.field_id } : undefined} fields={visible.map((field) => missing.includes(field.id) ? { ...field, def: { ...field.def, required: true } } : field)} draft={draft} ariaLabel={(name) => t('aiworkspace.data.record.newAria', { name })}
-          parts={form || schemaId === PLACE_SCHEMA_ID ? formParts(plan.entries, (title, lat, lon) => <PointDraft title={title} lat={lat} lon={lon} draft={draft} />, (id) => asked.find((f) => f.id === id)) : undefined} />
-        {!expanded && visible.length < asked.length && <button type="button" onClick={() => setExpanded(true)} data-testid="aiws-table-record-expand">{t('aiworkspace.table.record.expandFields')}</button>}
+      <form onSubmit={(event) => { event.preventDefault(); void add(false) }}>
+        <div className="aiws-table-record-body">
+          {!canAppend && <div className="aiws-muted aiws-table-record-note">{readOnlyReason ?? t('aiworkspace.table.readOnly.noAppend')}</div>}
+          {place && <PlacePasteInput key={recordId} paste={paste} autoFocus={focusPaste} disabled={pending} sourceId={sourceId} titleField={titleField} onOpen={onOpen} />}
+          {parent && <div className="aiws-record-row" data-testid="aiws-record-parent">
+            <span className="aiws-record-label">{parent.name}</span>
+            <RecordRefDisplay field={parent} value={preset[parent.field_id]} variant="name" />
+          </div>}
+          {visible.length === 0 && <div className="aiws-muted">{t('aiworkspace.data.record.noRequired')}</div>}
+          <DraftRecordForm key={round} autoFocusFirst={!focusPaste} prefill={form?.prefill_title_from && titleField ? { from: form.prefill_title_from, title: titleField.field_id } : undefined} fields={visible.map((field) => missing.includes(field.id) ? { ...field, def: { ...field.def, required: true } } : field)} draft={draft} ariaLabel={(name) => t('aiworkspace.data.record.newAria', { name })}
+            parts={form || schemaId === PLACE_SCHEMA_ID ? formParts(plan.entries, (title, lat, lon) => <PointDraft title={title} lat={lat} lon={lon} draft={draft} />, (id) => asked.find((f) => f.id === id)) : undefined} />
+          {!expanded && visible.length < asked.length && <button type="button" className="aiws-link aiws-record-expand" onClick={() => setExpanded(true)} data-testid="aiws-table-record-expand"><ChevronDown size={15} aria-hidden="true" />{t('aiworkspace.table.record.expandFields')}</button>}
+        </div>
         {status && <div className={status.kind === 'error' ? 'aiws-error' : 'aiws-muted'} role={status.kind === 'error' ? 'alert' : 'status'} data-testid="aiws-table-record-status">{status.text}</div>}
         <div className="aiws-table-record-actions">
           <button type="button" onClick={onClose}>{t('aiworkspace.common.cancel')}</button>

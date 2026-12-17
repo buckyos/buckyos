@@ -31,7 +31,7 @@ function SaveDisplay({ save }: { save: (title: string) => Promise<void> }) {
   </form>
 }
 
-export function TableHeading({ setupCards, title, layout, setLayout, layouts, displays, display, applyDisplay, saveDisplay, source, fields, records, reason, showHeader, style, setAppearance, defaultLayout, itemStyle, styles, children }: {
+export function TableHeading({ setupCards, title, layout, setLayout, layouts, displays, display, applyDisplay, saveDisplay, source, fields, records, reason, showHeader, showSearch, style, setAppearance, defaultLayout, itemStyle, styles, children }: {
   title: ReactNode; layout: TableLayout; setLayout: (layout: TableLayout) => void
   /** The display modes this view can take. */
   layouts: readonly TableLayout[]
@@ -40,11 +40,12 @@ export function TableHeading({ setupCards, title, layout, setLayout, layouts, di
   applyDisplay?: (id: string) => void
   saveDisplay?: (title: string) => Promise<void>
   source: string; fields: number; records: number; reason?: string | null; showHeader: boolean; style: GridStyle
+  showSearch?: boolean
   setupCards?: (anchor: ReturnType<typeof anchorOf>) => void
   defaultLayout?: string
   styles?: readonly ItemStyle[]
   itemStyle?: string
-  setAppearance?: (change: { layout?: TableLayout | null; item_style?: string; show_header?: boolean; grid_style?: GridStyle }) => void
+  setAppearance?: (change: { layout?: TableLayout | null; item_style?: string; show_header?: boolean; show_search?: boolean; grid_style?: GridStyle }) => void
   children?: ReactNode
 }) {
   const { t } = useAiwsText()
@@ -86,6 +87,8 @@ export function TableHeading({ setupCards, title, layout, setLayout, layouts, di
           {(['default', 'auto', ...(styles ?? []).map(s => s.id)] as const).map(id => <option value={id} key={id}>{t(itemLabels[id])}</option>)}
         </select></label>}
         <label><input type="checkbox" checked={showHeader} disabled={!setAppearance} onChange={(e) => setAppearance?.({ show_header: e.target.checked })} />{t('aiworkspace.table.showHeader')}</label>
+        {showSearch !== undefined && <label><input type="checkbox" checked={showSearch} disabled={!setAppearance} data-testid="aiws-table-show-search"
+          onChange={(e) => setAppearance?.({ show_search: e.target.checked })} />{t('aiworkspace.table.showSearch')}</label>}
         <label>{t('aiworkspace.table.style')} <select value={style} disabled={!setAppearance} onChange={(e) => setAppearance?.({ grid_style: e.target.value as GridStyle })}>
           {(['grid', 'striped', 'lines'] as const).map((item) => <option key={item} value={item}>{t(styleLabels[item])}</option>)}</select></label>
       </div>

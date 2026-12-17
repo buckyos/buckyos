@@ -31,11 +31,11 @@ import type { Rect } from '../canvas/render/camera'
 import { renameBase, renameSurface, setSurfaceBackground, surfaceWriteReason, useSurfaceConfig } from '../canvas/surfaceManage'
 import { PaletteGrid } from '../canvas/tools'
 import { batchable, changeLabel, FieldControl, fieldsOf, PropertyControl, readOnlyOf, valueOf, writeFieldAll } from './properties'
+import { besideRect } from './besideRect'
 import './blockui.css'
 
 const WIDTH = 320
 const MAX_HEIGHT = 560
-const GAP = 12
 
 /** Pinned or not, and where (`{ pinned, x, y }`): a cross-workspace preference of the person (§10.2, K4, state/prefs.ts). */
 export { PROPS_PANEL_PREF as PROPS_PANEL_KEY } from '../framework/personal'
@@ -102,18 +102,6 @@ function Field({ label, value, disabled, testId, kind = 'text', onCommit }: { la
         onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); else if (e.key === 'Escape') { e.stopPropagation(); setDraft(null) } }} />
     </label>
   )
-}
-
-/** Where the unpinned panel goes beside `a`: right, left, below, above — the first that fits the clear area. */
-function besideRect(a: Rect, size: { w: number; h: number }, area: { w: number; h: number }, insets: PropertyPanelProps['insets']): { x: number; y: number } {
-  const minX = insets.left + 8, maxX = area.w - insets.right - 8, minY = insets.top + 8, maxY = area.h - insets.bottom - 8
-  const clampY = (y: number) => Math.max(minY, Math.min(y, maxY - size.h))
-  const clampX = (x: number) => Math.max(minX, Math.min(x, maxX - size.w))
-  if (a.x + a.w + GAP + size.w <= maxX) return { x: a.x + a.w + GAP, y: clampY(a.y) }
-  if (a.x - GAP - size.w >= minX) return { x: a.x - GAP - size.w, y: clampY(a.y) }
-  if (a.y + a.h + GAP + size.h <= maxY) return { x: clampX(a.x), y: a.y + a.h + GAP }
-  if (a.y - GAP - size.h >= minY) return { x: clampX(a.x), y: a.y - GAP - size.h }
-  return { x: clampX(maxX - size.w), y: clampY(minY) }
 }
 
 export function PropertyPanel(props: PropertyPanelProps) {

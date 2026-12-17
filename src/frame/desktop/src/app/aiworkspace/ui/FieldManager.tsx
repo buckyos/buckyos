@@ -4,8 +4,9 @@
  * the view shows (columns, order, width) belongs to the Block's view, or to this person when there is no Block; the
  * rest is the table's schema. */
 
-import { useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
-import { ChevronLeft, ChevronRight, GripVertical, Plus, Trash2 } from 'lucide-react'
+import { useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+import { ChevronLeft, ChevronRight, GripVertical, Plus, Trash2, X } from 'lucide-react'
 import { randomId } from '../api/ids'
 import type { ReadOk } from '../api/session'
 import type { CellPayload, FieldDef, FieldType, Json, KeyedContent, Operation, PrepareResult, TableSourceContent } from '../api/types'
@@ -13,11 +14,15 @@ import { useStore } from '../state/hooks'
 import { languageCurrency } from '@table/currency'
 import { aiwsT } from '../i18n'
 import { useAiwsText } from '../useAiwsText'
+import { besideRect } from './blockui/besideRect'
 import { addFieldOps, CREATABLE_FIELD_TYPES, type CreatableField } from './fieldOps'
+import { OverlayContext, WorkspaceOverlays } from './shell/popover'
+import { trackGridDrag } from './table/gridDrag'
 import { DEFAULT_WIDTH, WIDTHS, inputOf, moveEntry, rawOf, sameRaw, widthPreset, type ColumnEntry, type Raw, type WidthPreset } from './table/model'
 import { fieldIcon } from './table/fieldIcons'
 import { ValueControl } from './table/RecordForm'
 import { COMMON_CURRENCIES, FIELD_TYPE_LABEL, UNSET, referenceTypeLabels, formatValue, moneyParts, type ValueDef } from './values'
+import { useWorkspaceRoot } from './window'
 
 /** Conversions the backend implements (anything else answers MIGRATION_UNSUPPORTED). */
 const MIGRATIONS: Partial<Record<FieldType, FieldType[]>> = { text: ['date', 'number', 'decimal'], number: ['decimal', 'currency'], decimal: ['decimal', 'currency'], select: ['text'], currency: ['decimal', 'text', 'currency'] }
@@ -55,6 +60,81 @@ function readReport(result: PrepareResult): MigrationReport | null {
   return null
 }
 
+function movePanel(panel: HTMLElement, host: HTMLElement, at: { x: number; y: number }) {
+  panel.style.left = Math.max(8, Math.min(at.x, host.clientWidth - panel.offsetWidth - 8)) + 'px'
+  panel.style.top = Math.max(8, Math.min(at.y, host.clientHeight - panel.offsetHeight - 8)) + 'px'
+}
+
+export function FloatingFields({ table, label, onClose, children }: { table: HTMLElement | null; label: string; onClose: () => void; children: ReactNode }) {
+  const { t } = useAiwsText()
+  const host = useWorkspaceRoot()
+  const ref = useRef<HTMLDivElement>(null)
+  const dragged = useRef<{ x: number; y: number } | null>(null)
+  const lastFocus = useRef<HTMLElement | null>(null)
+  const [overlays] = useState(() => new WorkspaceOverlays())
+  useLayoutEffect(() => {
+    const panel = ref.current
+    if (!panel || !table) return
+    const place = () => {
+      const bounds = host.getBoundingClientRect()
+      const rect = table.getBoundingClientRect()
+      const anchor = { x: rect.left - bounds.left, y: rect.top - bounds.top, w: rect.width, h: rect.height }
+      const toolbar = host.querySelector('.aiws-object-toolbar')?.getBoundingClientRect()
+      const left = toolbar ? Math.max(0, toolbar.right - bounds.left) : 0
+      const room = Math.floor(Math.max(anchor.x - left, bounds.right - rect.right) - 20)
+      panel.style.width = room >= 304 && room < 392 ? room + 'px' : ''
+      const at = dragged.current ?? besideRect(anchor, { w: panel.offsetWidth, h: panel.offsetHeight },
+        { w: host.clientWidth, h: host.clientHeight }, { top: 0, right: 0, bottom: 0, left }, anchor.y + 48)
+      movePanel(panel, host, at)
+    }
+    place()
+    const observer = new ResizeObserver(place)
+    for (const element of [panel, host, table]) observer.observe(element)
+    const trigger = document.activeElement
+    const first = panel.querySelector<HTMLElement>('.aiws-field-open, input, select') ?? panel
+    first.focus({ preventScroll: true })
+    const unsubscribe = overlays.emitter.subscribe(() => {
+      if (!overlays.count && document.activeElement === document.body) lastFocus.current?.focus({ preventScroll: true })
+    })
+    return () => {
+      observer.disconnect()
+      unsubscribe()
+      if (panel.contains(document.activeElement)) {
+        const target = trigger instanceof HTMLElement && trigger !== document.body && trigger.isConnected ? trigger : table
+        target.focus({ preventScroll: true })
+      }
+    }
+  }, [host, table, overlays])
+  const drag = (event: ReactPointerEvent<HTMLElement>) => {
+    const panel = ref.current
+    if (!panel || (event.target as Element).closest('button')) return
+    const start = { x: panel.offsetLeft, y: panel.offsetTop }
+    const dx = start.x - event.clientX, dy = start.y - event.clientY
+    trackGridDrag(event, e => {
+      dragged.current = { x: dx + e.clientX, y: dy + e.clientY }
+      movePanel(panel, host, dragged.current)
+    }, cancelled => {
+      if (cancelled) movePanel(panel, host, start)
+      dragged.current = { x: panel.offsetLeft, y: panel.offsetTop }
+    })
+  }
+  return createPortal(
+    <div ref={ref} tabIndex={-1} className="aiws-panel aiws-ctl-panel aiws-fields-dialog" role="dialog" aria-label={label} data-testid="aiws-table-fields-dialog"
+      onPointerDown={event => event.stopPropagation()} onFocus={event => { if (event.currentTarget.contains(event.target)) lastFocus.current = event.target }}
+      onKeyDown={event => {
+        event.stopPropagation()
+        if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing && !overlays.count) onClose()
+      }}>
+      <div className="aiws-ctl-panel-head" onPointerDown={drag}>
+        <GripVertical size={16} className="aiws-muted" aria-hidden="true" />
+        <b>{label}</b>
+        <button type="button" className="aiws-tool aiws-tool-small" aria-label={t('aiworkspace.common.close')} title={t('aiworkspace.common.close')} data-testid="aiws-ctl-panel-close" onClick={onClose}><X size={16} aria-hidden="true" /></button>
+      </div>
+      <div className="aiws-ctl-panel-body aiws-table-pop"><OverlayContext.Provider value={overlays}>{children}</OverlayContext.Provider></div>
+    </div>, host,
+  )
+}
+
 export interface FieldManagerProps {
   source: ReadOk<TableSourceContent>
   /** The view (a Block, or the table's synthetic view): a new field joins its explicit column list. */
@@ -71,8 +151,21 @@ export interface FieldManagerProps {
 export function FieldManager(props: FieldManagerProps) {
   const [detail, setDetail] = useState<string | null>(null)
   const entry = detail ? props.entries.find((item) => item.field.field_id === detail) : undefined
+  const root = useRef<HTMLDivElement>(null)
+  const previous = useRef<string | null>(null)
+  const fieldId = entry?.field.field_id ?? null
+  useLayoutEffect(() => {
+    const manager = root.current
+    if (!manager) return
+    if (fieldId) manager.querySelector<HTMLButtonElement>('.aiws-fields-head button')?.focus()
+    else if (previous.current) {
+      const row = manager.querySelector<HTMLElement>(`[data-field-row="${CSS.escape(previous.current)}"]`)
+      ;(row ?? manager).querySelector<HTMLButtonElement>('.aiws-field-open')?.focus()
+    }
+    previous.current = fieldId
+  }, [fieldId])
   return (
-    <div className="aiws-fields" data-testid="aiws-field-manager">
+    <div ref={root} className="aiws-fields" data-testid="aiws-field-manager">
       {entry ? <FieldDetail {...props} entry={entry} onBack={() => setDetail(null)} /> : <FieldList {...props} onOpen={setDetail} />}
     </div>
   )
@@ -138,14 +231,14 @@ function FieldList({ source, cell, entries, columnsReason, onColumns, structureR
   }
   return (
     <>
-      <div className="aiws-fields-head"><b>{t('aiworkspace.data.table.fields')}</b><span className="aiws-muted">{t('aiworkspace.table.fields.hint')}</span></div>
+      <span className="aiws-muted">{t('aiworkspace.table.fields.hint')}</span>
       {columnsReason && <div className="aiws-muted">{columnsReason}</div>}
       <ul ref={listRef} className="aiws-field-list" aria-label={t('aiworkspace.data.table.fields')}>
         {entries.map((entry, index) => {
           const { field } = entry
           const Icon = fieldIcon(field)
           return (
-            <li key={field.field_id} className={`aiws-field-item${drag?.id === field.field_id ? ' is-dragged' : ''}${drag && drag.to === index && drag.id !== field.field_id ? ' is-drop-before' : ''}`} data-field-row="" data-testid={`aiws-field-row-${field.field_id}`}>
+            <li key={field.field_id} className={`aiws-field-item${drag?.id === field.field_id ? ' is-dragged' : ''}${drag && drag.to === index && drag.id !== field.field_id ? ' is-drop-before' : ''}`} data-field-row={field.field_id} data-testid={`aiws-field-row-${field.field_id}`}>
               <span className={`aiws-field-grip${columnsReason ? ' is-disabled' : ''}`} role="button" tabIndex={-1} aria-label={t('aiworkspace.table.fields.drag', { name: field.name })} title={columnsReason ?? t('aiworkspace.table.fields.drag', { name: field.name })}
                 data-testid={`aiws-field-drag-${field.field_id}`} onPointerDown={(event) => startDrag(event, field.field_id)}><GripVertical size={16} aria-hidden="true" /></span>
               <button type="button" className="aiws-field-open" data-testid={`aiws-field-open-${field.field_id}`} title={field.field_id} onClick={() => onOpen(field.field_id)}>
@@ -237,6 +330,11 @@ function FieldDetail({ source, entries, entry, columnsReason, onColumns, structu
   const [optionText, setOptionText] = useState<Record<string, string>>({})
   const [migration, setMigration] = useState<{ to: FieldType; scale: string; currency: string; onFailure: 'reject' | 'unset'; report: MigrationReport | null; status: string | null } | null>(null)
   const [asking, setAsking] = useState(false)
+  const deleteButton = useRef<HTMLButtonElement>(null)
+  const cancelDelete = () => {
+    setAsking(false)
+    requestAnimationFrame(() => deleteButton.current?.focus())
+  }
   const index = entries.findIndex((item) => item.field.field_id === field.field_id)
   const locked = structureReason !== null
   /** The default uses the option: "delete" (refused while in use) would be refused; "delete & clear" takes it out of the default. */
@@ -290,7 +388,11 @@ function FieldDetail({ source, entries, entry, columnsReason, onColumns, structu
         <span>{t('aiworkspace.data.field.name')}</span>
         <input aria-label={t('aiworkspace.data.field.nameAria', { id: field.field_id })} value={name ?? field.name} disabled={locked} title={field.field_id}
           onChange={(event) => setName(event.target.value)} onBlur={rename}
-          onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); rename() } else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setName(null) } }} />
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return
+            if (event.key === 'Enter') { event.preventDefault(); rename() }
+            else if (event.key === 'Escape' && name !== null) { event.preventDefault(); event.stopPropagation(); setName(null) }
+          }} />
       </label>
 
       <div className="aiws-field-section">
@@ -448,11 +550,12 @@ function FieldDetail({ source, entries, entry, columnsReason, onColumns, structu
         <div className="aiws-field-section">
           {/* asked in place: the field list may itself be in a pop-over (a phone's sheet) */}
           {asking ? (
-            <div className="aiws-field-confirm" role="alertdialog" aria-label={t('aiworkspace.table.fields.deleteAsk', { name: field.name })} data-testid="aiws-table-confirm">
+            <div className="aiws-field-confirm" role="alertdialog" aria-label={t('aiworkspace.table.fields.deleteAsk', { name: field.name })} data-testid="aiws-table-confirm"
+              onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); cancelDelete() } }}>
               <b>{t('aiworkspace.table.fields.deleteAsk', { name: field.name })}</b>
               <span className="aiws-muted">{t('aiworkspace.table.undoHint')}</span>
               <div className="aiws-table-pop-actions">
-                <button type="button" onClick={() => setAsking(false)}>{t('aiworkspace.common.cancel')}</button>
+                <button type="button" onClick={cancelDelete}>{t('aiworkspace.common.cancel')}</button>
                 <button type="button" className="is-danger" data-testid="aiws-table-confirm-ok" autoFocus onClick={() => {
                   setAsking(false)
                   void submit(t('aiworkspace.data.field.deleteEdit', { name: field.name }), [{ op: 'table.delete_field', source_id: sourceId, field_id: field.field_id, expect: { rev: field.def_rev } }]).then((outcome) => { if (outcome.status === 'accepted') onBack() })
@@ -460,7 +563,7 @@ function FieldDetail({ source, entries, entry, columnsReason, onColumns, structu
               </div>
             </div>
           ) : (
-            <button type="button" className="is-danger" data-testid="aiws-field-delete" disabled={fields.length <= 1} title={fields.length <= 1 ? t('aiworkspace.table.fields.lastField') : undefined}
+            <button type="button" className="is-danger" ref={deleteButton} data-testid="aiws-field-delete" disabled={fields.length <= 1} title={fields.length <= 1 ? t('aiworkspace.table.fields.lastField') : undefined}
               onClick={() => setAsking(true)}><Trash2 size={14} aria-hidden="true" />{t('aiworkspace.table.fields.delete')}</button>
           )}
         </div>
