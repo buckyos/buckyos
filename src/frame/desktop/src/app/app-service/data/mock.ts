@@ -3,6 +3,7 @@
  * revoked (M5), `?appServiceScenario=garden` makes Home Dashboard a secret garden (M7). */
 
 import { getSharedAppServiceStore } from '../hooks/use-app-service-store'
+import { nowSeconds } from '../../../sysdlg/shareFormat'
 import { runtimeEvidenceValid } from '../mock/store'
 import type { AppServiceItem, InstallTask } from '../types'
 import type {
@@ -12,6 +13,7 @@ import type {
   AppTaskView,
   ManagementAction,
   ShelfItem,
+  ShelfShare,
   StagedPackage,
   UpgradeCheck,
 } from './types'
@@ -123,6 +125,7 @@ const shelf: ShelfItem[] = [
   { appId: 'reading-desk.alice.bns.did', name: 'Reading Desk', version: '1.0.0', appType: 'aiws', size: 412_000, publishedAt: Date.now() - 86_400_000, publishedBy: 'alice', appDocObjectId: 'appdoc:mock-reading', contentId: 'mock-content-reading', didCurrent: false },
 ]
 const staged = new Map<string, StagedPackage>()
+const shares = new Map<string, ShelfShare[]>()
 
 export const mockManagement: AppManagementOps = {
   async state(appInstanceId) {
@@ -225,6 +228,30 @@ export const mockManagement: AppManagementOps = {
       await delay(200)
       const index = shelf.findIndex((entry) => entry.contentId === item.contentId)
       if (index >= 0) shelf.splice(index, 1)
+      shares.delete(item.contentId)
+    },
+    async listShares(contentId) {
+      return (shares.get(contentId) ?? []).map((share) =>
+        share.status === 'active' && share.expiresAt <= nowSeconds()
+          ? { ...share, status: 'expired', url: null }
+          : { ...share })
+    },
+    async createShare(contentId, expiresIn) {
+      if (!shelf.some((item) => item.contentId === contentId)) throw new Error('PACKAGE_NOT_FOUND')
+      const createdAt = nowSeconds()
+      const token = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '')
+      const share: ShelfShare = {
+        shareId: crypto.randomUUID(), status: 'active', createdAt, expiresAt: createdAt + expiresIn,
+        url: `https://share.alice.example/s/${token}`,
+      }
+      shares.set(contentId, [share, ...(shares.get(contentId) ?? [])])
+      return { ...share }
+    },
+    async revokeShare(contentId, shareId) {
+      const share = shares.get(contentId)?.find((entry) => entry.shareId === shareId)
+      if (!share) throw new Error('SHARE_NOT_FOUND')
+      share.status = 'stopped'
+      share.url = null
     },
   },
 }

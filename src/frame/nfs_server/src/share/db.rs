@@ -140,6 +140,7 @@ pub struct ListFilter {
     pub obj_id: Option<String>,
     pub q: Option<String>,
     pub include_hidden: bool,
+    pub exclude_shelf: bool,
     pub offset: i64,
     pub limit: i64,
 }
@@ -374,6 +375,9 @@ impl FileDb {
         if !f.include_hidden {
             sql.push_str(" AND hidden=0");
         }
+        if f.exclude_shelf {
+            sql.push_str(" AND source_path NOT GLOB 'repo:*'");
+        }
         sql.push_str(" ORDER BY created_at DESC, share_id DESC");
         push(&mut sql, " LIMIT ?", f.limit.into());
         push(&mut sql, " OFFSET ?", f.offset.into());
@@ -482,13 +486,14 @@ impl FileDb {
     pub fn share_count_expiring(&self, owner: Option<&str>, now: i64, within: i64) -> NfsResult<(i64, i64)> {
         let conn = self.lock();
         let active: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM shares WHERE status='active' AND (?1 IS NULL OR owner_user_id=?1)",
+            "SELECT COUNT(*) FROM shares WHERE status='active' AND source_path NOT GLOB 'repo:*' AND (?1 IS NULL OR owner_user_id=?1)",
             params![owner],
             |r| r.get(0),
         )?;
         let expiring: i64 = conn.query_row(
             "SELECT COUNT(*) FROM shares s JOIN grants g ON g.cap_id=s.cap_id
-             WHERE s.status='active' AND (?1 IS NULL OR s.owner_user_id=?1) AND g.expires_at IS NOT NULL AND g.expires_at>?2 AND g.expires_at<=?3",
+             WHERE s.status='active' AND s.source_path NOT GLOB 'repo:*' AND (?1 IS NULL OR s.owner_user_id=?1)
+             AND g.expires_at IS NOT NULL AND g.expires_at>?2 AND g.expires_at<=?3",
             params![owner, now, now + within],
             |r| r.get(0),
         )?;

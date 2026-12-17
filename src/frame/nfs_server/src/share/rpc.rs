@@ -13,6 +13,8 @@ use crate::types::Locator;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+pub(crate) mod shelf;
+
 pub const WRITE_METHODS: &[&str] = &[
     "share.create",
     "share.update",
@@ -255,7 +257,7 @@ fn effective_status(share: &ShareRow, cap: Option<&CapRow>) -> String {
 /// A share the caller may manage: its owner, or an admin. Others see "not found".
 fn load_share(state: &SharedState, p: &Principal, share_id: &str) -> NfsResult<ShareRow> {
     match state.db.share_get(share_id)? {
-        Some(s) if s.owner_user_id == p.owner || p.admin => Ok(s),
+        Some(s) if !shelf::is_shelf(&s) && (s.owner_user_id == p.owner || p.admin) => Ok(s),
         _ => Err(not_found(format!("share '{}' not found", share_id))),
     }
 }
@@ -328,7 +330,7 @@ pub fn share_view(state: &SharedState, viewer: &str, s: &ShareRow) -> NfsResult<
     }
     if let Some(c) = &cap {
         v["expires_at"] = json!(c.expires_at);
-        if mine {
+        if mine && !shelf::is_shelf(s) {
             v["url"] = json!(link_url(state, Some(&c.cap_id)));
         }
     }
@@ -352,6 +354,7 @@ impl crate::state::AppState {
             status: Some("active".into()),
             source_path: Some(source_path.to_string()),
             include_hidden: true,
+            exclude_shelf: true,
             limit: 20,
             ..Default::default()
         }) else {
@@ -466,6 +469,7 @@ async fn plan(state: &SharedState, p: &Principal, args: &Value) -> NfsResult<Val
             source_path: Some(plan.source_path.clone()),
             status: Some("active".into()),
             include_hidden: true,
+            exclude_shelf: true,
             limit: 20,
             ..Default::default()
         })?
@@ -827,7 +831,10 @@ async fn execute(state: &SharedState, mut op: OperationRow, plan: Option<SourceP
         prepared_at: now,
     })?;
     let title = input.title.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| clean_title(None, &plan.name));
-    let ctx = NewCtx { op: &op, title: &title, obj_id: &snap.obj_id, source_path: &plan.source_path, source };
+    let ctx = NewCtx {
+        owner: &op.owner_user_id, actor_user: &op.actor_user_id, actor_app: op.actor_app_id.as_deref(),
+        title: &title, obj_id: &snap.obj_id, source_path: &plan.source_path, source,
+    };
     let created = match input.intent.as_str() {
         "create_link" => {
             let policy = input.policy.clone().ok_or_else(|| invalid("missing policy"))?;
@@ -859,7 +866,9 @@ async fn execute(state: &SharedState, mut op: OperationRow, plan: Option<SourceP
 }
 
 struct NewCtx<'a> {
-    op: &'a OperationRow,
+    owner: &'a str,
+    actor_user: &'a str,
+    actor_app: Option<&'a str>,
     title: &'a str,
     obj_id: &'a str,
     source_path: &'a str,
@@ -871,8 +880,8 @@ fn base_row(ctx: &NewCtx, share_id: &str, kind: &str, related: Option<&str>, cap
     ShareRow {
         share_id: share_id.to_string(),
         kind: kind.to_string(),
-        owner_user_id: ctx.op.owner_user_id.clone(),
-        created_by_app: ctx.op.actor_app_id.clone(),
+        owner_user_id: ctx.owner.to_string(),
+        created_by_app: ctx.actor_app.map(String::from),
         title: ctx.title.to_string(),
         obj_id: ctx.obj_id.to_string(),
         source_path: ctx.source_path.to_string(),
@@ -930,8 +939,8 @@ async fn create_link_share(
                 action: "create",
                 revision_before: None,
                 revision_after: Some(1),
-                actor_user_id: &ctx.op.actor_user_id,
-                actor_app_id: ctx.op.actor_app_id.as_deref(),
+                actor_user_id: ctx.actor_user,
+                actor_app_id: ctx.actor_app,
                 source: ctx.source,
                 reason: None,
                 outcome: "ok",
@@ -970,8 +979,8 @@ async fn create_delivery(state: &SharedState, ctx: &NewCtx<'_>, target: &str, li
                 action: "create",
                 revision_before: None,
                 revision_after: Some(1),
-                actor_user_id: &ctx.op.actor_user_id,
-                actor_app_id: ctx.op.actor_app_id.as_deref(),
+                actor_user_id: ctx.actor_user,
+                actor_app_id: ctx.actor_app,
                 source: ctx.source,
                 reason: Some(target),
                 outcome: "ok",
@@ -1120,6 +1129,7 @@ fn list(state: &SharedState, p: &Principal, args: &Value) -> NfsResult<Value> {
         obj_id: args["obj_id"].as_str().map(String::from),
         q: args["q"].as_str().map(String::from),
         include_hidden: args["include_hidden"].as_bool().unwrap_or(false),
+        exclude_shelf: true,
         offset,
         limit: limit + 1,
     })?;
@@ -1256,9 +1266,23 @@ async fn stop(state: &SharedState, p: &Principal, args: &Value) -> NfsResult<Val
     if matches!(share.status.as_str(), "stopped" | "expired" | "failed") {
         return Ok(json!({"status": share.status, "revision": share.revision}));
     }
-    let now = unix_now();
     let source = audit_source(p, &share);
-    let reason_text = args["reason"].as_str();
+    match stop_share(state, &share, expected, &p.actor_user, p.app.as_deref(), source, args["reason"].as_str()).await? {
+        Ok(rev) => Ok(json!({"status": "stopped", "revision": rev})),
+        Err(current) => Err(conflict(state, p, &current)),
+    }
+}
+
+async fn stop_share(
+    state: &SharedState,
+    share: &ShareRow,
+    expected: i64,
+    actor_user_id: &str,
+    actor_app_id: Option<&str>,
+    source: &str,
+    reason_text: Option<&str>,
+) -> NfsResult<Result<i64, ShareRow>> {
+    let now = unix_now();
     let outcome = state.db.share_update(&share.share_id, expected, |tx, cur| {
         use rusqlite::params;
         tx.execute(
@@ -1275,8 +1299,8 @@ async fn stop(state: &SharedState, p: &Principal, args: &Value) -> NfsResult<Val
                 action: "stop",
                 revision_before: Some(cur.revision),
                 revision_after: Some(cur.revision + 1),
-                actor_user_id: &p.actor_user,
-                actor_app_id: p.app.as_deref(),
+                actor_user_id,
+                actor_app_id,
                 source,
                 reason: reason_text,
                 outcome: "ok",
@@ -1285,12 +1309,10 @@ async fn stop(state: &SharedState, p: &Principal, args: &Value) -> NfsResult<Val
         )?;
         Ok(cur.revision + 1)
     })?;
-    let rev = match outcome {
-        Ok(rev) => rev,
-        Err(current) => return Err(conflict(state, p, &current)),
-    };
-    release(state, &share.share_id).await;
-    Ok(json!({"status": "stopped", "revision": rev}))
+    if outcome.is_ok() {
+        release(state, &share.share_id).await;
+    }
+    Ok(outcome)
 }
 
 fn hide(state: &SharedState, p: &Principal, args: &Value) -> NfsResult<Value> {
@@ -1433,6 +1455,7 @@ fn stats(state: &SharedState, p: &Principal, args: &Value) -> NfsResult<Value> {
                 let page = state.db.share_list(&ListFilter {
                     owner: Some(p.owner.clone()),
                     include_hidden: true,
+                    exclude_shelf: true,
                     offset,
                     limit: 1000,
                     ..Default::default()

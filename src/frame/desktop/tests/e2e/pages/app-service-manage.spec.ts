@@ -139,6 +139,9 @@ test('someone who is not an administrator sees the administrator actions disable
   await expect(page.getByTestId('app-service-upgrade-check')).toBeDisabled()
   await expect(page.getByTestId('app-service-reconfigure')).toBeDisabled()
   await expect(page.getByTestId('app-service-uninstall')).toBeDisabled()
+  await page.getByRole('button', { name: 'Back to applications' }).click()
+  await page.getByTestId('app-service-open-shelf').click()
+  await expect(page.getByTestId('app-service-shelf-share').first()).toBeDisabled()
 })
 
 test('my published packages: listed with type, version and size; unpublishing asks first', async ({ page }) => {
@@ -153,19 +156,148 @@ test('my published packages: listed with type, version and size; unpublishing as
   await expect(items.nth(1).getByTestId('app-service-shelf-did-current')).toHaveCount(0)
   await expect(page.getByTestId('app-service-shelf-publish')).toBeEnabled()
   await items.nth(1).getByRole('button', { name: 'Unpublish' }).click()
+  await expect(page.getByRole('dialog')).toContainText('disables all links to this version. Installed copies stay in place.')
   await page.getByTestId('app-service-shelf-confirm-unpublish').click()
   await authorize(page, 'Unpublish')
   await expect(items).toHaveCount(1)
 })
 
-test('on a Zone an upgrade asks no password: the waiting task, a replay, nothing to do and the batch form', async ({ page }) => {
+test('installation links stay with one shelf entry, can be copied and revoked individually, and expire', async ({ page }, testInfo) => {
+  await page.clock.install()
+  await page.addInitScript(() => {
+    let copied = ''
+    Object.defineProperty(navigator, 'clipboard', { value: {
+      writeText: async (text: string) => { copied = text },
+      readText: async () => copied,
+    } })
+  })
+  await openApp(page)
+  await page.getByTestId('app-service-open-shelf').click()
+  const share = page.getByTestId('app-service-shelf-share')
+  const panel = page.getByTestId('app-service-shelf-links')
+  const links = panel.getByTestId('app-service-shelf-link')
+  await expect(panel).toHaveCount(0)
+  await share.first().click()
+  await expect(panel).toContainText('Anyone with the link can download version 0.8.4')
+  await expect(panel).toContainText('No links for this version yet')
+  const expiry = panel.getByRole('combobox')
+  await expect(expiry).toHaveValue('7')
+  await expect(expiry.getByRole('option')).toHaveCount(3)
+  const create = panel.getByRole('button', { name: 'Create install link' })
+  await create.click()
+  await expect(links).toHaveCount(0)
+  await authorize(page, 'Create install link')
+  await expect(links).toHaveCount(1)
+  const url = await links.getByRole('textbox').inputValue()
+  expect(url).toMatch(/^https:\/\/share\.alice\.example\/s\/[\w-]{43}$/)
+  await links.getByRole('button', { name: 'Copy link' }).click()
+  await expect(links).toContainText('Copied')
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(url)
+  await share.nth(1).click()
+  await expect(panel).toContainText('No links for this version yet')
+  await share.first().click()
+  await expect(links.getByRole('textbox')).toHaveValue(url)
+  await expiry.selectOption('1')
+  await create.click()
+  await expect(links).toHaveCount(2)
+  await expect(links.first().getByRole('textbox')).not.toHaveValue(url)
+  await panel.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: testInfo.outputPath('shelf-links.png') })
+  await links.last().getByRole('button', { name: 'Revoke link' }).click()
+  await links.last().getByRole('button', { name: 'Cancel' }).click()
+  await expect(links.last().getByRole('textbox')).toHaveValue(url)
+  await links.last().getByRole('button', { name: 'Revoke link' }).click()
+  await panel.getByTestId('app-service-shelf-confirm-revoke').click()
+  await expect(links.last()).toHaveAttribute('data-status', 'stopped')
+  await expect(links.last().getByRole('textbox')).toHaveCount(0)
+  await expect(links.first()).toHaveAttribute('data-status', 'active')
+  await page.clock.fastForward(86_401_000)
+  await expect(links.first()).toHaveAttribute('data-status', 'expired')
+  await expect(panel.getByRole('textbox')).toHaveCount(0)
+  await panel.getByRole('button', { name: 'Refresh' }).click()
+  await expect(links.first()).toHaveAttribute('data-status', 'expired')
+  await expect(links.last()).toHaveAttribute('data-status', 'stopped')
+})
+
+test('refresh recovers from an unavailable shelf package and a missing share host still allows revocation', async ({ page }) => {
+  await openApp(page)
+  await page.getByTestId('app-service-open-shelf').click()
+  await page.evaluate(async () => {
+    const path = '/src/app/app-service/data/mock.ts'
+    const { mockManagement: { shelf } } = await import(path)
+    const url = 'https://share.alice.example/s/example'
+    shelf.listShares = async () => {
+      if (!sessionStorage.getItem('shelf-package-available')) {
+        throw new Error('shelf_package_unavailable: this version is no longer on your shelf')
+      }
+      const createdAt = Math.floor(Date.now() / 1000)
+      const link = { createdAt, expiresAt: createdAt + 604800, status: 'active' }
+      return [{ ...link, shareId: 'a', url: null }, { ...link, shareId: 'b', url }]
+    }
+    shelf.revokeShare = async () => {}
+    Object.defineProperty(navigator, 'clipboard', { value: undefined })
+    document.execCommand = () => false
+  })
+  await page.getByTestId('app-service-shelf-share').first().click()
+  const panel = page.getByTestId('app-service-shelf-links')
+  await expect(panel.getByRole('alert')).toContainText('This package version is no longer available')
+  await page.evaluate(() => sessionStorage.setItem('shelf-package-available', 'true'))
+  await panel.getByRole('button', { name: 'Refresh' }).click()
+  const links = panel.getByTestId('app-service-shelf-link')
+  await expect(links.first()).toContainText('Share links are not set up on this server')
+  await expect(links.first().getByRole('button', { name: 'Copy link' })).toBeDisabled()
+  await links.first().getByRole('button', { name: 'Revoke link' }).click()
+  await panel.getByTestId('app-service-shelf-confirm-revoke').click()
+  await authorize(page, 'Revoke link')
+  await expect(links.first()).toHaveAttribute('data-status', 'stopped')
+  await links.last().getByRole('button', { name: 'Copy link' }).click()
+  await expect(panel.getByRole('alert')).toContainText('Could not copy')
+  await expect(links.last().getByRole('textbox')).toBeVisible()
+})
+
+async function openManagementHarness(page: Page) {
   await page.route('**/manage-harness', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Manage</title>' }))
   await page.route('**/src/app/app-service/data/real.ts*', async (route) => {
     const response = await route.fetch()
-    const body = (await response.text()).replace(/import\s*\{\s*callRpc\s*\}\s*from\s*[^;]+;/, 'const { callRpc } = globalThis.upgradeStub;')
+    const body = (await response.text()).replace(/import\s*\{\s*callRpc\s*\}\s*from\s*[^;]+;/, 'const { callRpc } = globalThis.managementStub;')
     await route.fulfill({ response, body })
   })
   await page.goto('/manage-harness')
+}
+
+test('shelf RPCs use the content ID, authorize mutations and reject missing link data', async ({ page }) => {
+  await openManagementHarness(page)
+  const results = await page.evaluate(async () => {
+    const calls: unknown[] = []
+    const share = { share_id: 'link-a', created_at: 123, expires_at: 604923, status: 'active', url: 'https://share.alice.example/s/example' }
+    const answers = [{ share }, { items: [share, { ...share, share_id: 'link-b', status: 'stopped' }, { ...share, share_id: 'link-c', url: null }] }, { ok: true }, { share: { ...share, url: null } }, { ok: false }]
+    ;(globalThis as unknown as { managementStub: unknown }).managementStub = {
+      callRpc: async (...args: unknown[]) => {
+        calls.push(args)
+        return { data: answers.shift(), error: null }
+      },
+    }
+    const modulePath = '/src/app/app-service/data/real.ts'
+    const { realManagement: { shelf } } = await import(modulePath)
+    const auth = { sessionToken: 'test-sudo' }
+    const created = await shelf.createShare('content-a', 604800, auth)
+    const listed = await shelf.listShares('content-a')
+    await shelf.revokeShare('content-a', created.shareId, auth)
+    const errors = await Promise.allSettled([shelf.createShare('content-a', 86400, auth), shelf.revokeShare('content-a', 'link-b', auth)])
+    return { created, listed, calls, errors: errors.map((item) => item.status) }
+  })
+  expect(results.calls.slice(0, 3)).toEqual([
+    ['apps.shelf.share.create', { content_id: 'content-a', expires_in: 604800 }, { sessionToken: 'test-sudo' }],
+    ['apps.shelf.share.list', { content_id: 'content-a' }, {}],
+    ['apps.shelf.share.revoke', { content_id: 'content-a', share_id: 'link-a' }, { sessionToken: 'test-sudo' }],
+  ])
+  expect(results.created).toEqual({ shareId: 'link-a', createdAt: 123, expiresAt: 604923, status: 'active', url: 'https://share.alice.example/s/example' })
+  expect(results.listed).toEqual([results.created, { ...results.created, shareId: 'link-b', status: 'stopped', url: null }, { ...results.created, shareId: 'link-c', url: null }])
+  expect(results.errors).toEqual(['rejected', 'rejected'])
+})
+
+test('on a Zone an upgrade asks no password: the waiting task, a replay, nothing to do and the batch form', async ({ page }) => {
+  await openManagementHarness(page)
   const results = await page.evaluate(async () => {
     const calls: Array<{ method: string; params: Record<string, unknown>; options: Record<string, unknown> }> = []
     const answers: unknown[] = [
@@ -174,7 +306,7 @@ test('on a Zone an upgrade asks no password: the waiting task, a replay, nothing
       { action: 'UP_TO_DATE', task_id: null, app_instance_id: 'notes@alice', availability: { state: 'UP_TO_DATE', installed_version: '1.1.0', resolved_version: '1.1.0', checked_at: 1 } },
       { action: 'batch_upgrade', task_id: 't-batch', total: 3 },
     ]
-    ;(globalThis as unknown as { upgradeStub: unknown }).upgradeStub = {
+    ;(globalThis as unknown as { managementStub: unknown }).managementStub = {
       callRpc: async (method: string, params: Record<string, unknown>, options: Record<string, unknown>) => {
         calls.push({ method, params, options })
         return { data: answers.shift(), error: null }
@@ -226,5 +358,13 @@ test.describe('on a phone', () => {
     await expect(page.getByTestId('app-service-shelf-item')).toHaveCount(2)
     expect(await root.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBeTruthy()
     await page.screenshot({ path: testInfo.outputPath('shelf.png') })
+    await page.getByTestId('app-service-shelf-share').first().click()
+    const links = page.getByTestId('app-service-shelf-links')
+    await links.getByRole('combobox').selectOption('30')
+    await links.getByRole('button', { name: 'Create install link' }).click()
+    await authorize(page, 'Create install link')
+    await expect(links.getByRole('textbox')).toBeVisible()
+    expect(await links.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBeTruthy()
+    await page.screenshot({ path: testInfo.outputPath('shelf-links-mobile.png') })
   })
 })

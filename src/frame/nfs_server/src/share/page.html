@@ -35,6 +35,15 @@ ul.items .size { color: var(--muted); font-size: 13px; flex: none; }
 .btn { display: inline-block; border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 8px; padding: 8px 14px; text-decoration: none; cursor: pointer; font: inherit; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
 .preview { margin-top: 16px; }
+.package { margin-top: 20px; border-top: 1px solid var(--line); padding-top: 16px; overflow-wrap: anywhere; }
+.package dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 16px; margin: 0 0 12px; }
+.package dt, .package p { color: var(--muted); }
+.package dd { margin: 0; }
+.package details { font-size: 13px; }
+.package summary { cursor: pointer; color: var(--accent); }
+.package details dl { margin-top: 8px; }
+.package code { user-select: all; }
+.package p { margin: 18px 0 0; font-size: 14px; }
 .preview img, .preview video { max-width: 100%; max-height: 70vh; border-radius: 8px; display: block; }
 .preview audio { width: 100%; }
 .preview pre { white-space: pre-wrap; word-break: break-word; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 12px; max-height: 60vh; overflow: auto; font-size: 13px; }
@@ -58,12 +67,18 @@ form.lock input { font: inherit; padding: 9px 12px; border-radius: 8px; border: 
     locked: '此分享需要密码', password: '密码', open: '打开', wrong: '密码不正确', limited: '尝试次数过多，请稍后再试',
     download: '下载', openNew: '在新标签页打开', expires: '到期', never: '不自动到期', items: '项', root: '全部文件',
     empty: '文件夹为空', unavailable: '分享不存在或已失效', foot: '通过 BuckyOS 分享 · 内容为分享时的快照', noPreview: '此类型不提供预览，请下载查看',
-    downloadOff: '分享者关闭了下载'
+    downloadOff: '分享者关闭了下载',
+    appId: '应用标识', version: '版本', source: '来源 Zone', contentId: '内容 ID', verify: '校验信息', packageDownload: '下载安装包',
+    packageGone: '原版本的安装包已不可用，请联系分享者。',
+    installHelp: '下载后，在自己的 BuckyOS 中打开“应用服务 → 添加应用”，选择这个 .pikg 文件。请核对签名、版本和权限后再确认安装。'
   } : {
     locked: 'This share is password protected', password: 'Password', open: 'Open', wrong: 'Wrong password', limited: 'Too many attempts, try again later',
     download: 'Download', openNew: 'Open in new tab', expires: 'Expires', never: 'Does not expire', items: 'items', root: 'All files',
     empty: 'This folder is empty', unavailable: 'This share does not exist or is no longer available', foot: 'Shared with BuckyOS · content is a snapshot taken when it was shared', noPreview: 'No preview for this type; download it to view',
-    downloadOff: 'The sharer turned off downloads'
+    downloadOff: 'The sharer turned off downloads',
+    appId: 'App ID', version: 'Version', source: 'Source Zone', contentId: 'Content ID', verify: 'Verification details', packageDownload: 'Download package',
+    packageGone: 'This version is no longer available. Contact the person who shared it.',
+    installHelp: 'After downloading, open App Service → Add App in your own BuckyOS and select the .pikg file. Check the signature, version and permissions before confirming installation.'
   };
   var app = document.getElementById('app');
   document.getElementById('foot').textContent = T.foot;
@@ -124,6 +139,28 @@ form.lock input { font: inherit; padding: 9px 12px; border-radius: 8px; border: 
     return [actions, box];
   }
 
+  function packageInfo(pkg, allowDownload) {
+    function rows(entries) {
+      var list = el('dl');
+      entries.forEach(function (entry) {
+        list.appendChild(el('dt', { text: entry[0] }));
+        list.appendChild(el('dd', {}, [el('code', { text: entry[1], dir: 'ltr' })]));
+      });
+      return list;
+    }
+    return el('section', { class: 'package' }, [
+      rows([[T.appId, pkg.app_id], [T.version, pkg.version], [T.source, pkg.source_zone]]),
+      el('details', {}, [
+        el('summary', { text: T.verify }),
+        rows([['SHA-256', pkg.pikg_digest.replace(/^sha256:/, '')], ['AppDoc ID', pkg.app_doc_object_id], [T.contentId, pkg.content_id]])
+      ]),
+      el('p', { text: allowDownload ? T.installHelp : T.downloadOff }),
+      allowDownload ? el('div', { class: 'actions' }, [
+        el('a', { class: 'btn primary', href: contentUrl('', true), text: T.packageDownload })
+      ]) : null
+    ]);
+  }
+
   function header(m, extra) {
     return [
       el('h1', { text: m.title }),
@@ -150,11 +187,13 @@ form.lock input { font: inherit; padding: 9px 12px; border-radius: 8px; border: 
     var q = params(), path = q.f || q.p;
     fetch(BOOT.base + '/meta?p=' + encodeURIComponent(path), { credentials: 'same-origin' }).then(function (r) {
       if (r.status === 401) { BOOT.locked = true; return lockForm(); }
-      if (!r.ok) { app.replaceChildren(el('div', { class: 'empty', text: T.unavailable })); return; }
+      if (!r.ok) { app.replaceChildren(el('div', { class: 'empty', text: r.status === 410 ? T.packageGone : T.unavailable })); return; }
       return r.json().then(function (m) {
         document.title = m.title;
         var nodes = header(m);
-        if (m.kind === 'file') {
+        if (m.kind === 'file' && m.install) {
+          nodes.push(packageInfo(m.install, m.allow_download));
+        } else if (m.kind === 'file') {
           if (path) nodes.push(crumbs(path));
           nodes = nodes.concat(preview(m.file, path, m.allow_download));
         } else {
