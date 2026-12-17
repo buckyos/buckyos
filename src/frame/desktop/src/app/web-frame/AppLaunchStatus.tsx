@@ -9,7 +9,13 @@ function openDiagnostics(app: string) {
 }
 
 /** What a web App window shows instead of its iframe until the launch is ready. */
-export function AppLaunchStatus({ outcome, title, app, onRetry }: { outcome: AppLaunchOutcome | undefined; title: string; app: string; onRetry: () => void }) {
+export function AppLaunchStatus({ outcome, title, app, onRetry, onDiagnostics }: {
+  outcome: AppLaunchOutcome | undefined
+  title: string
+  app: string
+  onRetry: () => void
+  onDiagnostics?: () => void
+}) {
   const { t } = useI18n()
   if (!outcome || outcome.kind === 'ready' || outcome.kind === 'signed_out' || outcome.kind === 'starting') {
     const starting = outcome?.kind === 'starting'
@@ -38,7 +44,7 @@ export function AppLaunchStatus({ outcome, title, app, onRetry }: { outcome: App
       {(retryable || diagnosable) && (
         <div className="flex flex-wrap items-center justify-center gap-2">
           {retryable && <button type="button" className="min-h-11 px-3 underline" style={{ color: 'var(--cp-text)' }} onClick={onRetry}>{t('common.retry')}</button>}
-          {diagnosable && <button type="button" className="min-h-11 px-3 underline" style={{ color: 'var(--cp-text)' }} onClick={() => openDiagnostics(app)}>{t('appLaunch.diagnostics')}</button>}
+          {diagnosable && <button type="button" className="min-h-11 px-3 underline" style={{ color: 'var(--cp-text)' }} onClick={onDiagnostics ?? (() => openDiagnostics(app))}>{t('appLaunch.diagnostics')}</button>}
         </div>
       )}
     </div>

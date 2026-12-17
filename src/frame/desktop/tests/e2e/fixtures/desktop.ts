@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page } from '@playwright/test'
+import { expect, type BrowserContext, type Locator, type Page } from '@playwright/test'
 import { basename, join } from 'node:path'
 import { dictionaries } from '../../../src/i18n/dictionaries'
 import { desktopSeed } from '../../../src/models/desktopFolder'
@@ -126,7 +126,9 @@ export async function routeAppSdk(page: Page) {
  * URLs it saw. The callback redirects from a page, not with a 302: Playwright does not route the
  * request a fulfilled redirect leads to, which would reach the dev server instead of the fixture.
  */
-export async function routeAppHost(page: Page, url: string | RegExp, body: string): Promise<string[]> {
+export async function routeAppHost(
+  page: Page | BrowserContext, url: string | RegExp, body: string, headers?: Record<string, string>,
+): Promise<string[]> {
   const callbacks: string[] = []
   await page.route(url, async (route) => {
     const requested = new URL(route.request().url())
@@ -136,7 +138,7 @@ export async function routeAppHost(page: Page, url: string | RegExp, body: strin
       await route.fulfill({ status: 200, contentType: 'text/html', body: `<script>location.replace(${target})</script>` })
       return
     }
-    await route.fulfill({ status: 200, contentType: 'text/html', body })
+    await route.fulfill({ status: 200, contentType: 'text/html', headers, body })
   })
   return callbacks
 }

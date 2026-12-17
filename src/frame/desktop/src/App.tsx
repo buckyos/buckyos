@@ -1,4 +1,4 @@
-import { lazy, Suspense, useSyncExternalStore } from 'react'
+import { lazy, Suspense, useSyncExternalStore, type ReactNode } from 'react'
 import { Navigate, RouterProvider, createBrowserRouter } from 'react-router-dom'
 import { SWRConfig, type SWRConfiguration } from 'swr'
 import { onZoneRecovered } from './api/zone_link'
@@ -12,6 +12,7 @@ import { PrototypeThemeProvider } from './theme/provider'
 import { DesktopRoute } from './desktop/DesktopRoute'
 import { isPortalRoot } from './app/homestation/links'
 import { standaloneFrame } from './app/standalone/frame'
+import { SITE_LAUNCH_PATH } from './app/standalone/host'
 import { useDocumentBrand } from './presentation/documentHead'
 import { useZonePresentation } from './presentation/zone'
 import { getBootIdentity, usesRestrictedShell } from './sso/identity'
@@ -52,6 +53,7 @@ const TaskCenterRoute = lazy(() =>
 const StandaloneAppRoute = lazy(() =>
   import('./app/standalone/StandaloneAppRoute').then((m) => ({ default: m.StandaloneAppRoute })),
 )
+const SiteLaunchPage = lazy(() => import('./app/standalone/SiteLaunchPage'))
 const UserProfileRoute = lazy(() =>
   import('./userprofile').then((m) => ({ default: m.UserProfileRoute })),
 )
@@ -84,10 +86,10 @@ function RootRoute() {
 }
 
 /** A system app in a page of its own; a session that does not get the desktop gets its restricted shell here as well. */
-function AppRoute() {
+function AppRoute({ children }: { children: ReactNode }) {
   return (
     <Suspense fallback={null}>
-      {usesRestrictedShell(getBootIdentity()) ? <RestrictedHome /> : <StandaloneAppRoute />}
+      {usesRestrictedShell(getBootIdentity()) ? <RestrictedHome /> : children}
     </Suspense>
   )
 }
@@ -160,7 +162,8 @@ const router = createBrowserRouter([
       </Suspense>
     ),
   },
-  { path: '/app/:appId/*', element: <AppRoute /> },
+  { path: '/app/:appId/*', element: <AppRoute><StandaloneAppRoute /></AppRoute> },
+  { path: SITE_LAUNCH_PATH, element: <AppRoute><SiteLaunchPage /></AppRoute> },
   {
     path: '/userprofile',
     element: (

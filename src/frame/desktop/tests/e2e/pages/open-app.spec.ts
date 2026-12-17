@@ -74,19 +74,24 @@ test('phone: a desktop Web App keeps its page across the taskbar, minimize and r
 test('phone: the shell can open a non-embeddable site in a tab at the requested path', async ({ page, context }) => {
   await page.setViewportSize({ width: 375, height: 812 })
   const site = /^http:\/\/notes-fixture\.localhost:4173\//
-  await context.route(site, (route) => route.fulfill({
-    contentType: 'text/html', headers: { 'Content-Security-Policy': "frame-ancestors 'none'" }, body: '<main>Standalone</main>',
-  }))
+  const callbacks = await routeAppHost(context, site, '<main>Standalone</main>', {
+    'Content-Security-Policy': "frame-ancestors 'none'",
+  })
   const window = { mobile_browser_open: 'desktop' }
-  await page.goto(`/?scenario=normal&contentApps=${encodeURIComponent(JSON.stringify({ window }))}&open-app=notes-fixture&path=%2Fplay%2F42`)
+  const path = '/play/42?mode=edit#board'
+  await page.goto(`/?scenario=normal&contentApps=${encodeURIComponent(JSON.stringify({ window }))}&open-app=notes-fixture&path=${encodeURIComponent(path)}`)
   await expect(page.getByTestId('web-app-frame')).toBeVisible()
+  await expect.poll(() => callbacks.length).toBe(1)
   await expect(frame(page).locator('main')).toHaveCount(0)
   await page.getByTestId('mobile-header-more').click()
   const opened = context.waitForEvent('page')
   await page.getByRole('menuitem', { name: 'Open in new tab' }).click()
   const tab = await opened
-  await expect(tab).toHaveURL('http://notes-fixture.localhost:4173/play/42')
+  const target = 'http://notes-fixture.localhost:4173' + path
+  await expect(tab).toHaveURL(target)
   await expect(tab.locator('main')).toHaveText('Standalone')
+  expect(callbacks.map(url => new URL(url).searchParams.get('redirect_url'))).toEqual([target, target])
+  expect(callbacks[0]).not.toBe(callbacks[1])
 })
 
 test('a tab preference only changes how a phone browser opens the app', async ({ page }) => {

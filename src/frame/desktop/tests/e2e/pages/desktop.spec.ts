@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { openFromAllApps, pinTaskbarApps, routeAppHost, seedDefaultDesktopWith } from '../fixtures/desktop'
+import { MOCK_APP_LAUNCH_KEY, openFromAllApps, pinTaskbarApps, routeAppHost, seedDefaultDesktopWith } from '../fixtures/desktop'
 import { headerMetrics, taskbarBottom, taskbarMetrics, taskbarTop } from '../../../src/shared/appframe/metrics'
 
 // The taskbar tests below exercise its mechanics with these pins rather than the defaults.
@@ -356,14 +356,15 @@ test('systest opens its zone subdomain inside a desktop window', async ({ page }
 
   await openFromAllApps(page, 'systest')
   await expect(page.getByTestId('window-systest')).toBeVisible()
-  await expect(page.getByTestId('systest-frame')).toHaveAttribute(
-    'src',
-    /^http:\/\/systest\.localhost:4173\/sso_callback\?nonce=\d+&redirect_url=http%3A%2F%2Fsystest\.localhost%3A4173%2F$/,
-  )
   await expect(
     page.frameLocator('[data-testid="systest-frame"]').getByTestId('systest-fixture'),
   ).toHaveText('Systest fixture')
   expect(callbacks).toHaveLength(1)
+  await expect(page.getByTestId('systest-frame')).toHaveAttribute('src', callbacks[0])
+  const callback = new URL(callbacks[0])
+  expect(callback.origin + callback.pathname).toBe('http://systest.localhost:4173/sso_callback')
+  expect(callback.searchParams.get('nonce')).toMatch(/^\d+$/)
+  expect(callback.searchParams.get('redirect_url')).toMatch(/^http:\/\/systest\.localhost:4173\/\?locale=en#bfp=[\da-f-]{36}$/)
 
   expect(consoleErrors).toEqual([])
 })
@@ -1160,36 +1161,76 @@ test('phone: My Agent opens the setup wizard below the title row', async ({ page
 
 const NOTES_SITE = /^http:\/\/notes-fixture\.localhost:4173\//
 const NOTES_PAGE = '<main data-testid="notes-site">Notes</main>'
+const NOTES_PATH = '/notes/42?mode=edit&name=a%20b#comments'
+const LAUNCH_COUNT = 'buckyos.mock.app-launch.count'
 const withNotesApp = `/?scenario=normal&contentApps=${encodeURIComponent(JSON.stringify({ window: {} }))}`
 
-test('phone: an explicit tab preference opens a site from All apps even with a standard header', async ({ page, context }) => {
+async function phoneLaunch(page: Page, scenario = 'ready') {
+  const context = page.context()
   await page.setViewportSize({ width: 375, height: 812 })
-  await context.route(NOTES_SITE, (route) => route.fulfill({ contentType: 'text/html', body: NOTES_PAGE }))
+  await page.addInitScript(([key, value]) => {
+    if (location.pathname === '/') localStorage.setItem(key, value)
+  }, [MOCK_APP_LAUNCH_KEY, scenario])
+  await context.addInitScript((key) => {
+    if (location.pathname !== '/app-launch') return
+    window.addEventListener('pagehide', () => localStorage.setItem(key, sessionStorage.getItem(key) ?? '0'))
+  }, LAUNCH_COUNT)
+  const documents: URL[] = []
+  context.on('request', (request) => {
+    if (!request.isNavigationRequest()) return
+    const url = new URL(request.url())
+    if (url.pathname === '/app-launch' || url.pathname === '/login' || NOTES_SITE.test(url.href)) documents.push(url)
+  })
+  await routeAppHost(context, NOTES_SITE, NOTES_PAGE)
+  const paths = () => documents.map(url => url.pathname)
+  const landed = async (tab: Page, path = '/', attempts = 1) => {
+    const target = new URL(path, 'http://notes-fixture.localhost:4173')
+    await expect(tab).toHaveURL(target.href)
+    await expect(tab.getByTestId('notes-site')).toBeVisible()
+    expect(await tab.evaluate(() => window.opener === null)).toBe(true)
+    const launch = documents[0]
+    expect(launch.origin).toBe('http://127.0.0.1:4173')
+    expect(launch.pathname).toBe('/app-launch')
+    expect(launch.searchParams.get('app')).toBe('notes.fixture.bns.did@owner')
+    expect(launch.searchParams.get('host')).toBe('notes-fixture')
+    expect(launch.searchParams.get('path') ?? '/').toBe(path)
+    const site = documents.filter(url => NOTES_SITE.test(url.href))
+    expect(site.map(url => url.pathname)).toEqual(['/sso_callback', target.pathname])
+    expect([...site[0].searchParams.keys()].sort()).toEqual(['nonce', 'redirect_url'])
+    expect(site[0].searchParams.get('nonce')).toBeTruthy()
+    expect(site[0].searchParams.get('redirect_url')).toBe(target.href)
+    const desktop = (await context.storageState()).origins.find(item => item.origin === launch.origin)
+    expect(desktop?.localStorage.find(item => item.name === LAUNCH_COUNT)?.value).toBe(String(attempts))
+  }
+  return { paths, landed }
+}
+
+test('phone: an explicit tab preference opens a site from All apps even with a standard header', async ({ page, context }) => {
+  const launch = await phoneLaunch(page)
   const window = { mobile_browser_open: 'tab', mobile_header: 'standard' }
   await page.goto(`/?scenario=normal&contentApps=${encodeURIComponent(JSON.stringify({ window }))}`)
   const opened = context.waitForEvent('page')
   await openFromAllApps(page, 'notes-fixture')
-  await expect((await opened).getByTestId('notes-site')).toBeVisible()
+  await launch.landed(await opened)
+  expect(launch.paths()).toEqual(['/app-launch', '/sso_callback', '/'])
   await expect(page.getByTestId('web-app-frame')).toHaveCount(0)
 })
 
 test('phone: an installed App opens its own site in a new tab when a tap asks for it', async ({ page, context }) => {
-  await page.setViewportSize({ width: 375, height: 812 })
-  await context.route(NOTES_SITE, (route) => route.fulfill({ contentType: 'text/html', body: NOTES_PAGE }))
+  const launch = await phoneLaunch(page)
   await page.goto(withNotesApp)
   await expect(page.getByTestId('desktop-pages')).toBeVisible()
   await page.getByTestId('desktop-app-files').click()
   const front = page.locator('[data-window-id]')
   await expect(front).toHaveAttribute('data-window-id', /\|files\|/)
   const opened = context.waitForEvent('page')
-  await page.evaluate(async () => {
+  await page.evaluate(async (path) => {
     const desktop = '/src/models/DesktopUIDataModel.ts'
     const { desktopUIStore } = await import(desktop)
-    desktopUIStore.openAppWindow('notes-fixture')
-  })
-  const tab = await opened
-  await expect(tab).toHaveURL(NOTES_SITE)
-  await expect(tab.getByTestId('notes-site')).toBeVisible()
+    desktopUIStore.openAppWindow('notes-fixture', { path })
+  }, NOTES_PATH)
+  await launch.landed(await opened, NOTES_PATH)
+  expect(context.pages()).toHaveLength(2)
   // Files is still where it was: no sheet for the App, nothing else moved.
   await expect(page).toHaveURL(/\/\?scenario=normal/)
   await expect(front).toHaveAttribute('data-window-id', /\|files\|/)
@@ -1200,14 +1241,90 @@ test('phone: an installed App opens its own site in a new tab when a tap asks fo
   })).toEqual(['files'])
 })
 
-test('phone: a link that asks for an installed App takes this tab to its site', async ({ page }) => {
-  await page.setViewportSize({ width: 375, height: 812 })
-  await page.route(NOTES_SITE, (route) => route.fulfill({ contentType: 'text/html', body: NOTES_PAGE }))
+test('phone: a link that asks for an installed App takes this tab to its site', async ({ page, context }) => {
+  const launch = await phoneLaunch(page)
   // Nothing was tapped here: a browser would block a new tab. (`waitForURL` watches navigations; an assertion that
   // polls the page would run in it as a user gesture.)
+  await page.goto(`${withNotesApp}&open-app=notes-fixture&path=${encodeURIComponent(NOTES_PATH)}`)
+  await page.waitForURL(NOTES_SITE)
+  await launch.landed(page, NOTES_PATH)
+  expect(launch.paths()).toEqual(['/app-launch', '/sso_callback', '/notes/42'])
+  expect(context.pages()).toHaveLength(1)
+})
+
+for (const status of ['access_denied', 'invalid_target']) {
+  test(`phone: an App launch with ${status} stays on the trusted page without sign-in or retry`, async ({ page, context }) => {
+    const launch = await phoneLaunch(page, status)
+    await page.goto(withNotesApp)
+    const opened = context.waitForEvent('page')
+    await openFromAllApps(page, 'notes-fixture')
+    const tab = await opened
+    const error = tab.getByTestId('app-launch-error')
+    await expect(error).toHaveAttribute('data-launch-status', status)
+    await expect(error.getByRole('button', { name: 'Retry' })).toHaveCount(0)
+    await expect(tab.getByRole('link')).toHaveAttribute('href', '/')
+    expect(await tab.evaluate(key => sessionStorage.getItem(key), LAUNCH_COUNT)).toBe('1')
+    expect(launch.paths()).toEqual(['/app-launch'])
+  })
+}
+
+test('phone: a launch link cannot override the installed App origin', async ({ page }) => {
+  const launch = await phoneLaunch(page)
+  for (const [host, path] of [['notes-fixture', '//outside.example/'], ['outside.example/', '/'], ['xn--', '/']]) {
+    await page.goto('/app-launch?' + new URLSearchParams({ app: 'notes.fixture.bns.did@owner', host, path }))
+    await expect(page.getByTestId('app-launch-error')).toHaveAttribute('data-launch-status', 'invalid_target')
+    expect(await page.evaluate(key => sessionStorage.getItem(key), LAUNCH_COUNT)).toBeNull()
+  }
+  expect(launch.paths()).toEqual(['/app-launch', '/app-launch', '/app-launch'])
+})
+
+test('phone: a stopped App links to diagnostics without opening its site', async ({ page }) => {
+  const launch = await phoneLaunch(page, 'not_running:stopped')
+  await page.goto(`${withNotesApp}&open-app=notes-fixture`)
+  await page.waitForURL('**/app-launch?**')
+  const error = page.getByTestId('app-launch-error')
+  await expect(error).toHaveAttribute('data-launch-status', 'not_running:stopped')
+  await error.getByRole('button', { name: 'View diagnostics' }).click()
+  await expect(page).toHaveURL('/app/app-service?service=notes.fixture.bns.did%40owner')
+  expect(launch.paths()).toEqual(['/app-launch'])
+})
+
+test('phone: one desktop session refresh can recover a launch without opening a login page', async ({ page }) => {
+  const launch = await phoneLaunch(page, 'inactive_once')
   await page.goto(`${withNotesApp}&open-app=notes-fixture`)
   await page.waitForURL(NOTES_SITE)
-  await expect(page.getByTestId('notes-site')).toBeVisible()
+  await launch.landed(page, '/', 2)
+  expect(launch.paths()).toEqual(['/app-launch', '/sso_callback', '/'])
+})
+
+test('phone: a still-inactive desktop session waits for manual retry without a login loop', async ({ page }) => {
+  const launch = await phoneLaunch(page, 'inactive')
+  await page.goto(`${withNotesApp}&open-app=notes-fixture`)
+  await page.waitForURL('**/app-launch?**')
+  const error = page.getByTestId('app-launch-error')
+  await expect(error).toHaveAttribute('data-launch-status', 'session_inactive')
+  expect(await page.evaluate(key => sessionStorage.getItem(key), LAUNCH_COUNT)).toBe('2')
+  expect(launch.paths()).toEqual(['/app-launch'])
+  await page.evaluate(key => localStorage.setItem(key, 'ready'), MOCK_APP_LAUNCH_KEY)
+  await error.getByRole('button', { name: 'Retry' }).click()
+  await launch.landed(page, '/', 3)
+})
+
+test('phone: signing in after a failed refresh returns to the pending launch only once', async ({ page }) => {
+  const launch = await phoneLaunch(page, 'signed_out')
+  await page.goto(`${withNotesApp}&open-app=notes-fixture&path=${encodeURIComponent(NOTES_PATH)}`)
+  await page.waitForURL('**/login?**')
+  const back = new URL(new URL(page.url()).searchParams.get('redirect_url')!)
+  expect(back.origin).toBe(new URL(page.url()).origin)
+  expect(back.pathname).toBe('/app-launch')
+  expect(back.searchParams.get('path')).toBe(NOTES_PATH)
+  await page.getByLabel('Username').fill('alice')
+  await page.getByLabel('Password').fill('a-password')
+  expect(launch.paths()).toEqual(['/app-launch', '/login'])
+  await page.evaluate(key => localStorage.setItem(key, 'ready'), MOCK_APP_LAUNCH_KEY)
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click()
+  await launch.landed(page, NOTES_PATH, 2)
+  expect(launch.paths()).toEqual(['/app-launch', '/login', '/app-launch', '/sso_callback', '/notes/42'])
 })
 
 test('phone: MessageHub and HomeStation open over the home and the taskbar switches between them', async ({ page }) => {
