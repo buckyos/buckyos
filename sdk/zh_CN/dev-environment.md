@@ -205,7 +205,13 @@ uv run check.py
 
 `--all` 是全新安装，不是重启。它按 `src/bucky_project.yaml` 的 `clean_paths` 删除运行时目录下的 `etc/`、`logs/`、`local/`、`security/`、`data/var/` 和 `data/cache/`，重新复制所有模块，再用 `dev` 配置组生成配置。身份、设备配置和日志都会重建，没有备份。`etc/devenv.json`（本地镜像覆盖）会保留。
 
-`data/`（包括用户文件 `data/home/`、服务数据 `data/srv/`）和 `storage/` 默认保留，旧数据会带进新 Zone。想要一个完全空的 Zone，加 `--wipe-data`（只能和 `--all` 或 `--reinstall` 一起用），它会把 `data/` 和 `storage/` 也删掉，删掉就找不回来。
+`data/`（包括用户文件 `data/home/`、服务数据 `data/srv/`）和 `storage/` 默认保留，旧数据会带进新 Zone。
+
+要从空 Zone 开始，用 `uv run start.py --all --wipe-data`。`--wipe-data` 只能和 `--all` 或 `--reinstall` 一起用，**会永久删除本机的 Zone 数据和迁移备份**，本次启动跳过数据迁移。
+
+- 清空运行时目录下的 `data/`、`storage/`、旧版 `var/`、`cache/`、`tmp/`、`bin/applist.json`、`migrate-backups/` 和 `.node-updater/`。Named Store 的数据库、WAL、对象和文件块都会删除。安装器会补回默认的 `storage/named_store.json`，服务启动后会创建新的分片。
+- 容器版按 `storage/apps/<runtime_key>/` 删除对应的应用实例卷，包括安全模式的卷。共享工具卷和没有对应目录的卷保留。
+- 不跟随软链接删除外部文件。单独配置在上述目录之外的 Named Store、手工导出到外部的备份不在清理范围内。
 
 运行时目录在 macOS 和 Linux 上默认是 `/opt/buckyos`，在 Windows 上是 `C:\buckyos`，用环境变量 `BUCKYOS_ROOT` 可以改。
 
@@ -233,11 +239,11 @@ uv run start.py --reinstall release
 
 不带参数的 `start.py` 先调用 `stop.py` 停掉正在运行的系统，再用构建产物覆盖已安装的模块，把已有数据转换到这个版本的格式，最后启动 `node_daemon`（每个节点上负责把本机收敛到目标状态的进程）。它不会自动构建，也不会重建配置。
 
-转换数据用的是安装包里的 `node_updater migrate`，格式和上次转换时相同就跳过。被转换的数据库，原件留在运行时目录的 `migrate-backups/<时间>/` 下，不会自动删除。数据无法转换时保持原样，`start.py` 打印原因并退出，不启动系统；加 `--skip-migrate` 可以跳过转换直接启动，这时服务可能拒绝读取旧格式的数据。
+转换数据用的是安装包里的 `node_updater migrate`，格式和上次转换时相同就跳过。被转换的数据库，原件留在运行时目录的 `migrate-backups/<时间>/` 下，显式使用 `--wipe-data` 时才会清除。数据无法转换时保持原样，`start.py` 打印原因并退出，不启动系统；加 `--skip-migrate` 可以跳过转换直接启动，这时服务可能拒绝读取旧格式的数据。
 
 各平台的启动方式不同：
 
-- Linux：文件以当前用户的身份更新，`node_updater migrate` 和 `node_daemon` 通过 `sudo` 以 root 运行。`--all` 和 `--reinstall` 会保留 `.node-updater/` 和 `migrate-backups/` 的属主。不要对整个运行时目录递归执行 `chown`，否则迁移程序会因 `.node-updater/` 的属主不匹配而拒绝启动。当前用户需要运行时目录的写权限和 sudo 权限。不要用 `sudo` 包住整个脚本，否则仓库里会留下属主是 root 的文件。
+- Linux：文件以当前用户的身份更新，清空数据、运行 `node_updater migrate` 和启动 `node_daemon` 通过 `sudo` 以 root 执行。未加 `--wipe-data` 时，重装会保留 `.node-updater/` 和 `migrate-backups/` 的属主。不要对整个运行时目录递归执行 `chown`，否则迁移程序会因 `.node-updater/` 的属主不匹配而拒绝启动。当前用户需要运行时目录的写权限和 sudo 权限。不要用 `sudo` 包住整个脚本，否则仓库里会留下属主是 root 的文件。
 - macOS：在图形会话里，`start.py` 为当前用户注册并启动 LaunchAgent `com.buckyos.runtime`；在 sudo 或 SSH 会话里，退回直接启动进程，这时没有桌面相关的能力。
 - Windows：在 PowerShell 里运行同样的命令。
 

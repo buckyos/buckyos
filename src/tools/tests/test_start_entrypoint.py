@@ -94,7 +94,6 @@ class BuckyosStartLinuxRootTests(unittest.TestCase):
     def test_fresh_install_does_not_chown_migration_state_or_backups(self) -> None:
         for args, group in (
             (["--all"], "dev"),
-            (["--all", "--wipe-data"], "dev"),
             (["--reinstall", "release"], "release"),
         ):
             with self.subTest(args=args), tempfile.TemporaryDirectory() as temporary:
@@ -110,6 +109,23 @@ class BuckyosStartLinuxRootTests(unittest.TestCase):
                 self.assertEqual(calls[3], ["buckyos-update", "--app=buckyos", "--all"])
                 self.assertEqual(calls[4], ["make_config", group])
                 self.assertEqual(calls[5][-1], "import start; start.start_system()")
+
+    def test_wipe_runs_as_root_after_stop_and_skips_migration(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "etc").mkdir()
+            (root / "etc/node_identity.json").touch()
+            result, calls, _ = self._run_as_linux_developer(["--all", "--wipe-data"], root)
+
+            self.assertEqual(result, 0)
+            self.assertEqual(calls[1][-1], str(Path(stop.__file__).resolve()))
+            self.assertEqual(calls[2][:2], ["sudo", "env"])
+            self.assertIn("wipe_zone_data", calls[2][-2])
+            self.assertEqual(calls[2][-1], str(root.resolve()))
+            self.assertEqual(calls[3][4:], [str(root / "etc")])
+            self.assertEqual(calls[4], ["buckyos-update", "--app=buckyos", "--all"])
+            self.assertEqual(calls[5], ["make_config", "dev"])
+            self.assertEqual(calls[6][-1], "import start; start.start_system(migrate=False)")
 
     def test_fresh_install_takes_back_the_root_nonrecursively(self) -> None:
         import pwd
@@ -269,32 +285,141 @@ class BuckyosStartEntrypointTests(unittest.TestCase):
                 for call in (ready, kill_all, wipe, start_system):
                     call.assert_not_called()
 
-    def test_wipe_data_empties_data_and_storage_before_the_fresh_install(self) -> None:
+    def test_only_wipe_data_removes_zone_data_and_named_store_copies_before_install(self) -> None:
         module = _load_start_script()
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            for path in ("data/homestation/homestation-main.db", "data/home/devtest/a.txt", "storage/named_store1/x", "etc/keep"):
-                (root / path).parent.mkdir(parents=True, exist_ok=True)
-                (root / path).write_text("x", encoding="utf-8")
+        for mode in (["--all"], ["--reinstall", "dev"]):
+            for wipe in (True, False):
+                with self.subTest(mode=mode, wipe=wipe), tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    removed = (
+                        "data/homestation/homestation-main.db", "data/home/devtest/a.txt",
+                        "storage/named_store.json", "storage/named_store1/named_store.db",
+                        "storage/named_store1/named_store.db-wal", "storage/named_store2/objects/old",
+                        "storage/named_store3/chunks/old", "storage/apps/test/data",
+                        "var/named_store1/named_store.db", "bin/applist.json", "cache/old", "tmp/old",
+                        "migrate-backups/20261216-113910/storage/named_store1/named_store.db",
+                        "migrate-backups/formats.json", ".node-updater/transaction.json",
+                        ".node-updater/prepare-123/old.db", ".node-updater/lock",
+                    )
+                    kept = ("etc/devenv.json", "bin/cyfs-gateway/cyfs_gateway", "tools/installs/ext-core.json")
+                    for path in (*removed, *kept):
+                        (root / path).parent.mkdir(parents=True, exist_ok=True)
+                        (root / path).write_text("old", encoding="utf-8")
 
-            def update(install_all, group, edition):
-                self.assertFalse((root / "data").exists())
-                self.assertFalse((root / "storage").exists())
-                self.assertTrue((root / "etc" / "keep").exists())
+                    def update(install_all, group, edition):
+                        for path in removed:
+                            self.assertEqual((root / path).exists(), not wipe, path)
+                        for path in kept:
+                            self.assertTrue((root / path).exists(), path)
 
-            with (
-                patch.object(module, "resolve_buckyos_root", return_value=root),
-                patch.object(module, "_prepare_ext_tools"),
-                patch.object(module, "_sdk_tool_distribution_ready", return_value=True),
-                patch.object(module, "kill_all_processes"),
-                patch.object(module, "update_files", side_effect=update) as update_files,
-                patch.object(module, "start_system"),
-                contextlib.redirect_stdout(io.StringIO()),
-            ):
-                result = module.main(["--all", "--wipe-data"])
+                    with (
+                        patch.object(module, "resolve_buckyos_root", return_value=root),
+                        patch.object(module, "_prepare_ext_tools"),
+                        patch.object(module, "_sdk_tool_distribution_ready", return_value=True),
+                        patch.object(module, "kill_all_processes"),
+                        patch.object(module, "update_files", side_effect=update) as update_files,
+                        patch.object(module, "start_system") as start_system,
+                        contextlib.redirect_stdout(io.StringIO()),
+                    ):
+                        result = module.main(mode + (["--wipe-data"] if wipe else []))
 
-            self.assertEqual(result, 0)
-            update_files.assert_called_once()
+                    self.assertEqual(result, 0)
+                    update_files.assert_called_once()
+                    start_system.assert_called_once_with(**({"migrate": False} if wipe else {}))
+
+    @unittest.skipUnless(os.name == "posix", "Unix migration lock")
+    def test_wipe_does_not_interrupt_a_running_updater(self) -> None:
+        import fcntl
+
+        module = _load_start_script()
+        root = self.home / "buckyos"
+        (root / ".node-updater").mkdir(parents=True)
+        (root / "storage").mkdir()
+        with (
+            (root / ".node-updater/lock").open("wb") as lock,
+            patch.object(module, "_sdk_tool_distribution_ready", return_value=True),
+            patch.object(module, "kill_all_processes"),
+            patch.object(module, "update_files") as update,
+            patch.object(module, "start_system") as start,
+            contextlib.redirect_stderr(io.StringIO()) as errors,
+        ):
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertEqual(module.main(["--reinstall", "--wipe-data"]), 1)
+        self.assertIn("node_updater", errors.getvalue())
+        self.assertTrue((root / "storage").is_dir())
+        update.assert_not_called()
+        start.assert_not_called()
+
+    def test_wipe_removes_only_this_installations_instance_volumes(self) -> None:
+        module = _load_start_script()
+        root = self.home / "buckyos"
+        key = "a" * 64
+        (root / "bin/node-daemon").mkdir(parents=True)
+        (root / "storage/apps" / key).mkdir(parents=True)
+        (root / "storage/named_store.json").touch()
+        volume = "buckyos-instance-" + key
+        volumes = [volume, volume + "-safe-12", "buckyos-tools", "buckyos-instance-" + "b" * 64, volume + "-extra"]
+        with (
+            patch.object(stop, "_container_program", return_value=("docker", False)),
+            patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "\n".join(volumes))) as run,
+        ):
+            module.wipe_zone_data(root)
+        self.assertEqual([c.args[0] for c in run.call_args_list[1:]], [["docker", "volume", "rm", v] for v in volumes[:2]])
+
+    def test_volume_cleanup_failure_preserves_the_store_and_instance_keys_for_retry(self) -> None:
+        module = _load_start_script()
+        root = self.home / "buckyos"
+        (root / "bin/node-daemon").mkdir(parents=True)
+        instance = root / "storage/apps" / ("a" * 64)
+        instance.mkdir(parents=True)
+        store = root / "storage/named_store1/named_store.db"
+        store.parent.mkdir()
+        store.touch()
+        with (
+            patch.object(stop, "_container_program", return_value=("docker", False)),
+            patch.object(subprocess, "run", side_effect=subprocess.CalledProcessError(1, "docker")),
+            self.assertRaises(subprocess.CalledProcessError),
+        ):
+            module.wipe_zone_data(root)
+        self.assertTrue(instance.is_dir())
+        self.assertTrue(store.is_file())
+
+    @unittest.skipIf(os.name == "nt", "symlinks require a Windows developer environment")
+    def test_wipe_does_not_follow_links_outside_the_zone(self) -> None:
+        module = _load_start_script()
+        root = self.home / "buckyos"
+        (root / "storage").mkdir(parents=True)
+        (root / "storage/named_store.json").touch()
+        external = self.home / "external"
+        external.mkdir()
+        (external / "named_store.db").touch()
+        (root / "storage/named_store1").symlink_to(external, target_is_directory=True)
+        (root / "migrate-backups").symlink_to(external, target_is_directory=True)
+        module.wipe_zone_data(root)
+        self.assertTrue((external / "named_store.db").exists())
+        self.assertFalse((root / "storage").exists())
+        self.assertFalse((root / "migrate-backups").is_symlink())
+
+    def test_wipe_rejects_an_unrelated_directory_before_stopping_and_aborts_if_stop_fails(self) -> None:
+        module = _load_start_script()
+        root = self.home / "buckyos"
+        (root / "tmp").mkdir(parents=True)
+        with (
+            patch.object(module, "_sdk_tool_distribution_ready", return_value=True),
+            patch.object(stop, "stop_all", side_effect=OSError("cannot stop")) as stop_all,
+            patch.object(module, "wipe_zone_data") as wipe,
+            patch.object(module, "update_files") as update,
+            patch.object(module, "start_system") as start,
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(module.main(["--reinstall", "--wipe-data"]), 2)
+            stop_all.assert_not_called()
+            (root / "bin/node-daemon").mkdir(parents=True)
+            self.assertEqual(module.main(["--reinstall", "--wipe-data"]), 1)
+            stop_all.assert_called_once()
+        wipe.assert_not_called()
+        update.assert_not_called()
+        start.assert_not_called()
 
     def test_all_restores_devenv_before_start_and_reports_it_last(self) -> None:
         module = _load_start_script()

@@ -3,7 +3,7 @@
 import argparse
 import filecmp
 import json
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import os
 import shutil
 import subprocess
@@ -76,8 +76,9 @@ def _print_help() -> int:
                 "  --skip-update         Skip file update and only restart BuckyOS.",
                 "  --skip-migrate        Start without converting existing data; services refuse data in an old format.",
                 f"                        What a conversion replaces is kept in BUCKYOS_ROOT/{MIGRATE_DIR}/<time>/.",
-                "  --wipe-data           With --all/--reinstall: also delete data/ and storage/ (user files,",
-                "                        service databases, named store) for an empty Zone; destroys Zone data.",
+                "  --wipe-data           With --all/--reinstall: permanently delete local Zone data, including",
+                "                        data/, storage/ (named store), var/, app instance volumes and migration",
+                "                        backups. Skip migration. External store directories are not erased.",
                 "  --edition full|lite   With --all/--reinstall GROUP: the product edition to install",
                 "                        (lite = BuckyOS Desktop Lite, no containers; default full).",
                 "  -h, --help            Show this help message.",
@@ -328,7 +329,7 @@ def _preserve_devenv_config(enabled: bool):
             shutil.copy2(backup_path, devenv_path)
 
 
-def kill_all_processes():
+def kill_all_processes() -> bool:
     """Kill all related BuckyOS processes"""
     print("Stopping all BuckyOS processes...")
     
@@ -338,12 +339,13 @@ def kill_all_processes():
         # Execute the main logic of killall.py
         stop.stop_all()
         print("All processes stopped")
+        return True
     except ImportError as e:
         print(f"Failed to import killall module: {e}")
         sys.exit(1)
     except Exception as e:
         print(f"Warning: Some processes may not have been stopped: {e}")
-        # Continue execution even if some processes fail to stop
+        return False
 
 
 def _root_access_ready() -> bool:
@@ -375,14 +377,78 @@ def take_back_install_tree(buckyos_root: Path, install_all: bool) -> None:
         subprocess.run(["sudo", "chown", "-R", owner, *paths], check=True)
 
 
-def wipe_zone_data(buckyos_root: Path) -> None:
-    """`--wipe-data`: what a fresh install keeps on purpose (data/: user files, RDB
-    `user_data` databases and service homes; storage/: the named store) is deleted too."""
-    for name in ("data", "storage"):
-        target = buckyos_root / name
-        if target.exists():
+def _check_wipe_root(root: Path) -> None:
+    if root == root.parent or root == (SCRIPT_DIR / "rootfs").resolve():
+        raise ValueError(f"Unsafe BuckyOS installation path for --wipe-data: {root}")
+    if not root.exists() or not any(root.iterdir()):
+        return
+    markers = (
+        "bin/node-daemon", "etc/node_identity.json", "storage/named_store.json",
+        "storage/named_store1", "var/named_store.json", ".node-updater",
+    )
+    if not any((root / marker).exists() for marker in markers):
+        raise ValueError(f"Refusing --wipe-data in an unrecognized installation: {root}")
+    for name in ("bin", ".node-updater"):
+        if (root / name).is_symlink() or (root / name).is_junction():
+            raise ValueError(f"Unsafe link for --wipe-data: {root / name}")
+
+
+def _wipe_instance_volumes(root: Path) -> None:
+    import stop
+
+    apps = root / "storage" / "apps"
+    if not (root / "bin/node-daemon").is_dir() or not apps.is_dir() or apps.resolve() != apps:
+        return
+    if not stop._product_runs_containers():
+        return
+    keys = {
+        p.name for p in apps.iterdir()
+        if re.fullmatch(r"[0-9a-f]{64}", p.name) and p.is_dir() and not p.is_symlink() and not p.is_junction()
+    }
+    if not keys:
+        return
+    runtime, _ = stop._container_program()
+    volumes = subprocess.run(
+        [runtime, "volume", "ls", "--format={{.Name}}"],
+        stdout=subprocess.PIPE, text=True, check=True, **_windows_subprocess_kwargs(),
+    )
+    for name in volumes.stdout.splitlines():
+        match = re.fullmatch(r"buckyos-instance-([0-9a-f]{64})(?:-safe-[0-9]+)?", name)
+        if match and match[1] in keys:
+            subprocess.run([runtime, "volume", "rm", name], check=True, **_windows_subprocess_kwargs())
+
+
+def wipe_zone_data(buckyos_root: Path | str) -> None:
+    import stop
+
+    root = Path(buckyos_root).resolve()
+    if stop.needs_root():
+        command = [sys.executable, "-B", "-c", "import start, sys; start.wipe_zone_data(sys.argv[1])", str(root)]
+        subprocess.run(stop.as_root(command), cwd=SCRIPT_DIR, check=True)
+        return
+
+    _check_wipe_root(root)
+    lock = root / ".node-updater" / "lock"
+    if lock.is_symlink() or lock.is_junction():
+        raise ValueError(f"Unsafe migration lock for --wipe-data: {lock}")
+    with (lock.open("rb") if os.name == "posix" and lock.is_file() else nullcontext()) as handle:
+        if handle is not None:
+            import fcntl
+
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError(f"Another node_updater operation holds {lock}") from None
+        _wipe_instance_volumes(root)
+        for name in ("data", "storage", "var", "cache", "tmp", "bin/applist.json", MIGRATE_DIR, ".node-updater"):
+            target = root / name
+            if not target.exists() and not target.is_symlink():
+                continue
             print(f"Wiping {target} ...")
-            shutil.rmtree(target)
+            if target.is_symlink() or not target.is_dir():
+                target.unlink()
+            else:
+                shutil.rmtree(target)
 
 
 def update_files(install_all=False,config_group_name=None,edition=None):
@@ -788,7 +854,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         _check_dev_boot_override(config_group_name)
-    except ValueError as error:
+        if options.wipe_data:
+            _check_wipe_root(resolve_buckyos_root().resolve())
+    except (OSError, ValueError) as error:
         print(error, file=sys.stderr)
         return 2
     if not _root_access_ready():
@@ -800,18 +868,25 @@ def main(argv: list[str] | None = None) -> int:
 
     with _preserve_devenv_config(options.all) as preserved_devenv:
         # Step 1: Kill all processes
-        kill_all_processes()
+        stopped = kill_all_processes()
+        if options.wipe_data:
+            if not stopped:
+                print("Failed to stop BuckyOS, refusing to wipe Zone data.", file=sys.stderr)
+                return 1
+            try:
+                wipe_zone_data(resolve_buckyos_root())
+            except (OSError, ValueError, subprocess.CalledProcessError) as error:
+                print(f"Failed to wipe Zone data, BuckyOS is not started: {error}", file=sys.stderr)
+                return 1
         if need_update:
             take_back_install_tree(resolve_buckyos_root(), install_all)
-        if options.wipe_data:
-            wipe_zone_data(resolve_buckyos_root())
 
         if install_all or need_update:
             # Step 2: Update files
             update_files(install_all,config_group_name,options.edition)
     
     # Step 3: Convert the data that stayed, start system
-    if options.skip_migrate:
+    if options.skip_migrate or options.wipe_data:
         start_system(migrate=False)
     else:
         start_system()
