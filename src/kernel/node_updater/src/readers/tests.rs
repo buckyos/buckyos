@@ -2100,6 +2100,90 @@ fn installation_and_node_records_are_read_as_their_writers_store_them() {
     }
 }
 
+/// `system/install_settings` as ver0 seeded it.
+const VER0_INSTALL_SETTINGS: &str = r#"{
+  "pre_install_apps": {
+    "text-editor.buckyos.bns.did": {
+      "schema_version": 1,
+      "pikg_path": "data/cache/text-editor.buckyos.bns.did-0.1.0.pikg",
+      "install_plan": {},
+      "desktop_shortcut": {"name": "Text Editor"}
+    },
+    "buckyos-systest.buckyos.bns.did": {
+      "schema_version": 1,
+      "pikg_path": "data/cache/buckyos-systest.buckyos.bns.did-0.5.2.pikg",
+      "install_plan": {}
+    }
+  },
+  "agent_templates": {
+    "jarvis.buckyos.bns.did": {
+      "schema_version": 1,
+      "pikg_path": "data/cache/jarvis.buckyos.bns.did-0.7.0.pikg"
+    }
+  }
+}"#;
+
+#[test]
+fn ver0_install_settings_move_to_the_fixed_package_names_once() {
+    use serde_json::{json, Value};
+
+    const KEY: &str = "system/install_settings";
+    const REVISION: &str = "__meta/revision/system/install_settings";
+    const AIWORKSPACE: &str = "services/aiworkspace/settings";
+    let ver0: Value = serde_json::from_str(VER0_INSTALL_SETTINGS).unwrap();
+    let current: Value = serde_json::from_str(&boot_template(KEY)).unwrap();
+
+    let (mut custom, mut custom_expected) = (ver0.clone(), current.clone());
+    for settings in [&mut custom, &mut custom_expected] {
+        let apps = &mut settings["pre_install_apps"];
+        apps["text-editor.buckyos.bns.did"]["desktop_shortcut"]["name"] = "Notes".into();
+        apps["text-editor.buckyos.bns.did"]["install_plan"] = json!({"target": {"os": "linux", "arch": "amd64"}});
+        apps["buckyos-systest.buckyos.bns.did"]["pikg_path"] = "data/cache/buckyos-systest.buckyos.bns.did-0.5.1.pikg".into();
+        apps["other.example.did"] = json!({
+            "schema_version": 1, "install_plan": {},
+            "pikg_path": "data/cache/text-editor.buckyos.bns.did-0.1.0.pikg"
+        });
+    }
+
+    for (settings, expected, aiworkspace) in [
+        (&ver0, &current, false),
+        (&ver0, &current, true),
+        (&custom, &custom_expected, false),
+    ] {
+        let dir = tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let path = root.join("local/system_config");
+        let db = current_system_config(&path);
+        db.insert(KEY, settings.to_string().as_bytes()).unwrap();
+        db.insert(REVISION, b"3").unwrap();
+        if aiworkspace {
+            let v1 = json!({"schema": AIWORKSPACE_SETTINGS_V1, "max_asset_bytes": 32 << 20});
+            db.insert(AIWORKSPACE, v1.to_string().as_bytes()).unwrap();
+        }
+        db.flush().unwrap();
+        drop(db);
+
+        let store = crate::transaction::Store::open(&root, &root.join("security")).unwrap();
+        let work = store.work().unwrap();
+        let changes = run(&root, work.path()).unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].target, path);
+        store.apply(&changes, work.path(), "test").unwrap();
+
+        let snapshot = SledStore::open_existing(&path).unwrap().snapshot().unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&snapshot[KEY.as_bytes()]).unwrap(), *expected);
+        assert_eq!(snapshot[REVISION.as_bytes()], b"4");
+        if aiworkspace {
+            let raw = std::str::from_utf8(&snapshot[AIWORKSPACE.as_bytes()]).unwrap();
+            assert_eq!(
+                AiWorkspaceSettings::parse(raw).unwrap().max_asset_bytes,
+                AiWorkspaceSettings::default().max_asset_bytes
+            );
+        }
+        assert!(run(&root, store.work().unwrap().path()).unwrap().is_empty());
+    }
+}
+
 #[test]
 fn aiworkspace_migrates_only_the_old_default_upload_limit_once() {
     use serde_json::json;

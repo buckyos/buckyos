@@ -9,20 +9,20 @@
   "pre_install_apps": {
     "text-editor.buckyos.bns.did": {
       "schema_version": 1,
-      "pikg_path": "data/cache/text-editor.buckyos.bns.did-0.1.0.pikg",
+      "pikg_path": "data/cache/text-editor.buckyos.bns.did.pikg",
       "install_plan": {},
       "desktop_shortcut": {"name": "Text Editor"}
     },
     "buckyos-systest.buckyos.bns.did": {
       "schema_version": 1,
-      "pikg_path": "data/cache/buckyos-systest.buckyos.bns.did-0.5.2.pikg",
+      "pikg_path": "data/cache/buckyos-systest.buckyos.bns.did.pikg",
       "install_plan": {}
     }
   },
   "agent_templates": {
     "jarvis.buckyos.bns.did": {
       "schema_version": 1,
-      "pikg_path": "data/cache/jarvis.buckyos.bns.did-0.7.0.pikg"
+      "pikg_path": "data/cache/jarvis.buckyos.bns.did.pikg"
     }
   }
 }

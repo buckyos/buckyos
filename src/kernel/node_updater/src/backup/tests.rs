@@ -495,6 +495,33 @@ fn aiworkspace_v1_backup_is_migrated_on_restore() {
 }
 
 #[test]
+fn ver0_package_paths_are_fixed_on_restore() {
+    const KEY: &str = "system/install_settings";
+    let settings = |version: &str| {
+        json!({
+            "pre_install_apps": {},
+            "agent_templates": {"jarvis.buckyos.bns.did": {
+                "schema_version": 1, "pikg_path": format!("data/cache/jarvis.buckyos.bns.did{version}.pikg")
+            }}
+        })
+    };
+    let node = activated();
+    let db = sled::open(node.root.join("local/system_config")).unwrap();
+    db.insert(KEY, settings("-0.7.0").to_string().as_bytes()).unwrap();
+    db.flush().unwrap();
+    drop(db);
+
+    let backup = exported(&node);
+    edit_manifest(&backup, |m| m["source"]["build"] = "0+build261207".into());
+    let target = empty_node(&node.base, "target");
+    let (status, r) = import(&target, &backup);
+    assert_eq!(status, "success", "{}", r.reason);
+    let db = sled::open(target.join("local/system_config")).unwrap();
+    let restored: Value = serde_json::from_slice(&db.get(KEY).unwrap().unwrap()).unwrap();
+    assert_eq!(restored, settings(""));
+}
+
+#[test]
 fn aicc_11_backup_is_migrated_on_restore() {
     const DB: &str = "data/aicc/aicc-usage-log.db";
     let node = activated();

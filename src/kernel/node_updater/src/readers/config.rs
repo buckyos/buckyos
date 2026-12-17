@@ -87,6 +87,7 @@ pub(super) fn kernel(ctx: &mut Context) -> Result<(), Failure> {
 }
 
 pub(super) fn applications(ctx: &mut Context) -> Result<(), Failure> {
+    let mut install_settings = None;
     for (k, v) in &ctx.snapshot {
         let Ok(key) = std::str::from_utf8(k) else {
             continue;
@@ -146,6 +147,7 @@ pub(super) fn applications(ctx: &mut Context) -> Result<(), Failure> {
                     .chain(settings.agent_templates.values().map(AgentTemplateConfig::validate))
                     .collect::<Result<(), _>>()
                     .map_err(|e| ctx.unsupported(key, e))?;
+                install_settings = fixed_pikg_paths(decode(ctx, key, v)?);
             }
             ["services", "control_panel", "app_availability", "policies", id] => {
                 let policy: AppAvailabilityPolicy = decode(ctx, key, v)?;
@@ -194,6 +196,45 @@ pub(super) fn applications(ctx: &mut Context) -> Result<(), Failure> {
             }
             _ => continue,
         }
+    }
+    match install_settings {
+        Some(settings) => rewrite(ctx, "system/install_settings", settings),
+        None => Ok(()),
+    }
+}
+
+/// The bundled packages as ver0 named them, with their version in the file name.
+const VER0_PIKGS: [(&str, &str, &str); 3] = [
+    ("pre_install_apps", "text-editor.buckyos.bns.did", "0.1.0"),
+    ("pre_install_apps", "buckyos-systest.buckyos.bns.did", "0.5.2"),
+    ("agent_templates", "jarvis.buckyos.bns.did", "0.7.0"),
+];
+
+/// `system/install_settings` with ver0's package paths moved to the fixed file names; None when it has none.
+fn fixed_pikg_paths(mut settings: Value) -> Option<String> {
+    let mut changed = false;
+    for (section, app_id, version) in VER0_PIKGS {
+        if let Some(path) = settings.pointer_mut(&format!("/{section}/{app_id}/pikg_path")) {
+            if *path == format!("data/cache/{app_id}-{version}.pikg") {
+                *path = format!("data/cache/{app_id}.pikg").into();
+                changed = true;
+            }
+        }
+    }
+    changed.then(|| settings.to_string())
+}
+
+/// Writes `key` into the staged system-config. All readers share one change of the store.
+fn rewrite(ctx: &mut Context, key: &str, value: String) -> Result<(), Failure> {
+    let staged = ctx.work.join(STAGED);
+    let db = SledStore::open_existing(&staged).map_err(|e| ctx.error(key, e))?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .map_err(|e| ctx.error(key, e))?;
+    runtime.block_on(db.set(key.to_owned(), value)).map_err(|e| ctx.error(key, e))?;
+    let target = ctx.root.join("local/system_config");
+    if !ctx.changes.iter().any(|change| change.target == target) {
+        ctx.changes.push(Change { target, staged: Some(staged), permissions_from: None });
     }
     Ok(())
 }
@@ -318,16 +359,5 @@ fn aiworkspace_settings(ctx: &mut Context) -> Result<(), Failure> {
     let raw = settings.to_string();
     AiWorkspaceSettings::parse(&raw).map_err(|e| ctx.unsupported(KEY, e))?;
 
-    let staged = ctx.work.join(STAGED);
-    let db = SledStore::open_existing(&staged).map_err(|e| ctx.error(KEY, e))?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .build()
-        .map_err(|e| ctx.error(KEY, e))?;
-    runtime.block_on(db.set(KEY.to_owned(), raw)).map_err(|e| ctx.error(KEY, e))?;
-    ctx.changes.push(Change {
-        target: ctx.root.join("local/system_config"),
-        staged: Some(staged),
-        permissions_from: None,
-    });
-    Ok(())
+    rewrite(ctx, KEY, raw)
 }

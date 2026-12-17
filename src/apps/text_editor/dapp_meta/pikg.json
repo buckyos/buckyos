@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "output_dir": "../dapp_dist",
-  "pikg_file": "text-editor.buckyos.bns.did-0.1.0.pikg",
+  "pikg_file": "text-editor.buckyos.bns.did.pikg",
   "sub_pkgs": {
     "web": {
       "required": true,

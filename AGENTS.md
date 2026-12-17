@@ -1,6 +1,6 @@
 # AGENTS
 
-当前工程版本由 `src/VERSION`、`src/Cargo.toml` 和 `src/bucky_project.yaml` 维护，目前均为 `0.7.0`。0.7.0（友好名 beta2.2）是第一个公开发布版，也是 Node Updater 的基线（ver0），之后大约每周发一个正式版（0.7.1 / beta2.3 …）。从 ver0 起，已发布的落盘格式和协议格式不能随意改，规则见“通用处理原则”。
+当前工程版本由 `src/VERSION`、`src/Cargo.toml` 和 `src/bucky_project.yaml` 维护，目前均为 `0.7.1`。0.7.0（友好名 beta2.2）是第一个公开发布版，也是 Node Updater 的基线（ver0），之后大约每周发一个正式版。友好名沿用 beta2.2，每个正式版的 tag 依次是 `beta2.2-ver0`（0.7.0）、`beta2.2-ver1`（0.7.1）、`beta2.2-ver2`。从 ver0 起，已发布的落盘格式和协议格式不能随意改，规则见“通用处理原则”。
 
 ## BuckyOS 开发常用命令
 

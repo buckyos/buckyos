@@ -179,7 +179,7 @@ Text Editor 是纯前端 `web` App（`pikg init --kind static-web`），没有 A
 {
   "schema_version": 1,
   "output_dir": "../dapp_dist",
-  "pikg_file": "text-editor.buckyos.bns.did-0.1.0.pikg",
+  "pikg_file": "text-editor.buckyos.bns.did.pikg",
   "sub_pkgs": { "web": { "required": true, "source": { "type": "path", "path": "../dist" } } }
 }
 ```
@@ -227,9 +227,9 @@ UI 框架用 React + Vite（与 Desktop 一致）；编辑内核用 CodeMirror 6
 
 | 文件 | 改动 |
 |---|---|
-| `src/bucky_project.yaml` | `modules` 新增 `text_editor: { type: web, format: pikg, name: text_editor, src_dir: apps/text_editor }`；安装映射新增 `text_editor: data/cache/text-editor.buckyos.bns.did-0.1.0.pikg` |
+| `src/bucky_project.yaml` | `modules` 新增 `text_editor: { type: web, format: pikg, name: text_editor, src_dir: apps/text_editor }`；安装映射新增 `text_editor: data/cache/text-editor.buckyos.bns.did.pikg` |
 | `src/rootfs/data/cache/` | 构建产物 PIKG（与 systest、jarvis 一致） |
-| `src/rootfs/etc/scheduler/boot.template.toml` | `pre_install_apps` 新增 `"text-editor.buckyos.bns.did": { "schema_version": 1, "pikg_path": "data/cache/text-editor.buckyos.bns.did-0.1.0.pikg", "install_plan": {} }` |
+| `src/rootfs/etc/scheduler/boot.template.toml` | `pre_install_apps` 新增 `"text-editor.buckyos.bns.did": { "schema_version": 1, "pikg_path": "data/cache/text-editor.buckyos.bns.did.pikg", "install_plan": {} }` |
 
 已有 Zone 不会自动获得新种子，需要 `start.py --all` 或手工写入 `system/install_settings`。
 
@@ -1220,7 +1220,7 @@ uv run --no-project --with ../../buckyos-devkit python buckyos-build.py -s text_
 VITE_CP_USE_MOCK=1 pnpm exec playwright test tests/e2e/pages/content-open.spec.ts tests/e2e/pages/preview.spec.ts tests/e2e/pages/preview-embed.spec.ts --workers=1
 ```
 
-产物为 `dapp_dist/text-editor.buckyos.bns.did-0.1.0.pikg`，并汇总到 `src/rootfs/data/cache/`。第二个 Handler 夹具位于 `test/app_installer_test/pikg_samples/content-open-handler/`；其 README 提供构建和安装验证方式。
+产物为 `dapp_dist/text-editor.buckyos.bns.did.pikg`，并汇总到 `src/rootfs/data/cache/`。第二个 Handler 夹具位于 `test/app_installer_test/pikg_samples/content-open-handler/`；其 README 提供构建和安装验证方式。
 
 本地验证覆盖编码往返、冲突与存档顺序、较旧上传不覆盖较新预写、缓冲区与恢复区的桶 key 布局、窗口恢复与多窗口归属、断网恢复、只读另存为、分屏同步与撤销、App Frame 握手和关闭守卫（e2e 的模拟服务同时模拟 `/bucket/v1` 与 `bucket.list_objects` / `bucket.delete`）；独立真实 NFSP（`--named-store` + `--bucket-specs` 取自 `dapp_meta/app.json`）验证 CRLF、宿主机写入冲突、两侧存档进 `recovery` 桶、冲突副本、缓冲进 `buffers` 桶，且用户 home 下不再出现 `.local`。Desktop mock 验证通用 Handler、默认切换、禁用回落与 D6；Rust 验证 AppDoc 身份、RBAC、scheduler 投影与 abort_write。
 

@@ -85,7 +85,7 @@
                 "selector_type": "single",
                 "service_config_tips": {},
                 "show_name": "System Control Panel",
-                "version": "0.7.0"
+                "version": "0.7.1"
               },
               "spec_config": {
                 "data_mount_point": {},
@@ -152,7 +152,7 @@
                 "selector_type": "single",
                 "service_config_tips": {},
                 "show_name": "Scheduler",
-                "version": "0.7.0"
+                "version": "0.7.1"
               },
               "spec_config": {
                 "data_mount_point": {},
@@ -564,7 +564,7 @@
           "selector_type": "single",
           "service_config_tips": {},
           "show_name": "System Control Panel",
-          "version": "0.7.0"
+          "version": "0.7.1"
         },
         "spec_config": {
           "data_mount_point": {},
@@ -669,7 +669,7 @@
           "selector_type": "single",
           "service_config_tips": {},
           "show_name": "Scheduler",
-          "version": "0.7.0"
+          "version": "0.7.1"
         },
         "spec_config": {
           "data_mount_point": {},
@@ -2994,7 +2994,7 @@
                 "selector_type": "single",
                 "service_config_tips": {},
                 "show_name": "System Control Panel",
-                "version": "0.7.0"
+                "version": "0.7.1"
               },
               "spec_config": {
                 "data_mount_point": {},
@@ -3061,7 +3061,7 @@
                 "selector_type": "single",
                 "service_config_tips": {},
                 "show_name": "Scheduler",
-                "version": "0.7.0"
+                "version": "0.7.1"
               },
               "spec_config": {
                 "data_mount_point": {},

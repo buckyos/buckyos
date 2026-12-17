@@ -2,7 +2,7 @@
   "schema_version": 1,
   "did": "did:bns:jarvis.buckyos",
   "name": "buckyos-jarvis",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "owner": "did:bns:buckyos",
   "author": "did:bns:buckyos",
   "show_name": "Jarvis",

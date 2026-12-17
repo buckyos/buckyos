@@ -32,8 +32,8 @@ apps:
   buckyos:
     rootfs: rootfs/
     modules:
-      text_editor: data/cache/text-editor.buckyos.bns.did-0.1.0.pikg
-      jarvis_agent: data/cache/jarvis.buckyos.bns.did-0.7.0.pikg
+      text_editor: data/cache/text-editor.buckyos.bns.did.pikg
+      jarvis_agent: data/cache/jarvis.buckyos.bns.did.pikg
 ```
 
 版本和完整 module map 以实际 YAML 为准。text_editor 和 buckyos_systest 是 web/pikg；Jarvis 直接以静态 AgentRootFS 和元数据进入 none/pikg。module 不通过自有 build.mjs 再打一次包。

@@ -1,10 +1,10 @@
-# BuckyOS Beta2.2 (0.7.0)
+# BuckyOS Beta2.2 (0.7.1)
 
 [English](README.md) | [简体中文](README_zhCN.md) | **Français**
 
 BuckyOS est un système d’exploitation IA personnel et open source. Il réunit vos appareils, vos applications, vos données et vos Agents IA dans une **Zone** : un cloud personnel que vous contrôlez.
 
-Le code source actuel vise **Beta2.2 / 0.7.0**, dont la sortie officielle est prévue le **15 octobre 2026**. Cette version introduit des changements incompatibles : la configuration du système, l’identité, le format des applications et la configuration des Agents ont changé. La compatibilité avec les bêtas précédentes n’est pas garantie.
+Le code source actuel vise **Beta2.2 / 0.7.1**. À partir de la 0.7.0, première version publique, la mise à jour se fait en installant la nouvelle version par-dessus l’ancienne. Les préversions antérieures à la 0.7.0 doivent d’abord être désinstallées.
 
 ## Documentation
 
