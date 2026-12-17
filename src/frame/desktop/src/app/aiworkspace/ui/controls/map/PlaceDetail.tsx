@@ -1,5 +1,5 @@
 /* eslint-disable react-refresh/only-export-components -- the place's panels and the label of its day */
-/* A place of the map control (官网京都故事 TODO T19, T20): its details (category, day, address, coordinates, note, link)
+/* A place of the map control (官网京都故事 TODO T19, T20): its details (tags, day, address, coordinates, note, link)
  * with "Navigate here" and its actions, its record form to edit every field, and the lists of places (the ones without a
  * location; a printed page's places by day). */
 
@@ -200,7 +200,25 @@ type PlaceDetailProps = {
   progress?: { actions: PlaceAction[]; act: (id: string, target?: Ref) => void }
 }
 
-function PlaceOverview({ place, context, fields, dateFmt, tagsField, data }: PlaceDetailProps & { data?: PlacePresentation }) {
+function PlaceTags({ place, fields, tagsField }: Pick<PlaceDetailProps, 'place' | 'fields' | 'tagsField'>) {
+  const { t } = useAiwsText()
+  const field = fields?.find(f => f.field_id === (tagsField || 'tags'))
+  const tags = !field || field.field_id === 'category' ? [] : tagsOf(place.row.values[field.field_id])
+  const labels = [...new Set(tags)].map(id => ({ id, option: field?.options?.find(o => o.option_id === id) }))
+  const images = useOptionImages(labels.flatMap(label => label.option ? [label.option] : []))
+  if (!labels.length) return null
+  return <ul className="aiws-map-place-tags" data-testid="aiws-map-place-tags" aria-label={t('aiworkspace.map.tag')}>
+    {labels.map(({ id, option }) => {
+      const label = option?.label || id
+      return <li key={id} className="aiws-pill" data-color={option?.color} style={optionPillStyle(option)}>
+        {option?.icon ? <StatusIcon size={12} scope={statusScope(id, option, undefined, images)} /> : !label.startsWith('#') && '#'}
+        {label}
+      </li>
+    })}
+  </ul>
+}
+
+function PlaceOverview({ place, context, fields, dateFmt, data }: PlaceDetailProps & { data?: PlacePresentation }) {
   const { t } = useAiwsText()
   const { mapId } = context
   const map = useEntity(mapId)
@@ -218,12 +236,6 @@ function PlaceOverview({ place, context, fields, dateFmt, tagsField, data }: Pla
       return [{ id, href, label: id === 'url' ? url.host : fields?.find(f => f.field_id === id)?.name || url.host }]
     } catch { return [] }
   })
-  const categories = tagsOf(place.row.values.category)
-  const tags = tagsField === 'category' ? [] : tagsOf(place.row.values[tagsField])
-  const labels = [...new Set(categories)].map(id => ({ id, category: true })).concat([...new Set(tags)].map(id => ({ id, category: false })))
-    .map(label => ({ ...label, option: fields?.find(f => f.field_id === (label.category ? 'category' : tagsField))?.options?.find(o => o.option_id === label.id) }))
-  const images = useOptionImages(labels.flatMap(label => label.option ? [label.option] : []))
-  const planned = place.day !== null || place.date !== null
   const when = [place.day !== null ? t('aiworkspace.map.day', { n: place.day }) : null, place.date ? dateFmt.format(new Date(`${place.date}T00:00:00Z`)) : null].filter(Boolean).join(' · ')
   return <div className="aiws-map-overview" data-testid="aiws-map-overview">
     {description && <div className="aiws-map-detail-note">{description}</div>}
@@ -233,18 +245,7 @@ function PlaceOverview({ place, context, fields, dateFmt, tagsField, data }: Pla
       {links.map(link => <a key={link.id} className="aiws-map-place-link" href={link.href} target="_blank" rel="noopener noreferrer">
         <ExternalLink size={16} aria-hidden="true" />{link.label}</a>)}
     </section>}
-    {(labels.length > 0 || (planned && !place.visit)) && (
-      <div className="aiws-map-detail-meta">
-        {labels.map(({ id, category, option }) => {
-          const Icon = placeIcon(id)
-          return <span key={String(category) + id} className="aiws-pill" data-tone="0" data-color={option?.color} style={optionPillStyle(option)}>
-            {option?.icon ? <StatusIcon size={13} scope={statusScope(id, option, undefined, images)} /> : category ? <Icon size={13} aria-hidden="true" /> : '#'}
-            {option?.label || id}
-          </span>
-        })}
-        {planned && !place.visit && <span data-testid="aiws-map-detail-when">{when}</span>}
-      </div>
-    )}
+    {when && !place.visit && <span className="aiws-map-detail-meta" data-testid="aiws-map-detail-when">{when}</span>}
     {place.address && <div className="aiws-map-detail-row"><MapPin size={14} aria-hidden="true" /><span>{place.address}</span></div>}
     {place.lat !== null && place.lon !== null && (
       <div className="aiws-map-detail-row" title={t('aiworkspace.map.coordinates')}><Crosshair size={14} aria-hidden="true" /><span className="aiws-muted">{place.lat.toFixed(5)}, {place.lon.toFixed(5)}</span></div>
@@ -285,6 +286,7 @@ export function PlaceDetail(props: PlaceDetailProps) {
   const timeline = data?.tabs?.find(item => 'extension/' + item.id === active.key)
   const notes = <PlaceNotes key={place.key} table={place.sourceId} record={place.id} page={discussion} open={setPage} />
   const media = { place, mapId, data, fields }
+  const lines = data?.titleLines ?? []
   return <ControlPanel anchor={anchor} label={placeTitle(t, place)} width={408} onClose={onClose} testId={'aiws-map-popover-' + mapId}
     disclosure={{
       expanded: expanded || !!discussion || editing, toggle: () => setExpanded(!expanded),
@@ -306,7 +308,11 @@ export function PlaceDetail(props: PlaceDetailProps) {
           <header className={places.length > 1 ? 'is-multiple' : ''}>
             <PlaceTitle place={place} places={places} badge={data?.badge} onSwitch={p => { setPage(undefined); setTab('overview'); onSwitch(p) }} />
             <PlaceCornerImage key={place.key} {...media} />
-            {data?.titleLines?.map((line, index) => <div key={index} className="aiws-map-place-line">{line}</div>)}
+            {lines.slice(0, -1).map((line, index) => <div key={index} className="aiws-map-place-line">{line}</div>)}
+            <div className="aiws-map-place-meta">
+              {lines.length > 0 && <span className="aiws-map-place-line">{lines.at(-1)}</span>}
+              <PlaceTags key={place.key} place={place} fields={fields} tagsField={props.tagsField} />
+            </div>
           </header>
           <PlaceActions {...{ place, navigateUrl, actions }} act={activate} choose={action => setPage({ action })} />
           {notes}

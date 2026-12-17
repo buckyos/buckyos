@@ -86,8 +86,13 @@
 .aiws-map-detail > header.is-multiple .aiws-map-place-corner { grid-row: 2 / span 3; width: 50px; }
 .aiws-map-detail-title { display: flex; align-items: center; gap: 7px; margin: 0; font-size: clamp(17px, 4.8vw, 19px); font-weight: 700; line-height: 1.24; overflow-wrap: anywhere; }
 .aiws-map-place-line { font-size: 13px; color: var(--cp-muted); overflow-wrap: anywhere; }
-.aiws-map-place-line:last-child { color: var(--place-accent); font-weight: 550; }
-.aiws-map-place-actions, .aiws-map-place-tabs { display: flex; overflow-x: auto; scrollbar-width: none; overscroll-behavior-inline: contain; }
+.aiws-map-place-meta { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.aiws-map-place-meta:empty { display: none; }
+.aiws-map-place-meta .aiws-map-place-line { flex: none; max-width: 100%; color: var(--place-accent); font-weight: 550; }
+.aiws-map-place-meta:has(.aiws-map-place-tags) .aiws-map-place-line { max-width: 75%; }
+.aiws-map-place-actions, .aiws-map-place-tabs, .aiws-map-place-tags { display: flex; overflow-x: auto; scrollbar-width: none; overscroll-behavior-inline: contain; }
+.aiws-map-place-tags { min-width: 0; margin: 0; padding: 0; gap: 5px; list-style: none; }
+.aiws-map-place-tags > .aiws-pill { flex: none; padding: 0 6px; font-size: 12px; line-height: 19px; border-radius: 6px; }
 .aiws-map-place-actions { align-items: center; justify-content: space-around; gap: 6px; }
 /* Keep the tap area independent of the smaller circles. */
 .aiws-root .aiws-map-place-actions > :is(button, a) { flex: none; display: grid; place-items: center; width: 44px; height: 44px;
@@ -120,7 +125,7 @@
 .aiws-map-visits { display: grid; gap: 10px; }
 .aiws-map-overview { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding-bottom: 8px; }
 .aiws-map-overview h3 { margin: 0 0 6px; font-size: 16px; font-weight: 650; }
-.aiws-map-detail-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; color: var(--cp-muted); }
+.aiws-map-detail-meta { font-size: 13px; color: var(--cp-muted); }
 .aiws-map-detail-row { display: flex; align-items: flex-start; gap: 8px; font-size: 14px; overflow-wrap: anywhere; }
 .aiws-map-detail-row > svg { flex: none; margin-top: 3px; color: var(--cp-muted); }
 .aiws-map-detail-note { white-space: pre-wrap; line-height: 1.65; overflow-wrap: anywhere; }

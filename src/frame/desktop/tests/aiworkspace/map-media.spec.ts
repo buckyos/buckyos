@@ -3,6 +3,7 @@ import { placeFields } from 'buckyos'
 import { expect, openCanvas, openWorkspacePage, test, type Api } from './fixtures'
 
 const owner = 'tok-alice'
+const longTag = '展览预约须知'.repeat(14)
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABAAAAAJCAIAAAC0SDtlAAAAFElEQVR42mPQiDpBEmIY1TAoNAAAk1q5oVLxFXwAAAAASUVORK5CYII=', 'base64')
 
 async function workspace(api: Api, flow = false) {
@@ -13,6 +14,7 @@ async function workspace(api: Api, flow = false) {
   const venue = (entity_id: string, order_key: string) => ({
     op: 'entity.create', entity_id, type_id: 'buckyos.table-source', schema_id: 'buckyos.place@1', parent_id: 'free-content',
     order_key, name: entity_id, payload: { title_field_id: 'title', fields: [...placeFields(),
+      { field_id: 'tags', name: 'Tags', type: 'text', nullable: true },
       { field_id: 'picture', name: 'Picture', type: 'object_ref', ref_purpose: 'image', nullable: true },
       { field_id: 'guide', name: 'Guide', type: 'object_ref', target_types: ['buckyos.asset-ref'], nullable: true },
     ] },
@@ -29,10 +31,11 @@ async function workspace(api: Api, flow = false) {
       'guide.txt': { kind: 'file', object_id: guide.object_id },
     } } },
     { op: 'table.insert_records', source_id: 'venues', records: [
-      { record_id: 'one', values: { title: '博物馆', ...position, picture: { entity_id: 'cover' }, guide: { entity_id: 'guide' } } },
+      { record_id: 'one', values: { title: '博物馆', ...position, category: 'sight', tags: '展览，#亲子、展览 ' + longTag,
+        picture: { entity_id: 'cover' }, guide: { entity_id: 'guide' } } },
       { record_id: 'two', values: { title: '游客中心', ...position } },
     ] },
-    { op: 'table.insert_records', source_id: 'shops', records: [{ record_id: 'one', values: { title: '书店', ...position } }] },
+    { op: 'table.insert_records', source_id: 'shops', records: [{ record_id: 'one', values: { title: '书店', tags: '阅读', ...position } }] },
     ...flow ? [
       { op: 'entity.create', entity_id: 'page-content', type_id: 'buckyos.container', parent_id: 'canvas-content', order_key: 'b', payload: { kind: 'folder', system: 'surface_content', surface_id: 'page' } },
       { op: 'entity.create', entity_id: 'page', type_id: 'buckyos.container', parent_id: 'surfaces', order_key: 'b', payload: { kind: 'surface', layout: { mode: 'flow' }, title: 'Map', content_folder_id: 'page-content' } },
@@ -51,9 +54,9 @@ async function workspace(api: Api, flow = false) {
   return ws
 }
 
-async function openPin(page: Page, phone = false) {
+async function openPin(page: Page, phone = false, count = 3) {
   const pins = page.locator('[data-proj^="map~num~"]')
-  await expect(pins).toHaveCount(3)
+  await expect(pins).toHaveCount(count)
   await pins.first().scrollIntoViewIfNeeded()
   const pin = (await pins.first().boundingBox())!
   const x = pin.x + pin.width / 2, y = pin.y + pin.height / 2
@@ -64,15 +67,40 @@ async function openPin(page: Page, phone = false) {
   return detail
 }
 
-async function openMap(page: Page, token: string, workspaceId: string) {
+async function openMap(page: Page, token: string, workspaceId: string, count = 3) {
   await page.route('https://tile.openstreetmap.org/**', route => route.fulfill({ contentType: 'image/png', body: png }))
   await openCanvas(page, token, workspaceId)
   const view = page.getByTestId('aiws-map-view-map')
   await expect(view).toBeVisible()
   const box = (await view.boundingBox())!
   await page.mouse.click(box.x + box.width / 2, box.y - 20)
-  return openPin(page)
+  return openPin(page, false, count)
 }
+
+test('A single place shows the configured tag labels in its header without a category badge', async ({ page, api }) => {
+  const ws = await api.freeCanvas(owner, 'Place labels')
+  const made = await api.commit(owner, ws, [
+    { op: 'entity.create', entity_id: 'venues', type_id: 'buckyos.table-source', schema_id: 'buckyos.place@1', parent_id: 'free-content',
+      order_key: 'a', name: 'Venues', payload: { title_field_id: 'title', fields: [...placeFields('en'),
+        { field_id: 'topics', name: 'Topics', type: 'multi_select', options: [{ option_id: 'art', label: '艺术', color: 'blue' }] },
+      ] } },
+    { op: 'table.insert_records', source_id: 'venues', records: [
+      { record_id: 'one', values: { title: '艺术馆', category: 'sight', topics: ['art'], lat: 35, lon: 135 } },
+    ] },
+    { op: 'entity.create', entity_id: 'map', type_id: 'buckyos.container', parent_id: 'free', order_key: 'b', placement: { x: 20, y: 20, w: 900, h: 620 },
+      payload: { kind: 'map', layout: { mode: 'data' }, config: { stop_fields: { tags: 'topics' } }, bindings: { places: [{ entity_id: 'venues' }] } } },
+  ])
+  expect(made.status, JSON.stringify(made)).toBe('accepted')
+  const detail = await openMap(page, owner, ws.workspace_id, 1)
+  await expect(detail.locator('header h2')).toHaveText('艺术馆')
+  const tag = detail.locator('header').getByTestId('aiws-map-place-tags').getByRole('listitem')
+  await expect(tag).toHaveText('#艺术')
+  await expect(tag).toHaveAttribute('data-color', 'blue')
+  await page.getByTestId('aiws-panel-expand').click()
+  await expect(tag).toBeVisible()
+  await expect(detail).not.toContainText('Sight')
+  await expect(detail.getByTestId('aiws-map-overview')).not.toContainText('艺术')
+})
 
 test('Map place media needs no activity table, scopes duplicate IDs and returns through preview and album', async ({ page, api }) => {
   const ws = await workspace(api)
@@ -140,6 +168,26 @@ test('Revoking place media removes the open preview, thumbnails and attachments 
 
 test.describe('Map media on a narrow phone', () => {
   test.use({ userAgent: devices['Pixel 7'].userAgent, hasTouch: true, isMobile: true, viewport: { width: 320, height: 700 } })
+
+  test('Header tags stay on one line and follow the selected place across tables', async ({ page, api }) => {
+    const ws = await workspace(api, true)
+    await page.route('https://tile.openstreetmap.org/**', route => route.fulfill({ contentType: 'image/png', body: png }))
+    await openWorkspacePage(page, owner, ws.workspace_id, 'page')
+    const detail = await openPin(page, true)
+    const tags = detail.locator('header').getByTestId('aiws-map-place-tags')
+    await detail.getByTestId('aiws-map-place-venues/one').tap()
+    await expect(tags).toBeInViewport()
+    await expect(tags.getByRole('listitem')).toHaveText(['#展览', '#亲子', '#' + longTag])
+    expect(await tags.evaluate(el => el.scrollWidth > el.clientWidth && el.clientHeight <= 24)).toBe(true)
+    expect(await detail.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+    await page.getByTestId('aiws-panel-expand').tap()
+    await expect(tags).toBeInViewport()
+    await expect(detail.getByTestId('aiws-map-overview')).not.toContainText('展览')
+    await detail.getByTestId('aiws-map-place-shops/one').tap()
+    await expect(tags.getByRole('listitem')).toHaveText(['#阅读'])
+    await detail.getByTestId('aiws-map-place-venues/two').tap()
+    await expect(tags).toHaveCount(0)
+  })
 
   test('Editing a place name and an empty description updates Overview together on the selected table', async ({ page, api }) => {
     const ws = await workspace(api, true)
