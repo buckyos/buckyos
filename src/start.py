@@ -539,6 +539,7 @@ def _missing_paios_images(buckyos_root: Path) -> dict[str, str]:
 
 def _warn_missing_paios_images(buckyos_root: Path) -> None:
     missing = _missing_paios_images(buckyos_root)
+    docker = "sudo docker" if os.environ.get("SUDO_USER") else "docker"
     worker = missing.get("aios")
     if worker is not None:
         print("")
@@ -546,7 +547,7 @@ def _warn_missing_paios_images(buckyos_root: Path) -> None:
         print(f"WARNING: worker image {worker} missing; Agents and script apps will fail to deploy.")
         print("node_daemon does not pull it. Get it with one of:")
         if worker.startswith("paios/"):
-            print(f"  docker pull {worker}")
+            print(f"  {docker} pull {worker}")
             print("  uv run build.py            (from the repository root; pre-pulls it)")
         print("  ./build_aios --local-test  (build the worker image from local source)")
         print("!" * 72)
@@ -558,7 +559,7 @@ def _warn_missing_paios_images(buckyos_root: Path) -> None:
         print("still install from bin/ext-tools. node_daemon seeds the volume only when it creates")
         print("it, so to have the caches get the image before that happens:")
         if seed.startswith("paios/"):
-            print(f"  docker pull {seed}")
+            print(f"  {docker} pull {seed}")
         print("  ./build_exttool --image local/exttool-test --arch <arch>  (then set \"exttool\" in etc/devenv.json)")
 
 

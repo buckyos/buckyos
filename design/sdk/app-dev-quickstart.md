@@ -60,7 +60,7 @@ git clone --branch main https://github.com/buckyos/cyfs-gateway.git
 git clone --branch main https://github.com/buckyos/buckyos.git
 cd cyfs-gateway/src
 uvx --from "buckyos-devkit @ git+https://github.com/buckyos/buckyos-devkit.git@main" buckyos-build
-uvx --from "buckyos-devkit @ git+https://github.com/buckyos/buckyos-devkit.git@main" buckyos-install --all
+uvx --from "buckyos-devkit @ git+https://github.com/buckyos/buckyos-devkit.git@main" buckyos-install --app=cyfs-gateway
 cd ../../buckyos/src
 uv run buckyos-build.py
 uv run start.py --all

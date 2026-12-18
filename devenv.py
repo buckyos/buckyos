@@ -31,6 +31,7 @@ LINUX_CORE_PACKAGES = {
         "curl",
         "wget",
         "git",
+        "unzip",
         "pkg-config",
         "cmake",
         "libssl-dev",
@@ -38,10 +39,10 @@ LINUX_CORE_PACKAGES = {
         "libclang-dev",
         "llvm-dev",
     ],
-    "dnf": ["gcc", "gcc-c++", "make", "cmake", "curl", "wget", "git", "pkgconf-pkg-config", "openssl-devel"],
-    "yum": ["gcc", "gcc-c++", "make", "cmake", "curl", "wget", "git", "pkgconfig", "openssl-devel"],
-    "pacman": ["base-devel", "cmake", "curl", "wget", "git", "pkgconf", "openssl"],
-    "zypper": ["gcc", "gcc-c++", "make", "cmake", "curl", "wget", "git", "pkg-config", "libopenssl-devel"],
+    "dnf": ["gcc", "gcc-c++", "make", "cmake", "curl", "wget", "git", "unzip", "pkgconf-pkg-config", "openssl-devel"],
+    "yum": ["gcc", "gcc-c++", "make", "cmake", "curl", "wget", "git", "unzip", "pkgconfig", "openssl-devel"],
+    "pacman": ["base-devel", "cmake", "curl", "wget", "git", "unzip", "pkgconf", "openssl"],
+    "zypper": ["gcc", "gcc-c++", "make", "cmake", "curl", "wget", "git", "unzip", "pkg-config", "libopenssl-devel"],
 }
 
 LINUX_PYTHON_CHOICES = {
@@ -403,7 +404,13 @@ class Bootstrapper:
             self.install_packages(missing, kind=kind)
         return packages
 
-    def ensure_unix_script_tool(self, description: str, script_url: str, locator: Callable[[], str | None]) -> None:
+    def ensure_unix_script_tool(
+        self,
+        description: str,
+        script_url: str,
+        locator: Callable[[], str | None],
+        script_args: str = "",
+    ) -> None:
         if locator():
             return
 
@@ -412,10 +419,11 @@ class Bootstrapper:
                 f"{description} will be installed into root's home directory because the script is running as root"
             )
 
+        shell = f"sh -s -- {script_args}" if script_args else "sh"
         if shutil.which("curl"):
-            fetch_command = f"curl -LsSf {shlex.quote(script_url)} | sh"
+            fetch_command = f"curl -LsSf {shlex.quote(script_url)} | {shell}"
         elif shutil.which("wget"):
-            fetch_command = f"wget -qO- {shlex.quote(script_url)} | sh"
+            fetch_command = f"wget -qO- {shlex.quote(script_url)} | {shell}"
         else:
             raise BootstrapError(f"{description} installer requires curl or wget")
 
@@ -549,7 +557,7 @@ class Bootstrapper:
                 if missing:
                     self.install_packages(missing)
             else:
-                self.ensure_unix_script_tool("Deno", "https://deno.land/install.sh", self.find_deno)
+                self.ensure_unix_script_tool("Deno", "https://deno.land/install.sh", self.find_deno, script_args="-y")
             return
 
         if self.system == "Windows":
@@ -1108,13 +1116,11 @@ class Bootstrapper:
 
         print("\nNext steps:")
         if self.system == "Windows":
-            print("- Reopen terminal to ensure winget-installed software is in PATH")
-            print("- `cd buckyos`")
-            print("- `uv run src\\buckyos-build.py --no-build-web-apps`")
+            print("- Open a new terminal so that the software winget installed is in PATH")
+            print("- Continue with \"Building BuckyOS from source\" in sdk/dev-environment.md (build cyfs-gateway, then BuckyOS)")
         else:
-            print("- Reopen terminal to ensure rustup/uv/deno are in PATH")
-            print("- `cd buckyos`")
-            print("- `uv run build.py`")
+            print("- Open a new terminal so that the rustup, uv and deno installed here are in PATH")
+            print("- Continue with the next step of \"Getting Started\" in README.md (build cyfs-gateway, then BuckyOS)")
 
 
 def parse_args() -> argparse.Namespace:

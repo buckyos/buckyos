@@ -46,23 +46,32 @@ Le chemin le plus court vers une Zone de développement locale sous macOS ou Lin
 git clone --branch main https://github.com/buckyos/buckyos.git
 git clone --branch main https://github.com/buckyos/cyfs-gateway.git
 cd buckyos
-python3 devenv.py            # installe Rust, Node.js/pnpm, Deno, uv et les autres dépendances de construction
+python3 devenv.py            # installe Rust, Node.js/pnpm, Deno, uv, Docker et les autres dépendances de construction
+```
 
+`devenv.py` installe uv et Deno dans votre répertoire personnel, et le terminal où il a tourné ne les trouve pas encore. Ouvrez un nouveau terminal, placez-vous dans le répertoire qui contient les deux dépôts, puis continuez :
+
+```bash
 # Construire et installer cyfs-gateway
-cd ../cyfs-gateway/src
+cd cyfs-gateway/src
 uvx --from "buckyos-devkit @ git+https://github.com/buckyos/buckyos-devkit.git@main" buckyos-build
-uvx --from "buckyos-devkit @ git+https://github.com/buckyos/buckyos-devkit.git@main" buckyos-install --all
+uvx --from "buckyos-devkit @ git+https://github.com/buckyos/buckyos-devkit.git@main" buckyos-install --app=cyfs-gateway
 
-# Construire BuckyOS, puis installer et démarrer une Zone de développement préconfigurée
+# Construire BuckyOS
 cd ../../buckyos/src
 uv run buckyos-build.py
+
+# Récupérer l’image de travail dans laquelle tournent les Agents et les applications script ; BuckyOS ne la télécharge jamais (sur ARM64 : latest-aarch64)
+sudo docker pull paios/aios:latest-amd64
+
+# Installer et démarrer une Zone de développement préconfigurée
 uv run start.py --all
-uv run check.py
+uv run check.py --wait 60
 ```
 
 `start.py --all` est une installation neuve : il supprime puis régénère la configuration, les identités, les journaux et les caches. Les données utilisateur de `data/` et `storage/` sont conservées, sauf si vous ajoutez `--wipe-data`. Ensuite, utilisez simplement `uv run start.py` pour installer le nouveau résultat de construction et redémarrer. La Zone de développement est `test.buckyos.io`, avec le propriétaire `devtest` ; le [guide de l’environnement de développement](sdk/fr/dev-environment.md) explique comment l’ouvrir et s’y connecter.
 
-Sur un Mac sans environnement d’exécution de conteneurs, ajoutez `--edition lite` à `start.py --all`. L’édition Lite n’exécute aucun conteneur : elle n’installe que des applications web statiques et des applications script Deno.
+Sur un Mac, démarrez Docker Desktop et lancez `docker pull` sans `sudo`. Sur un Mac sans environnement d’exécution de conteneurs, sautez ce téléchargement et ajoutez `--edition lite` à `start.py --all`. L’édition Lite n’exécute aucun conteneur : elle n’installe que des applications web statiques et des applications script Deno.
 
 ## La vision de BuckyOS
 

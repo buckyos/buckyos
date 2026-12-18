@@ -1,4 +1,4 @@
-<!-- source: sdk/zh_CN/dev-environment.md blob: aefc13fb434d9ae0fcfe4d46fd509702a65a068f -->
+<!-- source: sdk/zh_CN/dev-environment.md blob: ee1c03b7bcaff35e084698850d6fca86428ce6b2 -->
 # Mettre en place l’environnement de développement
 
 Cet article explique comment préparer l’environnement de développement de BuckyOS. Il s’adresse à deux sortes de lecteurs. Les premiers sont les développeurs d’applications tierces : ils ont besoin d’une Zone où installer des applications, de l’outil en ligne de commande `buckyos` et du SDK. Les seconds sont les contributeurs de BuckyOS : ils compilent, installent et font tourner une Zone de développement à partir des sources. Après l’avoir lu, vous saurez quoi installer sur chaque plateforme, quelle commande sert à compiler, démarrer, vérifier et arrêter le système, et quelles commandes effacent la configuration et les données.
@@ -201,9 +201,11 @@ Il accepte aussi `--skip-docker` (ne pas installer de runtime de conteneurs), `-
 
 Différences entre plateformes :
 
-- Linux : installe les outils de compilation, CMake, OpenSSL et clang avec le gestionnaire de paquets de la distribution (apt, dnf, yum, pacman ou zypper) ; installe Node.js 24 s’il n’y a pas de Node.js (une version déjà présente n’est pas touchée) ; installe rustup, uv et Deno, et autant que possible Docker ; active pnpm via corepack ; ajoute la cible et la chaîne de compilation croisée musl ; crée `/opt/buckyos` et en donne la propriété à l’utilisateur courant. Pour exécuter Docker sans sudo, ajoutez-vous au groupe docker et reconnectez-vous.
+- Linux : installe les outils de compilation, CMake, OpenSSL, clang et unzip avec le gestionnaire de paquets de la distribution (apt, dnf, yum, pacman ou zypper) ; installe Node.js 24 s’il n’y a pas de Node.js (une version déjà présente n’est pas touchée) ; installe rustup, uv et Deno, et autant que possible Docker ; active pnpm via corepack ; ajoute la cible et la chaîne de compilation croisée musl ; crée `/opt/buckyos` et en donne la propriété à l’utilisateur courant. Pour exécuter Docker sans sudo, ajoutez-vous au groupe docker et reconnectez-vous.
 - macOS : installe avec Homebrew `git wget pkgconf cmake openssl@3 python@3.12 node pnpm rustup uv deno`, Docker Desktop et les outils de compilation croisée musl, et prépare `/opt/buckyos`.
 - Windows : installe avec winget Git, Python, Node.js LTS, pnpm, rustup, uv, Deno, CMake, Visual Studio 2022 Build Tools et LLVM. Après l’installation, vérifiez que Python est en version 3.12 ou ultérieure. Pour le runtime de conteneurs, WSL est installé par défaut et WSL containers est utilisé ; vous pouvez aussi utiliser Docker Desktop à la place, voir « Windows et WSL containers » plus bas.
+
+Une fois `devenv.py` terminé, ouvrez un nouveau terminal pour les étapes suivantes. Sous Linux, uv et Deno sont installés dans le répertoire personnel de l’utilisateur courant (`~/.local/bin`, `~/.deno/bin`). Les programmes d’installation ajoutent ces deux répertoires aux fichiers de configuration du shell, mais le `PATH` du terminal qui a exécuté `devenv.py` ne change pas, et l’étape suivante y échoue avec `uvx: command not found`. Sous Windows, les logiciels installés par winget ne sont de même trouvés que depuis un nouveau terminal.
 
 ### Compiler et installer cyfs-gateway
 
@@ -212,11 +214,13 @@ Différences entre plateformes :
 ```bash
 cd ../cyfs-gateway/src
 uvx --from "buckyos-devkit @ git+https://github.com/buckyos/buckyos-devkit.git@main" buckyos-build
-uvx --from "buckyos-devkit @ git+https://github.com/buckyos/buckyos-devkit.git@main" buckyos-install --all
+uvx --from "buckyos-devkit @ git+https://github.com/buckyos/buckyos-devkit.git@main" buckyos-install --app=cyfs-gateway
 cd ../../buckyos/src
 ```
 
 Compiler seulement le dépôt `buckyos` ne produit pas les exécutables de la passerelle ; cette étape est donc obligatoire la première fois. Répétez-la ensuite quand le code de la passerelle est mis à jour.
+
+`--app=cyfs-gateway` n’installe que la passerelle, dans le répertoire d’exécution (`/opt/buckyos` par défaut). Le dépôt de la passerelle contient aussi `web3-gateway`, utilisé par le SN ; sans `--app`, il est installé lui aussi, dans `/opt/web3-gateway`. Un utilisateur ordinaire ne peut pas créer de répertoire sous `/opt`, et la commande se termine par une `PermissionError`. Une Zone de développement n’en a pas besoin.
 
 ### Compiler BuckyOS
 
@@ -242,10 +246,20 @@ Quand les sources du SDK sont ailleurs, indiquez leur emplacement avec la variab
 
 ### Premier démarrage : installation à neuf
 
+Les Agents et les applications de script s’exécutent dans l’image de travail `paios/aios`, et BuckyOS ne la télécharge pas de lui-même. Téléchargez-la sur cette machine avant le premier démarrage :
+
+```bash
+sudo docker pull paios/aios:latest-amd64     # latest-aarch64 sur ARM64
+```
+
+Sous Linux, `node_daemon` s’exécute en tant que root : la télécharger avec `sudo docker` suffit, sans vous ajouter au groupe docker. Sous macOS, démarrez d’abord Docker Desktop et n’écrivez pas `sudo`. Le système démarre aussi sans cette image, mais l’application de script préinstallée et les Agents créés ensuite ne peuvent pas être déployés, et `start.py` affiche à la fin l’image manquante et la commande qui la télécharge. Sautez cette étape quand vous installez l’édition Lite.
+
 ```bash
 uv run start.py --all
-uv run check.py
+uv run check.py --wait 60
 ```
+
+Un système qui vient de démarrer met une dizaine de secondes ou plus à lancer ses services ; avec `--wait 60`, la vérification attend jusqu’à 60 secondes.
 
 `--all` est une installation à neuf, pas un redémarrage. Selon `clean_paths` de `src/bucky_project.yaml`, il supprime `etc/`, `logs/`, `local/`, `security/`, `data/var/` et `data/cache/` sous le répertoire d’exécution, recopie tous les modules, puis génère la configuration avec le groupe de configuration `dev`. Les identités, la configuration des appareils et les journaux sont tous recréés, sans sauvegarde. `etc/devenv.json` (les remplacements d’images locaux) est conservé.
 
@@ -308,6 +322,8 @@ On peut aussi exécuter `uv run src/check.py` depuis la racine du dépôt. Le sc
 
 `Overall Status`, au début de la sortie, donne l’état global ; si un élément échoue (`FAIL`), le code de sortie est 1. `control_panel` ou `workflow` qui ne tourne pas, ou les ports 4020 ou 4070 injoignables, ne comptent que comme des avertissements. Sous Linux, exécuté par un utilisateur ordinaire, le script ne voit pas quel port est occupé par un processus root ; la colonne des ports affiche alors `WARN ... is reachable`, l’état global est `Running With Warnings` et le code de sortie est 0. Tant que les ports sont joignables, c’est normal.
 
+Juste après le démarrage du système, tous les services ne sont pas encore lancés, et la vérification signale `Booting` ou `Abnormal`. Avec `--wait <secondes>`, elle recommence toutes les 2 secondes tant qu’un élément échoue, jusqu’à ce que tout passe ou que ce délai soit écoulé, et n’affiche que le dernier résultat.
+
 Les journaux des services se trouvent sous `$BUCKYOS_ROOT/logs`.
 
 ### Arrêter
@@ -359,7 +375,7 @@ uv run src/start.py --skip-update
 - `src/buckyos-install.py` : appelle la commande d’installation du devkit
 - `src/start.py` : arrêt, mise à jour, conversion des données, démarrage ; `--all`, `--reinstall`, `--wipe-data`, `--edition`, `--skip-migrate`
 - `src/stop.py` : arrêt des processus et des conteneurs d’applications
-- `src/check.py` : vérification de l’activation, des processus et des ports
+- `src/check.py` : vérification de l’activation, des processus et des ports ; `--wait`
 - `src/bucky_project.yaml` : correspondance des modules, `clean_paths`, `data_paths`
 - `src/make_config.ts`, `src/devenv_config.ts` : groupes de configuration
 - `src/product/full.json`, `src/product/lite.json` : capacités de l’édition complète et de l’édition Lite

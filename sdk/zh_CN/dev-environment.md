@@ -200,9 +200,11 @@ python3 devenv.py
 
 各平台的差别：
 
-- Linux：用发行版的包管理器（apt、dnf、yum、pacman 或 zypper）装编译工具、CMake、OpenSSL 和 clang；没有 Node.js 时装 Node.js 24（已有的版本不动）；装 rustup、uv、Deno，尽量装上 Docker；通过 corepack 启用 pnpm；添加 musl 交叉编译目标和工具链；创建 `/opt/buckyos` 并把属主改成当前用户。想不用 sudo 运行 Docker，要把自己加进 docker 组并重新登录。
+- Linux：用发行版的包管理器（apt、dnf、yum、pacman 或 zypper）装编译工具、CMake、OpenSSL、clang 和 unzip；没有 Node.js 时装 Node.js 24（已有的版本不动）；装 rustup、uv、Deno，尽量装上 Docker；通过 corepack 启用 pnpm；添加 musl 交叉编译目标和工具链；创建 `/opt/buckyos` 并把属主改成当前用户。想不用 sudo 运行 Docker，要把自己加进 docker 组并重新登录。
 - macOS：用 Homebrew 装 `git wget pkgconf cmake openssl@3 python@3.12 node pnpm rustup uv deno`、Docker Desktop 和 musl 交叉编译工具，并准备 `/opt/buckyos`。
 - Windows：用 winget 装 Git、Python、Node.js LTS、pnpm、rustup、uv、Deno、CMake、Visual Studio 2022 Build Tools 和 LLVM。装好后确认 Python 是 3.12 或更高。容器运行时默认装 WSL，用 WSL containers，也可以改用 Docker Desktop，见下文“Windows 与 WSL containers”。
+
+`devenv.py` 跑完后，新开一个终端再做后面的步骤。在 Linux 上，uv 和 Deno 装在当前用户的主目录下（`~/.local/bin`、`~/.deno/bin`），安装程序把这两个目录写进了 shell 的配置文件，但运行 `devenv.py` 的那个终端的 `PATH` 不会变，接着执行下一步会报 `uvx: command not found`。Windows 上 winget 装的软件同样要新开终端才能找到。
 
 ### 构建并安装 cyfs-gateway
 
@@ -211,11 +213,13 @@ python3 devenv.py
 ```bash
 cd ../cyfs-gateway/src
 uvx --from "buckyos-devkit @ git+https://github.com/buckyos/buckyos-devkit.git@main" buckyos-build
-uvx --from "buckyos-devkit @ git+https://github.com/buckyos/buckyos-devkit.git@main" buckyos-install --all
+uvx --from "buckyos-devkit @ git+https://github.com/buckyos/buckyos-devkit.git@main" buckyos-install --app=cyfs-gateway
 cd ../../buckyos/src
 ```
 
 只构建 `buckyos` 仓库不会生成网关的可执行文件，所以第一次一定要做这一步。之后网关代码有更新时再重复。
+
+`--app=cyfs-gateway` 只安装网关，装到运行时目录（默认 `/opt/buckyos`）。网关仓库里还有 SN 使用的 `web3-gateway`，不加 `--app` 时会一起安装到 `/opt/web3-gateway`；普通用户不能在 `/opt` 下建目录，命令会以 `PermissionError` 结束。开发 Zone 用不到它。
 
 ### 构建 BuckyOS
 
@@ -241,10 +245,20 @@ SDK 源码在别处时，用环境变量 `BUCKYOS_SDK_TOOL_SOURCE` 指定位置�
 
 ### 第一次启动：全新安装
 
+Agent 和脚本应用运行在工作镜像 `paios/aios` 里，BuckyOS 不会自己拉取它。第一次启动前先把它拉到本机：
+
+```bash
+sudo docker pull paios/aios:latest-amd64     # ARM64 上是 latest-aarch64
+```
+
+在 Linux 上 `node_daemon` 以 root 运行，用 `sudo docker` 拉取就够了，不用把自己加进 docker 组。在 macOS 上先启动 Docker Desktop，命令前面不加 `sudo`。没有这个镜像系统也能启动，但预装的脚本应用和之后创建的 Agent 部署不了，`start.py` 会在结尾打印缺少的镜像和拉取它的命令。装 Lite 版时跳过这一步。
+
 ```bash
 uv run start.py --all
-uv run check.py
+uv run check.py --wait 60
 ```
+
+刚启动的系统要十几秒才能把各个服务拉起来，`--wait 60` 让检查最多等 60 秒。
 
 `--all` 是全新安装，不是重启。它按 `src/bucky_project.yaml` 的 `clean_paths` 删除运行时目录下的 `etc/`、`logs/`、`local/`、`security/`、`data/var/` 和 `data/cache/`，重新复制所有模块，再用 `dev` 配置组生成配置。身份、设备配置和日志都会重建，没有备份。`etc/devenv.json`（本地镜像覆盖）会保留。
 
@@ -307,6 +321,8 @@ uv run check.py
 
 输出开头的 `Overall Status` 给出总体状态，有任何一项失败（`FAIL`）时退出码为 1。`control_panel`、`workflow` 没有运行，或 4020、4070 端口不通，只算警告。在 Linux 上以普通用户运行时，看不到 root 进程占用的是哪个端口，端口一栏会显示 `WARN ... is reachable`，总体状态是 `Running With Warnings`，退出码为 0。只要端口可达，这是正常的。
 
+系统刚启动时服务还没有全部起来，这时检查会报 `Booting` 或 `Abnormal`。加 `--wait <秒数>`，只要还有失败项就每 2 秒重新检查一次，直到全部通过或超过这个时间，只打印最后一次的结果。
+
 服务日志在 `$BUCKYOS_ROOT/logs` 下。
 
 ### 停止
@@ -358,7 +374,7 @@ uv run src/start.py --skip-update
 - `src/buckyos-install.py`：调用 devkit 的安装命令
 - `src/start.py`：停止、更新、转换数据、启动；`--all`、`--reinstall`、`--wipe-data`、`--edition`、`--skip-migrate`
 - `src/stop.py`：停止进程与应用容器
-- `src/check.py`：激活、进程、端口检查
+- `src/check.py`：激活、进程、端口检查；`--wait`
 - `src/bucky_project.yaml`：模块映射、`clean_paths`、`data_paths`
 - `src/make_config.ts`、`src/devenv_config.ts`：配置组
 - `src/product/full.json`、`src/product/lite.json`：完整版与 Lite 版的能力
