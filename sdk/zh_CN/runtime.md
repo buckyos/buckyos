@@ -81,7 +81,7 @@ sequenceDiagram
 
 ### 容器里的应用服务和脚本应用
 
-node-daemon 启动应用时注入身份环境变量（见下文“环境变量协议”），其中 `BUCKYOS_APP_TOKEN` 是一份由本节点设备私钥签名的登录断言（LoginAssertion），只带 `appid`、`sub`（所有者）、签发设备和过期时间。它本身不是会话令牌，要先向 verify-hub 的 `login_by_jwt` 换出绑定到本应用实例的会话令牌和刷新令牌：Rust 的 `login()` 自动完成这一步；TypeScript SDK 目前要由应用自己调用 `VerifyHubClient.loginByJwt()` 换好，再交给 `initBuckyOS()`，写法见下文的示例。换出之后由 Runtime 自动续期。这份断言只对当前应用实例有效，不要保存或转给别的进程。
+node-daemon 启动应用时注入身份环境变量（见下文“环境变量协议”）。其中 `BUCKYOS_APP_TOKEN` 是本节点设备私钥签名的一次性登录断言（LoginAssertion）。Rust 和 TypeScript 的 `login()` 都能用它调用 verify-hub 的 `login_by_jwt`，换出绑定到本应用实例的会话令牌和刷新令牌。之后由 Runtime 自动续期。不要保存断言、转给别的进程或用它直接调用业务接口。
 
 Runtime 初始化时会校验这些变量互相一致：`BUCKYOS_APP_INSTANCE_ID` 必须等于 `<BUCKYOS_APP_ID>@<BUCKYOS_OWNER_USER_ID>`，App DID 要能推出 AppId，`BUCKYOS_DATA_DIR` 必须是绝对路径；传入的 AppId 或所有者与环境变量不同时直接报错。所以在应用服务里初始化时，AppId 传空即可。
 
@@ -174,33 +174,14 @@ if (!account) {
 ### TypeScript：应用服务
 
 ```ts
-import { buckyos, RuntimeType, VerifyHubClient } from 'buckyos/node'
+import { buckyos } from 'buckyos/node'
 
-const env = process.env
-const gateway = env.BUCKYOS_HOST_GATEWAY ?? 'host.docker.internal'
-
-// 用 node-daemon 注入的登录断言换出本实例的会话令牌和刷新令牌
-const verifyHub = new VerifyHubClient(
-  new buckyos.kRPCClient(`http://${gateway}:3180/kapi/verify-hub`),
-)
-const { session_token, refresh_token } = await verifyHub.loginByJwt({
-  jwt: env.BUCKYOS_APP_TOKEN!,
-  target: { kind: 'app', app_instance_id: env.BUCKYOS_APP_INSTANCE_ID! },
-})
-
-await buckyos.initBuckyOS('', {
-  appId: '',                     // 应用服务的身份取自环境变量
-  runtimeType: RuntimeType.AppService,
-  zoneHost: '',
-  defaultProtocol: 'https://',
-  sessionToken: session_token,
-  refreshToken: refresh_token,
-})
-await buckyos.login()            // 校验令牌，之后自动续期
+await buckyos.initBuckyOS()      // 从环境变量读取并校验应用实例身份
+await buckyos.login()            // 用登录断言换取会话，启动自动续期
 const dataDir = buckyos.getAppDataDir()
 ```
 
-不先换令牌、直接以 `AppService` 调用 `initBuckyOS()` 时，SDK 在初始化阶段就把 `BUCKYOS_APP_TOKEN` 这份登录断言当成会话令牌校验，以 `session token app_instance_id mismatch` 失败，走不到 `login()`。[优先使用 TypeScript 进行开发](typescript-first.md)和[脚本应用](app-script-host.md)里的服务端示例也是这个写法。
+这段代码需要随应用打包的 SDK 支持自动交换登录断言。已经通过 `VerifyHubClient.loginByJwt()` 换过令牌的应用仍可把 `sessionToken`、`refreshToken` 传给 `initBuckyOS` 的第二个参数，再调用 `login()` 启动续期。SDK 不会重复使用断言。手动交换的例子见 `src/apps/sys_test/main.ts` 的 `bootstrapSdk`。
 
 ### Rust
 

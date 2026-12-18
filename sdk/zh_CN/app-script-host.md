@@ -203,13 +203,62 @@ printf '%s' 'hello-script.alice.bns.did@alice' | sha256sum
 
 ## 身份和调用系统服务
 
-`BUCKYOS_APP_TOKEN` 不是会话令牌，而是节点签发的登录断言。应用启动后先用它向 verify-hub（统一登录服务）换出绑定到本应用实例的会话令牌和刷新令牌：调 `http://$BUCKYOS_HOST_GATEWAY:3180/kapi/verify-hub` 的 `login_by_jwt`，目标是 `{ "kind": "app", "app_instance_id": "<app_id>@<owner>" }`。之后的续期交给 SDK。
+`BUCKYOS_APP_TOKEN` 是节点签发的一次性登录断言。使用支持自动交换断言的 TypeScript SDK 时，从 `buckyos/node` 导入 `buckyos`，依次调用 `await buckyos.initBuckyOS()` 和 `await buckyos.login()`。SDK 用断言向 verify-hub（统一登录服务）换取绑定到本实例的会话令牌和刷新令牌，之后自动续期。代码见[优先使用 TypeScript 的服务端示例](typescript-first.md#最小示例脚本应用的服务端)。
 
-用当前版本的 TypeScript SDK 时，要先自己换出令牌，再把 `sessionToken`、`refreshToken` 交给 `initBuckyOS`：直接以 `AppService` 初始化时，SDK 会把登录断言当作会话令牌校验而报错。代码见[优先使用 TypeScript 的服务端示例](typescript-first.md#最小示例脚本应用的服务端)，`src/apps/sys_test/main.ts` 的 `bootstrapSdk` 也是这样做的。不用 SDK 的语言按同样的协议直接调用 verify-hub 即可。SDK 的其他用法见 [BuckyOS Runtime](runtime.md)。
+其他语言和旧版 SDK 可直接调用 `http://$BUCKYOS_HOST_GATEWAY:3180/kapi/verify-hub` 的 `login_by_jwt`，目标为 `{ "kind": "app", "app_instance_id": "<app_id>@<owner>" }`。已手动换取令牌的应用可以将它们传给 `initBuckyOS`，见 [BuckyOS Runtime](runtime.md#typescript应用服务)。
 
 应用刚启动时，NodeGateway 或 verify-hub 可能还没有就绪。对连接失败和 502、503、504 要重试；401、403 和凭据被拒绝则应直接报错。sys_test 就是这样处理的。
 
 应用以“应用实例”的身份调用系统服务，能做什么由系统授予这个实例的权限决定，不等于它的所有者能做什么。
+
+## 按名打开受管数据库
+
+> **规划（部分实现）：** WebSDK 已在 `buckyos/node` 提供 `openRdb` 客户端。当前节点尚未提供私有 `rdb.*` 服务，也不会注入 `BUCKYOS_RDB_ENDPOINT`。此时原生脚本和容器 Worker 调用下例都会得到 `rdb_unavailable`。SDK 不会在 `BUCKYOS_DATA_DIR` 另建 SQLite 库。
+
+在 `dapp_meta/app.json` 的 `service_config_tips.rdb_instances` 中按名声明实例。下面的 `games` 库保存请求号，按棋局和版本去重。
+
+```json
+{
+  "games": {
+    "backend": "sqlite",
+    "version": 1,
+    "partitions": ["user_data"],
+    "schema": {
+      "sqlite": "CREATE TABLE claims (game_id TEXT NOT NULL, revision BIGINT NOT NULL, request_id TEXT NOT NULL UNIQUE, PRIMARY KEY (game_id, revision))"
+    }
+  }
+}
+```
+
+普通应用只可声明 `user_data` 和 `cache`，后者只放可重建的数据。只有一个分区时可以省略 `partition`。浏览器通过应用的业务接口访问数据。不要向浏览器暴露应用实例的令牌、数据库路径或任意 SQL 接口。
+
+```ts
+import { buckyos } from 'buckyos/node'
+
+await buckyos.initBuckyOS()
+await buckyos.login()
+// 服务启动时打开，停止时调用 await db.close()
+const db = await buckyos.openRdb('games', { partition: 'user_data' })
+
+async function claim(gameId: string, revision: bigint, requestId: string) {
+  return db.transaction(async tx => {
+    const { rowsAffected } = await tx.execute(
+      'INSERT INTO claims (game_id, revision, request_id) VALUES ($1, $2, $3) ' +
+      'ON CONFLICT (game_id, revision) DO NOTHING',
+      [gameId, revision, requestId],
+    )
+    const [row] = await tx.query(
+      'SELECT request_id FROM claims WHERE game_id = $1 AND revision = $2',
+      [gameId, revision],
+    )
+    return { acquired: rowsAffected === 1, requestId: row.request_id }
+  })
+}
+```
+
+每次传一条 SQL，值用 `$1`、`$2` 等占位符绑定。事务内只用回调收到的 `tx`，不要嵌套事务或在回调结束后复用 `tx`。回调或语句失败时 SDK 请求回滚。只有事务提交成功且 `acquired` 为真时才发送消息。遇到 `outcome_unknown` 时用新句柄按棋局和版本查证请求号，不要直接重放写入。
+
+> **规划：** 节点将按已安装的规格选择后端并校验版本。首版只支持 SQLite。新库在首次创建时执行 `schema.sqlite`，清单未提供时可在 `openRdb` 选项中传 `create: { sqlite: 建表语句 }`。同版本重开不重复建表，版本不符时保留原库并返回 `schema_mismatch`。业务表迁移和失败回滚由应用负责，系统负责底层备份和恢复。
 
 ## 生命周期
 
@@ -326,6 +375,8 @@ buckyos app status hello-script.alice.bns.did
 - `src/apps/sys_test/`：内置的脚本应用示例（AppService 登录、打包、依赖随包）
 - `test/app_installer_test/pikg_samples/script-host/`：最小的 Python 脚本应用样例
 - `../buckyos-websdk/src/runtime.ts`：SDK 的 AppService 运行时（身份环境变量、服务地址、令牌校验）
+- `../buckyos-websdk/src/node.ts`、`../buckyos-websdk/src/rdb_client.ts`：服务端的受管数据库客户端
+- `../buckyos-websdk/src/pikg/appdoc.ts`、`src/kernel/buckyos-api/src/rdb_mgr.rs`：应用清单和数据库分区校验
 - `../buckyos-websdk/cli/modules/pikg.ts`：`buckyos pikg` 命令（`--kind script`）
 - `../buckyos-websdk/cli/modules/app.ts`：`buckyos app` 命令（fetch、install、status、restart、rollback、uninstall 等）
 

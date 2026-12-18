@@ -1,6 +1,11 @@
 # Store App data
 
-Keep bytes/immutable objects in declared buckets. Keep records with ObjIds or (bucket_id,key,version) in `rdb_instances` (sqlite/postgres). Only use `$BUCKYOS_DATA_DIR` for actual path semantics (external programs/executables/working directory); explain the need. It maps to `$BUCKYOS_ROOT/data/home/<owner>/.local/share/<app_id>` and survives upgrades. /tmp is cache; script Apps also have /opt/buckyos/instance for venv/cache.
+Keep bytes and immutable objects in declared buckets. Store references as ObjIds or (bucket_id, key, version). Use `$BUCKYOS_DATA_DIR` for files that require a path, such as an external program's working files. It maps to `$BUCKYOS_ROOT/data/home/<owner>/.local/share/<app_id>` and survives upgrades. /tmp is cache. Container scripts also have /opt/buckyos/instance for venv/cache.
+
+**Managed RDB requires node support.** The WebSDK client exists, but current nodes lack the private `rdb.*` service. Expect `rdb_unavailable` until the loader provides `BUCKYOS_RDB_ENDPOINT`. Never guess a database path or silently create a private SQLite fallback.
+
+- Declare `service_config_tips.rdb_instances.games` with `backend: "sqlite"`, `version: 1`, `partitions: ["user_data"]` and `schema.sqlite` for first creation. Only use `cache` for rebuildable records.
+- After AppService login, use `const db = await buckyos.openRdb('games', { partition: 'user_data' })` from `buckyos/node`. Bind values with `$1`, `$2` and an array. Use only `tx.query` and `tx.execute` inside `db.transaction`. On `outcome_unknown`, reopen and check the business key before retrying. Call `await db.close()` on shutdown. Expose only business operations to the browser. See WebSDK `src/rdb_client.ts` and `sdk/zh_CN/app-script-host.md`.
 
 | data_policy | Use and retention |
 | --- | --- |

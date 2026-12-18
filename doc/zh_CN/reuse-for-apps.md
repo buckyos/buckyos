@@ -26,7 +26,7 @@ SDK 指 npm 包 `buckyos`，源码在 buckyos-websdk 仓库。表里没有写导
 | 检查和修正文件名，使它在各个系统上都可用 | `portableName` 的 `check`、`fix`、`unique` | buckyos-websdk 仓库 `src/portable_name.ts` |
 | 解析和拼接 `obj://` 地址 | `objectUrl` | buckyos-websdk 仓库 `src/object_url.ts` |
 
-应用清单可以声明 `rdb_instances`，但 SDK 没有打开 RDB 实例的接口，目前只有 Rust 的 `get_rdb_instance` 能取到连接串。
+> **规划（部分实现）：** 脚本应用可在清单中声明 `rdb_instances`。WebSDK 已在 `buckyos/node` 提供 `buckyos.openRdb`。当前节点尚未提供对应的私有服务，调用时返回 `rdb_unavailable`。见[按名打开受管数据库](../../sdk/zh_CN/app-script-host.md#按名打开受管数据库)。
 
 ## AI 与 Agent
 
@@ -85,6 +85,7 @@ kevent 的 HTTP 入口不要求会话令牌，kmsg 不检查调用方，两者�
 
 - buckyos-websdk 仓库 `package.json`：SDK 的导入路径
 - buckyos-websdk 仓库 `src/index.ts`、`src/sdk_core.ts`：`buckyos` 入口导出的接口和各服务的客户端
+- buckyos-websdk 仓库 `src/node.ts`、`src/rdb_client.ts`：仅供 AppService 使用的受管数据库客户端
 - buckyos-websdk 仓库 `src/app-frame.ts`、`src/content.ts`、`src/transfer.ts`：界面相关的接口
 - buckyos-websdk 仓库 `src/nfsp.ts`、`src/bucket_client.ts`、`src/ndn.ts`、`src/file_meta.ts`：文件、对象桶和对象
 - buckyos-websdk 仓库 `src/portable_name.ts`、`src/object_url.ts`、`src/aiws_rrule.ts`、`src/audio.ts`、`src/runtime_env.ts`、`src/zone_clients.ts`

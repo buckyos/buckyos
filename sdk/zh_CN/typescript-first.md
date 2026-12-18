@@ -131,25 +131,12 @@ kRPC 是系统服务之间的 RPC 协议：对 `/kapi/<服务名>` 发 HTTP POST
 脚本应用的进程由 node-daemon 启动。下面的入口登录后提供一个 HTTP 服务：
 
 ```ts
-import { buckyos, RuntimeType, VerifyHubClient } from 'buckyos/node'
+import { buckyos } from 'buckyos/node'
 
-// node-daemon 启动进程时注入身份环境变量。BUCKYOS_APP_TOKEN 是登录断言，
-// 先用它向本节点网关上的 verify-hub 换出本应用实例的会话令牌和刷新令牌
+await buckyos.initBuckyOS() // 从 node-daemon 注入的环境变量读取应用实例身份
+await buckyos.login()       // 用设备签发的登录断言换取本实例的会话，之后自动续期
+
 const env = (name: string) => Deno.env.get(name) ?? ''
-const gateway = env('BUCKYOS_HOST_GATEWAY') || 'host.docker.internal'
-const verifyHub = new VerifyHubClient(new buckyos.kRPCClient(`http://${gateway}:3180/kapi/verify-hub`))
-const tokens = await verifyHub.loginByJwt({
-  jwt: env('BUCKYOS_APP_TOKEN'),
-  target: { kind: 'app', app_instance_id: env('BUCKYOS_APP_INSTANCE_ID') },
-})
-await buckyos.initBuckyOS('', {
-  appId: '', zoneHost: '', defaultProtocol: 'https://', // 身份从环境变量读取
-  runtimeType: RuntimeType.AppService,
-  sessionToken: tokens.session_token,
-  refreshToken: tokens.refresh_token,
-})
-await buckyos.login() // 之后由 SDK 自动续期
-
 const port = Number(env('BUCKYOS_SERVICE_PORT') || '3000')
 Deno.serve({ port }, async () => {
   // 本应用实例的设置，存在 system-config 的 users/<所有者>/apps/<AppId>/settings
@@ -157,7 +144,6 @@ Deno.serve({ port }, async () => {
   await buckyos.getSystemConfigClient().set(settingsKey, JSON.stringify({ last_visit: new Date().toISOString() }))
   return Response.json({
     app: buckyos.getAppInstanceId(), // <AppId>@<所有者>
-    dataDir: buckyos.getAppDataDir(), // 本应用的持久数据目录，跨版本保留
     lastVisit: await buckyos.getAppSetting('last_visit'),
   })
 })
@@ -165,7 +151,7 @@ Deno.serve({ port }, async () => {
 
 几点说明：
 
-- 当前版本的 SDK 以 `AppService` 初始化时，要传入已经换好的令牌。只调 `initBuckyOS()` 不传令牌时，SDK 会把 `BUCKYOS_APP_TOKEN` 当作会话令牌校验，报 `session token app_instance_id mismatch`。
+- 例子使用支持自动交换登录断言的 SDK。手动换取会话的应用仍可在初始化时传入令牌，见 [BuckyOS Runtime](runtime.md#typescript应用服务)。
 - 设置还没写过时，`getAppSetting` 和 `setAppSetting` 都会因为读不到这个键而报错（`setAppSetting` 先读出现有设置再合并），所以例子用 system-config 客户端整体写入。
 - 监听的端口以 `BUCKYOS_SERVICE_PORT` 为准，不要写死。打包和安装见[脚本应用](app-script-host.md)。
 
