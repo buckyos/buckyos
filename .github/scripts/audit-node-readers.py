@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """List the persisted formats to review since the review recorded in readers.toml."""
 import argparse
+import os
 from pathlib import Path
 import subprocess
 import tomllib
@@ -9,8 +10,14 @@ ROOT = Path(__file__).resolve().parents[2]
 REGISTRY = Path("src/kernel/node_updater/readers.toml")
 
 
+# A hook runs with GIT_DIR and the like set for the repository being committed
+# to (absolute in a linked worktree); without them, `git -C` finds each checkout.
+LOCAL_ENV = set(subprocess.check_output(["git", "rev-parse", "--local-env-vars"], text=True).split())
+
+
 def git(checkout, *args):
-    return subprocess.check_output(["git", "-C", str(checkout), *args], text=True, encoding="utf-8")
+    env = {name: value for name, value in os.environ.items() if name not in LOCAL_ENV}
+    return subprocess.check_output(["git", "-C", str(checkout), *args], text=True, encoding="utf-8", env=env)
 
 
 def changed_files(checkout, base):
