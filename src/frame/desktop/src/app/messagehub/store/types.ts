@@ -1,3 +1,5 @@
+import type { ConversationEmbedReceipt } from 'buckyos/app-frame'
+import type { AppRequest, AppSessionResult, AppSessionTarget } from '../../../components/conversation/backendTypes'
 import type { z } from 'zod'
 import type { ComposerAttachmentInput } from '../../../components/conversation/input/attachmentDraft'
 import type { OutgoingPayload, OutgoingUpload } from '../../../components/conversation/model/outgoing'
@@ -76,6 +78,8 @@ export interface MessageHubStore {
    * went too: it leaves the entity list at once, without waiting for the next poll.
    */
   contactRemoved(context: MessageHubContext, did: string, deletedSessions: boolean): Promise<void>
+  openAppSession(context: MessageHubContext, appId: string, target: AppSessionTarget): Promise<AppSessionResult>
+  appRequest(context: MessageHubContext, request: AppRequest): Promise<ConversationEmbedReceipt>
   sessions(context: MessageHubContext, entityId?: string, lifecycle?: Session['lifecycle']): Session[]
   /** Where the entity's main entry leads. An Agent's is its stored default, as far as it is known here: null otherwise. */
   defaultSession(context: MessageHubContext, entityId: string): Session | null

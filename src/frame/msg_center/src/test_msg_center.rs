@@ -2919,6 +2919,14 @@ MC4CAQAwBQYDK2VwBCIEIJBRONAzbwpIOwm0ugIQNyZJrDXxZF7HoPWAZesMedOr
     }
 
     fn signed_token(user_id: &str, principal_kind: TokenPrincipalKind) -> String {
+        signed_for(
+            user_id,
+            principal_kind,
+            AuthTarget::system(SystemServiceId::parse("control-panel").unwrap()),
+        )
+    }
+
+    fn signed_for(user_id: &str, principal_kind: TokenPrincipalKind, target: AuthTarget) -> String {
         let now = buckyos_kit::buckyos_get_unix_timestamp();
         let mut token = RPCSessionToken {
             token_type: RPCSessionTokenType::JWT,
@@ -2933,12 +2941,7 @@ MC4CAQAwBQYDK2VwBCIEIJBRONAzbwpIOwm0ugIQNyZJrDXxZF7HoPWAZesMedOr
             extra: HashMap::new(),
         };
         bind_token_principal_kind(&mut token, principal_kind);
-        bind_token_target(
-            &mut token,
-            &AuthTarget::system(SystemServiceId::parse("control-panel").unwrap()),
-            TokenUse::Session,
-        )
-        .unwrap();
+        bind_token_target(&mut token, &target, TokenUse::Session).unwrap();
         token
             .generate_jwt(
                 None,
@@ -2956,6 +2959,58 @@ MC4CAQAwBQYDK2VwBCIEIJBRONAzbwpIOwm0ugIQNyZJrDXxZF7HoPWAZesMedOr
 
     fn is_denied<T: std::fmt::Debug>(result: std::result::Result<T, RPCErrors>) -> bool {
         matches!(result, Err(RPCErrors::NoPermission(_)))
+    }
+
+    #[tokio::test]
+    async fn app_conversation_rpc_limits_receipts_to_the_owner_and_source() {
+        use kRPC::{RPCHandler, RPCRequest, RPCResult};
+        let (center, _tmp) = new_center("embed-auth").await;
+        let owner = DID::new("bns", "alice");
+        let peer = DID::new("web", "agent.zone.example");
+        center.set_token_verifier(Arc::new(StaticKeyVerifier {
+            key: DecodingKey::from_ed_components(TEST_PUBLIC_X).unwrap(),
+            users: HashMap::from([
+                ("alice".into(), owner.clone()),
+                ("bob".into(), DID::new("bns", "bob")),
+            ]),
+            agents: HashMap::from([(peer.clone(), owner.clone())]),
+        }));
+        center.set_message_hub_did(DID::new("bns", "hub"));
+        center.register_local_recipients([peer.clone()]);
+        let server = buckyos_api::MsgCenterServerHandler::new(center.clone());
+        let ip = "127.0.0.1".parse().unwrap();
+        let call = |method: &str, params, user: &str| {
+            let mut req = RPCRequest::new(method, params);
+            req.token = user_ctx(user).token;
+            server.handle_rpc_call(req, ip)
+        };
+        let params = json!({"owner":owner, "peer_did":peer, "app_id":"notes", "conversation_key":"A"});
+        assert!(is_denied(call("msg.open_app_session", params.clone(), "bob").await));
+        let RPCResult::Success(opened) = call("msg.open_app_session", params, "alice").await.unwrap().result else { panic!() };
+        assert_eq!(opened["created"], true);
+        let id = &opened["session"]["session_id"];
+        let mut request = json!({"owner":owner, "app_id":"notes", "session_id":id, "request_id":"1"});
+        let mut send = request.clone();
+        send["text"] = json!("private note");
+        assert!(is_denied(call("msg.send_app_request", send.clone(), "bob").await));
+        let RPCResult::Success(receipt) = call("msg.send_app_request", send, "alice").await.unwrap().result else { panic!() };
+        assert_eq!(receipt["status"], "accepted");
+        assert!(receipt["message_id"].is_string());
+        assert_eq!(receipt.as_object().unwrap().len(), 3);
+        assert!(is_denied(call("msg.get_app_request", request.clone(), "bob").await));
+        let RPCResult::Success(again) = call("msg.get_app_request", request.clone(), "alice").await.unwrap().result else { panic!() };
+        assert_eq!(again, receipt);
+        for target in [
+            AuthTarget::app("notes.buckyos.ai@alice".parse().unwrap()),
+            AuthTarget::system(SystemServiceId::parse("repo-service").unwrap()),
+        ] {
+            let mut req = RPCRequest::new("msg.get_app_request", request.clone());
+            req.token = Some(signed_for("alice", TokenPrincipalKind::User, target));
+            assert!(is_denied(server.handle_rpc_call(req, ip).await));
+        }
+        request["app_id"] = json!("other");
+        let RPCResult::Success(error) = call("msg.get_app_request", request, "alice").await.unwrap().result else { panic!() };
+        assert_eq!(error, json!({"error":"denied", "retryable":false}));
     }
 
     #[tokio::test]
@@ -4000,3 +4055,6 @@ async fn private_edit_is_validated_on_the_receiving_side() {
         "not-found",
     );
 }
+
+#[path = "test_app_conversation.rs"]
+mod app_conversation;

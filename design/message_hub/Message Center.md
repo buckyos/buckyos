@@ -763,10 +763,10 @@ DELETED 仅被 Session 查询过滤。它们不能代替上述会话级操作。
 
 ### 6.3.1 `msg_idempotency`
 
-`msg_idempotency` 是 `dispatch` / `post_send` 的持久幂等边界。主键是
-`(scope, owner_scope, idempotency_key)`，其中 `scope` 取 `dispatch` 或
-`post_send`。`owner_scope` 对 dispatch 使用稳定的接收方 owner（tunnel 入站为
-`contact_mgr_owner`），对 post_send 使用消息 author；不同 owner 可以安全复用
+`msg_idempotency` 保存入站、出站和应用发送的幂等结果。主键是
+`(scope, owner_scope, idempotency_key)`，其中 `scope` 取 `dispatch`、`post_send` 或
+`app_send_v1`。`owner_scope` 对 dispatch 使用稳定的接收方 owner（tunnel 入站为
+`contact_mgr_owner`），对两类出站操作使用发送者的邮箱地址（含会话）；不同 owner 可以安全复用
 同一个调用方幂等键。
 每条记录包含：
 
@@ -797,8 +797,7 @@ mailbox / delivery 副作用，再把同一行更新为 `completed` 并写入
 再执行全局清理；全局清理每批让出执行权，直到降到目标水位或某批没有删满。
 清理不进入 dispatch/post_send 请求路径。30 天内的记录不受任一容量水位影响。
 
-`result_json` 使用 schema version 8 下 RPC result 的 serde JSON 表示，不再
-额外嵌套 envelope：
+各操作的 `result_json` 按以下约定用 serde 编码。
 
 - `scope=dispatch`：对象字段为 `ok: bool`、`msg_id: ObjId string`，以及可选的
   `delivered_recipients: DID[]`、`dropped_recipients: DID[]`、
@@ -808,12 +807,9 @@ mailbox / delivery 副作用，再把同一行更新为 `completed` 并写入
   `deliveries` 和 `reason`。每个 delivery 包含 `delivery_id`、`transport_did`、
   `target_did`、`transport`；`transport` 为 `{"kind":"native"}`，或
   `{"kind":"tunnel","platform":string,"tunnel_instance_id":string}`。
+- `scope=app_send_v1` 保存已受理请求的 `{digest, post}`。摘要绑定文本和有序附件，`post` 保留原生出站结果。[嵌入会话](conversation-embed.md)说明了业务键、请求号以及执行状态的查询。
 
-`scope`、`owner_scope`、主键语义、`state` 状态机及上述结果字段在 version 8 内冻结；未来增加
-或改变结果字段必须提升 MessageCenter RDB schema version。当前共享 schema
-version 为 8，存放在 scheduler 下发的 msg-center RDB instance spec 中。
-beta2.2 尚处于 breaking-change 阶段，version 7 到 version 8 采用 no-compat
-策略：旧实例数据必须重建，不提供表内迁移。
+`scope`、`owner_scope`、主键语义、`state` 状态机及上述结果字段冻结。增加或改变结果字段必须提升 MessageCenter RDB schema version。当前版本为 14，Node Updater 从 13 转换时检查布局、保留原记录并更新版本标记。
 
 主要查询及索引：
 

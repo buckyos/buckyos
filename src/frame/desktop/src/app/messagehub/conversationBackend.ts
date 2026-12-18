@@ -7,6 +7,7 @@ import { fetchCurrentAccount } from '../../api/account'
 import { fetchAgentList } from '../../api/user_mgr'
 import type { ConversationBackend, ConversationSessionInfo } from '../../components/conversation/backendTypes'
 import type { MessageObject } from '../../components/conversation/model/msgobj'
+import { announceSources, rememberSource } from '../../components/conversation/sessionSources'
 import { agentDisplayName } from '../agent-setup/model'
 import { SessionSource } from './conversationSessions'
 import { findSession } from './conversationSource'
@@ -73,6 +74,17 @@ export function createConversationBackend(): ConversationBackend {
       await ensureReady()
       return info(await store.create(context(), { entityId, title, connection: 'native', ...options }))
     },
+    async openAppSession(appId, target) {
+      await ensureReady()
+      const owner = context()
+      const result = await store.openAppSession(owner, appId, target)
+      if ('sessionId' in result) {
+        rememberSource(owner.ownerDid, result.sessionId, appId)
+        announceSources()
+      }
+      return result
+    },
+    appRequest: request => store.appRequest(context(), request),
     deleteSession: (sessionId) => store.manage(context(), sessionId, 'delete'),
     async send(sessionId, { text, attachments = [] }) {
       await ensureReady()

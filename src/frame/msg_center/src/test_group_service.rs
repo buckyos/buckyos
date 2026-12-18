@@ -3221,7 +3221,7 @@ fn member_kind_comes_from_the_owner_document_not_the_zone_document() {
     assert!(member_entity_kind(&lucy, &owner_doc).is_err());
 }
 
-mod attachment_buckets {
+pub(crate) mod attachment_buckets {
     use super::*;
     use crate::buckets::{BucketHost, Buckets};
     use buckyos_api::bucket_client::{BucketId, Origin};
@@ -3231,7 +3231,7 @@ mod attachment_buckets {
 
     /// An nfs-server of its own (no auth: msg-center's calls act with full
     /// access) declaring the msg-center buckets, and its named store.
-    async fn bucket_host(dir: &std::path::Path) -> Buckets {
+    pub(crate) async fn bucket_host(dir: &std::path::Path) -> Buckets {
         bucket_host_state(dir).await.0
     }
 
@@ -3261,7 +3261,7 @@ mod attachment_buckets {
     }
 
     /// A file put in the store the way an upload leaves it, without any hold.
-    async fn file(store: &NamedDataMgr, name: &str, data: &[u8]) -> ObjId {
+    pub(crate) async fn file(store: &NamedDataMgr, name: &str, data: &[u8]) -> ObjId {
         let chunk = ndn_lib::ChunkHasher::new(None).unwrap().calc_mix_chunk_id_from_bytes(data).unwrap();
         store.put_chunk(&chunk, data).await.unwrap();
         let (id, body) = ndn_lib::FileObject::new(name.to_string(), data.len() as u64, chunk.to_string()).gen_obj_id();

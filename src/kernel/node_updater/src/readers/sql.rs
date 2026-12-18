@@ -389,18 +389,44 @@ pub(super) fn tasks(ctx: &mut Context) -> Result<(), Failure> {
     )
 }
 pub(super) fn messages(ctx: &mut Context) -> Result<(), Failure> {
-    rdb(
-        ctx,
-        MSG_CENTER_SERVICE_NAME,
-        MSG_CENTER_RDB_INSTANCE_ID,
-        MSG_CENTER_RDB_SCHEMA_VERSION,
-        None,
-        &[
-            MSG_CENTER_RDB_SCHEMA_SQLITE,
-            source_sql!("frame/msg_center/src/groups.sql"),
-            source_sql!("frame/msg_center/src/notify.sql"),
-        ],
-    )
+    let paths = ctx
+        .rdb
+        .remove(&key(MSG_CENTER_SERVICE_NAME, MSG_CENTER_RDB_INSTANCE_ID))
+        .ok_or_else(|| ctx.error(MSG_CENTER_RDB_INSTANCE_ID, "unresolved registered instance"))?;
+    for path in paths {
+        let Some(db) = Database::copy(ctx, &path)? else {
+            continue;
+        };
+        let expected = reference(
+            ctx,
+            &[
+                MSG_CENTER_RDB_SCHEMA_SQLITE,
+                source_sql!("frame/msg_center/src/groups.sql"),
+                source_sql!("frame/msg_center/src/notify.sql"),
+            ],
+        )?;
+        let version: i64 = db
+            .conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .map_err(|e| ctx.error(db.src.display(), e))?;
+        if version == MSG_CENTER_STORAGE_V13 {
+            check_layout(ctx, &db, &expected)?;
+            db.conn
+                .pragma_update(None, "user_version", MSG_CENTER_STORAGE_V13 + 1)
+                .map_err(|e| ctx.error(db.src.display(), e))?;
+        }
+        verify_schema(
+            ctx,
+            &db,
+            MSG_CENTER_RDB_SCHEMA_VERSION as i64,
+            None,
+            &expected,
+        )?;
+        if version == MSG_CENTER_STORAGE_V13 {
+            db.stage(ctx)?;
+        }
+    }
+    Ok(())
 }
 pub(super) fn dispatcher(ctx: &mut Context) -> Result<(), Failure> {
     rdb(

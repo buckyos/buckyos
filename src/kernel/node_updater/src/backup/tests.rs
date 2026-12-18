@@ -585,6 +585,47 @@ fn aicc_11_backup_is_migrated_on_restore() {
 }
 
 #[test]
+fn message_store_13_backup_is_migrated_on_restore() {
+    const DB: &str = "data/msg-center/msg-center-main.db";
+    let node = activated();
+    fs::create_dir_all(node.root.join("data/msg-center")).unwrap();
+    let db = rusqlite::Connection::open(node.root.join(DB)).unwrap();
+    for ddl in [
+        buckyos_api::MSG_CENTER_RDB_SCHEMA_SQLITE,
+        include_str!("../../../../frame/msg_center/src/groups.sql"),
+        include_str!("../../../../frame/msg_center/src/notify.sql"),
+        "PRAGMA user_version=13; INSERT INTO group_states VALUES('g','history')",
+    ] {
+        db.execute_batch(ddl).unwrap();
+    }
+    drop(db);
+    let backup = exported(&node);
+    edit_manifest(&backup, |m| {
+        m["source"]["build"] = "0+build261207".into();
+        m["source"]["schemas"]["msg-center"] = "13".into();
+    });
+    let (status, r) = inspect(&backup, None);
+    assert_eq!(status, "success", "{}", r.reason);
+    assert!(r.extra["modules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| { m["id"] == "msg-center" && m["action"] == "convert" }));
+    let target = empty_node(&node.base, "target");
+    let (status, r) = import(&target, &backup);
+    assert_eq!(status, "success", "{}", r.reason);
+    let restored = rusqlite::Connection::open(target.join(DB)).unwrap();
+    let version: u64 = restored
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, buckyos_api::MSG_CENTER_RDB_SCHEMA_VERSION);
+    let history: String = restored
+        .query_row("SELECT state_json FROM group_states", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(history, "history");
+}
+
+#[test]
 fn a_backup_from_a_newer_version_is_refused_and_the_node_is_untouched() {
     let node = activated();
     let backup = exported(&node);

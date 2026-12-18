@@ -101,7 +101,8 @@ async fn opening_an_unversioned_or_unsupported_mailbox_preserves_it() {
     let (mgr, tmp) = setup_test_mgr().await;
     let conn = format!("sqlite://{}?mode=rwc", tmp.path().join("msg-box.db").display());
     mgr.pool().execute("DROP TABLE friend_requests").await.unwrap();
-    for version in [0_i64, 12, 14] {
+    let current = buckyos_api::MSG_CENTER_RDB_SCHEMA_VERSION as i64;
+    for version in [0, current - 1, current + 1] {
         mgr.pool()
             .execute(format!("PRAGMA user_version = {version}").as_str())
             .await

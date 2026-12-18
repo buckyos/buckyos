@@ -1,3 +1,4 @@
+use crate::app_conversation::{AppAdmission, AppSubmission, APP_SEND_SCOPE};
 use crate::contact_mgr::{ContactMgr, ZoneUserContactSeed};
 use crate::msg_box_db::{IdempotencyCommitOutcome, IdempotencyStoredResult, MsgBoxDbMgr};
 use crate::msg_tunnel::{EditCapability, TunnelIngressHandler, INGRESS_PRINCIPAL_KEY};
@@ -111,6 +112,7 @@ pub struct MessageCenter {
     pub(crate) notify_tasks: Arc<crate::notify::NotifyTasksSlot>,
     pub(crate) notify_identity: Arc<RwLock<Option<(DID, Option<String>)>>>,
     pub(crate) notify_lock: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) app_request_locks: Arc<[tokio::sync::Mutex<()>; 64]>,
     /// Changes of the owners' default sessions (`default_session.rs`).
     pub(crate) default_lock: Arc<tokio::sync::Mutex<()>>,
     /// DID → Zone / profile / signing device Zone (`network_directory.rs`).
@@ -167,6 +169,7 @@ impl MessageCenter {
             notify_tasks: Arc::new(crate::notify::NotifyTasksSlot::default()),
             notify_identity: crate::notify::notify_identity_slot(),
             notify_lock: Arc::new(tokio::sync::Mutex::new(())),
+            app_request_locks: Arc::new(std::array::from_fn(|_| tokio::sync::Mutex::new(()))),
             default_lock: Arc::new(tokio::sync::Mutex::new(())),
             directory: Arc::new(Default::default()),
             zone_signer: Arc::new(Default::default()),
@@ -1901,6 +1904,15 @@ impl MessageCenter {
         msg: MsgObject,
         idempotency_key: Option<String>,
     ) -> std::result::Result<PostSendResult, RPCErrors> {
+        self.post_send_inner(msg, idempotency_key, None).await
+    }
+
+    pub(crate) async fn post_send_inner(
+        &self,
+        msg: MsgObject,
+        idempotency_key: Option<String>,
+        app: Option<&AppSubmission>,
+    ) -> std::result::Result<PostSendResult, RPCErrors> {
         if msg.to.is_empty() {
             return Err(RPCErrors::ParseRequestError(
                 "post_send requires at least one target in msg.to".to_string(),
@@ -2103,24 +2115,47 @@ impl MessageCenter {
             reason: None,
         };
         let expires_at_ms = Self::idempotency_expires_at(now_ms);
+        let (scope, key, stored) = match app {
+            Some(submission) => (
+                APP_SEND_SCOPE,
+                Some(submission.key.as_str()),
+                AppAdmission::App {
+                    digest: submission.digest.clone(),
+                    post: result.clone(),
+                },
+            ),
+            None => (
+                IDEMPOTENCY_SCOPE_POST_SEND,
+                idempotency_key.as_deref(),
+                AppAdmission::Plain(result.clone()),
+            ),
+        };
         match self
             .msg_box_db
             .commit_post_send_records(
-                IDEMPOTENCY_SCOPE_POST_SEND,
+                scope,
                 &idempotency_owner_scope,
-                idempotency_key.as_deref(),
+                key,
                 Some(retention_key.as_str()),
                 &stored_msg_id,
                 &stored_msg,
                 Some(&sent_record),
                 &delivery_records,
-                &result,
+                &stored,
                 now_ms,
                 expires_at_ms,
             )
             .await?
         {
-            IdempotencyCommitOutcome::Reused(cached) => return Ok(cached),
+            IdempotencyCommitOutcome::Reused(cached) => {
+                let accepted = cached.replay(app)?;
+                if app.is_some() && accepted.msg_id != stored_msg_id {
+                    if let Err(error) = self.discard_app_attempt(&stored_msg_id, &stored_msg).await {
+                        warn!("discard duplicate app message {}: {}", stored_msg_id.to_string(), error);
+                    }
+                }
+                return Ok(accepted);
+            }
             IdempotencyCommitOutcome::Committed => {
                 self.note_records_committed(std::slice::from_ref(&sent_record))
                     .await;
@@ -3030,6 +3065,30 @@ impl MsgCenterHandler for MessageCenter {
             with_object,
         )
         .await
+    }
+
+    async fn handle_open_app_session(
+        &self,
+        req: buckyos_api::MsgCenterOpenAppSessionReq,
+        ctx: RPCContext,
+    ) -> Result<buckyos_api::AppConversationReply<buckyos_api::OpenedAppSession>, RPCErrors> {
+        self.open_app_session(req, &ctx).await
+    }
+
+    async fn handle_send_app_request(
+        &self,
+        req: buckyos_api::MsgCenterSendAppRequestReq,
+        ctx: RPCContext,
+    ) -> Result<buckyos_api::AppConversationReply<buckyos_api::AppRequestReceipt>, RPCErrors> {
+        self.app_request(req.request, Some((req.text, req.attachments)), &ctx).await
+    }
+
+    async fn handle_get_app_request(
+        &self,
+        req: buckyos_api::MsgCenterGetAppRequestReq,
+        ctx: RPCContext,
+    ) -> Result<buckyos_api::AppConversationReply<buckyos_api::AppRequestReceipt>, RPCErrors> {
+        self.app_request(req, None, &ctx).await
     }
 
     async fn handle_create_session(

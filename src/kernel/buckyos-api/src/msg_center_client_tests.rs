@@ -102,8 +102,8 @@ fn bucket_declarations_pass_the_install_checks() {
 }
 
 #[test]
-fn schema_v13_scopes_inboxes_and_has_owner_sessions() {
-    assert_eq!(MSG_CENTER_RDB_SCHEMA_VERSION, 13);
+fn schema_v14_scopes_inboxes_and_has_owner_sessions() {
+    assert_eq!(MSG_CENTER_RDB_SCHEMA_VERSION, 14);
     for schema in [MSG_CENTER_RDB_SCHEMA_SQLITE, MSG_CENTER_RDB_SCHEMA_POSTGRES] {
         assert!(schema.contains("owner_scope     TEXT NOT NULL"));
         assert!(schema.contains("PRIMARY KEY (scope, owner_scope, idempotency_key)"));
@@ -114,4 +114,33 @@ fn schema_v13_scopes_inboxes_and_has_owner_sessions() {
         assert!(schema.contains("CREATE TABLE IF NOT EXISTS msg_jwt_originals"));
         assert!(schema.contains("PRIMARY KEY (owner_key, peer_did, request_id)"));
     }
+}
+
+#[test]
+fn app_request_rpc_binds_the_session_and_hides_the_stored_submission() {
+    let request = MsgCenterGetAppRequestReq::new(
+        DID::new("bns", "alice"),
+        "notes".into(),
+        "doc-1".into(),
+        "q-1".into(),
+    );
+    let send = MsgCenterSendAppRequestReq::new(request, "read this".into(), vec![]);
+    let wire = serde_json::to_value(&send).unwrap();
+    assert_eq!(
+        wire,
+        json!({
+            "owner":"did:bns:alice", "app_id":"notes", "session_id":"doc-1",
+            "request_id":"q-1", "text":"read this"
+        })
+    );
+    assert!(MsgCenterGetAppRequestReq::from_json(wire.clone()).is_err());
+    let decoded = MsgCenterSendAppRequestReq::from_json(wire).unwrap();
+    assert_eq!(decoded.request.session_id, "doc-1");
+    let receipt: AppConversationReply<AppRequestReceipt> = serde_json::from_value(
+        json!({"error": "memory_mode_conflict", "retryable": false}),
+    ).unwrap();
+    assert_eq!(
+        receipt,
+        AppConversationReply::Error { error: AppConversationError::MemoryModeConflict, retryable: false }
+    );
 }
