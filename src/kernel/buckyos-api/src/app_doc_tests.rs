@@ -684,3 +684,29 @@ fn test_app_doc_builder_agent_builds_with_agent_packages() {
         Some("all.skills.demo-agent.example.com.bns.did#0.1.0")
     );
 }
+
+#[test]
+fn app_doc_rdb_declaration_keeps_its_published_body() {
+    let owner = DID::from_str("did:web:example.com").unwrap();
+    let plain = AppDoc::builder(AppType::Web, "demo-rdb", "0.1.0", "did:web:example.com", &owner)
+        .web_pkg(pinned_package("all.web.demo-rdb.example.com.bns.did#0.1.0"))
+        .build()
+        .unwrap();
+    for declared in [
+        json!({ "backend": "sqlite" }),
+        json!({
+            "backend": "sqlite", "version": 1, "partitions": ["user_data"],
+            "schema": { "sqlite": "CREATE TABLE claims (game_id TEXT NOT NULL)" },
+        }),
+        json!({ "backend": "sqlite", "version": 2, "partitions": ["cache"], "schema": {}, "connection": "" }),
+    ] {
+        let mut body = serde_json::to_value(&plain).unwrap();
+        body["service_config_tips"]["rdb_instances"] = json!({ "games": declared });
+        let doc: AppDoc = serde_json::from_value(body.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&doc).unwrap(), body);
+        assert_eq!(
+            doc.gen_obj_id().0,
+            ndn_lib::build_named_object_by_json(OBJ_TYPE_APP_DOC, &body).0
+        );
+    }
+}

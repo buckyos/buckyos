@@ -53,6 +53,16 @@ impl PreInstallError {
             message: message.into(),
         }
     }
+
+    fn submit_failed(error: kRPC::RPCErrors) -> Self {
+        let retryable = match &error {
+            kRPC::RPCErrors::ReasonError(raw) => {
+                serde_json::from_str::<buckyos_api::InstallError>(raw).map_or(true, |install| install.retryable)
+            }
+            _ => true,
+        };
+        Self::new("INSTALL_SUBMIT_FAILED", retryable, error.to_string())
+    }
 }
 
 pub(crate) struct PreInstallReconciler {
@@ -358,9 +368,7 @@ impl PreInstallReconciler {
                 &config.install_plan,
             )
             .await
-            .map_err(|error| {
-                PreInstallError::new("INSTALL_SUBMIT_FAILED", true, error.to_string())
-            })?;
+            .map_err(PreInstallError::submit_failed)?;
         let needs_follow_up = outcome.task_id.is_some();
         let state = json!({
             "schema_version": 1,
@@ -506,6 +514,24 @@ mod tests {
         assert!(!scheduler_transport_unavailable(
             "system config key not found"
         ));
+    }
+
+    #[test]
+    fn a_submit_failure_keeps_the_install_error_retryable_flag() {
+        let failure = |retryable| {
+            PreInstallError::submit_failed(ControlPanelServer::install_error_to_rpc(
+                buckyos_api::InstallError::new(
+                    buckyos_api::InstallStage::Resolve,
+                    buckyos_api::InstallErrorCode::VerificationFailed,
+                    retryable,
+                    "AppDoc does not serialize back to its package ObjectId",
+                ),
+            ))
+        };
+        assert!(!failure(false).retryable);
+        assert!(failure(true).retryable);
+        assert_eq!(failure(false).code, "INSTALL_SUBMIT_FAILED");
+        assert!(PreInstallError::submit_failed(kRPC::RPCErrors::ReasonError("timeout".into())).retryable);
     }
 
     #[test]

@@ -3121,15 +3121,29 @@ impl ControlPanelServer {
         })?;
         let (canonical_app_doc_object_id, _) =
             build_named_object_by_json(buckyos_api::OBJ_TYPE_APP_DOC, &app_doc_value);
-        if &canonical_app_id != app_id
-            || &canonical_app_doc_object_id != pikg_app_doc_object_id
-            || pikg_app_doc.owner != expected_owner
-        {
+        let inconsistency = if &canonical_app_id != app_id {
+            Some(format!(
+                "internal install AppId {app_id} != AppDID-derived AppId {canonical_app_id}"
+            ))
+        } else if pikg_app_doc.owner != expected_owner {
+            Some(format!(
+                "internal install AppDoc owner {} != structural owner {}",
+                pikg_app_doc.owner.to_string(),
+                expected_owner.to_string()
+            ))
+        } else if &canonical_app_doc_object_id != pikg_app_doc_object_id {
+            Some(format!(
+                "internal install AppDoc does not serialize back to its package ObjectId: {pikg_app_doc_object_id} != {canonical_app_doc_object_id}"
+            ))
+        } else {
+            None
+        };
+        if let Some(message) = inconsistency {
             return Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
                 buckyos_api::InstallStage::Resolve,
                 buckyos_api::InstallErrorCode::VerificationFailed,
                 false,
-                "internal install AppDID, structural owner or canonical AppDoc ObjectId is inconsistent",
+                message,
             )));
         }
         let scope = match intent {

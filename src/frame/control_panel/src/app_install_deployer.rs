@@ -460,7 +460,11 @@ pub(crate) fn build_install_config(
                 )
             })
             .collect(),
-        rdb_instances: tips.rdb_instances.clone(),
+        rdb_instances: tips
+            .rdb_instances
+            .iter()
+            .map(|(id, decl)| (id.clone(), decl.to_config()))
+            .collect(),
         buckets: tips.buckets.clone(),
         storage_quota_mib: tips.storage_quota_mib,
         instance_volume: tips.instance_volume.clone(),
@@ -601,7 +605,7 @@ fn apply_selected_mounts(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use buckyos_api::{RdbBackend, RdbInstanceConfig, RdbPartition};
+    use buckyos_api::{RdbBackend, RdbInstanceConfig, RdbInstanceDecl, RdbPartition};
 
     #[test]
     fn mounts_take_a_linux_path_inside_and_a_zone_folder_outside() {
@@ -640,13 +644,26 @@ mod tests {
     #[test]
     fn app_rdb_config_rejects_host_partitions() {
         let mut plan = plan_fixture::plan();
-        let mut instance = RdbInstanceConfig {
+        let mut instance = RdbInstanceDecl {
             backend: RdbBackend::Sqlite,
-            version: 1,
-            schema: HashMap::new(),
-            connection: String::new(),
-            partitions: vec![RdbPartition::UserData],
+            version: None,
+            schema: None,
+            connection: None,
+            partitions: None,
         };
+        plan.app_doc.service_config_tips.rdb_instances.insert("main".into(), instance.clone());
+        let (config, issues) = build_install_config(&plan.app_doc, "alice", &InstallParams::default());
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(
+            config.rdb_instances["main"],
+            RdbInstanceConfig {
+                backend: RdbBackend::Sqlite,
+                version: 1,
+                schema: HashMap::new(),
+                connection: String::new(),
+                partitions: vec![RdbPartition::UserData],
+            }
+        );
         for (partitions, code) in [
             (vec![RdbPartition::UserData], None),
             (vec![RdbPartition::Cache], None),
@@ -655,7 +672,7 @@ mod tests {
             (vec![], Some("invalid_partitions")),
             (vec![RdbPartition::Cache; 2], Some("invalid_partitions")),
         ] {
-            instance.partitions = partitions;
+            instance.partitions = Some(partitions);
             plan.app_doc.service_config_tips.rdb_instances.insert("main".into(), instance.clone());
             let (config, issues) = build_install_config(&plan.app_doc, "alice", &InstallParams::default());
             if let Some(code) = code {
@@ -665,12 +682,12 @@ mod tests {
                 assert!(issues[0].contains("instance_id=main"));
             } else {
                 assert!(issues.is_empty(), "{issues:?}");
-                assert_eq!(config.rdb_instances["main"], instance);
+                assert_eq!(config.rdb_instances["main"], instance.to_config());
             }
         }
-        instance.partitions = vec![RdbPartition::UserData];
+        instance.partitions = Some(vec![RdbPartition::UserData]);
         instance.backend = RdbBackend::Postgres;
-        instance.connection = "postgres://private".into();
+        instance.connection = Some("postgres://private".into());
         plan.app_doc.service_config_tips.rdb_instances.insert("main".into(), instance);
         let (_, issues) = build_install_config(&plan.app_doc, "alice", &InstallParams::default());
         assert!(issues[0].contains("unsupported_backend"));
