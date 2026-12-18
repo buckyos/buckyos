@@ -11,7 +11,8 @@ import { isMockRuntime } from './runtime'
 import { dictionaries, localeDictionary } from './i18n/dictionaries'
 import { savedLocale, showTextLocale } from './i18n/language'
 import { isPublicRoute } from './publicRoutes'
-import { CONVERSATION_EMBED_PATH, PREVIEW_EMBED_PATH, SELECT_EMBED_PATH } from 'buckyos/app-frame'
+import { acceptEmbedder } from './components/conversation/embed/origin'
+import { ConversationEmbedHost, CONVERSATION_EMBED_PATH, PREVIEW_EMBED_PATH, SELECT_EMBED_PATH } from 'buckyos/app-frame'
 import { isPortalRoot } from './app/homestation/links'
 import { registerDesktopServiceWorker } from './serviceWorker'
 import { setPresentationViewer } from './presentation/zone'
@@ -75,6 +76,7 @@ async function bootstrap() {
   }
   if (!optional && identity.kind === 'anonymous') {
     console.log('[bootstrap] no active session, redirect to login')
+    if (isConversationEmbedRoute(window.location.pathname)) ConversationEmbedHost.loginRequired(acceptEmbedder)
     redirectToDesktopLogin()
     return
   }

@@ -124,7 +124,7 @@ fn same_build_retry_and_prepare_failure_through_the_installer_entry_point() {
     )
     .unwrap();
     assert_eq!(identity["target_build"], build);
-    assert_eq!(identity["schemas"]["msg-center"], "13");
+    assert_eq!(identity["schemas"]["msg-center"], "14");
     assert_eq!(identity["review"]["commit"].as_str().unwrap().len(), 40);
 }
 
@@ -209,7 +209,7 @@ fn record_install_marks_only_successful_deployment_with_the_installed_build() {
 }
 
 #[test]
-fn validates_current_system_config_and_wal_backed_messages_without_rewriting_them() {
+fn upgrades_wal_backed_messages_once_and_preserves_current_system_config() {
     use buckyos_api::{BuckyOSInfo, ZoneConfig, BUCKYOS_INFO_KEY, MSG_CENTER_RDB_SCHEMA_SQLITE};
     use rusqlite::Connection;
 
@@ -277,13 +277,14 @@ fn validates_current_system_config_and_wal_backed_messages_without_rewriting_the
     let (ok, report) = invoke(&root, &root.join("security"), build.trim(), &result);
     assert!(ok, "{report}");
     assert_eq!(report["source_build"], "0.7.0+build261101");
-    assert_eq!(report["changed_areas"], 0);
+    assert_eq!(report["changed_areas"], 2);
+    assert!(!db.with_extension("db-wal").exists());
     {
         let conn = Connection::open(&db).unwrap();
         assert_eq!(
             conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
                 .unwrap(),
-            13
+            14
         );
         assert_eq!(
             conn.query_row("SELECT state_json FROM group_states", [], |r| r
@@ -305,7 +306,9 @@ fn validates_current_system_config_and_wal_backed_messages_without_rewriting_the
             b"1"
         );
     }
+    let before = fs::read(&db).unwrap();
     let (ok, report) = invoke(&root, &root.join("security"), build.trim(), &result);
     assert!(ok, "{report}");
     assert_eq!(report["changed_areas"], 0);
+    assert_eq!(fs::read(&db).unwrap(), before);
 }

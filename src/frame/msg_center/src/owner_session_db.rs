@@ -196,6 +196,56 @@ impl MsgBoxDbMgr {
         rows.iter().map(row_to_owner_session).collect()
     }
 
+    pub(crate) async fn insert_app_session(
+        &self,
+        state: &OwnerSessionState,
+        app_id: &str,
+    ) -> Result<bool, RPCErrors> {
+        let db_error = |e: sqlx::Error| RPCErrors::ReasonError(format!("insert application session: {e}"));
+        let mut tx = self.pool().begin().await.map_err(db_error)?;
+        let sql = self.render_sql(
+            "INSERT INTO owner_sessions
+             (owner, session_id, lifecycle, registered, origin, peer_did, binding_json, title, created_at_ms, updated_at_ms)
+             VALUES (?, ?, 'active', 1, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(owner, session_id) DO NOTHING",
+        );
+        let inserted = sqlx::query(&sql)
+            .bind(state.owner.to_string())
+            .bind(state.session_id.clone())
+            .bind(state.origin.clone())
+            .bind(state.peer_did.as_ref().map(|did| did.to_string()))
+            .bind(serde_json::to_string(&state.binding).map_err(|e| RPCErrors::ReasonError(e.to_string()))?)
+            .bind(state.title.clone())
+            .bind(to_sql_i64(state.created_at_ms))
+            .bind(to_sql_i64(state.updated_at_ms))
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?
+            .rows_affected() == 1;
+        if inserted {
+            let sql = self.render_sql(
+                "INSERT INTO owner_ui_session_states (owner, session_id, state_key, value_json, updated_at_ms)
+                 VALUES (?, ?, ?, ?, ?)",
+            );
+            for (key, value) in [
+                ("ui.source", serde_json::json!(app_id)),
+                (MEMORY_MODE_KEY, serde_json::json!(state.memory_mode)),
+            ] {
+                sqlx::query(&sql)
+                    .bind(state.owner.to_string())
+                    .bind(state.session_id.clone())
+                    .bind(key)
+                    .bind(value.to_string())
+                    .bind(to_sql_i64(state.created_at_ms))
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(db_error)?;
+            }
+        }
+        tx.commit().await.map_err(db_error)?;
+        Ok(inserted)
+    }
+
     pub async fn upsert_owner_session(
         &self,
         state: &OwnerSessionState,

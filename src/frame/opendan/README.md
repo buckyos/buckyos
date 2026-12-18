@@ -241,6 +241,20 @@ WebUI 通过同源 `/api/opendan` 访问托管本页面的 Agent，由 zone 网�
 | `ui.conversation` | `{peer_did, session_id?}` | `{current, generations}`。`generations` 是这个对话历代的 UI Session（`{session_id, created_at_ms, finished_at_ms?, outcome?}`，按创建时间）；`current` 是未结束的最新一代，没有时为 `null`：`{session_id, route_key, run_state, paused, needs_input, one_line_status, open_turn?: {turn, task_id}, unfinished_works, prompt: {frozen_at_ms, current, changed[]}}`。`paused` 是暂停来源（`user \| parent \| interrupted \| goal \| budget \| queue`）或 `null`。`prompt.changed` 列出与“现在新建一个同类会话会冻结到的内容”不同的项（`role.md`、`self.md`、`i18n`、`behaviors/<name>`、`cmd_skills/<name>`），算上了 owner 改过的 UI 集合和被禁用的手册。匹配规则：会话的回复去向是 `peer_did`，且 `to_session` 等于 `session_id`（`dm:` 开头的会话 id 也匹配没有绑定聊天会话的） |
 | `session.work_tree` | `{sid, unfinished_only?}` | `{agent_did, session_id, complete, sessions}`：这个 Session 名下的 Work 组成的树。节点是 `session.work_cards` 的卡片，多一个 `children`（不是 Todo 的子 Work）；plan 的 Todo 绑定的卡片同样往下展开，到第 4 层为止。暂停着的卡片带 `paused`（来源）。一次只做一件的对话（浏览器会话）里排着队的 Work 是 `paused: queue`，规则见 Session Control Protocol §7.1。`unfinished_only` 时去掉整棵都已结束的分支（进行中的 plan 保留完整的 Todo 列表）；`complete` 为真表示名下没有未结束的工作 |
 
+### 嵌入会话的逐条执行状态
+
+Desktop 系统页从 `msg.get_app_request` 确认所属应用和受理结果后，用回执里的消息 ID 调用目标 Agent 的 `ui.message_status {peer_did, session_id, msg_id}`。三个参数依次是主人的 DID、MessageHub 的具名私聊会话 ID 和消息 ObjId。Zone 只接受 Agent 主人登录 Desktop 的非受限 `control-panel` 用户令牌。第三方应用只能通过嵌入协议按自己的请求号查询。
+
+该方法只读。它逐代核对会话的收件箱与回复去向，在进行中的回合里查消息键，或在已提交的工作日志里查 `TurnStarted`、`InputBatch` 和同一回合的 `TurnEnded`。同一回合先后消费的多条消息共享执行状态。返回值仅含 `status` 和失败时的 `reason`。
+
+| `status` | 含义 |
+|---|---|
+| `pending` | 没有找到已消费的记录。保留消息中心的受理结果，查询不会投递消息、创建会话或启动推理。 |
+| `running` | 回合在进行中，包括等待工具或子任务。 |
+| `waiting_user` | 回合需要用户输入，或因用户暂停、重启中断而需要手动恢复。对于 `ask_user`，只认当前回合正在等待且尚未关闭的提问。 |
+| `completed` | 回合已完成。业务结果由应用另行确认。 |
+| `failed` | `reason` 为 `input_rejected`、`turn_failed`、`budget_exhausted` 或 `stopped`。 |
+
 ### Session 进程（session token）
 
 节点 session-runtime 上的 `agent-session` 等 helper 看不到 AgentRoot、也收不到 `OPENDAN_*` 环境：它在 Session 工作目录找到 `.opendan/session.json` 与 `.opendan/session.token`（每次绑定由 libopendan 写入，24 小时），以该 token 调用本服务（节点上经 `http://127.0.0.1:3180/kapi/<agent_id>`）。session token 不走 verify-hub，只能调用下面四个方法，`sid` 若给出须与 token 一致，拒绝为 `forbidden`：

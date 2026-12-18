@@ -204,7 +204,7 @@ impl Access {
                 trust_loopback,
                 ..
             } => {
-                if *trust_loopback && token.is_none() && ip_from.is_loopback() {
+                if *trust_loopback && token.is_none() && ip_from.is_loopback() && method != "ui.message_status" {
                     return Ok(person(format!("did:bns:{owner}")));
                 }
                 let token = token.ok_or_else(|| {
@@ -213,6 +213,9 @@ impl Access {
                 let runtime = buckyos_api::get_buckyos_api_runtime()?;
                 let token = runtime.verify_trusted_session_token(token).await?;
                 let claims = validate_verify_hub_token_claims(&token, TokenUse::Session)?;
+                if method == "ui.message_status" {
+                    require_owner_desktop(&token, &claims, owner)?;
+                }
                 if let Some(admitted) = zone_service(claims.principal_kind, &claims.target, method) {
                     return admitted.map(person);
                 }
@@ -548,6 +551,16 @@ impl StateService {
                 let session = param::<Option<String>>(params, "session_id")?;
                 crate::ui::conversation(self.agent.as_ref(), &peer, session.as_deref()).await
             }
+            "ui.message_status" => {
+                let ui = self.ui.as_ref().ok_or_else(|| {
+                    OpenDanError::InvalidArgument("this host has no message tunnel".into())
+                })?;
+                ui.message_status(
+                    param(params, "peer_did")?,
+                    param(params, "session_id")?,
+                    param(params, "msg_id")?,
+                ).await
+            }
             "ui.rotate" => {
                 let sid: String = param(params, "sid")?;
                 let ui = self.ui.as_ref().ok_or_else(|| {
@@ -708,6 +721,22 @@ fn person_only(kind: TokenPrincipalKind, user: &str, owner: &str, method: &str) 
         return Err(RPCErrors::NoPermission(
             "sync.set_secret is the owner's own: only the owner, signed in as themselves, enters a credential (the data source's properties in the AI Workspace)".to_string(),
         ));
+    }
+    Ok(())
+}
+
+fn require_owner_desktop(
+    token: &kRPC::RPCSessionToken,
+    claims: &buckyos_api::ValidatedTokenClaims,
+    owner: &str,
+) -> Result<(), RPCErrors> {
+    if claims.principal_kind != TokenPrincipalKind::User
+        || !matches!(&claims.target, AuthTarget::System { service_id } if service_id.as_str() == CONTROL_PANEL_SERVICE_NAME)
+        || token.sub.as_deref() != Some(owner)
+        || buckyos_api::token_is_external(token)
+        || buckyos_api::token_session_ceiling(token)?.restricted
+    {
+        return Err(RPCErrors::NoPermission("ui.message_status requires the owner's Desktop session".into()));
     }
     Ok(())
 }
@@ -877,6 +906,7 @@ fn is_read(method: &str) -> bool {
             | "session.work_cards"
             | "session.work_tree"
             | "ui.conversation"
+            | "ui.message_status"
             | "agent.profile"
             | "agent.msg_tunnel"
             | "usage.models"
@@ -1279,6 +1309,31 @@ mod permission_tests {
 
     fn service(name: &str) -> AuthTarget {
         AuthTarget::system(buckyos_api::SystemServiceId::parse(name).unwrap())
+    }
+
+    #[tokio::test]
+    async fn message_status_is_only_for_the_owners_desktop() {
+        let zone = Access::Zone {
+            owner: "alice".into(), app_id: "jarvis".into(), trust_loopback: true, zone_host: None,
+        };
+        assert!(zone.caller(None, "ui.message_status", "127.0.0.1".parse().unwrap()).await.is_err());
+        let mut token = kRPC::RPCSessionToken::from_string(r#"{"sub":"alice"}"#).unwrap();
+        let mut claims = buckyos_api::ValidatedTokenClaims {
+            principal_kind: TokenPrincipalKind::User,
+            target: service("control-panel"),
+            token_use: TokenUse::Session,
+        };
+        assert!(is_read("ui.message_status") && !is_operation("ui.message_status"));
+        assert!(require_owner_desktop(&token, &claims, "alice").is_ok());
+        assert!(require_owner_desktop(&token, &claims, "bob").is_err());
+        claims.target = AuthTarget::app(format!("{OTHER_APP}@alice").parse().unwrap());
+        assert!(require_owner_desktop(&token, &claims, "alice").is_err());
+        claims.target = service("control-panel");
+        claims.principal_kind = TokenPrincipalKind::App;
+        assert!(require_owner_desktop(&token, &claims, "alice").is_err());
+        claims.principal_kind = TokenPrincipalKind::User;
+        buckyos_api::bind_token_ceiling(&mut token, &buckyos_api::SessionCeiling::external());
+        assert!(require_owner_desktop(&token, &claims, "alice").is_err());
     }
 
     /// `sync.*` by caller kind: the owner calls all of them; the owner's Agent all but `sync.set_secret` (and so does

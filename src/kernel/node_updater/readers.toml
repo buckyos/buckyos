@@ -149,8 +149,8 @@ library = "buckyos-api"
 rust = "sql::messages"
 owner = "msg-center"
 areas = ["rdb/msg-center/msg-center-main"]
-schema = "13"
-audit = ["kernel/sqlite_schema/src/lib.rs", "frame/msg_center/src/msg_box_db.rs", "frame/msg_center/src/group_store.rs", "frame/msg_center/src/group_types.rs", "frame/msg_center/src/notify.rs", "frame/msg_center/src/groups.sql", "frame/msg_center/src/notify.sql", "kernel/buckyos-api/src/msg_center_client.rs"]
+schema = "14"
+audit = ["kernel/sqlite_schema/src/lib.rs", "frame/msg_center/src/msg_box_db.rs", "frame/msg_center/src/app_conversation.rs", "frame/msg_center/src/owner_session_db.rs", "frame/msg_center/src/group_store.rs", "frame/msg_center/src/group_types.rs", "frame/msg_center/src/notify.rs", "frame/msg_center/src/groups.sql", "frame/msg_center/src/notify.sql", "kernel/buckyos-api/src/msg_center_client.rs"]
 depends = ["rdb"]
 
 [[reader]]

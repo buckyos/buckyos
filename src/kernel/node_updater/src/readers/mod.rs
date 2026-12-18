@@ -18,6 +18,7 @@ use std::path::{Component, Path, PathBuf};
 
 pub(crate) const AIWORKSPACE_SETTINGS_V1: &str = "buckyos.aiworkspace.settings.v1";
 pub(crate) const AICC_STORAGE_V11: i64 = 11;
+pub(crate) const MSG_CENTER_STORAGE_V13: i64 = 13;
 
 /// A data change a reader hands to the transaction.
 #[derive(Debug)]

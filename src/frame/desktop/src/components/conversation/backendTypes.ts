@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import type { DID } from 'buckyos'
-import type { ConversationMemoryMode } from 'buckyos/app-frame'
+import type { ConversationEmbedErrorCode, ConversationEmbedReceipt, ConversationMemoryMode } from 'buckyos/app-frame'
 import type { MessageObject } from './model/msgobj'
 import type { OutgoingPayload } from './model/outgoing'
 import type { ConversationSource } from './source'
@@ -21,6 +21,15 @@ export interface ConversationSessionInfo {
 }
 
 export interface ConversationSessionOptions { memoryMode?: ConversationMemoryMode }
+
+export type AppSessionTarget = { sessionId: string } | { agentDid: DID; conversationKey?: string; memoryMode?: ConversationMemoryMode; title?: string }
+export type AppSessionResult = { sessionId: string; created: boolean } | { error: ConversationEmbedErrorCode }
+export interface AppRequest {
+  appId: string
+  sessionId: string
+  requestId: string
+  message?: { text: string; attachments: string[] }
+}
 
 /** Where `SessionConversation`'s conversation stands. */
 export type BoundConversation =
@@ -56,6 +65,8 @@ export interface ConversationBackend {
   /** The viewer's default conversation with the entity (an Agent's: the one they can write in), created when there is none. */
   ensureDefaultSession(entityId: string): Promise<ConversationSessionInfo | null>
   createSession(entityId: string, title: string, options?: ConversationSessionOptions): Promise<ConversationSessionInfo>
+  openAppSession(appId: string, target: AppSessionTarget): Promise<AppSessionResult>
+  appRequest(request: AppRequest): Promise<ConversationEmbedReceipt>
   deleteSession(sessionId: string): Promise<void>
   /** Sends a message in the viewer's name. */
   send(sessionId: string, message: { text: string; attachments?: ConversationAttachmentRef[] }): Promise<void>

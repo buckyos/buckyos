@@ -776,7 +776,7 @@ fn normalize_session_id(raw: &str) -> std::result::Result<String, RPCErrors> {
     Ok(trimmed.to_string())
 }
 
-fn normalize_title(raw: Option<String>) -> std::result::Result<Option<String>, RPCErrors> {
+pub(crate) fn normalize_title(raw: Option<String>) -> std::result::Result<Option<String>, RPCErrors> {
     let Some(raw) = raw else {
         return Ok(None);
     };
@@ -1318,7 +1318,7 @@ impl MessageCenter {
     // Lifecycle
     // ------------------------------------------------------------------
 
-    fn new_owner_session_state(owner: DID, session_id: String, now_ms: u64) -> OwnerSessionState {
+    pub(crate) fn new_owner_session_state(owner: DID, session_id: String, now_ms: u64) -> OwnerSessionState {
         OwnerSessionState {
             owner,
             session_id,

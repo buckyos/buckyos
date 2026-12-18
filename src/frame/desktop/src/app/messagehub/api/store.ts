@@ -11,6 +11,9 @@ import { getAttachmentKey } from '../../../components/conversation/input/attachm
  *   keyed by `(viewerDid, ownerDid, sessionId)`; observers never write.
  */
 import { buckyos, identityKey, objectUrl, ndn, notifyCategoryFromSessionId, parseCurrentIdentity } from 'buckyos'
+import type { ConversationEmbedReceipt } from 'buckyos/app-frame'
+import type { AppRequest, AppSessionResult, AppSessionTarget } from '../../../components/conversation/backendTypes'
+import { agentServiceClient } from '../../../components/conversation/worklog/source'
 import type { z } from 'zod'
 import { fetchAgentList } from '../../../api/user_mgr'
 import { onZoneRecovered, subscribeZoneEvents } from '../../../api/zone_link'
@@ -20,8 +23,8 @@ import { InMemoryConversationMessageReader } from '../../../components/conversat
 import { registerObjectAccess, rememberLocalObject, resetObjectCaches } from '../../../components/conversation/history/objectAccess'
 import type { ConversationMessageReader } from '../../../components/conversation/history/types'
 import {
-  acceptGroupInvitation, acceptGroupOwnerTransfer, acceptGroupSessionInvitation, applyGroupConfig, approveGroupMember, archiveGroupSession, archiveSession, cancelGroupOwnerTransfer, checkGroupAccess, checkGroupId, clearSession, createGroup, createGroupInviteLink, createGroupSession, createSession, deleteGroup, deleteGroupSession, deleteSession, fetchAccountUsername, fetchOwnerDid, getDefaultSession, getGroupConfig, getGroupDoc, getGroupMemberState, getGroupReadMarkers, getGroupSharedState, getSessionState, groupErrorReason, inviteGroupMember, inviteGroupSessionGuest, leaveGroup, leaveGroupSession, listContacts, listConversations, listGroupMembers, listGroupMessages, listGroupsByMember, listGroupSessionMembers, listGroupSessions, listSessionMessages, listSessions, listUiSessionState, lookupContact, MessageHubApiError, moderateGroupMember, postSendMessage, rejectGroupMember, removeGroupMember, removeGroupSessionMember, requestGroupJoin, restoreSession, revokeGroupInvite, revokeGroupInviteLink, setDefaultSession, transferGroupOwner, updateGroupMemberRole, updateGroupMemberState, updateGroupReadMarker, updateGroupSession, updateGroupSharedState, updateRecordState, updateUiSessionState,
-  type Contact, type DefaultSession, type GroupDoc, type GroupMemberRecord, type GroupSessionItem, type MailboxRecord, type PeerConversations, type SessionMessageItem, type SessionSummary, type UiSessionStateEntry,
+  appRequest, openAppSession, acceptGroupInvitation, acceptGroupOwnerTransfer, acceptGroupSessionInvitation, applyGroupConfig, approveGroupMember, archiveGroupSession, archiveSession, cancelGroupOwnerTransfer, checkGroupAccess, checkGroupId, clearSession, createGroup, createGroupInviteLink, createGroupSession, createSession, deleteGroup, deleteGroupSession, deleteSession, fetchAccountUsername, fetchOwnerDid, getDefaultSession, getGroupConfig, getGroupDoc, getGroupMemberState, getGroupReadMarkers, getGroupSharedState, getSessionState, groupErrorReason, inviteGroupMember, inviteGroupSessionGuest, leaveGroup, leaveGroupSession, listContacts, listConversations, listGroupMembers, listGroupMessages, listGroupsByMember, listGroupSessionMembers, listGroupSessions, listSessionMessages, listSessions, listUiSessionState, lookupContact, MessageHubApiError, moderateGroupMember, postSendMessage, rejectGroupMember, removeGroupMember, removeGroupSessionMember, requestGroupJoin, restoreSession, revokeGroupInvite, revokeGroupInviteLink, setDefaultSession, transferGroupOwner, updateGroupMemberRole, updateGroupMemberState, updateGroupReadMarker, updateGroupSession, updateGroupSharedState, updateRecordState, updateUiSessionState,
+  type Contact, type DefaultSession, type GroupDoc, type GroupMemberRecord, type GroupSessionItem, type MailboxRecord, type OwnerSessionState, type PeerConversations, type SessionMessageItem, type SessionSummary, type UiSessionStateEntry,
 } from '../datamodel/sessionApi'
 import { createGroupSchema, DEFAULT_HISTORY_BEFORE_JOIN, groupSessionId, MAX_HISTORY_BEFORE_JOIN } from '../groupModel'
 import { editsOf, effectiveContent, messageObjId, threadMessagesOf } from '../../../components/conversation/history/relations'
@@ -667,7 +670,7 @@ export class MessageHubApiStore implements MessageHubStore {
     if (listed()) return
     const state = await getSessionState(context.ownerDid, sessionId)
     if (state?.registered && !listed()) {
-      this.mergeSummaries(data, [{ session_id: sessionId, unread_count: 0, updated_at_ms: state.updated_at_ms, last_activity_ms: state.created_at_ms, request_count: 0, lifecycle: state.lifecycle, state }])
+      this.includeSession(data, state)
       return
     }
     // A session known only from its records has no state to list it by.
@@ -1084,6 +1087,51 @@ export class MessageHubApiStore implements MessageHubStore {
   saveDraft(context: MessageHubContext, sessionId: string, value: string) { this.requireOwn(context); return this.local.update(next => { next.drafts[viewerSessionKey(context, sessionId)] = value }) }
   saveAttachments(context: MessageHubContext, sessionId: string, attachments: ComposerAttachmentInput[]) { this.requireOwn(context); return this.local.update(next => { next.draftAttachments[viewerSessionKey(context, sessionId)] = attachments }) }
 
+  private includeSession(data: OwnerData, state: OwnerSessionState) {
+    const existing = data.summaries.find(summary => summary.session_id === state.session_id)
+    this.mergeSummaries(data, [{ session_id: state.session_id, unread_count: 0, last_activity_ms: state.created_at_ms, request_count: 0, ...existing, updated_at_ms: state.updated_at_ms, lifecycle: state.lifecycle, state }])
+  }
+
+  async openAppSession(context: MessageHubContext, appId: string, target: AppSessionTarget): Promise<AppSessionResult> {
+    this.requireOwn(context)
+    const data = this.owner(context.ownerDid)
+    const epoch = data.epoch
+    const result = await openAppSession(context.ownerDid, appId, target)
+    if ('error' in result) return result
+    if (data.epoch !== epoch) return { error: 'unavailable' }
+    const { session: state, created } = result
+    this.includeSession(data, state)
+    this.bump(data)
+    return { sessionId: state.session_id, created }
+  }
+
+  async appRequest(context: MessageHubContext, request: AppRequest): Promise<ConversationEmbedReceipt> {
+    this.requireOwn(context)
+    const { sessionId, requestId, message } = request
+    const session = this.projected(context).sessions.find(item => item.id === sessionId)
+    if (!session || session.binding.kind !== 'native') return { requestId, status: 'failed', error: 'not_found', retryable: false }
+    const receipt = await appRequest(context.ownerDid, request)
+    if (message && receipt.messageId) {
+      void this.reconcileTail(context, sessionId).then(() => this.followDelivery(context, sessionId))
+      void this.refreshSummaries(context)
+    }
+    if (!message && receipt.status === 'accepted' && receipt.messageId && this.isOwnAgent(context, session.entityId)) {
+      const check = async (): Promise<ConversationEmbedReceipt> => {
+        const client = await agentServiceClient(session.entityId)
+        const result = await client.call<{ status: string }, Record<string, unknown>>('ui.message_status', { peer_did: context.ownerDid, session_id: sessionId, msg_id: receipt.messageId })
+        switch (result.status) {
+          case 'running': case 'waiting_user': case 'completed': return { ...receipt, status: result.status }
+          case 'failed': return { ...receipt, status: 'failed', error: 'execution_failed', retryable: false }
+          default: return receipt
+        }
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const fallback = new Promise<ConversationEmbedReceipt>(resolve => { timer = setTimeout(() => resolve(receipt), 4000) })
+      return Promise.race([check().catch(() => receipt), fallback]).finally(() => clearTimeout(timer))
+    }
+    return receipt
+  }
+
   async create(context: MessageHubContext, input: z.infer<typeof createSessionSchema>, sessionId?: string): Promise<Session> {
     this.requireOwn(context)
     const values = createSessionSchema.parse(input)
@@ -1103,8 +1151,7 @@ export class MessageHubApiStore implements MessageHubStore {
     const state = await createSession({ owner: context.ownerDid, peer_did: entity.id, session_id: sessionId, title: values.title || undefined, binding: { kind: 'native', targetDid: binding.targetDid }, origin: 'manual', ...(setDefault ? { set_default: true } : {}), ...(memoryMode ? { memory_mode: memoryMode } : {}) })
     if (data.epoch !== epoch) throw new Error('context_changed')
     if (setDefault) this.rememberDefault(data, entity.id, { session_id: state.session_id, platform: 'native', to: context.ownerDid, to_session: state.session_id, set_at_ms: state.created_at_ms })
-    const existing = data.summaries.find(summary => summary.session_id === state.session_id)
-    this.mergeSummaries(data, [{ session_id: state.session_id, unread_count: 0, updated_at_ms: state.updated_at_ms, last_activity_ms: state.created_at_ms, request_count: 0, ...existing, lifecycle: state.lifecycle, state }])
+    this.includeSession(data, state)
     if (!sessionId) {
       data.histories.set(viewerSessionKey(context, state.session_id), { ...emptyHistory, loaded: true })
       data.historyStatus.set(state.session_id, 'ready')
