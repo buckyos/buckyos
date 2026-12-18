@@ -1336,6 +1336,42 @@ pub(super) mod real {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[ignore = "needs OPENDAN_CHROMIUM"]
+    async fn shift_keeps_the_password_field_and_its_tab_active() {
+        let r = real(|_| {}).await;
+        let m = &r.module;
+        let (mut c, tab_id) = showing(&r, DEFAULT_GROUP, phone()).await;
+        eval(m, &tab_id, "document.getElementById('text').type = 'password'").await;
+        tap(&mut c, 100.0, 100.0).await;
+        assert_eq!(c.until("focus").await["input_type"], "password");
+
+        let shift = |code: &str, down: bool| json!({
+            "type": "input", "kind": "key", "key": "Shift", "code": code, "text": "",
+            "action": if down { "down" } else { "up" }, "modifiers": if down { 8 } else { 0 },
+        });
+        c.say(shift("ShiftLeft", true)).await;
+        c.say(shift("ShiftLeft", false)).await;
+        page_has(m, &tab_id, "window.events.includes('keydown:Shift@text')", json!(true)).await;
+        let value = "document.activeElement.value";
+        assert_eq!(eval(m, &tab_id, value).await, "");
+        press(&mut c, "a", "KeyA", 0, "a").await;
+        for code in ["ShiftLeft", "ShiftRight"] {
+            c.say(shift(code, true)).await;
+            press(&mut c, "B", "KeyB", 8, "B").await;
+            press(&mut c, "!", "Digit1", 8, "!").await;
+            c.say(shift(code, false)).await;
+            press(&mut c, "c", "KeyC", 0, "c").await;
+        }
+        page_has(m, &tab_id, value, json!("aB!cB!c")).await;
+        let group = m.group(DEFAULT_GROUP);
+        assert_eq!(group.tabs.len(), 1);
+        assert!(group.tabs[0].active);
+        assert_eq!(group.tabs[0].tab_id, tab_id);
+        assert_eq!(group.tabs[0].url, r.site);
+        stop(&r).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "needs OPENDAN_CHROMIUM"]
     async fn touches_keys_and_text_reach_the_page() {
         let r = real(|_| {}).await;
         let m = &r.module;

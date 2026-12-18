@@ -212,10 +212,12 @@ fn key(message: &Value) -> Result<(&'static str, Value), String> {
         "code": code,
         "modifiers": modifiers(message),
         "windowsVirtualKeyCode": vk,
-        "nativeVirtualKeyCode": vk,
         "location": location,
         "isKeypad": location == 3,
     });
+    if !matches!(key, "Shift" | "Control" | "Alt" | "Meta") {
+        params["nativeVirtualKeyCode"] = json!(vk);
+    }
     match message["action"].as_str() {
         Some("down") => {
             // Enter types a line break (and submits a form) only with its character.
@@ -358,6 +360,26 @@ mod tests {
         assert_eq!(up["type"], "keyUp");
         assert!(commands(&key("press", "a", "KeyA", 0, ""), &mut down).is_err());
         assert!(commands(&key("down", "", "", 0, ""), &mut down).is_err());
+    }
+
+    #[test]
+    fn modifier_keys_reach_the_page_without_native_shortcuts() {
+        for (key, code, vk, location, bit) in [
+            ("Shift", "ShiftLeft", 16, 1, 8),
+            ("Shift", "ShiftRight", 16, 2, 8),
+            ("Control", "ControlLeft", 17, 1, 2),
+            ("Alt", "AltRight", 18, 2, 1),
+            ("Meta", "MetaLeft", 91, 1, 4),
+        ] {
+            for (action, kind, modifiers) in [("down", "rawKeyDown", bit), ("up", "keyUp", 0)] {
+                let message = json!({ "kind": "key", "action": action, "key": key, "code": code, "modifiers": modifiers, "text": "" });
+                let (_, event) = one(message, &mut Vec::new());
+                assert_eq!(event, json!({
+                    "type": kind, "key": key, "code": code, "modifiers": modifiers,
+                    "windowsVirtualKeyCode": vk, "location": location, "isKeypad": false,
+                }));
+            }
+        }
     }
 
     #[test]
