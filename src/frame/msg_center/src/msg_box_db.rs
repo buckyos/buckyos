@@ -369,7 +369,37 @@ ON CONFLICT(delivery_id) DO NOTHING
         expires_at_ms: Option<u64>,
     ) -> std::result::Result<Option<T>, RPCErrors> {
         let sql = self.render_sql(
-            "SELECT state, result_json, expires_at_ms FROM msg_idempotency
+            "INSERT INTO msg_idempotency(
+                scope, owner_scope, idempotency_key, msg_id, retention_key, state, result_json,
+                created_at_ms, updated_at_ms, expires_at_ms
+             ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(scope, owner_scope, idempotency_key) DO NOTHING",
+        );
+        let result = sqlx::query(&sql)
+            .bind(scope.to_string())
+            .bind(owner_scope.to_string())
+            .bind(idempotency_key.to_string())
+            .bind(Option::<String>::None)
+            .bind(retention_key.map(|value| value.to_string()))
+            .bind("pending")
+            .bind(Option::<String>::None)
+            .bind(to_sql_i64(now_ms))
+            .bind(to_sql_i64(now_ms))
+            .bind(expires_at_ms.map(to_sql_i64))
+            .execute(&mut **tx)
+            .await
+            .map_err(|error| {
+                RPCErrors::ReasonError(format!(
+                    "failed to reserve msg idempotency key {}:{}:{}: {}",
+                    scope, owner_scope, idempotency_key, error
+                ))
+            })?;
+        if result.rows_affected() == 1 {
+            return Ok(None);
+        }
+
+        let sql = self.render_sql(
+            "SELECT state, result_json FROM msg_idempotency
              WHERE scope = ? AND owner_scope = ? AND idempotency_key = ?",
         );
         let row = sqlx::query(&sql)
@@ -412,39 +442,10 @@ ON CONFLICT(delivery_id) DO NOTHING
             }
         }
 
-        let sql = self.render_sql(
-            "INSERT INTO msg_idempotency(
-                scope, owner_scope, idempotency_key, msg_id, retention_key, state, result_json,
-                created_at_ms, updated_at_ms, expires_at_ms
-             ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(scope, owner_scope, idempotency_key) DO NOTHING",
-        );
-        let result = sqlx::query(&sql)
-            .bind(scope.to_string())
-            .bind(owner_scope.to_string())
-            .bind(idempotency_key.to_string())
-            .bind(Option::<String>::None)
-            .bind(retention_key.map(|value| value.to_string()))
-            .bind("pending")
-            .bind(Option::<String>::None)
-            .bind(to_sql_i64(now_ms))
-            .bind(to_sql_i64(now_ms))
-            .bind(expires_at_ms.map(to_sql_i64))
-            .execute(&mut **tx)
-            .await
-            .map_err(|error| {
-                RPCErrors::ReasonError(format!(
-                    "failed to reserve msg idempotency key {}:{}:{}: {}",
-                    scope, owner_scope, idempotency_key, error
-                ))
-            })?;
-        if result.rows_affected() == 0 {
-            return Err(RPCErrors::ReasonError(format!(
-                "msg idempotency key {}:{}:{} is already reserved",
-                scope, owner_scope, idempotency_key
-            )));
-        }
-        Ok(None)
+        Err(RPCErrors::ReasonError(format!(
+            "reserved msg idempotency key {}:{}:{} disappeared",
+            scope, owner_scope, idempotency_key
+        )))
     }
 
     async fn complete_idempotency_tx<T: Serialize>(

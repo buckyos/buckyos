@@ -310,6 +310,66 @@ fn both_task_partitions_require_the_physical_version_and_full_schema() {
 }
 
 #[test]
+fn message_store_13_preserves_idempotency_rows_and_only_stages_the_version_change() {
+    let root = tempdir().unwrap();
+    let work = tempdir().unwrap();
+    let rel = "data/msg-center/msg-center-main.db";
+    let db = database(root.path(), rel, MSG_CENTER_RDB_SCHEMA_SQLITE);
+    db.execute_batch(include_str!("../../../../frame/msg_center/src/groups.sql"))
+        .unwrap();
+    db.execute_batch(include_str!("../../../../frame/msg_center/src/notify.sql"))
+        .unwrap();
+    db.pragma_update(None, "user_version", 13).unwrap();
+    let result = r#"{"ok":true, "msg_id":"msg:old", "deliveries":[]}"#;
+    db.execute(
+        "INSERT INTO msg_idempotency VALUES
+         ('post_send','owner','request','msg:old','bucket','completed',?1,123,456,789)",
+        [result],
+    )
+    .unwrap();
+    let path = root.path().join(rel);
+    let before = fs::read(&path).unwrap();
+    let changes = run(root.path(), work.path()).unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].target, path);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let staged = Connection::open(changes[0].staged.as_ref().unwrap()).unwrap();
+    for (conn, expected) in [(&db, 13), (&staged, 14)] {
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, expected);
+        let body: String = conn
+            .query_row(
+                "SELECT result_json FROM msg_idempotency
+                 WHERE scope='post_send' AND owner_scope='owner' AND idempotency_key='request'
+                   AND msg_id='msg:old' AND retention_key='bucket' AND state='completed'
+                   AND created_at_ms=123 AND updated_at_ms=456 AND expires_at_ms=789",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(body, result);
+    }
+    for version in [12, 15] {
+        db.pragma_update(None, "user_version", version).unwrap();
+        let err = run(root.path(), tempdir().unwrap().path()).unwrap_err();
+        assert!(err.unsupported && err.module == "msg-center", "{err}");
+        assert!(err.reason.contains(&format!("schema {version}")), "{err}");
+    }
+    db.pragma_update(None, "user_version", 13).unwrap();
+    db.execute_batch("DROP INDEX idx_msg_idempotency_expire")
+        .unwrap();
+    let before = fs::read(&path).unwrap();
+    let err = run(root.path(), tempdir().unwrap().path()).unwrap_err();
+    assert!(
+        err.unsupported && err.reason.contains("idx_msg_idempotency_expire"),
+        "{err}"
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+#[test]
 fn current_message_store_includes_wal_and_unversioned_store_is_rejected() {
     let root = tempdir().unwrap();
     let work = tempdir().unwrap();

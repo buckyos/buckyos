@@ -1,3 +1,4 @@
+mod app_conversation;
 mod buckets;
 mod contact_mgr;
 mod contact_lookup;

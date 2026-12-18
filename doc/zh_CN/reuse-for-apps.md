@@ -35,7 +35,7 @@ SDK 指 npm 包 `buckyos`，源码在 buckyos-websdk 仓库。表里没有写导
 | 调用模型：文本、图像、语音、视频 | AICC：`getAiccClient`。应用不要自己保存模型厂商的 API Key | [系统默认服务](system-services.md) |
 | 让只认识 OpenAI 或 Anthropic 接口的程序调用模型 | AICC 的兼容接口 `/kapi/aicc/openai/v1`、`/kapi/aicc/anthropic`，不支持流式 | [系统默认服务](system-services.md) |
 | 在页面或 Deno 里运行带工具的 Agent 循环 | `buckyos/xllm`、`buckyos/xllm/deno` | [优先使用 TypeScript](../../sdk/zh_CN/typescript-first.md) |
-| 在页面里和 Agent 对话 | `buckyos/app-frame` 的 `ConversationEmbed` | [嵌入和 Agent 的对话](../../sdk/zh_CN/app-conversation-embed.md) |
+| 在页面里和 Agent 对话，按业务键恢复会话、按请求号查回执 | `buckyos/app-frame` 的 `ConversationEmbed` | [嵌入和 Agent 的对话](../../sdk/zh_CN/app-conversation-embed.md) |
 | 教 Agent 使用你的应用 | Skill | [Skills](../../sdk/zh_CN/app-skills.md) |
 
 ## 通知、任务与事件

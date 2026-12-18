@@ -135,13 +135,13 @@ and an admin raises it with `bucket.set_pool_quota`. The two zone buckets set
 
 | Column | Type | Nullable | Description |
 |---|---|---|---|
-| `scope` | TEXT | No | Operation: `dispatch` or `post_send` |
-| `owner_scope` | TEXT | No | Stable recipient owner for dispatch; canonical sender mailbox address for post-send |
+| `scope` | TEXT | No | Operation: `dispatch`, `post_send` or `app_send_v1` |
+| `owner_scope` | TEXT | No | Stable recipient owner for dispatch, canonical sender mailbox address for both send operations |
 | `idempotency_key` | TEXT | No | Caller/platform replay key |
 | `msg_id` | TEXT | Yes | Content-addressed message id |
 | `retention_key` | TEXT | Yes | Stable external conversation or local sender bucket |
 | `state` | TEXT | No | `pending` or `completed` |
-| `result_json` | TEXT | Yes | Serialized RPC result |
+| `result_json` | TEXT | Yes | Serialized RPC result, or `{digest, post}` for app_send_v1 |
 | `created_at_ms` | INTEGER/BIGINT | No | Creation time |
 | `updated_at_ms` | INTEGER/BIGINT | No | Last update time |
 | `expires_at_ms` | INTEGER/BIGINT | Yes | Physical cleanup eligibility time |
@@ -258,17 +258,18 @@ query indexes, and a schema-version bump before enabling these records.
 
 ## 5. Schema Version
 
-The shared msg-center RDB instance schema version is `13`, stored in the
+The shared msg-center RDB instance schema version is `14`, stored in the
 scheduler-provided RDB instance spec. Every DDL or frozen-key semantic change
 increments this version.
 
 ## 6. Upgrade Compatibility Strategy
 
-Beta 2.2 is in no-compat mode. On startup, msg-center applies the service spec's
-DDL followed by the current backend's compiled required DDL. Both are idempotent:
-an older stored spec cannot suppress newly required tables or indexes, and
-deployment-specific additions remain. This does not rewrite the stored spec version
-or migrate existing column definitions or types.
+Version 14 adds the [embedded application](conversation-embed.md) operation scope
+`app_send_v1`. Its result holds the SHA-256 digest of the JSON array of final text
+and ordered object IDs, and the original PostSendResult. The DDL and all previous
+operation scopes stay unchanged. The offline SQLite reader checks the source
+layout on a private copy before advancing user_version from 13 to 14. The service
+opens only the current SQLite version. PostgreSQL uses the existing tables.
 
 Version 12 removes the v1 self-host group table definitions. Version 13 adds
 `friend_requests` and its indexes with `IF NOT EXISTS`, and changes the contact

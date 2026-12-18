@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { z } from 'zod'
 import { buckyos, type DID } from 'buckyos'
-import { ConversationEmbedHost, originInZone, type ConversationMemoryMode, type ConversationEmbedErrorCode, type ConversationEmbedHostInit, type ConversationEmbedSend, type ConversationEmbedTurnMode } from 'buckyos/app-frame'
+import { ConversationEmbedHost, type ConversationMemoryMode, type ConversationEmbedErrorCode, type ConversationEmbedHostInit, type ConversationEmbedReceipt, type ConversationEmbedSend, type ConversationEmbedTurnMode } from 'buckyos/app-frame'
 import { fetchAppList } from '../../../api/app_mgr'
 import { I18nProvider, useI18n } from '../../../i18n/provider'
 import { matchSupportedLocale, type SupportedLocale } from '../../../models/ui'
@@ -9,20 +9,15 @@ import { isMockRuntime } from '../../../runtime'
 import { PrototypeThemeProvider } from '../../../theme/provider'
 import { LoadingOrb } from '../../LoadingOrb'
 import { loadConversationBackend } from '../backend'
-import type { ConversationAttachmentRef, ConversationBackend } from '../backendTypes'
-import { createSourcedSession, isSourced, loadSources, sourcedSessions } from '../agentSessions'
+import type { AppSessionResult, ConversationBackend } from '../backendTypes'
+import { sourcedSessions } from '../agentSessions'
 import { InMemoryConversationMessageReader } from '../history/data-source'
 import { ConversationSurface } from '../ConversationSurface'
 import type { OutgoingPayload } from '../model/outgoing'
 import { ConversationHosts, SessionConversation } from '../SessionConversation'
 import type { ConversationSource } from '../source'
+import { acceptEmbedder } from './origin'
 import '../conversation.css'
-
-function acceptEmbedder(origin: string): boolean {
-  if (isMockRuntime()) return /^https?:\/\/([a-z0-9-]+\.)*(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)
-  const zone = buckyos.getZoneHostName()
-  return !!zone && originInZone(origin, zone)
-}
 
 function toLocale(locale: string): SupportedLocale {
   return matchSupportedLocale(locale) ?? 'en'
@@ -30,8 +25,16 @@ function toLocale(locale: string): SupportedLocale {
 
 const didPattern = /^did:[a-z0-9]+:\S+$/i
 /** The embedding App is untrusted input: what it asks for goes through a schema like every other caller's. */
+const embedString = (max: number) => z.string().trim().refine(value => value.length <= max * 2 && Array.from(value).length <= max && !/\p{Cc}/u.test(value))
 const targetSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('agent'), agentDid: z.string().max(512).regex(didPattern).optional(), memoryMode: z.enum(['normal', 'no_write', 'no_read_write']).optional() }).strict(),
+  z.object({
+    kind: z.literal('agent'),
+    agentDid: z.string().max(512).regex(didPattern).optional(),
+    memoryMode: z.enum(['normal', 'no_write', 'no_read_write']).optional(),
+    conversationKey: embedString(128).refine(Boolean).optional(),
+    newSession: z.boolean().optional(),
+    title: embedString(64).optional(),
+  }).strict().refine(target => !(target.newSession && target.conversationKey)),
   z.object({ kind: z.literal('session'), sessionId: z.string().min(1).max(512) }).strict(),
 ])
 
@@ -45,15 +48,16 @@ async function appIdOfOrigin(origin: string): Promise<string | null> {
   const zone = buckyos.getZoneHostName()?.toLowerCase()
   if (!zone || !host.endsWith(`.${zone}`)) return null
   const label = host.slice(0, -(zone.length + 1))
-  const { data } = await fetchAppList()
+  const { data, error } = await fetchAppList()
+  if (error) throw error
   return data?.apps.find(app => app.web_hosts.some(web => web.trim().toLowerCase() === label))?.app_id ?? null
 }
 
-type Resolved = { kind: 'session'; sessionId: string } | { kind: 'new'; agent: { did: DID; name: string }; memoryMode?: ConversationMemoryMode }
+type Resolved = { kind: 'session'; sessionId: string; created: boolean } | { kind: 'new'; agent: { did: DID; name: string }; memoryMode?: ConversationMemoryMode; title?: string }
 type Phase =
   | { phase: 'waiting' }
   | { phase: 'loading' }
-  | { phase: 'error'; code: ConversationEmbedErrorCode | 'unavailable' }
+  | { phase: 'error'; code: ConversationEmbedErrorCode }
   | { phase: 'ready'; appId: string; target: Resolved }
 
 // One embed per document: the App creates the page for one conversation.
@@ -63,10 +67,17 @@ const publish = (next: Partial<typeof view>) => { view = { ...view, ...next }; l
 const subscribe = (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn) } }
 
 /** Messages the App sent before the conversation was there, and the ones it sends while a send is under way: sent in order. */
-let outbox: Promise<void> = Promise.resolve()
-const pendingSends: ConversationEmbedSend[] = []
+let initialized: Promise<void> = Promise.resolve()
+let outbox = initialized
+let opening: Promise<AppSessionResult> | undefined
 
-function fail(code: ConversationEmbedErrorCode | 'unavailable') {
+function enqueue<T>(operation: () => Promise<T>): Promise<T> {
+  const result = outbox.then(operation)
+  outbox = result.then(() => undefined, () => undefined)
+  return result
+}
+
+function fail(code: ConversationEmbedErrorCode) {
   publish({ state: { phase: 'error', code } })
   host.state({ status: 'error', error: code })
   if (code !== 'unavailable') host.error(code)
@@ -88,61 +99,92 @@ async function resolve(init: ConversationEmbedHostInit, parentOrigin: string) {
   let resolved: Resolved
   try {
     if (target.data.kind === 'session') {
-      // Q2 (a): an App opens only the conversations it started.
-      if (!backend.session(target.data.sessionId)) { fail('not_found'); return }
-      await loadSources([target.data.sessionId])
-      if (!isSourced(target.data.sessionId, appId)) { fail('denied'); return }
-      resolved = { kind: 'session', sessionId: target.data.sessionId }
+      const result = await backend.openAppSession(appId, { sessionId: target.data.sessionId })
+      if ('error' in result) { fail(result.error); return }
+      resolved = { kind: 'session', ...result }
     } else {
       const agent = target.data.agentDid ? { did: target.data.agentDid, name: '' } : await backend.defaultAgent()
       if (!agent) { fail('not_found'); return }
-      const { memoryMode } = target.data
-      const latest = (await sourcedSessions(agent.did, appId)).find(session => !memoryMode || session.memoryMode === memoryMode)
-      resolved = latest ? { kind: 'session', sessionId: latest.id } : { kind: 'new', agent, memoryMode }
+      const { memoryMode, conversationKey, newSession, title } = target.data
+      backend.addAgent(agent.did, agent.name || undefined)
+      if (newSession || conversationKey) {
+        const result = await backend.openAppSession(appId, { agentDid: agent.did, memoryMode, conversationKey, title })
+        if ('error' in result) { fail(result.error); return }
+        resolved = { kind: 'session', ...result }
+      } else {
+        const latest = (await sourcedSessions(agent.did, appId)).find(session => !memoryMode || session.memoryMode === memoryMode)
+        resolved = latest ? { kind: 'session', sessionId: latest.id, created: false } : { kind: 'new', agent, memoryMode, title }
+      }
     }
   } catch { fail('unavailable'); return }
   publish({ state: { phase: 'ready', appId, target: resolved } })
-  host.state({ status: 'ready', ...(resolved.kind === 'session' ? { sessionId: resolved.sessionId } : {}) })
-  for (const message of pendingSends.splice(0)) enqueueSend(message)
+  host.state({ status: 'ready', ...(resolved.kind === 'session' ? { sessionId: resolved.sessionId, created: resolved.created } : {}) })
 }
 
-/** The conversation's session; the first message of an App to the Agent starts it, marked with the App's id. */
-async function conversationSession(): Promise<string> {
+async function conversationSession(): Promise<AppSessionResult> {
   const state = view.state
-  if (state.phase !== 'ready') throw Error('not ready')
-  if (state.target.kind === 'session') return state.target.sessionId
-  const { agent, memoryMode } = state.target
-  const session = await createSourcedSession(agent.did, state.appId, '', agent.name || undefined, memoryMode ? { memoryMode } : undefined)
-  publish({ state: { ...state, target: { kind: 'session', sessionId: session.id } } })
-  host.state({ status: 'ready', sessionId: session.id })
-  return session.id
+  if (state.phase !== 'ready') return { error: state.phase === 'error' ? state.code : 'unavailable' }
+  if (state.target.kind === 'session') return state.target
+  const { agent, memoryMode, title } = state.target
+  opening ??= loadConversationBackend().then(backend => backend.openAppSession(state.appId, { agentDid: agent.did, memoryMode, title })).then(result => {
+    if ('sessionId' in result) {
+      publish({ state: { ...state, target: { kind: 'session', ...result } } })
+      host.state({ status: 'ready', ...result })
+    }
+    return result
+  }).finally(() => { opening = undefined })
+  return opening
 }
 
-/** Q3: a message of the App in the user's name. Zone objects go as attachments; paths, which name no object, as lines of text. */
-function enqueueSend(message: ConversationEmbedSend) {
-  if (view.state.phase !== 'ready') { pendingSends.push(message); return }
-  const objects: ConversationAttachmentRef[] = []
+function prepare(message: ConversationEmbedSend) {
+  const attachments: string[] = []
   const paths: string[] = []
   for (const ref of message.attachments ?? []) {
-    if (ref.kind === 'object-id') objects.push({ objId: ref.objectId })
+    if (ref.kind === 'object-id') attachments.push(ref.objectId)
     else paths.push(ref.path)
   }
   const text = [message.text.trim(), paths.join('\n')].filter(Boolean).join('\n\n')
-  if (!text && objects.length === 0) return
-  outbox = outbox.then(async () => {
-    const backend = await loadConversationBackend()
-    await backend.send(await conversationSession(), { text, attachments: objects })
-  }).catch(() => { host.error('denied') })
+  return text || attachments.length ? { text, attachments } : undefined
+}
+
+async function send(message: ConversationEmbedSend) {
+  if (view.state.phase !== 'ready') return
+  const payload = prepare(message)
+  if (!payload) return
+  const result = await conversationSession()
+  if ('error' in result) { host.error(result.error); return }
+  const backend = await loadConversationBackend()
+  await backend.send(result.sessionId, { text: payload.text, attachments: payload.attachments.map(objId => ({ objId })) })
+}
+
+async function request(requestId: string, input?: ConversationEmbedSend): Promise<ConversationEmbedReceipt> {
+  const failure = (error: ConversationEmbedErrorCode): ConversationEmbedReceipt => ({
+    requestId, status: 'failed', error, retryable: error === 'unavailable' || error === 'busy' || error === 'login_required',
+  })
+  const state = view.state
+  if (state.phase !== 'ready') return failure(state.phase === 'error' ? state.code : 'unavailable')
+  const message = input && prepare(input)
+  if (input && !message) return failure('invalid_params')
+  if (!input && state.target.kind === 'new') return { requestId, status: 'not_found' }
+  const result = state.target.kind === 'session' ? state.target : await conversationSession()
+  if ('error' in result) return failure(result.error)
+  const backend = await loadConversationBackend()
+  return backend.appRequest({ appId: state.appId, sessionId: result.sessionId, requestId, message })
 }
 
 const host = new ConversationEmbedHost({
   accept: acceptEmbedder,
   onInit: init => {
     publish({ init, theme: init.theme, locale: init.locale })
-    if (host.parentOrigin) void resolve(init, host.parentOrigin)
+    if (host.parentOrigin) {
+      initialized = resolve(init, host.parentOrigin)
+      outbox = initialized
+    }
   },
   onUpdate: patch => publish(patch),
-  onSend: message => enqueueSend(message),
+  onSend: message => { void enqueue(() => send(message)).catch(() => host.error('denied')) },
+  onRequest: message => enqueue(() => request(message.requestId, message)),
+  onQuery: requestId => initialized.then(() => request(requestId)),
 })
 
 const EMPTY_READER = InMemoryConversationMessageReader.empty()
@@ -161,9 +203,10 @@ function NewConversation({ agent, placeholder, onTurnMode }: { agent: { did: DID
     access: { mode: 'read_write', canManage: false, canEnableWrite: false, canEditPresentation: false, canEditSharedState: false, canEditOwnMemberState: false },
     canAct: false,
     send: async (payload: OutgoingPayload) => {
-      const sessionId = await conversationSession()
+      const result = await conversationSession()
+      if ('error' in result) throw Error(result.error)
       const backend = await loadConversationBackend()
-      await backend.post(sessionId, payload)
+      await backend.post(result.sessionId, payload)
     },
     displayName: () => agent.name,
     runtime: [],

@@ -1,6 +1,7 @@
 import { accessDenialOf, buckyos, type AccessDenial, type EntryDescriptor, type DID, type LookupResult, type NotifyCategory, type NotifyKind, type NotifyStatus, type ndn } from 'buckyos'
 import { fetchUserDetail } from '../../../api/user_mgr'
-import type { ConversationMemoryMode } from '../../../components/conversation/backendTypes'
+import { CONVERSATION_EMBED_ERROR_CODES, CONVERSATION_EMBED_RECEIPT_ERRORS, type ConversationEmbedErrorCode, type ConversationEmbedReceipt, type ConversationEmbedReceiptError } from 'buckyos/app-frame'
+import type { AppRequest, AppSessionTarget, ConversationMemoryMode } from '../../../components/conversation/backendTypes'
 import type { NotifyView } from '../notify/model'
 import { groupErrorCode } from '../../../components/conversation/model/groupNotice'
 import { isSignInLapse } from '../../../components/network/relation'
@@ -120,6 +121,59 @@ export const listSessions = (request: ListSessionsRequest) => call<SessionSummar
 export const listSessionMessages = (request: ListSessionRequest) => call<SessionMessagePage | null>('msg.list_session', request as unknown as Record<string, unknown>).then(page => page ?? {})
 export const getSessionState = (owner: DID, sessionId: string) => call<OwnerSessionState | null>('msg.get_session_state', { owner, session_id: sessionId })
 export const createSession = (input: { owner: DID; peer_did: DID; title?: string; binding?: unknown; session_id?: string; origin?: string; set_default?: boolean; memory_mode?: ConversationMemoryMode }) => call<OwnerSessionState>('msg.create_session', input as unknown as Record<string, unknown>)
+
+function appRpcError(error: unknown): ConversationEmbedErrorCode {
+  if (error instanceof MessageHubApiError) {
+    if (error.kind === 'permission_denied') return 'denied'
+    if (isSignInLapse(error.message.toLowerCase())) return 'login_required'
+    if (error.kind === 'not_found') return 'not_found'
+    if (error.kind === 'invalid') return 'invalid_params'
+  }
+  return 'unavailable'
+}
+
+type OpenAppSessionResult = { session: OwnerSessionState; created: boolean } | { error: ConversationEmbedErrorCode }
+
+export async function openAppSession(owner: DID, appId: string, target: AppSessionTarget): Promise<OpenAppSessionResult> {
+  const params = 'sessionId' in target
+    ? { session_id: target.sessionId }
+    : { peer_did: target.agentDid, title: target.title, conversation_key: target.conversationKey, memory_mode: target.memoryMode }
+  try {
+    const result = await call<OpenAppSessionResult>('msg.open_app_session', { owner, app_id: appId, ...params })
+    if ('error' in result) return { error: CONVERSATION_EMBED_ERROR_CODES.includes(result.error) ? result.error : 'unavailable' }
+    const { session } = result
+    if (session.owner !== owner || !session.session_id || !session.registered || session.lifecycle !== 'active' ||
+        ('sessionId' in target ? target.sessionId !== session.session_id : session.peer_did !== target.agentDid)) return { error: 'denied' }
+    return result
+  } catch (error) {
+    return { error: appRpcError(error) }
+  }
+}
+
+interface AppRequestResult {
+  request_id?: string
+  status?: ConversationEmbedReceipt['status']
+  message_id?: string
+  error?: ConversationEmbedReceiptError
+  retryable?: boolean
+}
+
+export async function appRequest(owner: DID, { appId, sessionId, requestId, message }: AppRequest): Promise<ConversationEmbedReceipt> {
+  const params = { owner, session_id: sessionId, app_id: appId, request_id: requestId }
+  try {
+    const { request_id, status, message_id, error, retryable } = message
+      ? await call<AppRequestResult>('msg.send_app_request', { ...params, ...message })
+      : await call<AppRequestResult>('msg.get_app_request', params)
+    if ((request_id !== undefined && request_id !== requestId) || (error && !CONVERSATION_EMBED_RECEIPT_ERRORS.includes(error))) throw Error()
+    if (!status && error) return { requestId, sessionId, status: 'failed', error, retryable }
+    if (!status || !['accepted', 'not_found', 'failed'].includes(status) || request_id !== requestId || (status === 'accepted' && (typeof message_id !== 'string' || !message_id))) throw Error()
+    return { requestId, sessionId, status, messageId: message_id, error, retryable }
+  } catch (cause) {
+    const error = appRpcError(cause)
+    return { requestId, sessionId, status: error === 'unavailable' ? 'unknown' : 'failed', error, retryable: error === 'unavailable' || error === 'login_required' }
+  }
+}
+
 export const archiveSession = (owner: DID, sessionId: string) => call<OwnerSessionState>('msg.archive_session', { owner, session_id: sessionId })
 export const restoreSession = (owner: DID, sessionId: string) => call<OwnerSessionState>('msg.restore_session', { owner, session_id: sessionId })
 export const deleteSession = (owner: DID, sessionId: string) => call<OwnerSessionState>('msg.delete_session', { owner, session_id: sessionId })

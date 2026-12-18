@@ -8,7 +8,7 @@
 
 嵌入的是 Desktop（浏览器里的 BuckyOS 桌面）提供的页面 `/embed/conversation`，它渲染的是 MessageHub（消息中心）用的同一个会话组件。所以回答 Agent 的提问、停止正在进行的 Turn（会话里的一轮推理）、附件、语音、表情、Markdown 显示这些能力都跟着系统走，应用不用实现，也不用跟着系统升级。
 
-这样做还有一个原因：系统会话页用的是用户在 Zone 根域名下自己的登录会话，令牌不经过应用；系统页也不把消息内容交给应用。应用只知道会话在不在、Agent 在做什么。
+这样做还有一个原因：系统会话页用的是用户在 Zone 根域名下自己的登录会话，令牌不经过应用；系统页也不把消息内容交给应用。应用能观察会话状态，也能按请求号确认自己提交的消息是否受理、对应回合是否结束。
 
 不适合的情况：应用要在后台自动和 Agent 交互、或者要读取对话的内容。目前没有给应用的这类接口，见下文“应用能拿到什么”。
 
@@ -38,7 +38,7 @@ iframe.src = embed.url
 embed.send({ text: '我们来讨论这篇笔记', attachments: [{ kind: 'cyfs-path', path: 'cyfs:///home/alice/notes/plan.md' }] })
 
 embed.update({ theme: 'dark' })   // 主题、语言跟着应用变
-embed.dispose()                   // 移除 iframe 时调用
+// 移除 iframe 时调用 embed.dispose()
 ```
 
 - `systemOrigin` 是 Zone 根域名，例如 `https://test.buckyos.io`。协议要和应用页面一致，所以用 `location.protocol` 拼。`getZoneHostName()` 要在 `initBuckyOS()` 之后调用。
@@ -52,22 +52,28 @@ embed.dispose()                   // 移除 iframe 时调用
 
 | `target` | 打开哪个会话 |
 | --- | --- |
-| `{ kind: 'agent', agentDid?, memoryMode? }` | 用户和这个 Agent 之间、由本应用建立的最近一个会话。还没有时显示一个空会话，第一条消息（应用的 `send`，或用户在输入框里发的）创建它 |
+| `{ kind: 'agent', agentDid?, memoryMode?, title? }` | 用户和这个 Agent 之间、由本应用建立的最近一个会话。还没有时显示一个空会话，第一条消息（应用的 `send`，或用户在输入框里发的）创建它 |
+| `{ kind: 'agent', agentDid?, conversationKey, memoryMode?, title? }` | 按应用内的业务键打开或创建，握手后即可拿到会话 ID |
+| `{ kind: 'agent', agentDid?, newSession: true, memoryMode?, title? }` | 每次打开都新建，恢复时请用返回的 ID |
 | `{ kind: 'session', sessionId }` | 指定的会话，但只能是本应用建立的；别的会话返回 `denied`，不存在的返回 `not_found` |
 
 `agentDid` 不填时用用户的默认 Agent：用户自己的 Agent 里第一个已经装好、可以使用的。用户一个 Agent 都没有时返回 `not_found`。填了 `agentDid` 时，系统页只检查它是不是 DID 格式，不检查它是不是这个用户的 Agent，所以通常不填。
 
-`memoryMode` 是会话的记忆模式，决定这个会话和 Agent 的长期记忆之间的关系：
+### 同一局棋如何在别的标签页恢复
 
-| `memoryMode` | 含义 |
+用稳定的 `conversationKey`，例如 `game/42`。用户、应用或 Agent 不同，即使业务键相同也各用各的会话。同一范围内，同键并发打开共用一个会话。换键后从空会话开始。要跨设备或在默认 Agent 改变后恢复，请保存并重用原来的 `agentDid`，或者直接用 `sessionId`。每次重开都用 `newSession: true` 会再建一条，不能与业务键同用。
+
+`onState` 在会话确定后返回 `{status: 'ready', sessionId, created}`。首次创建时 `created` 为真。标题 `title` 最多 64 个字符，只在新建时写入，重开不会覆盖用户改过的标题。业务键去掉首尾空白后为 1 到 128 个字符，键和标题都不能含控制字符。
+
+`memoryMode` 决定这段对话和由它发起的工作能否读写长期记忆。它不清空会话历史。
+
+| 取值 | 含义 |
 | --- | --- |
-| `normal` | 普通会话：读取长期记忆，这里说的内容也写入长期记忆 |
-| `no_write` | 读取长期记忆，但这里说的内容、以及从这里创建的工作都不写入 |
-| `no_read_write` | 既不读也不写 |
+| `normal` | 读写长期记忆 |
+| `no_write` | 可读，不写 |
+| `no_read_write` | 不读也不写 |
 
-填了 `memoryMode` 时，只有这个模式的会话才算数，没有就按这个模式新建；已有会话的模式不会被改。不填时，本应用建立的任何模式的会话都算数，新建的是 `normal`。
-
-会话一旦存在，`onState` 收到的 `sessionId` 就是它的 ID。应用可以记下来，以后用 `{ kind: 'session', sessionId }` 重新打开同一个会话。`agent` 写法总是打开最近的那一个，所以想让不同的文档各有一段对话，就要自己保存 `sessionId`。
+新建默认用 `normal`。按键恢复时，省略模式会沿用已有模式，显式指定不同模式会返回 `memory_mode_conflict`。如果未指定业务键也未要求新建，仍选择本应用最近活跃的匹配会话，指定模式时仅匹配该模式。没有匹配时先收到不含 ID 的 `ready`，等第一条消息才创建会话。
 
 这些会话就是用户和 Agent 之间的普通会话，保存在用户自己的消息中心里，用户在 MessageHub 里也能看到它们。
 
@@ -88,9 +94,59 @@ embed.dispose()                   // 移除 iframe 时调用
 
 所以用 `cyfs-path` 时，要读到文件的是 Agent，不是应用：应用自己能读这个文件，并不代表 Agent 也能读。
 
+## 确认一条消息有没有受理
+
+例如一局棋用一个业务键，每一步用一个请求号。应用先持久保存请求号和这一步的内容，再发送。两个标签页必须用同一个目标会话和同一个请求号。只选最近活跃会话时，并发首次打开可能各自创建会话。
+
+```ts
+import { buckyos } from 'buckyos'
+import { ConversationEmbed } from 'buckyos/app-frame'
+
+// 页面启动时已调用 buckyos.initBuckyOS()
+const iframe = document.querySelector<HTMLIFrameElement>('#agent')!
+const embed = new ConversationEmbed({
+  systemOrigin: `${location.protocol}//${buckyos.getZoneHostName()}`,
+  frame: () => iframe,
+  init: {
+    target: { kind: 'agent', conversationKey: 'game/42', title: '第 42 局', memoryMode: 'no_read_write' },
+    theme: 'light', locale: 'zh-CN',
+  },
+  onReceipt: receipt => console.log(receipt.requestId, receipt.status),
+})
+iframe.src = embed.url
+
+// 首次落子时调用 submitMove('move/5', '黑棋 H8')
+export function submitMove(requestId: string, text: string) {
+  return embed.sendWithReceipt({ requestId, text })
+}
+
+// 刷新后重新打开同一局，只调用 recoverMove('move/5')
+export function recoverMove(requestId: string) {
+  return embed.getRequestStatus(requestId)
+}
+```
+
+两种调用都返回 `Promise<ConversationEmbedReceipt>`。回执含 `requestId`、`status`，还可能有 `sessionId`、`messageId`、`error`、`retryable`。`onReceipt` 会收到本地排队通知和每次调用的结果。执行状态按需查询，应用自己决定何时再查。查询未命中不会启动推理。
+
+| `status` | 如何处理 |
+| --- | --- |
+| `queued` | SDK 已排队，仅由 `onReceipt` 报告，关闭页面可能丢失 |
+| `accepted` | 消息中心已把消息和投递任务一起写入，返回稳定的 `messageId`。可稍后查询，别另起请求 |
+| `running`、`waiting_user` | 对应回合正在执行或等待用户，必要时让用户在系统页回答 |
+| `completed` | 对应回合已完成。业务对象是否已经写入仍由应用核实 |
+| `failed` | 查看错误码和 `retryable`。登录后或服务恢复后，允许重试的发送继续用原请求号和原内容 |
+| `unknown` | 没有拿到确定结果，保留原请求并查询 |
+| `not_found` | 当前未查到受理记录。首次发送可能还在路上，旧记录也可能已清理 |
+
+请求号去掉首尾空白后为 1 到 128 个字符，不含控制字符。消息中心在同一用户、应用、会话中按请求号去重。比较的是提交给消息中心的文本（包括追加的路径）与有序对象 ID 列表。相同内容复用原消息，不同内容返回 `conflict`。不同请求号即使内容相同也可以各发一条。受理记录至少保留 30 天，此后按容量清理，实际清理前同号仍命中。清理后重发可能再次执行，不能凭一次未命中就自动补发旧请求。
+
+Agent 正在处理前一条消息时，消息中心仍可受理新消息。收到 `accepted` 后请按原号查询。同一回合处理多条输入时，各自的请求号仍能查到同一个回合的状态。只有自己的 Agent 提供执行状态。Agent 暂时不可用、尚未消费消息或控制命令未产生推理回合时，仍可能只查到 `accepted`。单次受理不限制 Agent 内部的模型调用次数。
+
+握手和调用共用 `receiptTimeoutMs`（默认 30 秒）。`handshake_timeout` 表示还没握手，超时的请求会移出队列。`timeout`、`disposed` 表示调用超时或实例关闭。旧系统页不识别新的请求消息，SDK 不会自动改用 `send`。服务暂不可用时可能得到 `unavailable`，已受理后的投递失败和回合失败分别为 `delivery_failed`、`execution_failed`。不要用新请求号自动重发结果未知的消息。
+
 ## 状态、Turn 和错误
 
-系统页通过三个回调告诉应用发生了什么：
+除逐条回执外，系统页还提供以下三个会话级回调。
 
 - `onState`：`loading`（正在加载）、`ready`（就绪；会话存在时带 `sessionId`）、`error`（带 `error`，取值见下）。
 - `onTurn`：会话当前在做什么。
@@ -112,7 +168,12 @@ embed.dispose()                   // 移除 iframe 时调用
 | --- | --- |
 | `invalid_params` | `target` 格式不对；`send` 的内容格式不对或超出上限 |
 | `not_found` | 用户没有可用的 Agent；指定的会话不存在 |
-| `denied` | 嵌入方不是本 Zone 某个应用的网页；会话不是本应用建立的；发送失败 |
+| `denied` | 应用身份或会话来源不符、权限不足，或旧接口发送失败 |
+| `archived`、`deleted` | 原会话已归档或已删除，不会自动切换到别的会话 |
+| `memory_mode_conflict` | 业务键对应的会话使用了另一种记忆模式 |
+| `login_required` | 需要先在系统页登录 |
+| `conflict` | 同一请求号的内容发生了变化 |
+| `busy`、`unavailable` | 系统暂时无法受理，可根据回执的重试提示处理 |
 
 另外，系统页自己加载数据失败时，`onState` 收到 `error: 'unavailable'`，这时没有 `onError`。
 
@@ -130,17 +191,17 @@ embed.dispose()                   // 移除 iframe 时调用
 
 应用是谁，由系统页根据嵌入方的 origin 推出，取它的 AppId（例如 `notes.example.bns.did`）。协议里没有让应用自报身份的字段，应用在 URL 或消息里写的任何内容都不会被当作身份。
 
-第一条消息（应用发的，或用户在框里输入的）创建会话时，系统页把这个 AppId 记在会话的界面状态里（键 `ui.source`）。之后“本应用建立的会话”就按这个记号判断。应用自己的令牌不能修改会话的界面状态（见下一节），所以应用改不了这个记号。
+消息中心创建会话时，在同一事务中把系统页确定的 AppId 写入会话的界面状态（键 `ui.source`）。之后“本应用建立的会话”就按这个记号判断。应用自己的令牌不能修改会话的界面状态（见下一节），所以应用改不了这个记号。
 
 ### 消息里不带什么
 
 - 不带令牌和 Cookie。系统页用的是用户在 Zone 根域名下的登录会话，iframe 的地址里只有一个一次性的随机数和应用页面的 origin：`<systemOrigin>/embed/conversation#bce=<随机数>&po=<应用的 origin>`。
-- 系统页不把消息内容回传给应用，只发会话状态、会话 ID 和 Turn 状态。
+- 系统页不把消息内容回传给应用。逐条回执只包含本应用请求的标识、状态与错误信息。
 - 双方收到每条消息都检查来源窗口和 origin，握手还要核对随机数。
 
 ## 应用能拿到什么
 
-应用知道的只有三件事：会话在不在（以及它的 ID）、Agent 在做什么、出了什么错。
+应用能获取会话与回合状态，以及本应用提交的请求回执。它不能按任意消息 ID 查询其他输入。
 
 应用也不能用自己的令牌去读会话。浏览器里的应用页面拿到的登录令牌，和应用服务自己的令牌一样，都绑定在应用实例上；消息中心 msg-center 收到这样的令牌时，除了检查用户，还要检查应用这一方的权限，而系统给应用的权限策略里没有读写用户会话的规则。列出会话（`msg.list_sessions`）、读取会话消息（`msg.list_session`）、读写会话的界面状态（`ui_session.*`）都会返回 `NoPermission`。用户和权限的整体设计见[权限与隐私](../../doc/zh_CN/permission-and-privacy.md)。
 
@@ -148,10 +209,10 @@ embed.dispose()                   // 移除 iframe 时调用
 
 ## 已知限制
 
-- 用户要在 Zone 根域名下登录过。应用的页面在自己的域名下登录，和根域名的登录是分开的。根域名没有登录会话时，iframe 里显示的是 Zone 的登录页，应用收不到握手和任何状态。用户在框里登录后，页面回到会话，握手照常完成。应用可以在一段时间收不到 `onState` 时提示用户在框里登录，也可以遮住或换掉这个 iframe。
+- 应用域名和根域名分别登录。根域名未登录时，系统页在跳转前发出 `login_required`。SDK 会通知 `onState`，未发出的带回执调用会结束，用户登录成功后可用原号重试。普通 `send` 仍等待握手。仅凭握手超时无法推断是否已登录。
 - 一个 iframe 只对应一次握手。系统页只接受第一个 `embed.init`，要换 `target` 就重新创建 iframe 和 `ConversationEmbed`。
-- `agent` 写法不能让应用和同一个 Agent 同时开两段同样记忆模式的会话：它总是打开最近的那一个。
 - 用户没有可用的 Agent 时只能得到 `not_found`，应用应当提示用户先去创建 Agent。
+- 旧版本创建的会话在删除时会清除唯一的应用来源标记，恢复时可能返回 `denied`。新版会话保留来源标记，原应用会收到 `deleted`。
 
 ## 协议（`buckyos.conversation-embed` v1）
 
@@ -165,15 +226,19 @@ embed.dispose()                   // 移除 iframe 时调用
 
 | `type` | 方向 | `payload` |
 | --- | --- | --- |
+| `embed.login_required` | 系统页 → 应用 | `{ nonce }`，跳转登录前发出 |
 | `embed.hello` | 系统页 → 应用 | `{ nonce }`，等于地址里的随机数 |
 | `embed.init` | 应用 → 系统页 | `{ nonce, target, theme, locale, placeholder? }` |
 | `embed.update` | 应用 → 系统页 | `{ theme?, locale? }` |
 | `embed.send` | 应用 → 系统页 | `{ text, attachments? }` |
-| `embed.state` | 系统页 → 应用 | `{ status, sessionId?, error? }` |
+| `embed.request` | 应用 → 系统页 | `{ callId, requestId, text, attachments? }` |
+| `embed.query` | 应用 → 系统页 | `{ callId, requestId }` |
+| `embed.receipt` | 系统页 → 应用 | `{ callId, requestId, status, sessionId?, messageId?, error?, retryable? }` |
+| `embed.state` | 系统页 → 应用 | `{ status, sessionId?, created?, error? }` |
 | `embed.turn` | 系统页 → 应用 | `{ mode }` |
 | `embed.error` | 系统页 → 应用 | `{ code }` |
 
-系统页在收到 `embed.init` 之前，忽略应用发来的其他消息。
+系统页在收到 `embed.init` 之前，忽略应用发来的其他消息。每次调用用新的 `callId` 匹配响应，同一条输入的重试和查询一直沿用原 `requestId`。
 
 ## 例子
 
@@ -234,3 +299,5 @@ export function closePanel(panel: HTMLElement) {
 - `src/kernel/buckyos-api/src/msg_center_client.rs`：`SessionMemoryMode`
 - `src/kernel/buckyos-api/src/rbac_config.rs`：`app` 角色的权限策略
 - `src/frame/msg_center/src/owner_session.rs`：会话读写的身份与权限检查
+- `src/frame/msg_center/src/app_conversation.rs` 负责来源检查、幂等受理与查询
+- `src/frame/opendan/src/ui.rs` 按消息 ID 查找处理它的回合

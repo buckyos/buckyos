@@ -1433,6 +1433,140 @@ async fn inbox_messages_are_answered_along_the_same_conversation() {
     loader.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn message_status_and_model_inputs_stay_with_the_game_after_restart() {
+    let w = World::with_tasks();
+    w.mail.editable.store(false, Ordering::SeqCst);
+    let tasks = w.tasks.clone().unwrap();
+    let snapshots = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = snapshots.clone();
+    let llm = Llm::new(move |req, n| {
+        seen.lock().unwrap().push(req.messages.iter().map(|m| m.text_content()).collect());
+        format!("reply {n}")
+    });
+    let game_a = format!("app-{}", "a".repeat(64));
+    let game_b = format!("app-{}", "b".repeat(64));
+    let message = |session: &str, text: &str| {
+        let mut m = chat(BOB, text);
+        m.to_session = Some(session.into());
+        m
+    };
+    let first_a = message(&game_a, "A-77 opens at H8");
+    let first_b = message(&game_b, "B-33 opens at G7");
+    let loader = w.start(llm.clone()).await;
+    w.mail.deliver(&game_a, first_a.clone());
+    until("game A first reply", || w.mail.sent().len() == 1).await;
+    w.mail.deliver(&game_b, first_b.clone());
+    until("game B first reply", || w.mail.sent().len() == 2).await;
+    loader.shutdown().await;
+
+    let port = free_port();
+    let loader = Loader::start(w.env(llm.clone(), port).await).await.unwrap();
+    for (session, msg, expected) in [
+        (&game_a, &first_a, "completed"), (&game_b, &first_b, "completed"),
+        (&game_b, &first_a, "pending"), (&game_a, &first_b, "pending"),
+    ] {
+        let result = rpc(port, "ui.message_status", json!({
+            "peer_did": BOB, "session_id": session, "msg_id": msg_key(msg)
+        })).await.unwrap();
+        assert_eq!(result, json!({"status":expected}));
+    }
+    w.mail.deliver(&game_a, first_a);
+    w.mail.deliver(&game_b, first_b);
+    let next = message(&game_a, "next move at H9");
+    w.mail.deliver(&game_a, next.clone());
+    until("game A resumes", || w.mail.sent().len() == 3 && w.mail.unread() == 0).await;
+    loader.shutdown().await;
+    let tasks = tasks.all();
+    assert_eq!(tasks.len(), 3);
+    assert_ne!(tasks[0].new.input["session_id"], tasks[1].new.input["session_id"]);
+    assert_eq!(tasks[0].new.input["session_id"], tasks[2].new.input["session_id"]);
+    assert_eq!(tasks[2].new.input["input_keys"], json!([msg_key(&next)]));
+    let prompts = snapshots.lock().unwrap();
+    assert_eq!(prompts.len(), 3);
+    assert!(prompts[0].contains("A-77") && !prompts[0].contains("B-33"));
+    assert!(prompts[1].contains("B-33") && !prompts[1].contains("A-77"));
+    assert_eq!(prompts[2].matches("A-77").count(), 1);
+    assert!(prompts[2].contains("next move at H9") && !prompts[2].contains("B-33"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn message_status_is_read_only_and_survives_other_turns_and_rotation() {
+    let w = World::with_tasks();
+    w.mail.editable.store(false, Ordering::SeqCst);
+    let tasks = w.tasks.clone().unwrap();
+    let (resume, hold) = std::sync::mpsc::channel();
+    let hold = Mutex::new(hold);
+    let llm = Llm::new(move |_, n| {
+        if n == 0 {
+            tokio::task::block_in_place(|| hold.lock().unwrap().recv_timeout(Duration::from_secs(15)).unwrap());
+        }
+        format!("private reply {n}")
+    });
+    let port = free_port();
+    let loader = Loader::start(w.env(llm.clone(), port).await).await.unwrap();
+    let chat_id = "app-game";
+    let message = |text: &str| {
+        let mut m = chat(BOB, text);
+        m.to_session = Some(chat_id.into());
+        m
+    };
+    let status = |peer: &str, session: &str, msg: &MsgObject| {
+        rpc(port, "ui.message_status", json!({"peer_did":peer, "session_id":session, "msg_id":msg_key(msg)}))
+    };
+    let first = message("first");
+    let second = message("second");
+    let pending = json!({"status":"pending"});
+    assert_eq!(status(BOB, chat_id, &first).await.unwrap(), pending);
+    assert!(rpc(port, "ui.message_status", json!({"peer_did":BOB, "session_id":chat_id, "msg_id":doc_id(4)})).await.is_err());
+    assert!(tasks.all().is_empty());
+    assert!(loader.agent.sessions().query(&RegistryQuery::default()).await.unwrap().is_empty());
+    llm.failures.store(1, Ordering::SeqCst);
+    w.mail.deliver(chat_id, first.clone());
+    until("failure", || tasks.all().iter().any(|t| t.state == "failed")).await;
+    let failed = json!({"status":"failed", "reason":"turn_failed"});
+    assert_eq!(status(BOB, chat_id, &first).await.unwrap(), failed);
+    assert_eq!(status(BOB, chat_id, &second).await.unwrap(), pending);
+    let sid = tasks.all()[0].new.input["session_id"].as_str().unwrap().to_string();
+    rpc(port, "session.pause", json!({"sid":sid})).await.unwrap();
+    until("paused", || registered_status(loader.agent.as_ref(), &sid).is_some_and(|s| s.paused.is_some())).await;
+    let third = message("third");
+    w.mail.deliver(chat_id, second.clone());
+    w.mail.deliver(chat_id, third.clone());
+    until("both messages queued", || w.mail.unread() == 0).await;
+    assert_eq!(status(BOB, chat_id, &third).await.unwrap(), pending);
+    assert_eq!(tasks.all().len(), 1);
+    rpc(port, "session.resume", json!({"sid":sid})).await.unwrap();
+    until("model running", || llm.calls.load(Ordering::SeqCst) == 1).await;
+    assert_eq!(status(BOB, chat_id, &first).await.unwrap(), failed);
+    for msg in [&second, &third] {
+        assert_eq!(status(BOB, chat_id, msg).await.unwrap(), json!({"status":"running"}));
+    }
+    resume.send(()).unwrap();
+    until("second reply", || {
+        w.mail.sent().len() == 2 && tasks.all().get(1).is_some_and(|t| t.state == "succeeded")
+    }).await;
+    assert_eq!(tasks.all()[1].new.input["input_keys"], json!([msg_key(&second), msg_key(&third)]));
+    let completed = json!({"status":"completed"});
+    assert_eq!(status(BOB, chat_id, &first).await.unwrap(), failed);
+    assert_eq!(status(BOB, chat_id, &second).await.unwrap(), completed);
+    assert_eq!(status(BOB, chat_id, &third).await.unwrap(), completed);
+    assert_eq!(status(BOB, "other", &second).await.unwrap(), pending);
+    assert!(status("did:bns:alice", chat_id, &second).await.is_err());
+
+    w.mail.deliver(chat_id, message("/clean"));
+    until("archived", || w.mail.sent().len() == 3).await;
+    w.mail.deliver(chat_id, message("new generation"));
+    until("new reply", || w.mail.sent().len() == 4).await;
+    assert_eq!(status(BOB, chat_id, &first).await.unwrap(), failed);
+    assert_eq!(status(BOB, chat_id, &second).await.unwrap(), completed);
+    assert_eq!(status(BOB, chat_id, &message("never sent")).await.unwrap(), pending);
+    assert_eq!(tasks.all().len(), 3);
+    assert_eq!(llm.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(w.mail.seq.load(Ordering::SeqCst), 5);
+    loader.shutdown().await;
+}
+
 /// SC11 over the tunnel: the host restarts while a message is worked on —
 /// the conversation is interrupted, not continued; a message sent meanwhile
 /// waits and the owner is told once how to go on; `/resume` continues the

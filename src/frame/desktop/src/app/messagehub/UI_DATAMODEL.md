@@ -1398,6 +1398,12 @@ function buildOutgoingMessage(draft: ComposerDraft, ctx: OutgoingContext): MsgOb
   `canceled`；文件读不到时在表单里说明原因。
 - 观察 Agent 会话时先退出观察模式。
 
+#### 4.2.3 应用嵌入会话的发送回执
+
+系统页按父页面的 origin 和当前用户可用的网页主机名确定 AppId。`msg.open_app_session` 按用户、应用、Agent 和 `conversation_key` 原子地创建或恢复会话。显式新建时不传业务键。按 `session_id` 恢复时同样由消息中心核对 `ui.source`。未指定新建或业务键时仍找最近的匹配会话，找不到时才在首次发送时创建。
+
+`embed.request` 使用 `msg.send_app_request` 提交规范化后的文本、对象引用和请求号。受理后系统页从服务端重新读取消息。`embed.query` 先调用 `msg.get_app_request`，未命中时返回 `not_found`，不会发起推理。若已受理且目标为用户自己的 Agent，系统页用返回的消息 ID 向 Agent 查询 `ui.message_status`，只把这条请求的状态交给应用。Agent 暂不可用时仍可报告已受理。会话当前的前台 Turn 可能对应其他消息，不能用它推断某次请求的结果。
+
 ### 4.3 实体备注编辑（Panel C）
 
 ```ts
@@ -1432,7 +1438,7 @@ export const uiSessionStateSchema = z.object({
   'ui.draft': z.string().max(32_768).optional(),
   /** 客户端已读水位（sort_key）。用于跨端对齐未读分割线。 */
   'ui.last_read_sort_key': z.number().int().nonnegative().optional(),
-  /** 这个会话是哪个 App 新建的，值是 App 的 id：Agent 浏览器写 `agent-browser`（它的事情列表只列带这个标记的会话），内嵌会话页 `/embed/conversation` 写嵌入方 App 的 id。读写在 `components/conversation/agentSessions.ts`。 */
+  /** 这个会话是哪个 App 新建的，值是 App 的 id：Agent 浏览器写 `agent-browser`（它的事情列表只列带这个标记的会话），内嵌会话页 `/embed/conversation` 由 `msg.open_app_session` 写嵌入方 App 的 id。来源标记的读取与缓存见 `components/conversation/agentSessions.ts`。 */
   'ui.source': z.string().trim().min(1).max(64).optional(),
 })
 

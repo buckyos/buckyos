@@ -807,6 +807,54 @@ impl UiModule {
             .max_by_key(|e| e.status.updated_at_ms)
     }
 
+    pub(crate) async fn message_status(
+        &self,
+        peer: String,
+        session: String,
+        msg_id: ndn_lib::ObjId,
+    ) -> libopendan::Result<Value> {
+        if peer != self.owner.to_string() {
+            return Err(OpenDanError::Forbidden("only the owner's messages can be queried".into()));
+        }
+        if msg_id.obj_type != ndn_lib::OBJ_TYPE_MSG || msg_id.obj_hash.is_empty() {
+            return Err(OpenDanError::InvalidArgument("msg_id must be a message ObjId".into()));
+        }
+        let route = MailboxAddress::new(parse_did(self.agent.agent_did())?, Some(session.clone()))
+            .map_err(OpenDanError::InvalidArgument)?;
+        let mut bound = self.generations(&route.to_string()).await?;
+        bound.sort_by_key(|e| std::cmp::Reverse(e.status.updated_at_ms));
+        let key = msg_id.to_string();
+        let found = tokio::task::spawn_blocking(move || -> libopendan::Result<_> {
+            for entry in bound {
+                let sd = libopendan::SessionDir::open(&entry.location)?;
+                let cfg = sd.config()?;
+                if !cfg.channels.outbound.as_ref().is_some_and(|out| {
+                    out.to == peer && out.kind == "chat" && out.to_session.as_ref() == Some(&session)
+                }) {
+                    continue;
+                }
+                let state = sd.state()?;
+                if let Some(status) = message_progress(&state, &sd.worklog(), &key)? {
+                    let waiting = status == MessageProgress::Running && state.run_state == RunState::Waiting
+                        && !state.watched_tasks.is_empty();
+                    let probe = state.open_turn.filter(|_| waiting)
+                        .map(|turn| (entry.session_id, turn, state.watched_tasks));
+                    return Ok(Some((status, probe)));
+                }
+            }
+            Ok(None)
+        })
+        .await
+        .map_err(|e| OpenDanError::Other(format!("read message status: {e}")))??;
+        let Some((status, probe)) = found else { return Ok(json!({"status": "pending"})) };
+        if let (Some((sid, turn, tasks)), Some(notify)) = (probe, self.agent.notifies()) {
+            if awaiting_answer(notify, self.agent.agent_did(), &sid, &turn, &tasks).await? {
+                return Ok(json!(MessageProgress::WaitingUser));
+            }
+        }
+        Ok(json!(status))
+    }
+
     /// The session of the conversation right now, if it has one.
     async fn current(&self, route_key: &str) -> libopendan::Result<Option<RegistryEntry>> {
         Ok(Self::latest_open(&self.generations(route_key).await?).cloned())
@@ -1489,6 +1537,75 @@ impl UiModule {
     }
 }
 
+#[derive(Debug, PartialEq, serde::Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum MessageProgress {
+    Running,
+    WaitingUser,
+    Completed,
+    Failed { reason: &'static str },
+}
+
+async fn awaiting_answer(
+    notify: &dyn libopendan::notify::NotifyHost,
+    agent_did: &str,
+    sid: &str,
+    turn: &OpenTurn,
+    tasks: &[String],
+) -> libopendan::Result<bool> {
+    let questions = notify.list(buckyos_api::NotifyListReq {
+        status: Some(vec![buckyos_api::NotifyStatus::Open]),
+        kind: Some(buckyos_api::NotifyKind::Input),
+        agent_did: Some(agent_did.to_string()),
+        session_id: Some(sid.to_string()),
+        since_ms: Some(turn.at_ms),
+        ..Default::default()
+    }).await?;
+    Ok(questions.iter().any(|q| {
+        q.source.turn.is_none_or(|t| t == turn.index)
+            && q.task_id.as_ref().is_some_and(|id| tasks.contains(id))
+    }))
+}
+
+fn message_progress(
+    state: &SessionState,
+    worklog: &libopendan::session::Worklog,
+    key: &str,
+) -> libopendan::Result<Option<MessageProgress>> {
+    use MessageProgress::*;
+    if state.open_turn.as_ref().is_some_and(|t| t.msg_keys.iter().any(|k| k == key)) {
+        let waiting = state.needs_input(false)
+            || state.paused.as_ref().is_some_and(|p| matches!(p.source, PauseSource::User | PauseSource::Interrupted));
+        return Ok(Some(if waiting { WaitingUser } else { Running }));
+    }
+    let is_message = |i: &InputRef| i.kind == INPUT_TYPE_MSG && i.key == key;
+    let mut reader = worklog.reverse(state.worklog.committed_bytes, 0)?;
+    let mut ended = None;
+    while let Some((_, entry)) = reader.next_json::<WorklogEntry>()? {
+        match entry.body {
+            WorklogBody::InputRejected { input, .. } if is_message(&input) => {
+                return Ok(Some(Failed { reason: "input_rejected" }));
+            }
+            WorklogBody::TurnEnded { turn, status, .. } => ended = Some((turn, status)),
+            WorklogBody::TurnStarted { turn, inputs, .. } | WorklogBody::InputBatch { turn, inputs, .. }
+                if inputs.iter().any(is_message) =>
+            {
+                let Some((_, status)) = ended.filter(|(index, _)| *index == turn) else {
+                    return Ok(None);
+                };
+                return Ok(Some(match status {
+                    TurnStatus::Completed => Completed,
+                    TurnStatus::Failed => Failed { reason: "turn_failed" },
+                    TurnStatus::BudgetExhausted => Failed { reason: "budget_exhausted" },
+                    TurnStatus::Stopped => Failed { reason: "stopped" },
+                }));
+            }
+            _ => {}
+        }
+    }
+    Ok(None)
+}
+
 /// `ui.conversation {peer_did, session_id?}`: the UI sessions of one
 /// conversation — the one it is in now and every generation before it.
 /// A session belongs to the conversation when its replies go to `peer_did`
@@ -1578,6 +1695,78 @@ pub async fn conversation(agent: &dyn AgentStateClient, peer_did: &str, session_
             "outcome": state.outcome.filter(|_| state.is_finished()),
         })).collect::<Vec<_>>(),
     }))
+}
+
+#[cfg(test)]
+mod message_status_tests {
+    use super::*;
+    use MessageProgress::*;
+
+    #[test]
+    fn message_status_follows_each_batch_and_only_committed_records() {
+        let temp = tempfile::tempdir().unwrap();
+        let log = libopendan::session::Worklog::new(temp.path().join("worklog.jsonl"));
+        let mut state = SessionState::initial(WorklogBoundary::default(), 0);
+        let mut records = String::new();
+        for entry in [
+            json!({"seq":1, "t":"turn_started", "turn":1, "run_id":"r", "input_seq":1, "at_ms":0,
+                "inputs":[{"src":"q","index":1,"kind":"msg","key":"first"}]}),
+            json!({"seq":2, "t":"input_batch", "turn":1, "run_id":"r", "input_seq":2, "at_ms":1,
+                "inputs":[{"src":"q","index":2,"kind":"msg","key":"joined"},
+                          {"src":"q","index":3,"kind":"event","key":"other"}]}),
+            json!({"seq":3, "t":"turn_ended", "turn":1, "run_id":"r", "status":"completed", "at_ms":2}),
+            json!({"seq":4, "t":"input_rejected", "input":{"src":"q","index":4,"kind":"msg","key":"rejected"},
+                "reason":"retracted", "detail":"private"}),
+        ] {
+            records.push_str(&entry.to_string());
+            records.push('\n');
+        }
+        state.worklog.committed_bytes = records.len() as u64;
+        records.push_str("unfinished tail");
+        std::fs::write(log.path(), records).unwrap();
+        state.run_state = RunState::Waiting;
+        state.open_turn = Some(OpenTurn {
+            index: 2, run_id: "r".into(), input_seq: 3, hook: None, inputs: vec![],
+            has_msg: true, msg_keys: vec!["current".into(), "answer".into()], at_ms: 3,
+        });
+        for key in ["first", "joined"] {
+            assert_eq!(message_progress(&state, &log, key).unwrap(), Some(Completed));
+        }
+        for key in ["current", "answer"] {
+            assert_eq!(message_progress(&state, &log, key).unwrap(), Some(WaitingUser));
+        }
+        state.watched_tasks.push("tool".into());
+        assert_eq!(message_progress(&state, &log, "answer").unwrap(), Some(Running));
+        assert_eq!(message_progress(&state, &log, "rejected").unwrap(), Some(Failed { reason: "input_rejected" }));
+        assert_eq!(message_progress(&state, &log, "other").unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn message_status_only_waits_for_an_open_question_of_its_turn() {
+        use libopendan::notify::{LocalNotify, NotifyHost};
+
+        let temp = tempfile::tempdir().unwrap();
+        let agent = "did:bns:jarvis";
+        let notify = LocalNotify::enable(temp.path(), agent).unwrap();
+        let mut req = buckyos_api::NotifySendReq::input("alice", "question", "", vec![], true, "one");
+        req.source = Some(buckyos_api::NotifySource {
+            session_id: Some("A".into()), turn: Some(2), ..Default::default()
+        });
+        let question = notify.send(req).await.unwrap();
+        let tasks = [question.task_id.unwrap()];
+        let mut turn = OpenTurn {
+            index: 2, run_id: "r".into(), input_seq: 3, hook: None, inputs: vec![],
+            has_msg: true, msg_keys: vec!["current".into()], at_ms: question.created_at_ms,
+        };
+        assert!(!awaiting_answer(&notify, agent, "B", &turn, &tasks).await.unwrap());
+        assert!(!awaiting_answer(&notify, agent, "A", &turn, &["tool".into()]).await.unwrap());
+        turn.index = 3;
+        assert!(!awaiting_answer(&notify, agent, "A", &turn, &tasks).await.unwrap());
+        turn.index = 2;
+        assert!(awaiting_answer(&notify, agent, "A", &turn, &tasks).await.unwrap());
+        notify.cancel(&question.notify_id, "canceled").await.unwrap();
+        assert!(!awaiting_answer(&notify, agent, "A", &turn, &tasks).await.unwrap());
+    }
 }
 
 #[cfg(test)]

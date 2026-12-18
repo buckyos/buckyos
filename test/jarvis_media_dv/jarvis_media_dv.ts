@@ -1,3 +1,4 @@
+import { readdir, readFile } from "node:fs/promises";
 // @ts-types="./node_modules/buckyos/dist/node.d.ts"
 import type { ndn } from "buckyos";
 import {
@@ -1040,9 +1041,9 @@ async function listSession(
 const PLACEHOLDER_TEXTS: Set<string> = await (async () => {
   const dir = new URL("../../src/apps/jarvis_agent/agent/i18n/", import.meta.url);
   const texts = new Set<string>();
-  for await (const entry of Deno.readDir(dir)) {
-    if (!entry.name.endsWith(".toml")) continue;
-    const accepted = parseToml(await Deno.readTextFile(new URL(entry.name, dir)))["outbound.accepted"];
+  for (const name of await readdir(dir)) {
+    if (!name.endsWith(".toml")) continue;
+    const accepted = parseToml(await readFile(new URL(name, dir), "utf8"))["outbound.accepted"];
     if (typeof accepted === "string") texts.add(accepted.trim());
   }
   return texts;

@@ -149,7 +149,11 @@ Zone 解析器提供的 Agent 文档是未签名的 JSON。`did:web` Zone 的解
 
 公开资料由用户所在的 Zone 发布。解析器回答资料时写上回答的时刻作为 `iat`，`name-client` 靠它比较新旧，不带 `iat` 的文档不收。别的 Zone 的服务和浏览器只问自己 Zone 的解析器，由它去对方的 Zone 取：主机名按对方 DID 绑定的 Zone 算出，请求 `https://<主机>/1.0/identifiers/<did>?type=user`，带 `BuckyOS-Resolve-Proxied: 1` 头，对方见到这个头就不再转取。只接受 `200`、`active`、文档 id 等于所查 DID 的回答，按 `UserProfile` 只保留已知字段。真实性来自对方主机的 HTTPS，资料只用来展示，不参与任何校验。取到的资料在内存里缓存 10 分钟；对方明确回答没有资料的也记 10 分钟；对方暂时不可达时旧资料最多再用 24 小时，其间每分钟最多重试一次。什么都取不到时照旧回答“没有意见”。所以一个人换了头像，别的 Zone 最长约 10 分钟后看到，msg-center 的联系人目录另有 10 分钟缓存。
 
-DID 不只用于人和设备。路径型的 `did:web`（例如 `did:web:myhome.com:devices:cam01`）可以标识任意对象：它的 DID 文档叫 DID Object Card，指向一份 DID Object Profile，Profile 用 W3C Web of Things 描述的一个受限子集声明对象有哪些属性、动作和事件。这样 Agent 操作的是经过 DID 验证、能力有声明的对象，而不是任意 URL。`name-lib` 里有 Card 和 Profile 的类型，`name-client` 有对应的客户端 `DIDObjectClient`。命令行的 `buckyos obj read` 直接用 HTTP 取 Card 和 Profile 并展示；`buckyos obj call` 把调用交给 Agent 工具的 xcall，由它经 `DIDObjectClient` 调用动作。
+路径型的 `did:web`（例如 `did:web:myhome.com:devices:cam01`）可以标识任意对象。它的 DID 文档叫 DID Object Card，指向一份 DID Object Profile。Profile 用 W3C Web of Things 描述的一个受限子集声明对象有哪些属性、动作和事件。`name-lib` 提供 Card 和 Profile 的类型，`name-client` 提供客户端 `DIDObjectClient`。命令行的 `buckyos obj read` 直接用 HTTP 取 Card 和 Profile 并展示，`buckyos obj call` 把动作交给 Agent 工具 `xcall`。
+
+Agent 的 `read` 和 `xcall` 复用同源 HTTP 连接，每次操作仍重新获取 Card 和 Profile。内置工具和独立工具都按请求目标决定是否附带当前会话。独立工具使用父进程提供的 HTTP 节点网关时，按配套的 Zone 文档识别本区 HTTPS 域名。外部表单不携带本区会话，客户端也不会自动跟随重定向。
+
+当 Agent 所在节点是默认 ZoneGateway，且应用子域与本机网关登记的信息一致时，Agent 可以直接连接该网关的 HTTPS 端口。请求仍使用原应用域名，并校验该域名的证书。网关信息缺失时走普通 HTTPS 路径。本地连接建立失败时，读取请求可以回到普通路径。动作 POST 不自动重发。
 
 > **规划（部分实现）：** DID Object Protocol 仍是草案。已经实现的是 Card 与 Profile 的解析、按声明读取属性和调用动作，Profile 里可以声明事件和索引能力（Index Trait）。订阅事件的接口只在 `agent-did-object-lib` 库里，还没有接到服务或命令上；`buckyos obj read` 读取时还不验证 Card 的签名。
 

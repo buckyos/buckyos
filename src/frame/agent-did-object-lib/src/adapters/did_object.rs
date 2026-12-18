@@ -15,7 +15,8 @@ use super::{
 };
 use super::web::WebAdapter;
 use crate::error::AgentDIDObjectError;
-use crate::zone::{client_for, RuntimeZoneAccess, ZoneAccess};
+use crate::object_http::ObjectHttp;
+use crate::zone::{RuntimeZoneAccess, ZoneAccess};
 use crate::types::{
     PromptGuidance, ReadAttachedError, ReadMeta,
     TrustGuidance,
@@ -73,17 +74,12 @@ impl DidObjectProtocolAdapter {
         ))
     }
 
-    /// The client for `endpoint` (with the caller's session on the Zone's own origins) and the object it resolves.
-    async fn resolve(
+    pub(super) async fn resolve(
         &self,
         url: &ObjectUrl,
         endpoint: &str,
-    ) -> Result<
-        (DIDObjectClient, reqwest::Client, ResolvedDIDObject),
-        (reqwest::Client, AgentDIDObjectError),
-    > {
-        let http = client_for(self.zone.as_ref(), endpoint).await;
-        let client = DIDObjectClient::with_http_client(http.clone());
+        http: &mut ObjectHttp<'_>,
+    ) -> Result<ResolvedDIDObject, AgentDIDObjectError> {
         let discovery_error = |err: name_lib::NSError| match err {
             name_lib::NSError::Forbid => {
                 crate::extensions::failure("PERMISSION_DENIED", "provider denied discovery")
@@ -96,44 +92,36 @@ impl DidObjectProtocolAdapter {
             }
             _ => AgentDIDObjectError::ResolveError(format!("{url}: provider discovery failed")),
         };
-        let result = async {
-            let card = client
-                .resolve_card(endpoint)
-                .await
-                .map_err(|err| match err {
-                    name_lib::NSError::NotFound(_) => crate::extensions::failure(
-                        "OBJECT_NOT_FOUND",
-                        format!("{url}: no DID Object Card"),
-                    ),
-                    other => discovery_error(other),
-                })?;
-            let profile_endpoint = name_lib::resolve_href(
-                card.service_endpoint().map_err(discovery_error)?,
-                card.profile().map_err(discovery_error)?,
-            );
-            let profile_http = self.form_client(endpoint, &profile_endpoint).await?;
-            let profile = DIDObjectClient::with_http_client(profile_http)
-                .resolve_profile_from_card(&card)
-                .await
-                .map_err(discovery_error)?;
-            Ok(ResolvedDIDObject {
-                object_url: endpoint.into(),
-                object_card: card,
-                object_profile: profile,
-            })
-        }
-        .await;
-        match result {
-            Ok(resolved) => Ok((client, http, resolved)),
-            Err(err) => Err((http, err)),
-        }
+        let card = http.card(endpoint).await.map_err(|err| match err {
+            name_lib::NSError::NotFound(_) => crate::extensions::failure(
+                "OBJECT_NOT_FOUND",
+                format!("{url}: no DID Object Card"),
+            ),
+            other => discovery_error(other),
+        })?;
+        let profile_endpoint = name_lib::resolve_href(
+            card.service_endpoint().map_err(discovery_error)?,
+            card.profile().map_err(discovery_error)?,
+        );
+        self.check_form(endpoint, &profile_endpoint)?;
+        let profile = http
+            .json(&profile_endpoint)
+            .await
+            .and_then(name_lib::ObjectProfile::from_value)
+            .map_err(discovery_error)?;
+        profile.validate().map_err(discovery_error)?;
+        Ok(ResolvedDIDObject {
+            object_url: endpoint.into(),
+            object_card: card,
+            object_profile: profile,
+        })
     }
 
-    async fn form_client(
+    fn check_form(
         &self,
         source: &str,
         target: &str,
-    ) -> Result<reqwest::Client, AgentDIDObjectError> {
+    ) -> Result<(), AgentDIDObjectError> {
         let parse = |value: &str| {
             url::Url::parse(value)
                 .map_err(|_| AgentDIDObjectError::ProtocolError("invalid object form URL".into()))
@@ -159,12 +147,36 @@ impl DidObjectProtocolAdapter {
                 "object form requires a secure origin",
             ));
         }
-        Ok(client_for(zone, target).await)
+        Ok(())
+    }
+
+    fn check_declared_form(
+        &self,
+        resolved: &ResolvedDIDObject,
+        target: &str,
+    ) -> Result<(), AgentDIDObjectError> {
+        let card = &resolved.object_card;
+        let profile = name_lib::resolve_href(
+            card.service_endpoint().map_err(|e| AgentDIDObjectError::ProtocolError(e.to_string()))?,
+            card.profile().map_err(|e| AgentDIDObjectError::ProtocolError(e.to_string()))?,
+        );
+        self.check_form(&profile, target)
+    }
+
+    pub(super) fn property_endpoint(
+        &self,
+        resolved: &ResolvedDIDObject,
+        name: &str,
+    ) -> Result<String, AgentDIDObjectError> {
+        let target = DIDObjectClient::property_endpoint(&resolved.object_card, &resolved.object_profile, name)
+            .map_err(|e| AgentDIDObjectError::ProtocolError(e.to_string()))?;
+        self.check_declared_form(resolved, &target)?;
+        Ok(target)
     }
 
     async fn invoke_declared(
         &self,
-        endpoint: &str,
+        http: &mut ObjectHttp<'_>,
         resolved: &ResolvedDIDObject,
         input: &crate::XCallInput,
         effect: Option<&str>,
@@ -188,16 +200,14 @@ impl DidObjectProtocolAdapter {
             confirm_token: input.confirm_token.clone(),
             trace_id: input.trace_id.clone(),
         };
-        let http = self.form_client(endpoint, &form).await?;
+        self.check_declared_form(resolved, &form)?;
         let unknown = || crate::AgentDIDObjectError::Business {
             code: "WRITE_OUTCOME_UNKNOWN".into(),
             message: "the provider did not confirm this action".into(),
             detail: json!({"idempotency_key":input.idempotency_key,"trace_id":input.trace_id}),
         };
         let response = http
-            .post(&form)
-            .json(&invocation)
-            .send()
+            .send(&form, Some(&invocation))
             .await
             .map_err(|_| {
                 if matches!(effect, Some("read" | "pure")) {
@@ -241,7 +251,8 @@ impl DidObjectProtocolAdapter {
     ) -> Result<ActionResponse, AgentDIDObjectError> {
         let target = crate::ObjectRef::parse(&input.object)?;
         let (url, endpoint) = self.locate(&target)?;
-        let (_, _, resolved) = self.resolve(&url, &endpoint).await.map_err(|(_, e)| e)?;
+        let mut http = ObjectHttp::new(self.zone.as_ref(), &endpoint).await;
+        let resolved = self.resolve(&url, &endpoint, &mut http).await?;
         if !buckyos_api::owner_resource::matches_slot(&resolved.object_profile, slot) {
             return Err(crate::extensions::failure("PROVIDER_TYPE_MISMATCH", "current provider profile does not declare this personal resource with a read-only list"));
         }
@@ -255,7 +266,7 @@ impl DidObjectProtocolAdapter {
                 "current provider profile does not declare this action with the required effect",
             )
         })?;
-        self.invoke_declared(&endpoint, &resolved, input, Some(effect))
+        self.invoke_declared(&mut http, &resolved, input, Some(effect))
             .await
     }
 
@@ -271,14 +282,14 @@ impl DidObjectProtocolAdapter {
         };
         let target = crate::ObjectRef::parse(&input.object)?;
         let (url, endpoint) = self.locate(&target)?;
-        let (_, _, resolved) =
-            self.resolve(&url, &endpoint)
-                .await
-                .map_err(|(_, err)| match err {
-                    AgentDIDObjectError::Business { ref code, .. }
-                        if code == "PERMISSION_DENIED" || code == "IDENTITY_UNAVAILABLE" => err,
-                    _ => unknown(),
-                })?;
+        let mut http = ObjectHttp::new(self.zone.as_ref(), &endpoint).await;
+        let resolved = self.resolve(&url, &endpoint, &mut http)
+            .await
+            .map_err(|err| match err {
+                AgentDIDObjectError::Business { ref code, .. }
+                    if code == "PERMISSION_DENIED" || code == "IDENTITY_UNAVAILABLE" => err,
+                _ => unknown(),
+            })?;
         if !buckyos_api::owner_resource::matches_slot(&resolved.object_profile, slot)
             || buckyos_api::owner_resource::action_effect(
                 &resolved.object_profile,
@@ -292,7 +303,7 @@ impl DidObjectProtocolAdapter {
         query.action = "get_submission".into();
         query.params = json!({"action":input.action,"idempotency_key":input.idempotency_key});
         let receipt = self
-            .invoke_declared(&endpoint, &resolved, &query, Some("read"))
+            .invoke_declared(&mut http, &resolved, &query, Some("read"))
             .await
             .map_err(|e| match e {
                 AgentDIDObjectError::Business {
@@ -342,19 +353,24 @@ impl AgentObjectAdapter for DidObjectProtocolAdapter {
         req: AdapterReadRequest,
     ) -> Result<AdapterReadResponse, AgentDIDObjectError> {
         let (url, endpoint) = self.locate(&req.object_ref)?;
-        let (_client, resolved) = match self.resolve(&url, &endpoint).await {
-            Ok((client, _, resolved)) => (client, resolved),
+        let mut http = ObjectHttp::new(self.zone.as_ref(), &endpoint).await;
+        let resolved = match self.resolve(&url, &endpoint, &mut http).await {
+            Ok(resolved) => resolved,
             // An https page that is no DID Object: read it as web content.
-            Err((http, AgentDIDObjectError::Business {code,..})) if code=="OBJECT_NOT_FOUND" && matches!(url, ObjectUrl::Web { .. }) && !buckyos_api::object_extensions::object_alias_name(&req.input.object) => {
+            Err(AgentDIDObjectError::Business { code, .. })
+                if code == "OBJECT_NOT_FOUND"
+                    && matches!(url, ObjectUrl::Web { .. })
+                    && !buckyos_api::object_extensions::object_alias_name(&req.input.object) => {
                 let canonical = url.to_string();
                 let mut web_req = req;
                 web_req.object_ref = crate::types::ObjectRef::parse(&endpoint)?;
-                let mut response = WebAdapter::with_client(self.id.clone(), http).read(web_req).await?;
+                let page = http.send(&endpoint, None).await?;
+                let mut response = WebAdapter::read_response(web_req, page).await?;
                 response.object = canonical.clone();
                 response.cache_key = Some(canonical);
                 return Ok(response);
             }
-            Err((_, err)) => return Err(err),
+            Err(err) => return Err(err),
         };
         let profile = &resolved.object_profile;
         let card = &resolved.object_card;
@@ -381,12 +397,8 @@ impl AgentObjectAdapter for DidObjectProtocolAdapter {
                 });
                 continue;
             }
-            let property_endpoint = DIDObjectClient::property_endpoint(card, profile, property)
-                .map_err(|e| AgentDIDObjectError::ProtocolError(e.to_string()))?;
-            let client = DIDObjectClient::with_http_client(
-                self.form_client(&endpoint, &property_endpoint).await?,
-            );
-            match client.read_property_from_resolved(&resolved, property).await {
+            let property_endpoint = self.property_endpoint(&resolved, property)?;
+            match http.json(&property_endpoint).await {
                 Ok(value) => {
                     property_values.insert(property.clone(), value);
                 }
@@ -456,10 +468,8 @@ impl AgentObjectAdapter for DidObjectProtocolAdapter {
         req: AdapterXCallRequest,
     ) -> Result<AdapterXCallResponse, AgentDIDObjectError> {
         let (url, endpoint) = self.locate(&req.object_ref)?;
-        let (_, _, resolved) = self
-            .resolve(&url, &endpoint)
-            .await
-            .map_err(|(_, err)| err)?;
+        let mut http = ObjectHttp::new(self.zone.as_ref(), &endpoint).await;
+        let resolved = self.resolve(&url, &endpoint, &mut http).await?;
         if !DIDObjectClient::has_action(&resolved.object_profile, &req.input.action) {
             return Err(AgentDIDObjectError::DeclaredCapabilityNotFound(format!(
                 "action {} is not declared by {}",
@@ -497,7 +507,7 @@ impl AgentObjectAdapter for DidObjectProtocolAdapter {
                 }
             }
         }
-        let response = self.invoke_declared(&endpoint, &resolved, &req.input, effect).await?;
+        let response = self.invoke_declared(&mut http, &resolved, &req.input, effect).await?;
         let mut response =
             action_response_to_adapter_response(&req.input.action, response, req.route_trace);
         if let Value::Object(detail) = &mut response.detail {
@@ -512,7 +522,8 @@ impl AgentObjectAdapter for DidObjectProtocolAdapter {
         req: AdapterSubscribeEventRequest,
     ) -> Result<AdapterEventSubscription, AgentDIDObjectError> {
         let (url, endpoint) = self.locate(&req.object_ref)?;
-        let (_, _, resolved) = self.resolve(&url, &endpoint).await.map_err(|(_, err)| err)?;
+        let mut http = ObjectHttp::new(self.zone.as_ref(), &endpoint).await;
+        let resolved = self.resolve(&url, &endpoint, &mut http).await?;
         if !DIDObjectClient::has_event(&resolved.object_profile, &req.input.event) {
             return Err(AgentDIDObjectError::DeclaredCapabilityNotFound(format!(
                 "event {} is not declared by {}",
@@ -759,8 +770,8 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn forms_and_zone_rewrites_check_the_full_origin() {
+    #[test]
+    fn forms_and_zone_rewrites_check_the_full_origin() {
         let zone = crate::zone::tests::TestZone {
             origin: Some("http://local-gateway:3180".into()),
             data_root: Default::default(),
@@ -774,6 +785,9 @@ mod tests {
         );
         assert!(adapter
             .zone_web_endpoint("https://test.buckyos.io:8443/card")
+            .is_none());
+        assert!(adapter
+            .zone_web_endpoint("https://app.test.buckyos.io/card")
             .is_none());
         for (source, target, allowed) in [
             (
@@ -792,6 +806,11 @@ mod tests {
                 false,
             ),
             (
+                "https://external.test/profile",
+                "https://app.test.buckyos.io/secret",
+                false,
+            ),
+            (
                 "http://local-gateway:3180/card",
                 "http://local-gateway:3180/call",
                 true,
@@ -807,7 +826,7 @@ mod tests {
                 false,
             ),
         ] {
-            assert_eq!(adapter.form_client(source, target).await.is_ok(), allowed);
+            assert_eq!(adapter.check_form(source, target).is_ok(), allowed);
         }
     }
 

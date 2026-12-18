@@ -12,7 +12,9 @@ import { createSessionSchema, creationReason, defaultPreferences, groupSharedSta
 import { isMessageActivity } from '../../../components/conversation/model/activity'
 import { createGroupSchema, DEFAULT_HISTORY_BEFORE_JOIN, groupIdSchema, groupSessionId, groupSessionKey, inviteBlocked, MAX_HISTORY_BEFORE_JOIN, participating } from '../groupModel'
 import { GROUP_INVITATION_INTENT, withinWindow } from '../../../components/conversation/model/groupNotice'
-import { mockSource } from '../../../components/conversation/sessionSources'
+import type { ConversationEmbedReceipt } from 'buckyos/app-frame'
+import type { AppRequest, AppSessionResult, AppSessionTarget } from '../../../components/conversation/backendTypes'
+import { mockSource, storeMockSource } from '../../../components/conversation/sessionSources'
 import { ensureDefaultSession } from '../store/defaultSession'
 import { noGroupCapabilities, type Entity, type EntityDetail, type GroupInfo, type GroupInvitation, type GroupMemberState, type GroupProfileInput, type GroupRole, type GroupSessionInfo, type GroupSessionParticipant, type GroupSessionParticipants, type MessageHubContext, type ReadReceipt, type RuntimeState, type Session, type SessionAccess, type SessionBinding, type SessionPreferences } from '../types'
 import { createOutgoingMockMessage, getMockEntityDid, mockEntities, mockEntityDetails, mockMessageReaders, mockMessageSeeds, mockSessions } from './data'
@@ -87,7 +89,10 @@ interface MockGroup {
 }
 
 type Snapshot = {
+  revision?: number
   groups: Record<string, MockGroup>
+  appSessions?: Record<string, { appId: string; businessKey?: string; sessionId: string }>
+  appRequests?: Record<string, { input: string; messageId: string }>
   sessions: Record<string, Session>
   deleted: Record<string, { at: number; session: Session }>
   withoutSeed: Record<string, boolean>
@@ -380,11 +385,6 @@ export class MessageHubMockStore implements MessageHubStore {
     setImageDimensionViewer(`mock:${MOCK_SELF_DID}`)
     registerObjectAccess(mockObjectAccess)
     this.db = await openDatabase()
-    const stored = await new Promise<Snapshot | undefined>((resolve, reject) => {
-      const request = this.db!.transaction('state').objectStore('state').get('snapshot')
-      request.onsuccess = () => resolve(request.result)
-      request.onerror = () => reject(request.error)
-    })
     this.seeds = { ...mockMessageReaders, ...await createCodeAssistantMockReaders() }
     for (const [id, reader] of Object.entries(this.seeds)) {
       const ids = new Set<string>()
@@ -396,52 +396,72 @@ export class MessageHubMockStore implements MessageHubStore {
         seeded.push(...messages)
       }
       // The preview is the effective content: an edited message shows its latest edit.
-      if (!stored && session) for (const message of foldMessageRelations(seeded)) {
+      if (session) for (const message of foldMessageRelations(seeded)) {
         if (isMessageActivity(message) && (!session.lastMessage || message.created_at_ms >= session.lastMessage.timestamp)) session.lastMessage = { text: messageSummaryText(message), timestamp: message.created_at_ms }
       }
       this.seedIds.set(id, ids)
     }
-    if (stored && (!stored.groups || Object.values(stored.groups).some(group => !group.sessions))) {
-      const seeded = seedSnapshot(this.now())
-      stored.groups = seeded.groups
-      Object.assign(stored.messages, seeded.messages, stored.messages)
-      Object.assign(stored.sessions, seeded.sessions, stored.sessions)
-    }
-    // Demo sessions added after a browser stored its snapshot.
-    for (const id of ['session-coder-task', 'session-coder-ask', 'session-coder-qa', 'session-coder-work', ...mockNotifySessions(this.now()).map(session => session.id)]) {
-      const demoKey = sessionKey(MOCK_SELF_DID, id)
-      if (stored && !stored.sessions[demoKey] && !stored.deleted[demoKey]) {
-        stored.sessions[demoKey] = this.snapshot.sessions[demoKey]
-        if (this.snapshot.messages[demoKey]) stored.messages[demoKey] ??= this.snapshot.messages[demoKey]
+    const { next } = await this.transaction(stored => {
+      if (!stored.groups || Object.values(stored.groups).some(group => !group.sessions)) {
+        const seeded = seedSnapshot(this.now())
+        stored.groups = seeded.groups
+        Object.assign(stored.messages, seeded.messages, stored.messages)
+        Object.assign(stored.sessions, seeded.sessions, stored.sessions)
       }
-    }
-    const telegramKey = sessionKey(MOCK_AGENT_OWNER, MOCK_TELEGRAM_SESSION)
-    if (stored && !stored.sessions[telegramKey]) {
-      stored.sessions[telegramKey] = this.snapshot.sessions[telegramKey]
-      stored.messages[telegramKey] = this.snapshot.messages[telegramKey]
-    }
-    if (stored) this.snapshot = { ...stored, hidden: stored.hidden ?? {}, uploads: stored.uploads ?? {} }
-    else await this.persist(this.snapshot)
+      // Demo sessions added after a browser stored its snapshot.
+      for (const id of ['session-coder-task', 'session-coder-ask', 'session-coder-qa', 'session-coder-work', ...mockNotifySessions(this.now()).map(session => session.id)]) {
+        const demoKey = sessionKey(MOCK_SELF_DID, id)
+        if (!stored.sessions[demoKey] && !stored.deleted[demoKey]) {
+          stored.sessions[demoKey] = this.snapshot.sessions[demoKey]
+          if (this.snapshot.messages[demoKey]) stored.messages[demoKey] ??= this.snapshot.messages[demoKey]
+        }
+      }
+      const telegramKey = sessionKey(MOCK_AGENT_OWNER, MOCK_TELEGRAM_SESSION)
+      if (!stored.sessions[telegramKey]) {
+        stored.sessions[telegramKey] = this.snapshot.sessions[telegramKey]
+        stored.messages[telegramKey] = this.snapshot.messages[telegramKey]
+      }
+      stored.hidden ??= {}
+      stored.uploads ??= {}
+    })
+    this.snapshot = next
     for (const [objId, upload] of Object.entries(this.snapshot.uploads)) { if (upload.directory) registerMockDirectory(objId, upload.directory); else registerMockUpload(objId, upload.name, upload.blob) }
     this.listeners.forEach(listener => listener())
   }
-  private persist(snapshot: Snapshot) {
-    if (!this.db) return Promise.resolve()
-    return new Promise<void>((resolve, reject) => {
-      const transaction = this.db!.transaction('state', 'readwrite')
-      transaction.objectStore('state').put(snapshot, 'snapshot')
-      transaction.oncomplete = () => resolve()
+  private transaction<T>(operation: (next: Snapshot) => T, readOnly = false) {
+    return new Promise<{ next: Snapshot; value: T }>((resolve, reject) => {
+      if (!this.db) {
+        const next = structuredClone(this.snapshot)
+        resolve({ next, value: operation(next) })
+        return
+      }
+      const transaction = this.db.transaction('state', readOnly ? 'readonly' : 'readwrite')
+      const store = transaction.objectStore('state')
+      const request = store.get('snapshot')
+      request.onsuccess = () => {
+        try {
+          const stored: Snapshot | undefined = request.result
+          const next = !stored || (stored.revision && stored.revision === this.snapshot.revision) ? structuredClone(this.snapshot) : stored
+          const value = operation(next)
+          if (!readOnly) {
+            next.revision = (next.revision ?? 0) + 1
+            store.put(next, 'snapshot')
+          }
+          transaction.oncomplete = () => resolve({ next, value })
+        } catch (error) {
+          transaction.abort()
+          reject(error)
+        }
+      }
       transaction.onabort = () => reject(transaction.error ?? Error('storage_failed'))
       transaction.onerror = () => reject(transaction.error ?? Error('storage_failed'))
     })
   }
-  private mutate<T>(operation: (next: Snapshot) => T, controlled = true): Promise<T> {
+  private mutate<T>(operation: (next: Snapshot) => T, controlled = true, readOnly = false): Promise<T> {
     const result = this.queue.then(async () => {
       if (controlled && this.delayMs) await new Promise(resolve => setTimeout(resolve, this.delayMs))
       if (controlled && this.failure) { const error = this.failure; this.failure = undefined; throw Error(error) }
-      const next = structuredClone(this.snapshot)
-      const value = operation(next)
-      await this.persist(next)
+      const { next, value } = await this.transaction(operation, readOnly)
       const old = this.snapshot
       this.snapshot = next
       for (const key of this.readers.keys()) {
@@ -593,6 +613,63 @@ export class MessageHubMockStore implements MessageHubStore {
   }
   saveDraft(context: MessageHubContext, id: string, value: string) {
     return this.mutate(next => { this.requireOwn(context); this.requireSession(next, context, id); next.drafts[viewerSessionKey(context, id)] = value }, false)
+  }
+  async openAppSession(context: MessageHubContext, appId: string, target: AppSessionTarget): Promise<AppSessionResult> {
+    this.requireOwn(context)
+    const owner = context.ownerDid
+    const result = await this.mutate<AppSessionResult>(next => {
+      const businessKey = 'agentDid' in target && target.conversationKey
+        ? JSON.stringify([owner, appId, target.agentDid, target.conversationKey])
+        : undefined
+      const sessionId = 'sessionId' in target ? target.sessionId
+        : businessKey && Object.values(next.appSessions ?? {}).find(entry => entry.businessKey === businessKey)?.sessionId
+      if (sessionId) {
+        const key = sessionKey(owner, sessionId)
+        if (!next.sessions[key] && !next.deleted[key]) return { error: 'not_found' }
+        if ((next.appSessions?.[key]?.appId ?? mockSource(owner, sessionId)) !== appId) return { error: 'denied' }
+        if (!next.sessions[key]) return { error: 'deleted' }
+        const session = next.sessions[key]
+        if (session.lifecycle === 'archived') return { error: 'archived' }
+        if ('agentDid' in target && target.memoryMode && target.memoryMode !== (session.memoryMode ?? 'normal')) return { error: 'memory_mode_conflict' }
+        return { sessionId, created: false }
+      }
+      if (!('agentDid' in target)) return { error: 'not_found' }
+      const entity = this.lookup(target.agentDid)
+      if (!entity) return { error: 'not_found' }
+      const binding = this.connections(context, entity.id).find(choice => choice.id === 'native')?.binding
+      if (!binding || entity.type !== 'agent' || creationReason(context, entity, binding)) return { error: 'denied' }
+      const session = this.addSession(next, context, entity, binding, target.title ?? '', '')
+      session.memoryMode = target.memoryMode ?? 'normal'
+      next.appSessions ??= {}
+      next.appSessions[sessionKey(owner, session.id)] = { appId, businessKey, sessionId: session.id }
+      return { sessionId: session.id, created: true }
+    })
+    if ('sessionId' in result && result.created) storeMockSource(owner, result.sessionId, appId)
+    return result
+  }
+  appRequest(context: MessageHubContext, { appId, sessionId, requestId, message }: AppRequest) {
+    this.requireOwn(context)
+    return this.mutate<ConversationEmbedReceipt>(next => {
+      const key = sessionKey(context.ownerDid, sessionId)
+      const session = next.sessions[key]
+      if ((next.appSessions?.[key]?.appId ?? mockSource(context.ownerDid, sessionId)) !== appId) return { requestId, status: 'failed', error: 'denied', retryable: false }
+      if (!session || session.lifecycle === 'archived') return { requestId, status: 'failed', error: session ? 'archived' : 'deleted', retryable: false }
+      const id = JSON.stringify([context.ownerDid, appId, sessionId, requestId])
+      const existing = next.appRequests?.[id]
+      if (existing) {
+        if (message && JSON.stringify(message) !== existing.input) return { requestId, sessionId, status: 'failed', error: 'conflict', retryable: false }
+        return { requestId, sessionId, status: 'accepted', messageId: existing.messageId }
+      }
+      if (!message) return { requestId, sessionId, status: 'not_found' }
+      if (this.access(context, session, false).mode !== 'read_write') return { requestId, sessionId, status: 'failed', error: 'denied', retryable: false }
+      const msg = createOutgoingMockMessage({ sessionId, entityId: session.entityId, content: message.text, createdAtMs: this.now() })
+      if (message.attachments.length) msg.content.refs = message.attachments.map(obj_id => ({ role: 'input', target: { type: 'data_obj', obj_id, uri_hint: `cyfs://${obj_id}` } }))
+      this.append(next, session, msg, false)
+      const messageId = getMessageStableId(msg, 0)
+      next.appRequests ??= {}
+      next.appRequests[id] = { input: JSON.stringify(message), messageId }
+      return { requestId, sessionId, status: 'accepted', messageId }
+    }, true, !message)
   }
   create(context: MessageHubContext, input: z.infer<typeof createSessionSchema>, sessionId?: string) {
     const inheritMute = this.entities(context).find(item => item.id === input.entityId)?.isMuted === true

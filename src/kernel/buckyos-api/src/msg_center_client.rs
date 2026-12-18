@@ -136,7 +136,7 @@ fn default_tg_tunnel_instance_id() -> String {
 pub const MSG_CENTER_RDB_INSTANCE_ID: &str = "msg-center-main";
 /// Version of the msg-center schema. Bump whenever the DDL below changes in a
 /// way that is not trivially re-idempotent.
-pub const MSG_CENTER_RDB_SCHEMA_VERSION: u64 = 13;
+pub const MSG_CENTER_RDB_SCHEMA_VERSION: u64 = 14;
 pub const UI_SESSION_STATE_TYPING_KEY: &str = "typing";
 pub const UI_SESSION_PLATFORM_TELEGRAM: &str = "tg";
 
@@ -612,6 +612,9 @@ const METHOD_MSG_GET_MESSAGE: &str = "msg.get_message";
 const METHOD_UI_SESSION_UPDATE_STATE: &str = "ui_session.update_state";
 const METHOD_UI_SESSION_GET_STATE: &str = "ui_session.get_state";
 const METHOD_UI_SESSION_LIST_STATE: &str = "ui_session.list_state";
+const METHOD_MSG_OPEN_APP_SESSION: &str = "msg.open_app_session";
+const METHOD_MSG_SEND_APP_REQUEST: &str = "msg.send_app_request";
+const METHOD_MSG_GET_APP_REQUEST: &str = "msg.get_app_request";
 const METHOD_MSG_CREATE_SESSION: &str = "msg.create_session";
 const METHOD_MSG_ARCHIVE_SESSION: &str = "msg.archive_session";
 const METHOD_MSG_RESTORE_SESSION: &str = "msg.restore_session";
@@ -2055,6 +2058,127 @@ impl MsgCenterListUiSessionStateReq {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MsgCenterOpenAppSessionReq {
+    pub owner: DID,
+    pub app_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_did: Option<DID>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_mode: Option<SessionMemoryMode>,
+}
+
+impl MsgCenterOpenAppSessionReq {
+    pub fn new(owner: DID, app_id: String, peer_did: DID) -> Self {
+        Self {
+            owner,
+            app_id,
+            peer_did: Some(peer_did),
+            session_id: None,
+            conversation_key: None,
+            title: None,
+            memory_mode: None,
+        }
+    }
+
+    pub fn from_json(value: Value) -> std::result::Result<Self, RPCErrors> {
+        parse_from_json(value, "MsgCenterOpenAppSessionReq")
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MsgCenterGetAppRequestReq {
+    pub owner: DID,
+    pub app_id: String,
+    pub session_id: String,
+    pub request_id: String,
+}
+
+impl MsgCenterGetAppRequestReq {
+    pub fn new(owner: DID, app_id: String, session_id: String, request_id: String) -> Self {
+        Self { owner, app_id, session_id, request_id }
+    }
+
+    pub fn from_json(value: Value) -> std::result::Result<Self, RPCErrors> {
+        parse_from_json(value, "MsgCenterGetAppRequestReq")
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MsgCenterSendAppRequestReq {
+    #[serde(flatten)]
+    pub request: MsgCenterGetAppRequestReq,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
+}
+
+impl MsgCenterSendAppRequestReq {
+    pub fn new(request: MsgCenterGetAppRequestReq, text: String, attachments: Vec<String>) -> Self {
+        Self { request, text, attachments }
+    }
+
+    pub fn from_json(value: Value) -> std::result::Result<Self, RPCErrors> {
+        parse_from_json(value, "MsgCenterSendAppRequestReq")
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AppConversationError {
+    InvalidParams,
+    NotFound,
+    Denied,
+    Archived,
+    Deleted,
+    MemoryModeConflict,
+    Conflict,
+    Unavailable,
+    Busy,
+    DeliveryFailed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum AppConversationReply<T> {
+    Ok(T),
+    Error { error: AppConversationError, retryable: bool },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct OpenedAppSession {
+    pub session: OwnerSessionState,
+    pub created: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AppRequestStatus {
+    NotFound,
+    Accepted,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AppRequestReceipt {
+    pub request_id: String,
+    pub status: AppRequestStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<ObjId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<AppConversationError>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retryable: Option<bool>,
+}
+
 /// `msg.create_session`: register an empty owner-local session before its
 /// first message. `session_id` may be supplied by the caller for idempotent
 /// retries; otherwise the service allocates a random UUID.
@@ -3028,6 +3152,48 @@ impl MsgCenterClient {
                 let req_json = serialize_to_json(&req, "MsgCenterListSessionsReq")?;
                 let result = client.call(METHOD_MSG_LIST_SESSIONS, req_json).await?;
                 parse_rpc_response(result, "SessionSummaryPage")
+            }
+        }
+    }
+
+    pub async fn open_app_session(
+        &self,
+        req: MsgCenterOpenAppSessionReq,
+    ) -> std::result::Result<AppConversationReply<OpenedAppSession>, RPCErrors> {
+        match self {
+            Self::InProcess(handler) => handler.handle_open_app_session(req, RPCContext::default()).await,
+            Self::KRPC(client) => {
+                let req_json = serialize_to_json(&req, "MsgCenterOpenAppSessionReq")?;
+                let result = client.call(METHOD_MSG_OPEN_APP_SESSION, req_json).await?;
+                parse_rpc_response(result, "AppConversationReply<OpenedAppSession>")
+            }
+        }
+    }
+
+    pub async fn send_app_request(
+        &self,
+        req: MsgCenterSendAppRequestReq,
+    ) -> std::result::Result<AppConversationReply<AppRequestReceipt>, RPCErrors> {
+        match self {
+            Self::InProcess(handler) => handler.handle_send_app_request(req, RPCContext::default()).await,
+            Self::KRPC(client) => {
+                let req_json = serialize_to_json(&req, "MsgCenterSendAppRequestReq")?;
+                let result = client.call(METHOD_MSG_SEND_APP_REQUEST, req_json).await?;
+                parse_rpc_response(result, "AppConversationReply<AppRequestReceipt>")
+            }
+        }
+    }
+
+    pub async fn get_app_request(
+        &self,
+        req: MsgCenterGetAppRequestReq,
+    ) -> std::result::Result<AppConversationReply<AppRequestReceipt>, RPCErrors> {
+        match self {
+            Self::InProcess(handler) => handler.handle_get_app_request(req, RPCContext::default()).await,
+            Self::KRPC(client) => {
+                let req_json = serialize_to_json(&req, "MsgCenterGetAppRequestReq")?;
+                let result = client.call(METHOD_MSG_GET_APP_REQUEST, req_json).await?;
+                parse_rpc_response(result, "AppConversationReply<AppRequestReceipt>")
             }
         }
     }
@@ -4284,6 +4450,30 @@ pub trait MsgCenterHandler: Send + Sync {
     ) -> std::result::Result<SessionSummaryPage, RPCErrors>;
 
     /// Register an empty owner-local session (`Message Center.md` §5.5).
+    async fn handle_open_app_session(
+        &self,
+        _req: MsgCenterOpenAppSessionReq,
+        _ctx: RPCContext,
+    ) -> std::result::Result<AppConversationReply<OpenedAppSession>, RPCErrors> {
+        Err(RPCErrors::UnknownMethod(METHOD_MSG_OPEN_APP_SESSION.to_string()))
+    }
+
+    async fn handle_send_app_request(
+        &self,
+        _req: MsgCenterSendAppRequestReq,
+        _ctx: RPCContext,
+    ) -> std::result::Result<AppConversationReply<AppRequestReceipt>, RPCErrors> {
+        Err(RPCErrors::UnknownMethod(METHOD_MSG_SEND_APP_REQUEST.to_string()))
+    }
+
+    async fn handle_get_app_request(
+        &self,
+        _req: MsgCenterGetAppRequestReq,
+        _ctx: RPCContext,
+    ) -> std::result::Result<AppConversationReply<AppRequestReceipt>, RPCErrors> {
+        Err(RPCErrors::UnknownMethod(METHOD_MSG_GET_APP_REQUEST.to_string()))
+    }
+
     async fn handle_create_session(
         &self,
         _req: MsgCenterCreateSessionReq,
@@ -4863,6 +5053,21 @@ impl<T: MsgCenterHandler> RPCHandler for MsgCenterServerHandler<T> {
                         ctx,
                     )
                     .await?;
+                RPCResult::Success(json!(result))
+            }
+            METHOD_MSG_OPEN_APP_SESSION => {
+                let input = MsgCenterOpenAppSessionReq::from_json(req.params)?;
+                let result = self.0.handle_open_app_session(input, ctx).await?;
+                RPCResult::Success(json!(result))
+            }
+            METHOD_MSG_SEND_APP_REQUEST => {
+                let input = MsgCenterSendAppRequestReq::from_json(req.params)?;
+                let result = self.0.handle_send_app_request(input, ctx).await?;
+                RPCResult::Success(json!(result))
+            }
+            METHOD_MSG_GET_APP_REQUEST => {
+                let input = MsgCenterGetAppRequestReq::from_json(req.params)?;
+                let result = self.0.handle_get_app_request(input, ctx).await?;
                 RPCResult::Success(json!(result))
             }
             METHOD_MSG_CREATE_SESSION => {
