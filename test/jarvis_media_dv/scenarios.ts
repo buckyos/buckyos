@@ -1,4 +1,9 @@
+import {
+  firstBottom, firstTop, PAIR_ASSETS, PAIR_CASE, type ScreenAsset, secondBottom, secondTop,
+} from "./screenshot_pair.ts";
+
 export type AssetKey =
+  | ScreenAsset
   | "image_primary"
   | "image_secondary"
   | "image_ocr"
@@ -271,7 +276,7 @@ function archiveBoundaryScenario(input: {
   };
 }
 
-export const ASSET_ENV: Record<AssetKey, string> = {
+export const ASSET_ENV: Record<Exclude<AssetKey, ScreenAsset>, string> = {
   image_primary: "JARVIS_DV_IMAGE_PRIMARY_ID",
   image_secondary: "JARVIS_DV_IMAGE_SECONDARY_ID",
   image_ocr: "JARVIS_DV_IMAGE_OCR_ID",
@@ -296,6 +301,8 @@ export const ASSET_ENV: Record<AssetKey, string> = {
 };
 
 export const ASSET_FILE: Record<AssetKey, string> = {
+  screen_first: "screen-1.png",
+  screen_second: "screen-2.png",
   image_primary: "assets/image_primary.png",
   image_secondary: "assets/image_secondary.png",
   image_ocr: "assets/image_ocr.png",
@@ -320,6 +327,8 @@ export const ASSET_FILE: Record<AssetKey, string> = {
 };
 
 export const ASSET_LABEL: Record<AssetKey, string> = {
+  screen_first: "image/png",
+  screen_second: "image/png",
   image_primary: "image/png",
   image_secondary: "image/png",
   image_ocr: "image/png",
@@ -344,6 +353,8 @@ export const ASSET_LABEL: Record<AssetKey, string> = {
 };
 
 export const ASSET_DESCRIPTION: Record<AssetKey, string> = {
+  screen_first: "第一张随机短码截图",
+  screen_second: "第二张随机短码截图",
   image_primary: "主图片：粉色花朵、岩石和绿叶组成的原创插图，用于描述、编辑和图生视频",
   image_secondary: "第二张明显不同的原创山地公路插图，用于附件归属测试",
   image_ocr: "包含唯一文字 BUCKYOS-DV-4827 的图片",
@@ -368,6 +379,31 @@ export const ASSET_DESCRIPTION: Record<AssetKey, string> = {
 };
 
 export const SCENARIOS: Scenario[] = [
+  {
+    id: PAIR_CASE,
+    suite: "linked",
+    title: "双图随机短码和无附件追问（仅显式选择，msg-center）",
+    purpose: "验证两张图片的识别和追问时的附件归属。",
+    requiredAssets: [...PAIR_ASSETS],
+    steps: [
+      {
+        id: "read_pair",
+        prompt: "按附件顺序识别两张截图的上排六位数字，只按 A=第一张上排数字 B=第二张上排数字 的格式回答。不要输出下排数字。",
+        attachments: [...PAIR_ASSETS],
+        expect: {
+          textAll: [`A=${firstTop}`, `B=${secondTop}`],
+          textNone: [firstBottom, secondBottom],
+        },
+        review: [],
+      },
+      {
+        id: "second_difference",
+        prompt: "回看刚才两张截图的下排。第二张变成了什么数字？只回复第二张的下排六位数字。",
+        expect: { textAll: [secondBottom], textNone: [firstBottom, firstTop, secondTop] },
+        review: [],
+      },
+    ],
+  },
   {
     id: "image_describe",
     suite: "smoke",

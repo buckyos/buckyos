@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "revision": "2026-12-13.1",
-  "checked_at": "2026-12-13",
+  "revision": "2026-12-18.1",
+  "checked_at": "2026-12-18",
   "providers": [
     {
       "provider_driver": "typesafe",
@@ -3471,6 +3471,7 @@
           "deepseek/deepseek-v4-flash-vision-exp",
           "deepseek/deepseek-v4-pro",
           "deepseek/deepseek-v4.1-flash",
+          "deepseek/deepseek-v4.1-flash-1214",
           "google/gemini-2.5-flash-lite",
           "google/gemini-2.5-flash",
           "google/gemini-2.5-pro",
@@ -3566,6 +3567,7 @@
           "anthropic/claude-sonnet-5.5",
           "deepseek/deepseek-v4-flash-vision-exp",
           "deepseek/deepseek-v4.1-flash",
+          "deepseek/deepseek-v4.1-flash-1214",
           "google/gemini-2.5-flash",
           "google/gemini-2.5-flash-lite",
           "google/gemini-2.5-pro",
@@ -3614,6 +3616,7 @@
           "anthropic/claude-sonnet-5.5",
           "deepseek/deepseek-v4-flash-vision-exp",
           "deepseek/deepseek-v4.1-flash",
+          "deepseek/deepseek-v4.1-flash-1214",
           "google/gemini-2.5-flash",
           "google/gemini-2.5-flash-lite",
           "google/gemini-2.5-pro",
@@ -3647,6 +3650,7 @@
         ]
       },
       "official_variant_sources": [
+        "https://openrouter.ai/deepseek/deepseek-v4.1-flash-1214",
         "https://openrouter.ai/openai/gpt-6.3-astra",
         "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
         "https://developers.openai.com/api/docs/models/gpt-6.1-terra",
@@ -4011,6 +4015,7 @@
         {
           "model_ids": [
             "deepseek/deepseek-v4.1-flash",
+            "deepseek/deepseek-v4.1-flash-1214",
             "moonshotai/kimi-k3",
             "z-ai/glm-5.3"
           ],
@@ -4249,6 +4254,7 @@
           ],
           "conformance_test_model_ids": {
             "llm": [
+              "deepseek/deepseek-v4.1-flash-1214",
               "openai/gpt-6.3-astra",
               "z-ai/glm-5.3-flash",
               "z-ai/glm-5.3-flashx",
@@ -4256,6 +4262,7 @@
               "moonshotai/kimi-k3.1-pro"
             ],
             "vision.ocr": [
+              "deepseek/deepseek-v4.1-flash-1214",
               "openai/gpt-6.3-astra",
               "z-ai/glm-5.3-flash",
               "z-ai/glm-5.3-flashx",
@@ -4263,6 +4270,7 @@
               "moonshotai/kimi-k3.1-pro"
             ],
             "vision.caption": [
+              "deepseek/deepseek-v4.1-flash-1214",
               "openai/gpt-6.3-astra",
               "z-ai/glm-5.3-flash",
               "z-ai/glm-5.3-flashx",
@@ -4432,9 +4440,11 @@
           },
           "official_sources": [
             "https://openrouter.ai/docs/api/api-reference/responses/create-responses",
+            "https://openrouter.ai/deepseek/deepseek-v4.1-flash-1214",
+            "https://openrouter.ai/docs/api_reference/responses/tool-calling",
             "https://openrouter.ai/openapi.yaml"
           ],
-          "evidence_summary": "OpenRouter Responses uses POST /api/v1/responses with Bearer authentication and the OpenResponses model/input, output item, usage, tool, and SSE event shapes.",
+          "evidence_summary": "Checked 2026-12-18. POST /api/v1/responses uses Bearer authentication. Flash 1214 retains the vendor-prefixed model ID and text output modality. Tool output arrays accept input_image and pair by call_id.",
           "optional_body_values_by_model": {
             "moonshotai/kimi-k3.1-pro": {
               "/temperature": 1,
@@ -5998,22 +6008,32 @@
       "official_first_party_model_ids": {
         "llm": [
           "deepseek-flash",
+          "deepseek-v4-flash",
+          "deepseek-v4-flash-vision-exp",
           "deepseek-v4-pro"
         ],
         "vision.ocr": [
-          "deepseek-flash"
+          "deepseek-flash",
+          "deepseek-v4-flash",
+          "deepseek-v4-flash-vision-exp"
         ],
         "vision.caption": [
-          "deepseek-flash"
+          "deepseek-flash",
+          "deepseek-v4-flash",
+          "deepseek-v4-flash-vision-exp"
         ]
       },
       "official_variant_sources": [
-        "https://api-docs.deepseek.com/api/create-response/"
+        "https://api-docs.deepseek.com/api/create-response/",
+        "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/",
+        "https://api-docs.deepseek.com/zh-cn/guides/responses_api/"
       ],
       "official_variant_rules": [
         {
           "model_ids": [
             "deepseek-flash",
+            "deepseek-v4-flash",
+            "deepseek-v4-flash-vision-exp",
             "deepseek-v4-pro"
           ],
           "variants": {
@@ -6048,7 +6068,7 @@
       "contracts": [
         {
           "id": "deepseek.responses.v1",
-          "protocol_adapter_id": "deepseek-responses",
+          "protocol_adapter_id": "openai-responses",
           "api_version": "v1",
           "api_types": [
             "llm",
@@ -6130,9 +6150,29 @@
           },
           "official_sources": [
             "https://api-docs.deepseek.com/api/create-response/",
-            "https://api-docs.deepseek.com/quick_start/error_codes/"
+            "https://api-docs.deepseek.com/quick_start/error_codes/",
+            "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/",
+            "https://api-docs.deepseek.com/zh-cn/guides/responses_api/",
+            "https://api-docs.deepseek.com/zh-cn/guides/vision/"
           ],
-          "evidence_summary": "DeepSeek Responses uses POST /responses with Bearer authentication and stateless JSON model/input; semantic SSE ends with a response terminal event and no [DONE] marker."
+          "evidence_summary": "Checked 2026-12-18. POST /responses is stateless. Flash accepts input_image in messages and in function_call_output.output arrays paired by call_id. Semantic SSE ends in a terminal response event without [DONE].",
+          "conformance_test_model_ids": {
+            "llm": [
+              "deepseek-flash",
+              "deepseek-v4-flash",
+              "deepseek-v4-flash-vision-exp"
+            ],
+            "vision.ocr": [
+              "deepseek-flash",
+              "deepseek-v4-flash",
+              "deepseek-v4-flash-vision-exp"
+            ],
+            "vision.caption": [
+              "deepseek-flash",
+              "deepseek-v4-flash",
+              "deepseek-v4-flash-vision-exp"
+            ]
+          }
         }
       ]
     },

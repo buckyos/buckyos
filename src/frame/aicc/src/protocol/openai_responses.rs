@@ -446,7 +446,11 @@ impl OperationCodec for OpenAiResponsesCodec {
                 ));
             }
         };
-        json_request(call, Method::POST, "responses", body)
+        let mut request = json_request(call, Method::POST, "responses", body)?;
+        if call.context.state_coordinate.provider_profile_id == "deepseek" {
+            super::deepseek_vision::validate_request(&mut request)?;
+        }
+        Ok(request)
     }
 
     async fn decode(&self, response: HttpResponse) -> ProtocolResultValue<ProtocolExecution> {
@@ -620,16 +624,7 @@ fn encode_responses_ocr(
     request: &VisionOcrRequest,
     call: &CodecCall<'_>,
 ) -> ProtocolResultValue<Value> {
-    let resource = match &request.document {
-        PublicResourceRef::Base64 { mime, .. } if mime.starts_with("image/") => {
-            encode_input_image(&request.document, call)?
-        }
-        PublicResourceRef::Url {
-            mime_hint: Some(mime),
-            ..
-        } if mime.starts_with("image/") => encode_input_image(&request.document, call)?,
-        _ => encode_input_file(&request.document, Some("document"), call)?,
-    };
+    let resource = encode_document(&request.document, Some("document"), call)?;
     encode_responses_vision(
         call,
         request.execution_mode,
@@ -964,7 +959,7 @@ fn encode_response_input(
                             "OpenAI Responses assistant history cannot contain input_file content",
                         ));
                     }
-                    content.push(encode_input_file(source, title.as_deref(), call)?)
+                    content.push(encode_document(source, title.as_deref(), call)?)
                 }
                 AiContent::ToolUse {
                     call_id,
@@ -1031,7 +1026,7 @@ fn encode_tool_result(
             }
             AiToolResultContent::Image { source } => output.push(encode_input_image(source, call)?),
             AiToolResultContent::Document { source, title } => {
-                output.push(encode_input_file(source, title.as_deref(), call)?)
+                output.push(encode_document(source, title.as_deref(), call)?)
             }
         }
     }
@@ -2044,32 +2039,31 @@ fn encode_input_image(
     }))
 }
 
-fn encode_input_file(
+pub(super) fn is_image_document(source: &PublicResourceRef, context: &CodecContext) -> bool {
+    context
+        .materialized_resource(source)
+        .map(|resource| resource.mime.as_str())
+        .ok()
+        .or_else(|| resource_mime(source))
+        .and_then(crate::resource::input_kind_of_mime)
+        == Some("image")
+}
+
+fn encode_document(
     source: &PublicResourceRef,
     title: Option<&str>,
     call: &CodecCall<'_>,
 ) -> ProtocolResultValue<Value> {
-    // Materialization may have handed this resource over as a URL because the
-    // protocol takes one (`ResourceInputForm`), in which case there are no
-    // bytes to inline and the URL is the only usable form.
-    if let Some(url) = call.context.materialized_url(source) {
-        return Ok(json!({
-            "type": "input_file",
-            "file_url": url,
-            "filename": title
-        }));
+    if is_image_document(source, call.context) {
+        return encode_input_image(source, call);
     }
-    match source {
-        PublicResourceRef::Url { url, .. } => Ok(json!({
-            "type": "input_file",
-            "file_url": url,
-            "filename": title
-        })),
-        _ => Ok(json!({
-            "type": "input_file",
-            "file_data": resource_data_or_url(source, call)?,
-            "filename": title.unwrap_or("document")
-        })),
+    let data = resource_data_or_url(source, call)?;
+    if data.starts_with("data:") {
+        Ok(json!({
+            "type": "input_file", "file_data": data, "filename": title.unwrap_or("document")
+        }))
+    } else {
+        Ok(json!({"type": "input_file", "file_url": data, "filename": title}))
     }
 }
 
@@ -2077,35 +2071,28 @@ fn resource_data_or_url(
     source: &PublicResourceRef,
     call: &CodecCall<'_>,
 ) -> ProtocolResultValue<String> {
-    // Materialization may have handed this resource over as a URL because the
-    // protocol takes one (`ResourceInputForm`), in which case there are no
-    // bytes to inline and the URL is the only usable form.
-    if let Some(url) = call.context.materialized_url(source) {
-        return Ok(url.to_string());
-    }
-    match source {
-        PublicResourceRef::Url { url, .. } => match call.context.materialized_resource(source) {
-            Ok(resource) => Ok(format!(
-                "data:{};base64,{}",
-                resource.mime,
-                STANDARD.encode(&resource.bytes)
-            )),
-            Err(_) => Ok(url.clone()),
-        },
-        PublicResourceRef::Base64 { mime, data_base64 } => {
-            STANDARD
-                .decode(data_base64)
-                .map_err(|_| ProtocolError::invalid_request("resource contains invalid base64"))?;
-            Ok(format!("data:{mime};base64,{data_base64}"))
-        }
-        PublicResourceRef::NamedObject { .. } => {
-            let resource = call.context.materialized_resource(source)?;
+    match (call.context.materialized_resource(source), source) {
+        (Ok(resource), _) => {
+            if let Some(url) = resource.url() {
+                return Ok(url.to_string());
+            }
+            if let PublicResourceRef::Base64 { data_base64, .. } = source {
+                return Ok(format!("data:{};base64,{data_base64}", resource.mime));
+            }
             Ok(format!(
                 "data:{};base64,{}",
                 resource.mime,
                 STANDARD.encode(&resource.bytes)
             ))
         }
+        (Err(_), PublicResourceRef::Url { url, .. }) => Ok(url.clone()),
+        (Err(_), PublicResourceRef::Base64 { mime, data_base64 }) => {
+            STANDARD
+                .decode(data_base64)
+                .map_err(|_| ProtocolError::invalid_request("resource contains invalid base64"))?;
+            Ok(format!("data:{mime};base64,{data_base64}"))
+        }
+        (Err(error), PublicResourceRef::NamedObject { .. }) => Err(error),
     }
 }
 

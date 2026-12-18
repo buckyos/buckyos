@@ -710,6 +710,7 @@ fn the_default_tree_follows_the_essential_model_table() {
     let global = table_registry(|driver| !["openai", "claude", "gemini", "xai"].contains(&driver));
     let deepseek = |effort: &str| {
         vec![
+            format!("deepseek-v4.1-flash-20261214:{effort}"),
             format!("deepseek-v4.1-flash-economy:{effort}"),
             format!("deepseek-v4.1-flash:{effort}"),
         ]

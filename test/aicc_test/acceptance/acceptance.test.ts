@@ -126,6 +126,8 @@ import {
   protocolContract,
   type ProviderProtocolContract,
   selectOfficialModels,
+  T15_PNG_BASE64,
+  T15_SCREENSHOT_BASE64,
   validateProviderAuxiliaryRequest,
   validateProviderProtocolCatalog,
   validateProviderRequest,
@@ -212,6 +214,13 @@ function t15FieldValue(
     return "data:application/octet-stream;base64,dDE1LWZpeHR1cmU=";
   }
   if (field === "model") return model;
+  if (field === "input" && ["deepseek.responses.v1", "openrouter.responses.v1"].includes(contract.id) &&
+    ["vision.ocr", "vision.caption"].includes(apiType)) {
+    return [{ role: "user", content: [
+      { type: "input_text", text: "Read this image" },
+      { type: "input_image", image_url: `data:image/png;base64,${T15_PNG_BASE64}` },
+    ] }];
+  }
   if (field === "messages") {
     if (apiType === "audio.asr") return [{ role: "user", content: [
       {type: "input_audio", input_audio: {data: "UklGRm1vY2s=", format: "wav"}},
@@ -832,7 +841,7 @@ test("the config-feed CLI builds, signs and verifies a publish folder the static
     const cli = new ConfigFeedCli({binary: process.env.AICC_CONFIG_FEED_BIN || undefined});
     const publisher = await FeedPublisher.create({cli, workRoot: work, name: "primary",
       did: testPublisherDid("selftest", "primary")});
-    assert.equal(publisher.entry.trust["*"], 50);
+    assert.deepEqual(publisher.entry.trust, { aicc: 50 });
     assert.equal(publisher.entry.keys[0].kid, `${publisher.did}#feed-1`);
     const v1 = await publisher.publish(await buildDynamicCatalogItems("v1"));
     assert.deepEqual(v1.items.map((item) => `${item.kind}:${item.id}`).sort(), [
@@ -2903,7 +2912,7 @@ test("Provider credentials create one current-schema instance when the section i
   assert.equal(patched.providers[4].base_url, "https://api.z.ai/api/paas/v4");
   assert.equal(patched.providers[5].provider_instance_name, "deepseek-main");
   assert.equal(patched.providers[5].base_url, "https://api.deepseek.com");
-  assert.equal(patched.providers[5].protocol_adapter_id, "deepseek-responses");
+  assert.equal(patched.providers[5].protocol_adapter_id, "openai-responses");
   assert.equal(patched.providers[7].provider_instance_name, "doubao-main");
   assert.equal(
     patched.providers[7].base_url,
@@ -4724,6 +4733,114 @@ test("T1.5 protocol catalog is independent, traceable, and strict on Provider wi
   );
 });
 
+test("T1.5 Flash OCR and caption require the actual inline PNG in user content", async () => {
+  const catalog = await loadProviderProtocolCatalog();
+  const png = Buffer.from(T15_PNG_BASE64, "base64");
+  assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+  assert.equal(png.readUInt32BE(16), 1);
+  const image = { type: "input_image", image_url: `data:image/png;base64,${T15_PNG_BASE64}` };
+  for (const [driver, model] of [
+    ["deepseek", "deepseek-flash"],
+    ["openrouter", "deepseek/deepseek-v4.1-flash-1214"],
+  ]) {
+    const contract = protocolContract(catalog, driver, `${driver}.responses.v1`);
+    for (const api of ["vision.ocr", "vision.caption"]) {
+      const params = buildT15TypedParams(api, `${model}@mock`, "flash");
+      assert.deepEqual(params[api === "vision.ocr" ? "document" : "image"], {
+        kind: "base64", mime: "image/png", data_base64: T15_PNG_BASE64,
+      });
+      const errors = (input: unknown) => {
+        const { init } = t15ProviderRequest("https://mock.test", contract, model, { input }, api);
+        return validateProviderRequest(contract, {
+          method: "POST", pathname: contract.path, query: new URLSearchParams(),
+          headers: new Headers(init.headers), body: JSON.parse(String(init.body)),
+        }, api);
+      };
+      assert.deepEqual(errors([{ role: "user", content: [image] }]), []);
+      assert.match(errors("read this").join("\n"), /user input_image/);
+      assert.match(errors([{ role: "assistant", content: [image] }]).join("\n"), /assistant/);
+      for (const part of [
+        { type: "input_text", text: "read this" },
+        { type: "input_file", file_data: image.image_url },
+        { ...image, file_id: "file-api-4827" },
+        { ...image, image_url: "data:image/png;base64,dDE1LWZpeHR1cmU=" },
+        { ...image, image_url: "http://localhost/private" },
+      ]) {
+        assert.ok(errors([{ type: "message", role: "user", content: [part] }]).length > 0);
+      }
+    }
+  }
+});
+
+test("T1.5 Flash Mock pairs out-of-order tools and rejects lost or misplaced screenshots", async (context) => {
+  const catalog = await loadProviderProtocolCatalog();
+  const cases = buildT15Manifest(catalog).filter((item) => item.tags.includes("tool_screenshots"));
+  assert.equal(cases.length, 2);
+  const handler = createT15MockHandler(catalog);
+  const server = createServer((req, res) => void handler(req, res));
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  context.after(() => new Promise<void>((resolve, reject) =>
+    server.close((error) => error ? reject(error) : resolve())));
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const base = `http://127.0.0.1:${address.port}`;
+  for (const item of cases) {
+    const model = item.provider_driver === "deepseek" ? "deepseek-flash" : "deepseek/deepseek-v4.1-flash-1214";
+    assert.equal(item.model_selector?.value, model);
+    const params = buildT15TypedParams("llm", `${model}@mock`, "flash", "immediate", item.case_id);
+    const messages = params.messages as Array<{ content: Array<{ call_id?: string; content?: unknown[] }> }>;
+    assert.deepEqual(messages[1].content.map((part) => part.call_id), ["status-4827", "shot-4827"]);
+    assert.deepEqual(messages.slice(2).map((message) => message.content[0].call_id), ["shot-4827", "status-4827"]);
+    assert.deepEqual(messages[2].content[0].content, [
+      { type: "image", source: { kind: "base64", mime: "image/png", data_base64: T15_SCREENSHOT_BASE64 } },
+    ]);
+    const contract = protocolContract(catalog, item.provider_driver!, item.protocol_contract_id!);
+    const select = async (selection_seed: string) => {
+      const selected = await fetch(`${base}/__mock/select`, {
+        method: "POST", headers: {"content-type": "application/json"},
+        body: JSON.stringify({
+          provider_driver: item.provider_driver, contract_id: contract.id,
+          api_type: "llm", scenario: "success", selection_seed,
+        }),
+      });
+      assert.equal(selected.status, 200);
+    };
+    const check = async (input: unknown[], expected: number, override = model) => {
+      const req = t15ProviderRequest(base, contract, override, { input });
+      const result = await fetch(req.url, req.init);
+      assert.equal(result.status, expected, `${item.case_id} ${await result.text()}`);
+    };
+    const image = { type: "input_image", image_url: `data:image/png;base64,${T15_PNG_BASE64}` };
+    const user = { type: "message", role: "user", content: [image] };
+    const first = { type: "function_call", call_id: "status-4827", name: "read_status", arguments: "{}" };
+    const second = { type: "function_call", call_id: "shot-4827", name: "read_screenshot", arguments: "{}" };
+    const shot = { type: "function_call_output", call_id: "shot-4827", output: [
+      { type: "input_image", image_url: `data:image/png;base64,${T15_SCREENSHOT_BASE64}` },
+    ] };
+    const status = { type: "function_call_output", call_id: "status-4827", output: [{ type: "input_text", text: "ready" }] };
+    const valid = [user, first, second, shot, status];
+    await select(`flash:${item.case_id}`);
+    await check(valid, 200);
+    await check(valid, 400, "wrong-model");
+    await check([user], 400);
+    await check([user, first, second, { ...shot, output: [image] }, status], 400);
+    await check([user, first, second, { ...shot, output: "image omitted" }, status], 400);
+    await check([user, first, second, { ...shot, output: status.output }, { ...status, output: shot.output }], 400);
+    await select("flash:llm");
+    await check(valid, 200);
+    await check([first, status, first, status], 200);
+    for (const invalid of [
+      [status, first], [first, second, shot], [first, first, status], [first, status, status],
+      [first, { ...status, call_id: "unknown" }], [second, { ...shot, output: image }],
+      [second, { ...shot, output: [{ type: "input_file", file_data: image.image_url }] }],
+      [second, { ...shot, image_url: image.image_url }],
+    ]) await check(invalid, 400);
+  }
+});
+
 test("T1.5 Provider mock rejects non-official wire and redacts captured credentials", async (context) => {
   const catalog = await loadProviderProtocolCatalog();
   const handler = createT15MockHandler(catalog);
@@ -5399,10 +5516,19 @@ test("T1.5 Provider mock implements each machine discovery contract and rejects 
       assert.ok(Array.isArray(fixture.data));
       if (provider.provider_driver === "openrouter") {
         const models = fixture.data as Array<{id: string; architecture: {input_modalities: string[]; output_modalities: string[]}}>;
-        for (const id of ["z-ai/glm-5.3-flashx", "moonshotai/kimi-k3.1-pro", "x-ai/grok-4.7"]) {
+        const flashId = "deepseek/deepseek-v4.1-flash-1214";
+        for (const id of [flashId, "z-ai/glm-5.3-flashx", "moonshotai/kimi-k3.1-pro", "x-ai/grok-4.7"]) {
           const model = models.find((model) => model.id === id)!;
           assert.ok(model.architecture.input_modalities.includes("image"), id);
           assert.deepEqual(model.architecture.output_modalities, ["text"], id);
+        }
+        const flash = fixture.data.find((model) => model.id === flashId);
+        assert.equal(flash.canonical_slug, "deepseek/deepseek-v4.1-flash-20261214");
+        assert.equal(flash.context_length, 1048576);
+        assert.equal(flash.top_provider.max_completion_tokens, 393216);
+        assert.ok(flash.endpoints.includes("/api/v1/responses"));
+        for (const key of ["tools", "response_format", "reasoning", "reasoning_effort"]) {
+          assert.ok(flash.supported_parameters.includes(key));
         }
       }
       if (provider.provider_driver === "doubao") {
@@ -6653,6 +6779,40 @@ test("TypeSafe official mixed fixture is strict and decision results preserve pr
   );
   result.answers[0].probabilities!.present = 0.1;
   assert.throws(() => assertDecisionResult(result));
+});
+
+test("Flash 1214 has three T2 cells per channel regardless of aliases and presets", async () => {
+  const providerBaseline = await baseline();
+  const flash = "deepseek-flash";
+  const dated = "deepseek/deepseek-v4.1-flash-1214";
+  const pro = "deepseek-v4-pro";
+  const inventory = (driver: string, ids: string[]) => ({
+    provider_instance_name: driver,
+    provider_driver: driver,
+    models: ids.map((id) => ({
+      provider_model_id: id,
+      exact_model: `${id}@${driver}`,
+      api_types: id === pro ? ["llm"] : ["llm", "vision.ocr", "vision.caption"],
+      logical_mounts: [],
+    })),
+  });
+  for (const aliases of [[], ["deepseek-v4-flash", "deepseek-v4-flash-vision-exp"]]) {
+    const inventories = [
+      inventory("deepseek", [...aliases, flash, pro, `${flash}:reasoning-high`]),
+      inventory("openrouter", [dated, `${dated}:batch`, `${dated}:tee`]),
+    ];
+    const matrix = analyzeProviderMatrix({
+      baseline: providerBaseline,
+      officialInventories: inventories,
+      aiccInventories: [inventory("deepseek", [flash, pro]), inventory("openrouter", [dated])],
+    });
+    assert.deepEqual(matrix.mismatches, []);
+    assert.equal(matrix.cells.length, 7);
+    for (const id of [flash, dated]) {
+      const cells = matrix.cells.filter((cell) => cell.provider_model_id === id);
+      assert.deepEqual(cells.map((cell) => cell.api_type).sort(), ["llm", "vision.caption", "vision.ocr"]);
+    }
+  }
 });
 
 test("TypeSafe official catalog resolves confirmed aliases to one physical decision cell", async () => {

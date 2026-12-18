@@ -1138,7 +1138,7 @@ serve
 **一个 run 段中的机械重试**复用 `live.rs::run_compacting`：
 
 1. `ContextLimitReached` 在既有次数上限内重写历史、发布新 epoch 并继续；不产生新的 on_init / on_context_switch。
-2. provider 返回永久或未知错误且 run 的 user 消息带媒体块时，`degrade_inline_media` 去掉媒体块、追加说明、保存 `host.libopendan.media_degraded = true` 后重试一次；同一 run 不反复降级，不再次注入原批次。
+2. provider 返回永久或未知错误时，`degrade_inline_media` 只将 user 消息中能识别为文档的 `Document` 块改为引用，追加说明、保存 `host.libopendan.media_degraded = true` 后重试一次。当前图片、历史图片和工具截图均保留。
 3. 其它 Outcome 交给 Session 解释。降级 / 压缩内部的再次 run 不单独增加 `MaxOutcomes` 计数，实际推理仍计 Round。
 
 ### 9.5 输入提交、Outcome 与 stop
@@ -1154,7 +1154,7 @@ serve
   → 同一快照中的消息 + state.host.libopendan.input_receipts
 ```
 
-`reference` 只有文本；`inline` 在受控输入文本后按消息 / 附件顺序追加 Image / Document 块，每批最多 8 个。两种模式的文本必须同样可定位附件；模板只给显示名时沿用现有 warning，不将显示名当可读地址。媒体由快照保存，worklog / 新 run 历史只保留文本引用。
+`reference` 只有文本；`inline` 在受控输入文本后按消息 / 附件顺序追加 Image / Document 块，每批最多 8 个。两种模式的文本必须同样可定位附件；模板只给显示名时沿用现有 warning，不将显示名当可读地址。媒体由快照保存，通过 worklog 重建的历史只保留文本引用。
 
 receipt 已是当前协议，不再是待定示意：
 
@@ -1233,7 +1233,7 @@ C4 默认无队列 work 用 `run`；如果由父的 ChildDriver 调度，无输�
 
 | 基线证据 | 已有覆盖与限制 |
 |---|---|
-| `tests/input_tasks.rs` | 回复时 task 仍在运行则 run 保活、task 结果作为输入回到同一 run / Turn，unknown 结果，session id 不是 task id，等待中 stop、后台完成、长工具 stop、容量、Single / Batch、inline、去重 / reply、旧版本只读、模板失败、时区、保活的 run 再等另一个 task、媒体单次降级、保活提交前崩溃 |
+| `tests/input_tasks.rs` | 回复时 task 仍在运行则 run 保活、task 结果作为输入回到同一 run / Turn，unknown 结果，session id 不是 task id，等待中 stop、后台完成、长工具 stop、容量、Single / Batch、inline、去重 / reply、旧版本只读、模板失败、时区、保活的 run 再等另一个 task、图片拒绝与文档单次降级、保活提交前崩溃 |
 | `tests/runner_more.rs`、`tests/context_switch.rs` | 事件路由与订阅顺序、半订阅、behavior 切换与子 context、独立配置 / 历史 |
 | `tests/crash.rs`、`tests/fixtures.rs` | 已有提交窗口、receipt 恢复与 14_input_bus 的逐字节结果 |
 | 仍需补齐 | `on_context_switch + 半订阅快照` 独立端到端；reconcile 找回遗漏 watched_tasks；全部 xagent 进程级命令验收 |
@@ -1267,7 +1267,7 @@ C4 默认无队列 work 用 `run`；如果由父的 ChildDriver 调度，无输�
 | E23 | 回归：模板 | 三入口分别渲染，Single / Batch 仅消费选中输入；启动 / 交接可合并外部输入；恢复、压缩、续完工具批次不重复触发入口；六个示例模板输出与 fixtures 一致 |
 | E24 | 验收：task 跟进 | 预算内完成直接得到结果；仍在运行时回复使 run 保活，无通知 / 空 inbox 时查询终态，`<<task_result>>` 注入同一 run / Turn 且带 call_id；查不到的 task 以 unknown 交回；保活中到达的 msg 注入同一 run，保活的 run 可再等另一个 task；stop 取消可取消的 task 且不重放 |
 | E25 | 验收：顺序 / 背压 / stop | A → unsubscribe → B 在不同 fetch 分批下结果相同；并发 producer 经登记表争抢第 64 个名额，第 65 条 input_full、bridge 不确认上游；普通输入后已入队的 stop 能打断长工具；不承诺满队列仍能投 stop |
-| E26 | 验收：媒体 / reply | 同输入 reference / inline 文本相同，图片文档按序追加、上限 8，reply 指向最后 msg；重启用 receipt 恢复来路。provider 拒绝只降级一次，文本仍能定位 ObjId；新 run 历史不重新内联媒体 |
+| E26 | 验收：媒体 / reply | 同输入 reference / inline 文本相同，图片文档按序追加、上限 8，reply 指向最后 msg；重启用 receipt 恢复来路。图片拒绝后不删图重试，文档至多降级一次，文本仍能定位 ObjId。通过 worklog 重建的历史不重新内联媒体 |
 | E27 | 验收：常驻 / 后台恢复 | Idle 前已有输入继续处理；任务离线完成无通知也可查询。run 终态已落盘、state 尚未接管 watch 时崩溃，reconcile 从 call_result 找回并只交付一次（C16 未完成前此项不得标通过）；waiting task / children 不因空队列 idle unload |
 | E28 | 验收：CLI 契约 | 测 new --no-run、run 各 until、post 文件/stdin、ctl、schema、状态与 xllm 命令；覆盖 §8 返回码、stdout 单个 JSON / stderr 日志、旧版本只读、终态迟到输入、无队列投递拒绝、SIGINT；旧 helper 与脚本全部迁移 |
 

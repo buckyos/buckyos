@@ -178,8 +178,8 @@
     {
       "kind": "model_driver",
       "id": "deepseek",
-      "content_obj_id": "cfgcontent:46b0f5eed2a955c42688eead1c5e5dd2e303672a65481a3005bb11243f42dc42",
-      "iat": 1795974861
+      "content_obj_id": "cfgcontent:d03d2f9c4bca8a8221306c4d24d0e9cae665247af5501970edb2a92eebad985f",
+      "iat": 1797634966
     },
     {
       "kind": "model_driver",
@@ -352,8 +352,8 @@
     {
       "kind": "provider_rules",
       "id": "deepseek",
-      "content_obj_id": "cfgcontent:5c763ad50e54da13a8822b2f5b0b23905acf241fc58794f9317f01c27ed38e19",
-      "iat": 1795974861
+      "content_obj_id": "cfgcontent:2fc1ef7aaa067bb8b337e001e9507bea375a51b6434f158898bfb3bf62368dd9",
+      "iat": 1797634966
     },
     {
       "kind": "provider_rules",
@@ -442,8 +442,8 @@
     {
       "kind": "provider_rules",
       "id": "openrouter",
-      "content_obj_id": "cfgcontent:8e7c75eaf9dff9835dd0fceb9c4f44d1538796214987e6bae216ebe030379eb1",
-      "iat": 1797224462
+      "content_obj_id": "cfgcontent:0a54a2c9c67207a8acc4191fb364eaeac0b7ea307e5c13f52ce232399648dfdc",
+      "iat": 1797634966
     },
     {
       "kind": "provider_rules",

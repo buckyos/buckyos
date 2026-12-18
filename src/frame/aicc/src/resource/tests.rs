@@ -626,6 +626,34 @@ async fn inspect_named_object_reads_metadata_only_then_materializes_after_select
 }
 
 #[tokio::test]
+async fn untyped_image_objects_use_the_detected_mime_after_authorized_read() {
+    let store = Arc::new(FakeStore::default());
+    let bytes = b"GIF89a\x01\0\x01\0".to_vec();
+    let stored = stored_named(&bytes, DEFAULT_RESOURCE_MIME);
+    let source = ResourceRef::named_object(stored.obj_id.clone());
+    store.insert(stored, bytes);
+    let manager = manager(
+        Arc::new(RecordingAuthorizer::default()),
+        store,
+        ResourceLimits::default(),
+    );
+    let inspected = manager.inspect(&context(), &[source]).await.unwrap();
+    let resources = manager
+        .materialize_after_provider_selected(&context(), "provider-call", inspected)
+        .await
+        .unwrap();
+    assert_eq!(
+        resources[0]
+            .clone()
+            .into_codec_parts()
+            .unwrap()
+            .mime
+            .as_deref(),
+        Some("image/gif")
+    );
+}
+
+#[tokio::test]
 async fn all_resource_kinds_require_authorization_and_mime_validation() {
     let authorizer = Arc::new(RecordingAuthorizer::default());
     let manager = manager(

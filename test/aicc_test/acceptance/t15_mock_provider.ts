@@ -17,6 +17,23 @@ const openrouterDecisionCatalog = JSON.parse(readFileSync(new URL("./fixtures/op
 // The official `/videos/models` entries of the OpenRouter video models in the catalog.
 const openrouterVideoCatalog = JSON.parse(readFileSync(new URL("./fixtures/openrouter-video-models.json", import.meta.url), "utf8")) as {data: Array<Record<string, unknown>>};
 
+const openrouterFlash1214 = {
+  id: "deepseek/deepseek-v4.1-flash-1214",
+  canonical_slug: "deepseek/deepseek-v4.1-flash-20261214",
+  context_length: 1048576,
+  top_provider: { context_length: 1048576, max_completion_tokens: 393216, is_moderated: false },
+  architecture: { input_modalities: ["text", "image"], output_modalities: ["text"] },
+  supported_parameters: [
+    "frequency_penalty", "include_reasoning", "logit_bias", "logprobs", "max_completion_tokens",
+    "max_tokens", "min_p", "parallel_tool_calls", "presence_penalty", "reasoning", "reasoning_effort",
+    "repetition_penalty", "response_format", "seed", "stop", "strict_tool_schemas", "structured_outputs",
+    "temperature", "tool_choice", "tools", "top_k", "top_logprobs", "top_p",
+  ],
+  endpoints: ["/api/v1/chat/completions", "/api/v1/completions", "/api/v1/messages", "/api/v1/responses"],
+  reasoning: { mandatory: false, default_enabled: true, supported_efforts: ["max", "high", "low", "none"], default_effort: "high" },
+  pricing: { prompt: "0.00000015", completion: "0.0000006", input_cache_read: "0.000000003" },
+};
+
 type Selection = { provider_driver: string; contract_id: string; api_type?: string; scenario: string; selection_seed?: string };
 type DiscoveryContract = {
   mode: "machine_api" | "catalog_only";
@@ -300,7 +317,8 @@ function discoveryFixture(
   }
   return {
     object: "list",
-    data: modelIds.map((id) => ({
+    data: modelIds.map((id) => provider.provider_driver === "openrouter" && id === openrouterFlash1214.id
+      ? openrouterFlash1214 : {
       id,
       object: "model",
       owned_by: provider.provider_driver,
@@ -402,7 +420,7 @@ function discoveryFixture(
           expiration_date: id === "z-ai/glm-4.7" ? "2026-12-31" : null,
         }
         : {}),
-    })),
+    }),
   };
 }
 
@@ -1483,6 +1501,7 @@ export function createT15MockHandler(
         captured,
         selection.api_type ?? contract.api_types[0],
         videoScenarioOf(selection.selection_seed ?? ""),
+        selection.selection_seed,
       );
       if (
         selection.provider_driver === "qwen" &&

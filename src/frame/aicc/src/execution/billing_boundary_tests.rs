@@ -76,6 +76,30 @@ fn multimodal_dimensions_are_charged_separately_and_not_twice() {
     assert!(pin(missing).completion_cost(&usage).is_none());
 }
 #[test]
+fn flat_input_prices_include_images_and_cached_images_once() {
+    let price = pin(json!({
+        "currency":"USD", "input_token":0.15, "cache_input_token":0.003, "output_token":0.60
+    }));
+    for (images, cached, expected) in [(0, 0, 21.0), (80, 0, 21.0), (80, 50, 13.65)] {
+        let usage = AiUsage {
+            input_tokens: Some(100),
+            output_tokens: Some(10),
+            image_input_tokens: Some(images),
+            cache_read_input_tokens: Some(cached),
+            ..Default::default()
+        };
+        assert!((price.completion_cost(&usage).unwrap().amount - expected).abs() < 1e-10);
+    }
+    let impossible = AiUsage {
+        input_tokens: Some(100),
+        output_tokens: Some(10),
+        image_input_tokens: Some(101),
+        ..Default::default()
+    };
+    assert!(price.completion_cost(&impossible).is_none());
+}
+
+#[test]
 fn self_reported_cost_requires_declared_currency() {
     let mut binding: PinnedProviderTask=serde_json::from_value(json!({"runtime_generation":1,"origin_provider":"test","origin_model":"m","exact_model":"m@p","provider_model_id":"m","provider_instance_name":"p","protocol_adapter_id":"openai-responses","operation":"responses.create","api_type":"llm","remote_task_id":null,"result_artifacts":{},"cancel_supported":false,"resume":null,"pricing":null,"reported_cost_currency":null})).unwrap();
     let usage = AiUsage {

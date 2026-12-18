@@ -11,6 +11,7 @@ mod chat_completions_dialects;
 mod claude_messages;
 #[cfg(test)]
 mod contract;
+mod deepseek_vision;
 mod derived_responses;
 mod dsml;
 mod doubao_media;

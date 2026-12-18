@@ -321,7 +321,9 @@ fn rewrite_bailian_media_inputs(
         for message in &request.messages {
             for content in &message.content {
                 match content {
-                    AiContent::Document { source, .. } => {
+                    AiContent::Document { source, .. }
+                        if !super::openai_responses::is_image_document(source, call.context) =>
+                    {
                         documents.push(bailian_document_media(source, call.context)?);
                     }
                     AiContent::ToolResult { content, .. } => {
@@ -329,7 +331,10 @@ fn rewrite_bailian_media_inputs(
                             if let buckyos_api::AiToolResultContent::Document { source, .. } =
                                 result
                             {
-                                documents.push(bailian_document_media(source, call.context)?);
+                                if !super::openai_responses::is_image_document(source, call.context)
+                                {
+                                    documents.push(bailian_document_media(source, call.context)?);
+                                }
                             }
                         }
                     }
@@ -812,6 +817,13 @@ mod tests {
                         },
                         AiContent::Document {
                             source: ResourceRef::url(
+                                "https://example.test/preview".into(),
+                                Some("image/png".into()),
+                            ),
+                            title: None,
+                        },
+                        AiContent::Document {
+                            source: ResourceRef::url(
                                 "https://example.test/media?id=4827".into(),
                                 Some("video/mp4".into()),
                             ),
@@ -844,16 +856,17 @@ mod tests {
         let HttpBody::Json(body) = request.body else {
             panic!("expected JSON request")
         };
+        assert_eq!(body["input"][0]["content"][1]["type"], "input_image");
         assert_eq!(
-            body["input"][0]["content"][1],
+            body["input"][0]["content"][2],
             json!({
                 "type": "input_video",
                 "video_url": "https://example.test/media?id=4827"
             })
         );
-        assert_eq!(body["input"][0]["content"][2]["type"], "input_file");
+        assert_eq!(body["input"][0]["content"][3]["type"], "input_file");
         assert_eq!(
-            body["input"][0]["content"][2]["file_url"],
+            body["input"][0]["content"][3]["file_url"],
             "https://example.test/document?id=4827"
         );
     }

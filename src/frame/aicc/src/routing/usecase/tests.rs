@@ -678,6 +678,88 @@ fn price_comparison_uses_every_dimension_and_the_worst_tier() {
 }
 
 #[test]
+fn vision_survives_exact_selection_coverage_and_provider_failover() {
+    use crate::model::llm_tests::{builtin_catalog, inventory};
+    use crate::service::builtin_registry_for_test;
+
+    let catalog = builtin_catalog();
+    let pro = inventory(
+        "deepseek",
+        "deepseek-v4-pro",
+        "deepseek-v4-pro",
+        "a",
+        &["high"],
+    );
+    let flash = inventory(
+        "deepseek",
+        "deepseek-v4.1-flash-20261214",
+        "deepseek-flash",
+        "b",
+        &["high"],
+    );
+    let pro_exact = "deepseek-v4-pro:reasoning-high@a";
+    let flash_exact = "deepseek-flash:reasoning-high@b";
+    let mut table = UsecaseLayers::default();
+    table.layers.push((
+        LayerId::Zone,
+        BTreeMap::from([
+            (
+                AICC_FALLBACK_LLM.into(),
+                AiccUsecaseRoute {
+                    enabled: Some(true),
+                    ..Default::default()
+                },
+            ),
+            (
+                "llm.plan".into(),
+                route(Some(LockedValue::new(pro_exact.into())), None),
+            ),
+        ]),
+    ));
+    let policy = engine();
+    let only_pro = builtin_registry_for_test(&catalog, std::slice::from_ref(&pro));
+    let states = runtime(&only_pro, &[]);
+    let router = Router::new(&only_pro, &policy, &states);
+    let mut req = RoutingRequest::new("trace", "req", "llm.chat", ApiType::Llm, request().caller);
+    assert!(resolve(&router, &table, &req, true).unwrap().coverage);
+    req.requirements.vision = true;
+    assert!(resolve(&router, &table, &req, true).is_err());
+    req.model = pro_exact.into();
+    assert!(matches!(
+        router.route(&req),
+        Err(RoutingError::ExactModelUnavailable { .. })
+    ));
+
+    let registry = builtin_registry_for_test(&catalog, &[pro, flash]);
+    let states = runtime(&registry, &[]);
+    let router = Router::new(&registry, &policy, &states);
+    req.model = "llm.plan".into();
+    let primary = resolve(&router, &table, &req, true).unwrap();
+    assert_eq!(primary.decision.selected.exact_model, flash_exact);
+    assert_eq!(
+        primary.decision.trace.usecase.unwrap().skipped_models[0].reason,
+        "required_feature_missing"
+    );
+    let backup = unavailable_fallback(
+        &router,
+        &table,
+        &req,
+        false,
+        &primary.decision.selected,
+        OnUnavailable::NextModel,
+        &search(&|_| None, &[], &BTreeSet::new()),
+    )
+    .unwrap();
+    assert!(backup.is_none());
+    req.model = "llm.swift".into();
+    let coverage = resolve(&router, &table, &req, true).unwrap();
+    assert!(coverage.coverage);
+    assert_eq!(coverage.decision.selected.exact_model, flash_exact);
+    req.disable.vision = true;
+    assert!(resolve(&router, &table, &req, true).is_err());
+}
+
+#[test]
 fn the_fallback_llm_only_covers_llm_usecases_and_follows_its_own_row() {
     let layers = UsecaseLayers {
         layers: vec![(

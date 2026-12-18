@@ -43,6 +43,8 @@ import {
   protocolContract,
   type ProviderProtocolCatalog,
   selectOfficialModels,
+  T15_PNG_BASE64,
+  T15_SCREENSHOT_BASE64,
   videoScenarioOf,
 } from "./provider_protocol_contracts.ts";
 import { defectFromFailure, writeReport } from "./report.ts";
@@ -799,7 +801,7 @@ function resource(mime: string): Record<string, unknown> {
   return {
     kind: "base64",
     mime,
-    data_base64: Buffer.from("t15-fixture").toString("base64"),
+    data_base64: mime === "image/png" ? T15_PNG_BASE64 : Buffer.from("t15-fixture").toString("base64"),
   };
 }
 
@@ -818,6 +820,35 @@ export function buildT15TypedParams(
   };
   switch (apiType) {
     case "llm": {
+      if (requestKey.endsWith(".tool-screenshots")) {
+        const tools = [
+          { name: "read_status", call_id: "status-4827" },
+          { name: "read_screenshot", call_id: "shot-4827" },
+        ];
+        return {
+          ...common,
+          messages: [
+            { role: "user", content: [
+              { type: "text", text: "Compare this image with the read-only screenshot and report the status." },
+              { type: "image", source: resource("image/png") },
+            ] },
+            { role: "assistant", content: tools.map((tool) => ({ type: "tool_use", ...tool, args: {} })) },
+            { role: "tool", content: [{
+              type: "tool_result", call_id: "shot-4827",
+              content: [{ type: "image", source: { kind: "base64", mime: "image/png", data_base64: T15_SCREENSHOT_BASE64 } }],
+            }] },
+            { role: "tool", content: [{
+              type: "tool_result", call_id: "status-4827",
+              content: [{ type: "text", text: "ready" }],
+            }] },
+          ],
+          tools: tools.map(({ name }) => ({
+            type: "function", name, description: name,
+            args_json_schema: { type: "object", properties: {} },
+          })),
+          max_output_tokens: 32,
+        };
+      }
       const toolHistory = requestKey.endsWith(".tool-history");
       const nativeHistory = requestKey.endsWith(".native-history");
       const nativeHistoryProvider = requestKey.startsWith("openrouter.")
@@ -1150,12 +1181,7 @@ export function buildT15TypedParams(
         environment: {
           environment_id: "aicc-t15-browser",
           session_id: `${runId}:computer`,
-          screenshot: {
-            kind: "base64",
-            mime: "image/png",
-            data_base64:
-              "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
-          },
+          screenshot: resource("image/png"),
           viewport: { width: 1280, height: 720 },
         },
         allowed_actions: ["left_click"],
@@ -1661,6 +1687,11 @@ async function executeCase(
   const wireBody = requests.find((request) => request.body)?.body as
     | Record<string, unknown>
     | undefined;
+  if (testCase.tags.includes("model_api_conformance") && testCase.model_selector?.kind === "exact" &&
+    (testCase.provider_driver === "deepseek" || testCase.model_selector.value === "deepseek/deepseek-v4.1-flash-1214") &&
+    wireBody?.model !== testCase.model_selector.value) {
+    diagnostics.push(`Flash wire model must preserve the selected ID ${testCase.model_selector.value}`);
+  }
   if (testCase.tags.includes("native_history")) {
     const input = Array.isArray(wireBody?.input) ? wireBody.input : [];
     const reasoning = input.find((item) =>

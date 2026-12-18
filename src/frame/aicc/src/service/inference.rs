@@ -256,9 +256,14 @@ impl RuntimeInferencePort {
                     inference_error(AiccErrorCode::NoCandidateModel, error.to_string())
                 })?;
             if reachable.is_empty() {
+                let feature = if input.requirements.vision {
+                    " with vision"
+                } else {
+                    ""
+                };
                 let mut error = AiccError::new(
                     AiccErrorCode::NoCandidateModel,
-                    format!("no connected model serves {}", input.model),
+                    format!("no connected model{feature} serves {}", input.model),
                 );
                 error.details = Some(json!({ "usecase": input.model }));
                 return Err(error.to_krpc_error());
@@ -338,6 +343,11 @@ impl RuntimeInferencePort {
             } else {
                 AiccError::new(code, error.to_string())
             };
+            if code == AiccErrorCode::NoCandidateModel && request.requirements.vision {
+                error
+                    .message
+                    .push_str(". This request requires a model with vision enabled");
+            }
             if models.is_usecase(&request.model) {
                 error.details = Some(json!({ "usecase": request.model }));
             }
@@ -377,6 +387,8 @@ impl RuntimeInferencePort {
     async fn lower_call(
         &self,
         snapshot: &crate::runtime::RuntimeSnapshot,
+        caller: &AuthorizedCaller,
+        request_id: &str,
         decision: &RouteDecision,
         call: &AiccCall,
         video_facts: &crate::video::VideoMaterialFacts,
@@ -503,6 +515,14 @@ impl RuntimeInferencePort {
         if resolved.api_type == buckyos_api::ApiType::Llm {
             clamp_inputs_to_request(&mut resolved.input_limits, max_request_bytes);
         }
+        self.materialize_resources(
+            snapshot.settings.as_ref(),
+            caller,
+            request_id,
+            &mut resolved,
+            &mut Vec::new(),
+        )
+        .await?;
         Ok(resolved)
     }
 
@@ -549,17 +569,24 @@ impl RuntimeInferencePort {
         // through the resolved execution mode so a native task call is answered
         // by its `NativeTaskCodec` rather than by a buffered codec that happens
         // to be registered on the same binding.
-        let input_form = self.codecs.resource_input_form(
-            &call.protocol_adapter_id,
-            &call.operation,
-            call.api_type,
-            call.execution_mode,
-            &call
-                .resource_requirements
-                .iter()
-                .map(|requirement| requirement.request_pointer.as_str())
-                .collect::<Vec<_>>(),
-        );
+        let input_form = if call.provider_profile_id == "deepseek"
+            || (call.operation == crate::protocol::OPENAI_RESPONSES_OPERATION_ID
+                && has_untyped_documents(&call.input.canonical_request))
+        {
+            ResourceInputForm::BytesOnly
+        } else {
+            self.codecs.resource_input_form(
+                &call.protocol_adapter_id,
+                &call.operation,
+                call.api_type,
+                call.execution_mode,
+                &call
+                    .resource_requirements
+                    .iter()
+                    .map(|requirement| requirement.request_pointer.as_str())
+                    .collect::<Vec<_>>(),
+            )
+        };
         let resources = call
             .resource_requirements
             .iter()
@@ -882,7 +909,6 @@ impl RuntimeInferencePort {
                     .with_audio_format(parts.audio_sample_rate, parts.audio_channels),
             );
         }
-        reject_media_the_model_cannot_take(call)?;
         // `audio.caption` analyzes an explicit range of the source; checking
         // it needs the audio's length, which is known only from here on.
         crate::protocol::audio_caption::settle_time_range(&mut call.input, &call.context)
@@ -1256,6 +1282,7 @@ impl InferencePort for RuntimeInferencePort {
         let mut routed = self.route(caller, route_input.clone()).await?;
         let mut exact_call = exact_call_for_route(call, &routed.decision.selected.exact_model)?;
         let mut video_facts = crate::video::VideoMaterialFacts::new();
+        let mut prepared_chat = None;
         if let AiccCall::VideoGenerate(request) = &exact_call {
             let prepared = self
                 .prepare_video_materials(
@@ -1276,6 +1303,36 @@ impl InferencePort for RuntimeInferencePort {
                 ..prepared.request
             });
             video_facts = prepared.facts;
+        } else if !route_input.requirements.vision
+            && matches!(&exact_call, AiccCall::ChatCompletionsCreate(_))
+            && has_untyped_documents(&exact_call)
+        {
+            let original_snapshot = routed.snapshot.clone();
+            let prepared = self
+                .lower_call(
+                    routed.snapshot.as_ref(),
+                    caller,
+                    &routed.request_id,
+                    &routed.decision,
+                    &exact_call,
+                    &video_facts,
+                )
+                .await?;
+            if materialized_image_document(&prepared) {
+                let mut final_input = route_input;
+                final_input.trace_id = Some(routed.trace_id.clone());
+                final_input.request_id = Some(routed.request_id.clone());
+                final_input.requirements.vision = true;
+                routed = self.route(caller, final_input).await?;
+            }
+            if Arc::ptr_eq(&routed.snapshot, &original_snapshot)
+                && routed.decision.selected.exact_model == prepared.exact_model
+            {
+                prepared_chat = Some(prepared);
+            } else {
+                exact_call =
+                    call_with_exact_model(&exact_call, &routed.decision.selected.exact_model)?;
+            }
         }
         let idempotency_key = canonical_body
             .get("idempotency_key")
@@ -1340,23 +1397,19 @@ impl InferencePort for RuntimeInferencePort {
                     return Err(error.to_krpc_error());
                 }
             }
+        } else if let Some(prepared) = prepared_chat {
+            prepared
         } else {
             let mut primary = self
                 .lower_call(
                     routed.snapshot.as_ref(),
+                    caller,
+                    &routed.request_id,
                     &routed.decision,
                     &exact_call,
                     &video_facts,
                 )
                 .await?;
-            self.materialize_resources(
-                routed.snapshot.settings.as_ref(),
-                caller,
-                &routed.request_id,
-                &mut primary,
-                &mut Vec::new(),
-            )
-            .await?;
             if let Some(voice) = &routed.voice {
                 // The device's name for the voice, or the recording AICC keeps;
                 // never the reference.
@@ -1366,6 +1419,7 @@ impl InferencePort for RuntimeInferencePort {
             }
             primary
         };
+        reject_media_the_model_cannot_take(&primary)?;
         if let Err(denial) = self.governance.precheck(caller, &primary).await {
             // A user policy that refuses the model lets the usecase's
             // policy pick another one, once.
@@ -1739,6 +1793,57 @@ fn estimate_model_cost(
     Some(buckyos_api::Money::new(quote.amount, quote.currency))
 }
 
+fn declared_mime(source: &ResourceRef) -> Option<&str> {
+    match source {
+        ResourceRef::Base64 { mime, .. } => Some(mime),
+        ResourceRef::Url { mime_hint, .. } => mime_hint.as_deref(),
+        ResourceRef::NamedObject { .. } => None,
+    }
+}
+
+fn chat_requires_vision(messages: &[buckyos_api::AiMessage]) -> bool {
+    use buckyos_api::{AiContent, AiToolResultContent};
+    messages
+        .iter()
+        .flat_map(|m| &m.content)
+        .any(|part| match part {
+            AiContent::Image { .. } => true,
+            AiContent::ToolResult { content, .. } => content
+                .iter()
+                .any(|part| matches!(part, AiToolResultContent::Image { .. })),
+            _ => false,
+        })
+        || chat_documents(messages).any(|source| {
+            declared_mime(source).and_then(crate::resource::input_kind_of_mime) == Some("image")
+        })
+}
+
+fn has_untyped_documents(call: &AiccCall) -> bool {
+    let untyped = |source: &ResourceRef| {
+        declared_mime(source).is_none_or(|mime| {
+            mime.split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .eq_ignore_ascii_case(DEFAULT_RESOURCE_MIME)
+        })
+    };
+    match call {
+        AiccCall::ChatCompletionsCreate(request) => chat_documents(&request.messages).any(untyped),
+        AiccCall::VisionOcr(request) => untyped(&request.document),
+        _ => false,
+    }
+}
+
+fn materialized_image_document(call: &ResolvedProviderCall) -> bool {
+    matches!(&call.input.canonical_request, AiccCall::ChatCompletionsCreate(request)
+    if chat_documents(&request.messages).any(|source| {
+        call.context.materialized_resource(source).is_ok_and(|resource| {
+            crate::resource::input_kind_of_mime(&resource.mime) == Some("image")
+        })
+    }))
+}
+
 fn route_input_for_call(call: &AiccCall) -> Result<InferenceRouteInput, RPCErrors> {
     match call {
         AiccCall::HelperLlmChat(request) => Ok(InferenceRouteInput {
@@ -1746,7 +1851,10 @@ fn route_input_for_call(call: &AiccCall) -> Result<InferenceRouteInput, RPCError
             request_id: None,
             model: request.logical_model.clone(),
             api_type: buckyos_api::ApiType::Llm,
-            requirements: request.requirements.clone().into(),
+            requirements: buckyos_api::ModelRequirement {
+                vision: request.requirements.vision || chat_requires_vision(&request.messages),
+                ..request.requirements.clone().into()
+            },
             disable: request.disable.clone(),
             policy: request.policy.clone(),
             route_group: request.route_group.clone(),
@@ -1812,6 +1920,7 @@ fn route_input_for_call(call: &AiccCall) -> Result<InferenceRouteInput, RPCError
             };
             if let AiccCall::ChatCompletionsCreate(request) = call {
                 requirements.web_search = request.web_search;
+                requirements.vision = chat_requires_vision(&request.messages);
             }
             if let AiccCall::VideoGenerate(request) = call {
                 requirements.video = Some(request.requirement());
@@ -2174,19 +2283,17 @@ impl InferenceFallback {
         let exact_call = call_with_exact_model(&self.call, &decision.selected.exact_model).map_err(rpc)?;
         let mut lowered = self
             .port
-            .lower_call(self.context.snapshot.as_ref(), &decision, &exact_call, &self.video_facts)
-            .await
-            .map_err(rpc)?;
-        self.port
-            .materialize_resources(
-                self.context.snapshot.settings.as_ref(),
+            .lower_call(
+                self.context.snapshot.as_ref(),
                 &self.caller,
                 &self.request_id,
-                &mut lowered,
-                &mut Vec::new(),
+                &decision,
+                &exact_call,
+                &self.video_facts,
             )
             .await
             .map_err(rpc)?;
+        reject_media_the_model_cannot_take(&lowered).map_err(rpc)?;
         lowered.fallback_from = Some(failed_model.to_owned());
         *self.used.lock().expect("fallback lock") = Some(decision.clone());
         log::warn!(
@@ -2477,11 +2584,7 @@ fn call_resource_limits(input_limits: &BTreeMap<String, u64>, guard: u64) -> Res
 fn reject_media_the_model_cannot_take(call: &ResolvedProviderCall) -> Result<(), RPCErrors> {
     let mime_of = |source: &ResourceRef| match call.context.materialized_resource(source) {
         Ok(resource) => Some(resource.mime.clone()),
-        Err(_) => match source {
-            ResourceRef::Base64 { mime, .. } => Some(mime.clone()),
-            ResourceRef::Url { mime_hint, .. } => mime_hint.clone(),
-            ResourceRef::NamedObject { .. } => None,
-        },
+        Err(_) => declared_mime(source).map(str::to_owned),
     };
     match media_the_model_cannot_take(
         &call.input.canonical_request,
@@ -2499,19 +2602,8 @@ fn reject_media_the_model_cannot_take(call: &ResolvedProviderCall) -> Result<(),
     }
 }
 
-/// The first audio or video document of an LLM request whose capability
-/// (`audio_understand` / `video_understand`) is not among `capabilities`,
-/// with that capability.
-fn media_the_model_cannot_take(
-    request: &AiccCall,
-    capabilities: &[String],
-    mime_of: impl Fn(&ResourceRef) -> Option<String>,
-) -> Option<(String, &'static str)> {
-    let AiccCall::ChatCompletionsCreate(request) = request else {
-        return None;
-    };
-    request
-        .messages
+fn chat_documents(messages: &[buckyos_api::AiMessage]) -> impl Iterator<Item = &ResourceRef> {
+    messages
         .iter()
         .flat_map(|message| message.content.iter())
         .flat_map(|content| match content {
@@ -2525,16 +2617,26 @@ fn media_the_model_cannot_take(
                 .collect(),
             _ => Vec::new(),
         })
-        .find_map(|source| {
-            let mime = mime_of(source)?;
-            let feature = match crate::resource::input_kind_of_mime(&mime) {
-                Some("audio") => buckyos_api::features::AUDIO_UNDERSTAND,
-                Some("video") => buckyos_api::features::VIDEO_UNDERSTAND,
-                _ => return None,
-            };
-            (!capabilities.iter().any(|capability| capability == feature))
-                .then_some((mime, feature))
-        })
+}
+
+fn media_the_model_cannot_take(
+    request: &AiccCall,
+    capabilities: &[String],
+    mime_of: impl Fn(&ResourceRef) -> Option<String>,
+) -> Option<(String, &'static str)> {
+    let AiccCall::ChatCompletionsCreate(request) = request else {
+        return None;
+    };
+    chat_documents(&request.messages).find_map(|source| {
+        let mime = mime_of(source)?;
+        let feature = match crate::resource::input_kind_of_mime(&mime) {
+            Some("image") => buckyos_api::features::VISION,
+            Some("audio") => buckyos_api::features::AUDIO_UNDERSTAND,
+            Some("video") => buckyos_api::features::VIDEO_UNDERSTAND,
+            _ => return None,
+        };
+        (!capabilities.iter().any(|capability| capability == feature)).then_some((mime, feature))
+    })
 }
 
 fn route_response(decision: &RouteDecision) -> RouteResolveResponse {

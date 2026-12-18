@@ -223,6 +223,83 @@ fn encoded(
 }
 
 #[tokio::test]
+async fn flash_upgrade_keeps_parallel_calls_and_images_without_replaying_foreign_reasoning() {
+    let registry = builtin_codecs_for_test();
+    let source = ProviderStateCoordinate {
+        provider_profile_id: "deepseek".into(),
+        adapter_type: RESPONSES.0.into(),
+        origin_provider: "deepseek".into(),
+        origin_model: "deepseek-v4.1-flash".into(),
+    };
+    let assistant = decoded(
+        &registry,
+        RESPONSES,
+        json!({"id":"resp_1","status":"completed","output":[
+            {"type":"reasoning","id":"old-state","encrypted_content":"private-1017"},
+            {"type":"function_call","call_id":"left","name":"read_left","arguments":"{}"},
+            {"type":"function_call","call_id":"right","name":"read_right","arguments":"{}"}
+        ]}),
+        &source,
+    )
+    .await;
+    let image = buckyos_api::ResourceRef::base64("image/gif".into(), "R0lGODlhAQABAA==".into());
+    let history = request(vec![
+        AiMessage::new(
+            AiRole::User,
+            vec![AiContent::Image {
+                source: image.clone(),
+            }],
+        ),
+        assistant,
+        AiMessage::new(
+            AiRole::Tool,
+            vec![AiContent::ToolResult {
+                call_id: "right".into(),
+                content: vec![AiToolResultContent::Image { source: image }],
+                is_error: false,
+            }],
+        ),
+        tool_result("left"),
+    ]);
+    let upgraded = ProviderStateCoordinate {
+        origin_model: "deepseek-v4.1-flash-20261214".into(),
+        ..source.clone()
+    };
+    let router = ProviderStateCoordinate {
+        provider_profile_id: "openrouter".into(),
+        adapter_type: "openrouter-responses".into(),
+        ..upgraded.clone()
+    };
+    for target in [source.clone(), upgraded, router] {
+        let body = encoded(
+            &registry,
+            (&target.adapter_type, RESPONSES.1),
+            &history,
+            target.clone(),
+        );
+        assert_eq!(body.contains("private-1017"), target == source);
+        let body: Value = serde_json::from_str(&body).unwrap();
+        let items = body["input"].as_array().unwrap();
+        assert_eq!(items[1]["content"][0]["type"], "input_image");
+        let calls = items
+            .iter()
+            .filter(|item| item["type"] == "function_call")
+            .map(|item| item["call_id"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(calls, ["left", "right"]);
+        let results = items
+            .iter()
+            .filter(|item| item["type"] == "function_call_output")
+            .collect::<Vec<_>>();
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0]["call_id"], "right");
+        assert_eq!(results[0]["output"][0]["type"], "input_image");
+        assert_eq!(results[1]["call_id"], "left");
+        assert_eq!(results[1]["output"][0]["type"], "input_text");
+    }
+}
+
+#[tokio::test]
 async fn another_source_gets_each_answer_once_and_no_reasoning() {
     let registry = builtin_codecs_for_test();
     let responses_source = coordinate("openai-responses", "history-model");

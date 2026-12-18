@@ -11,6 +11,7 @@ import {
   type ScenarioStep,
   SCENARIOS,
 } from "./scenarios.ts";
+import { isScreenAsset, PAIR_CASE, screenshotPng } from "./screenshot_pair.ts";
 import {
   type FlatToml,
   parseToml,
@@ -118,6 +119,12 @@ const T3_JUDGE_RUBRIC_VERSION = "2026-08-27.1";
 type StepStatus = "passed" | "failed" | "review" | "skipped" | "dispatched" |
   "not_applicable" | "platform_limitation";
 
+type ReplyRef = ndn.RefItem | {
+  role: "output";
+  target: { type: "telegram_media"; obj_id: string };
+  label: string;
+};
+
 export type StepResult = {
   transport?: Transport;
   scenario_id: string;
@@ -129,7 +136,7 @@ export type StepResult = {
   attachment?: AssetKey;
   attachments?: AssetKey[];
   reply_texts: string[];
-  reply_refs: ndn.RefItem[];
+  reply_refs: ReplyRef[];
   artifact_audits?: ArtifactAudit[];
   automatic_checks: string[];
   review: string[];
@@ -559,7 +566,7 @@ async function parseArgs(args: string[]): Promise<CliOptions> {
     allowCredentialMutationCli: false,
   };
 
-  for (const asset of Object.keys(ASSET_ENV) as AssetKey[]) {
+  for (const asset of Object.keys(ASSET_ENV) as (keyof typeof ASSET_ENV)[]) {
     const value = tomlString(config, `msg_center.assets.${asset}_id`) ?? env(ASSET_ENV[asset]);
     if (value) options.assets[asset] = value;
     options.telegramAssets[asset] = tomlString(
@@ -803,7 +810,7 @@ async function parseArgs(args: string[]): Promise<CliOptions> {
     telegramSessionFile: source(["--telegram-session-file"], "telegram.session_file", ["TELEGRAM_SESSION_FILE"]),
     telegramConnectionRetries: source(["--telegram-connection-retries"], "telegram.connection_retries", ["TELEGRAM_CONNECTION_RETRIES"]),
   };
-  for (const asset of Object.keys(ASSET_ENV) as AssetKey[]) {
+  for (const asset of Object.keys(ASSET_ENV) as (keyof typeof ASSET_ENV)[]) {
     options.parameterSources[`msg:${asset}`] = source(
       [`--${Object.entries(FLAG_TO_ASSET).find(([, value]) => value === asset)?.[0]}`],
       `msg_center.assets.${asset}_id`,
@@ -888,8 +895,13 @@ Options:
 }
 
 function selectScenarios(options: CliOptions): Scenario[] {
+  const pair = options.caseIds.includes(PAIR_CASE);
+  if (pair && options.transports.some((transport) => transport !== "msg-center")) {
+    throw new Error(`${PAIR_CASE} only supports --transport msg-center`);
+  }
   let selected = SCENARIOS.filter((scenario) =>
-    options.suite === "all" || scenario.suite === options.suite
+    (scenario.id !== PAIR_CASE || pair) &&
+    (options.suite === "all" || scenario.suite === options.suite)
   );
   if (options.caseIds.length > 0) {
     const requested = new Set(options.caseIds);
@@ -1103,7 +1115,7 @@ function artifactMatches(label: string | undefined, prefix: string): boolean {
 function evaluateAutomatic(
   step: ScenarioStep,
   texts: string[],
-  refs: ndn.RefItem[],
+  refs: ReplyRef[],
 ): { ready: boolean; failures: string[]; checks: string[] } {
   const combined = texts.join("\n");
   const failures: string[] = [];
@@ -1129,7 +1141,7 @@ function evaluateAutomatic(
     (step.expect.artifact ? [step.expect.artifact] : []);
   for (const expected of expectedArtifacts) {
     const matched = refs.some((ref) =>
-      Boolean(ref.target.obj_id) && artifactMatches(ref.label, expected)
+      "obj_id" in ref.target && Boolean(ref.target.obj_id) && artifactMatches(ref.label, expected)
     );
     if (matched) checks.push(`received ${expected} artifact`);
     else failures.push(`missing ${expected} artifact`);
@@ -1324,7 +1336,7 @@ async function judgeStep(input: {
   traceId: string;
   step: ScenarioStep;
   texts: string[];
-  refs: ndn.RefItem[];
+  refs: ReplyRef[];
   resourceBlocks?: Array<Record<string, unknown>>;
   /** What the user sent in this conversation so far, as ground truth. */
   inputs?: string[];
@@ -1332,14 +1344,16 @@ async function judgeStep(input: {
   const rubric = input.step.review.join("\n- ");
   const observed = JSON.stringify({
     reply_texts: input.texts,
-    reply_attachments: input.refs.map((ref) => ({ label: ref.label, type: ref.target.type, has_obj_id: Boolean(ref.target.obj_id) })),
+    reply_attachments: input.refs.map((ref) => ({
+      label: ref.label, type: ref.target.type, has_obj_id: "obj_id" in ref.target && Boolean(ref.target.obj_id),
+    })),
   });
   const judgeContent: Array<Record<string, unknown>> = [{
     type: "text",
     text: `You are a strict test judge using rubric version ${T3_JUDGE_RUBRIC_VERSION}. Evaluate only the supplied observations and attached outputs against every rubric item. Return JSON only: {"pass":boolean,"score":number,"reason":string}. score must be between 0 and 1, and pass must be false below 0.7.\nRubric:\n- ${rubric}\n${input.inputs?.length ? `What the user sent in this conversation (ground truth, the judge does not get the files themselves):\n- ${input.inputs.join("\n- ")}\n` : ""}Observations:\n${observed}`,
   }];
   for (const ref of input.refs) {
-    if (!ref.target.obj_id || ref.target.obj_id.startsWith("telegram:")) continue;
+    if (ref.target.type !== "data_obj" || !ref.target.obj_id) continue;
     const label = ref.label?.toLowerCase() ?? "";
     judgeContent.push({
       type: label.includes("image/") ? "image" : "document",
@@ -1719,19 +1733,19 @@ async function runMsgCenter(
   if (defaultAssets.length > 0) {
     for (const asset of defaultAssets) {
       const path = ASSET_FILE[asset];
-      if (!await pathExists(path)) {
+      if (!isScreenAsset(asset) && !await pathExists(path)) {
         console.warn(`[asset] project asset is missing: ${path}`);
         continue;
       }
       try {
-        const bytes = await Deno.readFile(path);
+        const bytes = isScreenAsset(asset) ? screenshotPng(asset) : await Deno.readFile(path);
         const objId = ndn.ChunkId.fromMix256Result(
           bytes.byteLength,
           ndn.sha256Bytes(bytes),
         ).toString();
         await ndmProxy.putChunk(objId, bytes);
         uploadedFixtureIds.push(objId);
-        options.assets[asset] = objId;
+        if (!isScreenAsset(asset)) options.assets[asset] = objId;
         // MessageHub sends an attachment as a file object whose meta carries
         // the type the SDK found in it, not as bare bytes; msg-center reads
         // only those. A voice note keeps its recorder's file name.
@@ -1747,7 +1761,7 @@ async function runMsgCenter(
         uploadedFixtureIds.push(fileId.toString());
         options.assets[asset] = fileId.toString();
         console.log(`[asset] file ${asset}: ${fileName} (${meta.mime}) -> ${fileId}`);
-        options.parameterSources[`msg:${asset}`] = `project asset:${path}`;
+        options.parameterSources[`msg:${asset}`] = isScreenAsset(asset) ? "generated" : `project asset:${path}`;
         console.log(`[asset] uploaded ${asset}: ${path} -> ${objId}`);
       } catch (error) {
         console.error(`[asset] failed to upload ${asset}: ${path}: ${String(error)}`);
@@ -1804,12 +1818,15 @@ async function runMsgCenter(
       return;
     }
     if (missing.length > 0) {
-      console.log(`[skip] ${scenario.id}: missing ${missing.map((asset) => ASSET_ENV[asset]).join(", ")}`);
+      const failed = missing.some(isScreenAsset);
+      const names = missing.map((asset) => isScreenAsset(asset) ? asset : ASSET_ENV[asset]);
+      console.log(`[${failed ? "failed" : "skip"}] ${scenario.id}: missing ${names.join(", ")}`);
       for (const step of scenario.steps) {
         report.results.push({
           scenario_id: scenario.id,
           step_id: step.id,
-          status: "skipped",
+          status: failed ? "failed" : "skipped",
+          ...(failed ? { error: "failed to prepare screenshot attachments" } : {}),
           started_at: new Date().toISOString(),
           elapsed_ms: 0,
           prompt: step.prompt,
@@ -1909,7 +1926,9 @@ async function runMsgCenter(
         const texts = replyTexts(waited.items, jarvisDid);
         const refs = replyRefs(waited.items, jarvisDid);
         const artifactAudits = await Promise.all(refs.map(async (ref) => {
-          if (!ref.target.obj_id) throw new Error(`outbound attachment ${ref.label ?? "<unnamed>"} omitted obj_id`);
+          if (ref.target.type !== "data_obj" || !ref.target.obj_id) {
+            throw new Error(`outbound attachment ${ref.label ?? "<unnamed>"} omitted obj_id`);
+          }
           if (!uploadedFixtureIds.includes(ref.target.obj_id)) generatedArtifactIds.add(ref.target.obj_id);
           return await validateNamedArtifact(ndmProxy, {
             obj_id: ref.target.obj_id,
@@ -2140,7 +2159,7 @@ function telegramTexts(messages: TelegramObservedMessage[]): string[] {
   return messages.map((message) => message.text.trim()).filter(Boolean);
 }
 
-function telegramRefs(messages: TelegramObservedMessage[]): ndn.RefItem[] {
+function telegramRefs(messages: TelegramObservedMessage[]): ReplyRef[] {
   return messages.flatMap((message) => message.media
     ? [{
       role: "output",
@@ -2696,7 +2715,9 @@ async function printEnvironmentChecklist(
     for (const asset of assets) {
       const configured = options.assets[asset];
       const path = ASSET_FILE[asset];
-      const defaultStatus = await pathExists(path)
+      const defaultStatus = isScreenAsset(asset)
+        ? `${path}; generated in memory on start`
+        : await pathExists(path)
         ? `${path}; ready; uploads on start`
         : `${path}; missing`;
       console.log(`  msg-center.asset.${asset}: ${configured ?? defaultStatus}${sourceSuffix(options, `msg:${asset}`)}`);
@@ -2794,7 +2815,7 @@ function printDryRun(options: CliOptions, scenarios: Scenario[]): void {
     for (const asset of scenario.requiredAssets) {
       if (options.transports.includes("msg-center")) {
         console.log(
-          `  msg-center asset ${asset}: ${options.assets[asset] ?? `${ASSET_FILE[asset]} (project default; uploads on start)`}`,
+          `  msg-center asset ${asset}: ${options.assets[asset] ?? `${ASSET_FILE[asset]} (${isScreenAsset(asset) ? "generated" : "project default"}; uploads on start)`}`,
         );
       }
       if (options.transports.includes("telegram")) {

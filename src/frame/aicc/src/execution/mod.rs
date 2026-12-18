@@ -662,7 +662,11 @@ impl TokenRates {
         let write_1h = usage.cache_write_1h_input_tokens.unwrap_or(0);
         let write_short = write.checked_sub(write_1h)?;
         let audio_in = usage.audio_input_tokens.unwrap_or(0);
-        let image_in = usage.image_input_tokens.unwrap_or(0);
+        let image_tokens = usage.image_input_tokens.unwrap_or(0);
+        if image_tokens > input {
+            return None;
+        }
+        let image_in = self.image_input_token.map_or(0, |_| image_tokens);
         let audio_out = usage.audio_output_tokens.unwrap_or(0);
         let image_out = usage.image_output_tokens.unwrap_or(0);
         // Video tokens are billed apart only by a price that names them;

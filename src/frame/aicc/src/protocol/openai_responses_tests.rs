@@ -455,6 +455,57 @@ fn encodes_responses_messages_tools_structured_output_and_reasoning() {
 }
 
 #[test]
+fn ocr_uses_the_authorized_image_bytes_and_keeps_private_file_urls_local() {
+    for source in [
+        PublicResourceRef::named_object(ndn_lib::ObjId::new("chunk:123456").unwrap()),
+        PublicResourceRef::url("https://assets.example/private".into(), None),
+    ] {
+        let input = input(AiccCall::VisionOcr(VisionOcrRequest::new(
+            "deepseek-flash@direct",
+            source.clone(),
+        )));
+        let mut context = context_with_resource(&source, b"GIF89a\x01\0\x01\0", "image/gif", None);
+        context.state_coordinate.provider_profile_id = "deepseek".into();
+        let encode = |ctx: &CodecContext| {
+            registry().encode(
+                OPENAI_RESPONSES_ADAPTER_ID,
+                OPENAI_RESPONSES_OPERATION_ID,
+                ApiType::VisionOcr,
+                &input,
+                ctx,
+            )
+        };
+        let request = encode(&context).unwrap();
+        assert_eq!(request.max_request_bytes, Some(48 * 1024 * 1024));
+        let HttpBody::Json(body) = request.body else {
+            panic!()
+        };
+        assert_eq!(
+            body["input"][0]["content"][1],
+            json!({
+                "type":"input_image", "image_url":"data:image/gif;base64,R0lGODlhAQABAA=="
+            })
+        );
+        let mut pdf = context_with_resource(&source, b"%PDF-1", "application/pdf", None);
+        let HttpBody::Json(body) = encode(&pdf).unwrap().body else {
+            panic!()
+        };
+        let file = &body["input"][0]["content"][1];
+        assert_eq!(file["type"], "input_file");
+        assert!(file.get("file_url").is_none());
+        assert!(file["file_data"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:application/pdf;"));
+        pdf.state_coordinate.provider_profile_id = "deepseek".into();
+        assert_eq!(
+            encode(&pdf).unwrap_err().kind,
+            ProtocolErrorKind::InvalidRequest
+        );
+    }
+}
+
+#[test]
 fn rejects_input_media_in_assistant_responses_history() {
     let request = LlmChatInvokeRequest::new(
         "ignored@instance",

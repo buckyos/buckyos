@@ -165,6 +165,9 @@ impl ProviderDiscovery for OpenRouterDiscovery {
                 supported_features.insert(features::VISION.to_owned());
             }
             let (api_types, remote_methods) = classify_modalities(model.architecture.as_ref());
+            let max_context_tokens = model
+                .context_length
+                .filter(|&length| length > 0 && api_types.contains(&ApiType::Llm));
             if api_types.iter().any(|api_type| {
                 matches!(
                     api_type,
@@ -226,7 +229,7 @@ impl ProviderDiscovery for OpenRouterDiscovery {
                         parse_pricing(model.pricing)?
                     },
                     video: None,
-                    max_context_tokens: None,
+                    max_context_tokens,
                 },
             );
         }
@@ -1562,6 +1565,59 @@ mod tests {
         let duplicate = fixture["data"][0].clone();
         fixture["data"].as_array_mut().unwrap().push(duplicate);
         assert!(jev_inventory(fixture).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn deepseek_1214_uses_only_the_discovered_modalities_window_and_price() {
+        let id = "deepseek/deepseek-v4.1-flash-1214";
+        for (vision, window) in [(true, 65_536u64), (false, 2_000_000)] {
+            let input = if vision {
+                vec!["text", "image"]
+            } else {
+                vec!["text"]
+            };
+            let inventory = jev_inventory(json!({"data": [
+                {
+                    "id": id, "context_length": window,
+                    "supported_parameters": ["tools", "response_format"],
+                    "architecture": {"input_modalities": input, "output_modalities": ["text"]},
+                    "pricing": {"prompt": "0.0000002", "completion": "0.0000008"}
+                },
+                {"id": format!("{id}:batch")}
+            ]}))
+            .await
+            .unwrap();
+            assert!(inventory.unmatched_models.is_empty());
+            assert_eq!(inventory.models.len(), 1);
+            let model = &inventory.models[0];
+            assert_eq!(model.provider_model_id, id);
+            assert_eq!(model.origin_model_id, "deepseek-v4.1-flash-20261214");
+            assert_eq!(
+                model.capabilities["max_context_tokens"],
+                window.min(1_048_576)
+            );
+            assert_eq!(model.capabilities["max_output_tokens"], window.min(393_216));
+            assert_eq!(model.capabilities.contains_key("vision"), vision);
+            assert_eq!(model.api_types.contains(&ApiType::VisionCaption), vision);
+            assert_eq!(model.api_types.contains(&ApiType::VisionOcr), vision);
+            assert_eq!(
+                model.pricing.as_ref().unwrap().value.input_token,
+                Some(2e-7)
+            );
+            assert_eq!(
+                model
+                    .variants
+                    .iter()
+                    .map(|v| v.name.as_str())
+                    .collect::<Vec<_>>(),
+                ["reasoning-high", "reasoning-low", "reasoning-max"]
+            );
+            assert!(inventory.unavailable_presets.iter().any(|preset| {
+                preset.provider_model_id == id
+                    && preset.effort == "none"
+                    && preset.reason == "missing_channel_mapping"
+            }));
+        }
     }
 
     #[tokio::test]

@@ -39,6 +39,8 @@ use std::time::Duration;
 const INSTANCE: &str = "snap";
 const SECRET_REF: &str = "secret://snapshot";
 const SECRET: &str = "snapid.snapsecret";
+const PNG: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 const GOLDEN_FILE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/src/provider/builtin/wire_snapshots.golden"
@@ -153,7 +155,14 @@ fn personal_voice_request(exact: &str) -> AiccCall {
     .unwrap()
 }
 
-fn base_request(api_type: ApiType, exact: &str) -> AiccCall {
+fn base_request(api_type: ApiType, exact: &str, profile_id: &str) -> AiccCall {
+    let vision_input = |kind| {
+        if profile_id == "deepseek" {
+            json!({"kind": "base64", "mime": "image/png", "data_base64": PNG})
+        } else {
+            resource(kind)
+        }
+    };
     let (method, params) = match api_type {
         ApiType::Llm => {
             let mut request =
@@ -191,8 +200,8 @@ fn base_request(api_type: ApiType, exact: &str) -> AiccCall {
             json!({"image": resource("image"), "scale": 2}),
         ),
         ApiType::ImageBackgroundRemove => ("image.bg_remove", json!({"image": resource("image")})),
-        ApiType::VisionOcr => ("vision.ocr", json!({"document": resource("document")})),
-        ApiType::VisionCaption => ("vision.caption", json!({"image": resource("image")})),
+        ApiType::VisionOcr => ("vision.ocr", json!({"document": vision_input("document")})),
+        ApiType::VisionCaption => ("vision.caption", json!({"image": vision_input("image")})),
         ApiType::VisionDetect => (
             "vision.detect",
             json!({"image": resource("image"), "classes": ["cat"]}),
@@ -1000,7 +1009,7 @@ impl ProfileRun<'_> {
                 let call = if personal_voice {
                     personal_voice_request(&exact)
                 } else {
-                    base_request(*api_type, &exact)
+                    base_request(*api_type, &exact, &self.profile.provider_profile_id)
                 };
                 let Some(lowered) = self
                     .record_request(snapshot, format!("{key}|request"), &exact, &call)
@@ -1057,7 +1066,11 @@ impl ProfileRun<'_> {
                         snapshot,
                         format!("{key}|variant:{}", variant.name),
                         &variant_exact,
-                        &base_request(ApiType::Llm, &variant_exact),
+                        &base_request(
+                            ApiType::Llm,
+                            &variant_exact,
+                            &self.profile.provider_profile_id,
+                        ),
                     )
                     .await;
                 }
@@ -1084,6 +1097,7 @@ async fn profile_run<'a>(
     codecs: &'a CodecRegistry,
     profile_id: &str,
     credential_kind: Option<CredentialKind>,
+    discovered_ids: Option<&[&str]>,
 ) -> ProfileRun<'a> {
     let default_adapter = registry
         .profiles()
@@ -1147,8 +1161,9 @@ async fn profile_run<'a>(
         health: ProviderHealthState::Healthy,
         models,
     };
-    let discovery = match &binding.profile.default_inventory {
-        Some(inventory) if binding.profile.discovery_mode == DiscoveryMode::CatalogOnly => {
+    let discovery = match (discovered_ids, &binding.profile.default_inventory) {
+        (Some(ids), _) => samples(ids.iter().map(|id| discovered(id)).collect()),
+        (_, Some(inventory)) if binding.profile.discovery_mode == DiscoveryMode::CatalogOnly => {
             inventory.clone()
         }
         _ if profile_id == super::zone_aicc::ZONE_AICC_PROVIDER_PROFILE_ID => {
@@ -1251,6 +1266,181 @@ fn digest(value: &Value) -> String {
 }
 
 #[tokio::test]
+async fn deepseek_1214_sends_the_discovered_name_and_image_at_each_effort() {
+    let catalog = catalog();
+    let registry = builtin_provider_registry(&catalog).unwrap();
+    let codecs = registry.codecs();
+    for (provider, id, efforts) in [
+        (
+            "deepseek",
+            "deepseek-flash",
+            &["none", "low", "high", "max"][..],
+        ),
+        ("deepseek", "deepseek-v4-flash", &["high"][..]),
+        ("deepseek", "deepseek-v4-flash-vision-exp", &["high"][..]),
+        (
+            "openrouter",
+            "deepseek/deepseek-v4.1-flash-1214",
+            &["low", "high", "max"][..],
+        ),
+    ] {
+        let run = profile_run(&catalog, &registry, &codecs, provider, None, Some(&[id])).await;
+        assert_eq!(run.inventory.models.len(), 1);
+        for &effort in efforts {
+            let exact = format!("{id}:reasoning-{effort}@{INSTANCE}");
+            let mut request = LlmChatInvokeRequest::new(
+                &exact,
+                vec![AiMessage::new(
+                    AiRole::User,
+                    vec![
+                        AiContent::Text {
+                            text: "read this".into(),
+                        },
+                        AiContent::Image {
+                            source: ResourceRef::Base64 {
+                                mime: "image/png".into(),
+                                data_base64: PNG.into(),
+                            },
+                        },
+                    ],
+                )],
+            );
+            request.temperature = Some(0.4);
+            let call = run
+                .lower(&exact, &AiccCall::ChatCompletionsCreate(request))
+                .await
+                .unwrap();
+            assert_eq!(call.origin_model_id, "deepseek-v4.1-flash-20261214");
+            assert_eq!(call.operation, OPENAI_RESPONSES_OPERATION_ID);
+            let HttpBody::Json(body) = run.encode(&call).unwrap().body else {
+                panic!("expected JSON");
+            };
+            assert_eq!(body["model"], id);
+            assert_eq!(body["reasoning"]["effort"], effort);
+            let image = &body["input"][0]["content"][1];
+            assert_eq!(image["type"], "input_image");
+            assert_eq!(image["image_url"], format!("data:image/png;base64,{PNG}"));
+            if provider == "openrouter" {
+                assert_eq!(body["modalities"], json!(["text"]));
+            } else {
+                assert_eq!(body.get("temperature").is_some(), effort == "none");
+                assert!(body.get("store").is_none());
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn deepseek_1214_usecases_distinguish_direct_routes_from_fallback() {
+    use crate::routing::usecase::{resolve, LayerId, UsecaseLayers};
+    use buckyos_api::{AiccUsecaseRoute, AICC_FALLBACK_LLM};
+
+    let catalog = catalog();
+    let registry = builtin_provider_registry(&catalog).unwrap();
+    let codecs = registry.codecs();
+    let (tasks, _) = crate::service::default_logical_tree_for_test(&catalog);
+    let policy = PolicyEngine::new(EffectiveRoutingPolicy::default(), Quota).unwrap();
+    let mut layers = UsecaseLayers::default();
+    layers.layers.push((
+        LayerId::Zone,
+        BTreeMap::from([(
+            AICC_FALLBACK_LLM.into(),
+            AiccUsecaseRoute {
+                enabled: Some(true),
+                ..Default::default()
+            },
+        )]),
+    ));
+    let caller = CallerIdentity {
+        tenant_id: "tenant".into(),
+        user_id: "user".into(),
+        app_id: None,
+    };
+    let pro = "deepseek-v4-pro";
+    let flash = "deepseek-flash";
+    for (provider, ids, expected) in [
+        ("deepseek", &[flash][..], 14),
+        ("deepseek", &[pro, flash][..], 14),
+        ("deepseek", &[pro][..], 3),
+        ("openrouter", &["deepseek/deepseek-v4.1-flash-1214"][..], 12),
+    ] {
+        let run = profile_run(&catalog, &registry, &codecs, provider, None, Some(ids)).await;
+        let router = Router::new(&run.models, &policy, &run.runtime);
+        let mut covered = 0;
+        for task in tasks
+            .iter()
+            .filter(|task| task.usecase && task.path != AICC_FALLBACK_LLM)
+        {
+            let path = task.path.as_str();
+            let mut request =
+                RoutingRequest::new("trace", "request", path, task.api_type, caller.clone());
+            let direct = resolve(&router, &layers, &request, false);
+            let needs_none = matches!(path, "llm.translate" | "llm.swift");
+            if ids == [pro] {
+                assert_eq!(
+                    direct.is_ok(),
+                    matches!(path, "llm.plan" | "llm.code" | "llm.research"),
+                    "{path}"
+                );
+            }
+            if provider == "openrouter" && needs_none {
+                assert!(direct.is_err());
+                let fallback = resolve(&router, &layers, &request, true).unwrap();
+                assert!(fallback.coverage);
+                assert!(fallback
+                    .decision
+                    .selected
+                    .exact_model
+                    .contains(":reasoning-high@"));
+            }
+            if let Ok(route) = direct {
+                covered += 1;
+                assert!(task.essential);
+                let selected = route.decision.selected;
+                let use_pro = ids == [pro]
+                    || (ids.contains(&pro) && matches!(path, "llm.plan" | "llm.research"));
+                assert_eq!(
+                    selected.origin_model_id,
+                    if use_pro {
+                        pro
+                    } else {
+                        "deepseek-v4.1-flash-20261214"
+                    },
+                    "{path}"
+                );
+                if task.api_type == ApiType::Llm && !use_pro {
+                    let preset = if needs_none { "none" } else { "high" };
+                    assert!(
+                        selected
+                            .exact_model
+                            .contains(&format!(":reasoning-{preset}@")),
+                        "{path}"
+                    );
+                }
+            }
+            if provider == "deepseek" && matches!(path, "llm.explore" | "llm.research") {
+                request.requirements.web_search = true;
+                assert!(resolve(&router, &layers, &request, true).is_err());
+                request.requirements.web_search = false;
+            }
+            if matches!(path, "llm.plan" | "llm.research") {
+                request.requirements.vision = true;
+                let vision = resolve(&router, &layers, &request, true);
+                if ids == [pro] {
+                    assert!(vision.is_err());
+                } else {
+                    assert_eq!(
+                        vision.unwrap().decision.selected.origin_model_id,
+                        "deepseek-v4.1-flash-20261214"
+                    );
+                }
+            }
+        }
+        assert_eq!(covered, expected, "{ids:?}");
+    }
+}
+
+#[tokio::test]
 async fn builtin_provider_wire_snapshots_are_stable() {
     let catalog = catalog();
     let registry = builtin_provider_registry(&catalog).unwrap();
@@ -1268,10 +1458,17 @@ async fn builtin_provider_wire_snapshots_are_stable() {
             credential_kinds.push(Some(CredentialKind::GlmJwt));
         }
         for credential_kind in credential_kinds {
-            profile_run(&catalog, &registry, &codecs, profile_id, credential_kind)
-                .await
-                .record(&mut snapshot)
-                .await;
+            profile_run(
+                &catalog,
+                &registry,
+                &codecs,
+                profile_id,
+                credential_kind,
+                None,
+            )
+            .await
+            .record(&mut snapshot)
+            .await;
         }
     }
 

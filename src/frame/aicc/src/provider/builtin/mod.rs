@@ -322,7 +322,7 @@ mod wp08d_tests {
                 model_drivers: vec![
                     driver("openai", "router-model"),
                     driver("claude", "router-model"),
-                    driver("deepseek", "deepseek-fixture"),
+                    super::builtin_model_driver("deepseek"),
                     driver("qwen", "qwen-fixture"),
                     driver("gemini", "gemini-fixture"),
                     kimi_model_driver(),
@@ -410,7 +410,7 @@ mod wp08d_tests {
             .chain(kimi_catalog_files())
             .chain(glm_catalog_files())
             .chain(
-                super::builtin_catalog_files(&["minimax", "xai"])
+                super::builtin_catalog_files(&["deepseek", "minimax", "xai"])
                     .into_iter()
                     .filter(|file| file.kind == crate::catalog::CatalogKind::ModelDriver),
             )
@@ -420,7 +420,6 @@ mod wp08d_tests {
         for model_driver in [
             driver("openai", "gpt-5.6"),
             driver("claude", "claude-fixture"),
-            driver("deepseek", "deepseek-fixture"),
             driver("gemini", "gemini-fixture"),
             driver("qwen", "qwen-fixture"),
         ] {

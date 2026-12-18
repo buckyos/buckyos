@@ -74,7 +74,7 @@ function defaultInstance(
     kimi: "kimi-chat",
     openrouter: "openrouter-responses",
     glm: "glm-chat",
-    deepseek: "deepseek-responses",
+    deepseek: "openai-responses",
     doubao: "doubao-responses",
     "doubao-agent-plan": "doubao-responses",
     "doubao-speech": "doubao-responses",

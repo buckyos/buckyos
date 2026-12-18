@@ -1,7 +1,7 @@
 {
   "schema_version": 3,
-  "baseline_revision": "2026-12-13.1",
-  "checked_at": "2026-12-13",
+  "baseline_revision": "2026-12-18.1",
+  "checked_at": "2026-12-18",
   "canonical_api_types": [
     "decision",
     "llm",
@@ -2558,6 +2558,36 @@
       },
       "rules": [
         {
+          "model_pattern": "deepseek/deepseek-v4.1-flash-1214",
+          "status": "active",
+          "source_status": "openrouter_models_api_runtime_membership_intersected_with_publisher_capability",
+          "api_types": [
+            "llm",
+            "vision.ocr",
+            "vision.caption"
+          ],
+          "methods": [
+            "chat.completions.create",
+            "vision.ocr",
+            "vision.caption"
+          ],
+          "input_kinds": [
+            "text",
+            "image"
+          ],
+          "output_kinds": [
+            "text",
+            "json",
+            "tool_call"
+          ],
+          "source_urls": [
+            "https://openrouter.ai/deepseek/deepseek-v4.1-flash-1214",
+            "https://openrouter.ai/api/v1/models?output_modalities=all",
+            "https://openrouter.ai/docs/api_reference/responses/tool-calling"
+          ],
+          "evidence_summary": "Checked 2026-12-18. The dated Flash 1214 catalog entry supports text and image input, text output, structured outputs, reasoning and tools. The batch and TEE entries are separate endpoints."
+        },
+        {
           "model_pattern": "openai/gpt-6.3-astra",
           "status": "active",
           "source_status": "openrouter_models_api_runtime_membership_intersected_with_publisher_capability",
@@ -3351,7 +3381,7 @@
       "provider_driver": "deepseek",
       "provider_profile_id": "deepseek",
       "protocol_adapter_ids": [
-        "deepseek-responses"
+        "openai-responses"
       ],
       "model_driver_ids": [
         "deepseek"
@@ -3364,17 +3394,21 @@
       },
       "source_urls": [
         "https://api-docs.deepseek.com/api/create-response/",
-        "https://api-docs.deepseek.com/api/list-models/"
+        "https://api-docs.deepseek.com/api/list-models/",
+        "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/",
+        "https://api-docs.deepseek.com/zh-cn/news/news261214/",
+        "https://api-docs.deepseek.com/zh-cn/guides/responses_api/",
+        "https://api-docs.deepseek.com/zh-cn/guides/vision/"
       ],
       "protocol_evidence": {
-        "documentation_version": "official documentation checked 2026-09-04",
+        "documentation_version": "Flash 1214 and Pro 0813 checked 2026-12-18",
         "streaming_semantics": "Responses streams semantic SSE events ending in a response terminal event without data: [DONE].",
         "async_operation_semantics": "The Responses API is stateless and does not store background response tasks.",
         "usage_semantics": "The terminal response object contains input, output and total token usage.",
         "input_output_formats": "Responses accepts string or input-item arrays, documented tools and model-specific image input.",
         "item_request_batch_limits": "Only input item types published by DeepSeek are accepted.",
-        "image_audio_video_limits": "Image input applies only to the documented vision model; file input is unsupported.",
-        "context_output_limits": "The authenticated catalog and model pages define physical-model limits.",
+        "image_audio_video_limits": "Flash accepts JPEG, PNG, GIF and WebP in messages and tool outputs. The image OCR path does not upload files. Pro is text-only.",
+        "context_output_limits": "Flash 1214 supports 1048576 context tokens and up to 393216 output tokens.",
         "region_restrictions": "Availability follows the DeepSeek API service endpoint.",
         "account_tier_restrictions": "Concurrency, balance and model access are account dependent.",
         "preview_allowlist": "Only models returned by /models are eligible."
@@ -3397,6 +3431,26 @@
             "https://api-docs.deepseek.com/updates/"
           ],
           "evidence_summary": "DeepSeek documents this legacy name as a moving alias for a physical model's thinking mode."
+        },
+        {
+          "model_pattern": "deepseek-v4-flash",
+          "action": "alias",
+          "physical_model_id": "deepseek-flash",
+          "reason": "logical_alias",
+          "source_urls": [
+            "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/"
+          ],
+          "evidence_summary": "The legacy Flash name is served by Flash 1214 and shares its physical test coverage."
+        },
+        {
+          "model_pattern": "deepseek-v4-flash-vision-exp",
+          "action": "alias",
+          "physical_model_id": "deepseek-flash",
+          "reason": "logical_alias",
+          "source_urls": [
+            "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/"
+          ],
+          "evidence_summary": "The legacy Flash name is served by Flash 1214 and shares its physical test coverage."
         }
       ],
       "rules": [
@@ -3424,12 +3478,77 @@
             "tool_call"
           ],
           "source_urls": [
-            "https://api-docs.deepseek.com/api/create-response/"
+            "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/",
+            "https://api-docs.deepseek.com/zh-cn/guides/responses_api/",
+            "https://api-docs.deepseek.com/zh-cn/guides/vision/",
+            "https://api-docs.deepseek.com/zh-cn/news/news261214/"
           ],
-          "evidence_summary": "DeepSeek Flash supports the documented Responses image input in addition to text generation."
+          "evidence_summary": "Flash 1214 accepts images and text and can read text from screenshots. The Responses API returns text and tool calls."
         },
         {
-          "model_pattern": "*",
+          "model_pattern": "deepseek-v4-flash",
+          "status": "active",
+          "source_status": "deepseek_models_api_runtime_membership",
+          "api_types": [
+            "llm",
+            "vision.ocr",
+            "vision.caption"
+          ],
+          "methods": [
+            "chat.completions.create",
+            "vision.ocr",
+            "vision.caption"
+          ],
+          "input_kinds": [
+            "text",
+            "image"
+          ],
+          "output_kinds": [
+            "text",
+            "json",
+            "tool_call"
+          ],
+          "source_urls": [
+            "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/",
+            "https://api-docs.deepseek.com/zh-cn/guides/responses_api/",
+            "https://api-docs.deepseek.com/zh-cn/guides/vision/",
+            "https://api-docs.deepseek.com/zh-cn/news/news261214/"
+          ],
+          "evidence_summary": "Flash 1214 accepts images and text and can read text from screenshots. The Responses API returns text and tool calls."
+        },
+        {
+          "model_pattern": "deepseek-v4-flash-vision-exp",
+          "status": "active",
+          "source_status": "deepseek_models_api_runtime_membership",
+          "api_types": [
+            "llm",
+            "vision.ocr",
+            "vision.caption"
+          ],
+          "methods": [
+            "chat.completions.create",
+            "vision.ocr",
+            "vision.caption"
+          ],
+          "input_kinds": [
+            "text",
+            "image"
+          ],
+          "output_kinds": [
+            "text",
+            "json",
+            "tool_call"
+          ],
+          "source_urls": [
+            "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/",
+            "https://api-docs.deepseek.com/zh-cn/guides/responses_api/",
+            "https://api-docs.deepseek.com/zh-cn/guides/vision/",
+            "https://api-docs.deepseek.com/zh-cn/news/news261214/"
+          ],
+          "evidence_summary": "Flash 1214 accepts images and text and can read text from screenshots. The Responses API returns text and tool calls."
+        },
+        {
+          "model_pattern": "deepseek-v4-pro",
           "status": "active",
           "source_status": "deepseek_models_api_runtime_membership",
           "api_types": [
@@ -3447,9 +3566,10 @@
             "tool_call"
           ],
           "source_urls": [
-            "https://api-docs.deepseek.com/api/create-response/"
+            "https://api-docs.deepseek.com/zh-cn/quick_start/pricing/",
+            "https://api-docs.deepseek.com/zh-cn/guides/responses_api/"
           ],
-          "evidence_summary": "DeepSeek Responses capability follows the official per-model compatibility table."
+          "evidence_summary": "V4-Pro-0813 accepts text only. No vision capabilities are inferred for other catalog entries."
         }
       ]
     },

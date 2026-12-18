@@ -249,9 +249,9 @@ AiMessage{role: user}              恢复、接手、压缩都从快照与 workl
 
 ### 6.4 媒体块（`input.media`）
 
-与模板无关，由接收批次的 context 的 `input.media` 机械决定：`reference`（默认）只有文本；`inline` 在文本块之后按消息顺序、附件顺序为 `image` / `document` 附件追加 `Image{source: named_object}` / `Document{source: named_object, title}` 块，每批最多 8 个，其余只保留文本引用。两种取值下文本块相同。worklog 的 `user_message` 只记文本，新 run 重建的历史因此只有文本。
+与模板无关，由接收批次的 context 的 `input.media` 机械决定：`reference`（默认）只有文本；`inline` 在文本块之后按消息顺序、附件顺序为 `image` / `document` 附件追加 `Image{source: named_object}` / `Document{source: named_object, title}` 块，每批最多 8 个，其余只保留文本引用。两种取值下文本块相同。worklog 的 `user_message` 只记文本。通过 worklog 重建历史时只恢复文本引用，直接继承上一轮完整快照的历史时仍保留其中的图片。
 
-`inline` 的请求被 provider 拒绝（永久或未知的 provider 错误：模型不接受图片 / 文档，或对象不可读）时，Session 机械降级一次：去掉该 run 中 user 消息的媒体块，在其文本末尾追加一行说明，发布改写后的快照并重试；快照的 `host.libopendan.media_degraded = true` 记录它已发生，同一个 run 不再降级。文本自足保证附件仍可按 ObjId / 路径读取。
+当请求带有当前图片、历史图片或工具结果图片时，AICC 要求所选模型和兜底模型都支持视觉。provider 拒绝请求后，Session 保留图片，不重试纯文本版本。遇到永久或未知的 provider 错误时，只有 user 消息中能识别为文档的 `Document` 块可以改为引用。Session 在文本末尾追加说明，保留 ObjId 或路径，发布改写后的快照并重试一次。快照的 `host.libopendan.media_degraded = true` 记录本次降级。
 
 ### 6.5 UI Session 的 chat 格式
 

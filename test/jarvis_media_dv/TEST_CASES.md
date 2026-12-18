@@ -27,6 +27,24 @@
 | `generated_video_extension` | 图片生成视频 → 无附件延长刚生成的视频 | content/source task/Provider continuation 状态持久恢复 |
 | `fresh_video_extension` | 上传用户视频 → 要求延长 | 原生续写不可用时采用合理替代并给出用户可读说明 |
 
+### DeepSeek Flash 1214 双图追问（单独选择）
+
+`deepseek_flash_1214` 仅用于 msg-center，单独指定 `--case` 才会执行。`all` 和 `linked` 默认均跳过。在 `test/jarvis_media_dv` 运行以下命令可以离线检查用例和发送计划。
+
+```bash
+pnpm exec deno run --cached-only self_check.ts
+pnpm test -- --dry-run --gateway-url http://127.0.0.1:3180 --transport msg-center --case deepseek_flash_1214 --provider deepseek --no-judge
+```
+
+1. `read_pair` 在内存生成两张模拟界面 PNG，四组随机六位数各不相同。Jarvis 按附件顺序回复两张图的上排数字，回复包含任一下排数字即失败。
+2. `second_difference` 在同一会话中追问，不附图。回复应含第二张图的下排数字，不能混入其他三组数字。这样可排除直接照抄上一条可见回复。内部工具可能已经读过下排，是否在追问时重新读图仍需查执行记录。
+
+在有真实调用授权和费用预算的隔离 Zone 中，按 [README](README.md) 配置登录、Agent DID 和 `finance.caller_app_ids`。将示例地址换成测试网关，去掉 `--dry-run`。分别验证原厂与 OpenRouter，后者改用 `--provider openrouter`。参数仅声明期望覆盖，实际选型由 Zone 路由决定。
+
+- 按 `summary.json` 的 `run_id:msg-center:deepseek_flash_1214:step_id` 核对 AICC `trace.query`，再用 `task_id` 对照 `finance.events`。分别记录 Jarvis 回答用的 `llm.chat`、`llm_understand_media` 读图用的 `llm.vision` 各自的实例、精确模型和库存 `origin_model_id`。读图工具可能按 `route.resolve` 给出的精确模型发起推理。缺少关联或读图证据时记为未验证，不能靠时间接近推断。
+- 记录 `results[].elapsed_ms`、工具执行轮数、路由兜底和是否发生丢图重试。将 `finance.events[].actual_cost_usd` 与渠道用量核对，缺失费用标为未知。文本降级成功不能证明看到了图片。
+- **第三步需要单独授权。** 在隔离的原生运行时中，将只含新随机码的测试窗口授权给只读工具，确认可限制窗口范围后执行一次视觉观察。检查 OpenDAN 工具记录与模型请求里相同的 `call_id`，确认 `function_call_output.output[]` 包含 `input_image`，再核对回复中的新码。只有文字描述、浏览器截图文件路径或未授权的环境均不能算通过。前两步不会请求桌面权限。报告只保留检查结论和计量数据，禁止写入截图、图像数据或私有推理状态。
+
 ## 四类媒体转换矩阵（matrix）
 
 每个格子都是独立 scenario；msg-center 使用每轮唯一的命名会话。这里的跨模态转换关注用户语义目标：例如“图片 → 音频”是根据图片生成语音讲解，“音频 → 图片”是根据音频内容生成配图。

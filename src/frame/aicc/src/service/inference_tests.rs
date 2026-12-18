@@ -35,6 +35,77 @@ fn mime_of(source: &ResourceRef) -> Option<String> {
     }
 }
 
+#[test]
+fn vision_is_required_for_chat_images_including_history_and_tool_results() {
+    use buckyos_api::{AiContent, AiMessage, AiRole, AiToolResultContent};
+
+    let text = AiMessage::text(AiRole::User, "see attachment photo.png (obj_id:...)");
+    let image = AiMessage::new(
+        AiRole::User,
+        vec![AiContent::Image {
+            source: ResourceRef::url("https://example.com/screenshot".into(), None),
+        }],
+    );
+    let tool = AiMessage::new(
+        AiRole::Tool,
+        vec![AiContent::ToolResult {
+            call_id: "read-1".into(),
+            content: vec![AiToolResultContent::Image {
+                source: ResourceRef::named_object(ndn_lib::ObjId::new_by_raw(
+                    "cyfile".into(),
+                    vec![1; 32],
+                )),
+            }],
+            is_error: false,
+        }],
+    );
+    for (messages, has_image) in [
+        (vec![text.clone()], false),
+        (vec![image.clone()], true),
+        (vec![image, text.clone()], true),
+        (vec![tool, text], true),
+    ] {
+        let mut request = LlmChatHelperRequest::new("llm.plan", messages);
+        request.requirements.tool_call = true;
+        for explicit in [false, true] {
+            request.requirements.vision = explicit;
+            let input = route_input_for_call(&AiccCall::HelperLlmChat(request.clone())).unwrap();
+            assert_eq!(input.requirements.vision, explicit || has_image);
+            assert!(input.requirements.tool_call);
+        }
+        let exact =
+            AiccCall::ChatCompletionsCreate(LlmChatInvokeRequest::new("m@p", request.messages));
+        assert_eq!(
+            route_input_for_call(&exact).unwrap().requirements.vision,
+            has_image
+        );
+    }
+}
+
+#[test]
+fn vision_is_checked_against_materialized_documents_including_tool_results() {
+    for in_tool in [false, true] {
+        let typed = llm_request(&[("image/webp", in_tool)]);
+        assert!(route_input_for_call(&typed).unwrap().requirements.vision);
+        let untyped = llm_request(&[(DEFAULT_RESOURCE_MIME, in_tool)]);
+        assert!(has_untyped_documents(&untyped));
+        assert!(!route_input_for_call(&untyped).unwrap().requirements.vision);
+        assert_eq!(
+            media_the_model_cannot_take(&untyped, &[], |_| Some("image/png".into())),
+            Some(("image/png".into(), buckyos_api::features::VISION))
+        );
+    }
+    for (hint, untyped) in [
+        (None, true),
+        (Some(DEFAULT_RESOURCE_MIME), true),
+        (Some("image/png"), false),
+    ] {
+        let url = ResourceRef::url("https://example.com/doc".into(), hint.map(str::to_owned));
+        let call = AiccCall::VisionOcr(VisionOcrRequest::new("m@p", url));
+        assert_eq!(has_untyped_documents(&call), untyped);
+    }
+}
+
 /// The capabilities a model claiming every input kind keeps behind one
 /// protocol client's LLM binding (`retain_supported_features`).
 fn route_capabilities(adapter_id: &str, operation_id: &str) -> Vec<String> {

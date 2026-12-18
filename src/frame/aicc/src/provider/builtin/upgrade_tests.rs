@@ -221,7 +221,7 @@ fn overrides_provider_failures_and_aliases_are_terminal_and_isolated() {
             .unwrap(),
         Ok(ModelIdentity {
             model_driver_id: "deepseek".into(),
-            model_id: "deepseek-v4.1-flash".into()
+            model_id: "deepseek-v4.1-flash-20261214".into()
         })
     );
     assert_eq!(
@@ -269,7 +269,27 @@ fn deepseek_inventory_uses_provider_metadata_for_aliases_and_exclusions() {
             .iter()
             .find(|model| model.provider_model_id == provider_model_id)
             .unwrap();
-        assert_eq!(model.origin_model_id, "deepseek-v4.1-flash");
+        assert_eq!(model.origin_model_id, "deepseek-v4.1-flash-20261214");
+        assert_eq!(
+            model
+                .variants
+                .iter()
+                .map(|v| v.name.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "reasoning-high",
+                "reasoning-low",
+                "reasoning-max",
+                "reasoning-none"
+            ]
+        );
+        assert_eq!(model.capabilities["vision"], true);
+        assert!(!model.capabilities.contains_key("web_search"));
+        let pricing = &model.pricing.as_ref().unwrap().value;
+        assert_eq!(pricing.currency, "USD");
+        assert!(close(pricing.input_token, 1.5e-7));
+        assert!(close(pricing.output_token, 6e-7));
+        assert!(close(pricing.cache_input_token, 3e-9));
         assert!(matches!(
             model.identity_source,
             ModelIdentitySource::Provider
@@ -281,11 +301,118 @@ fn deepseek_inventory_uses_provider_metadata_for_aliases_and_exclusions() {
         .find(|model| model.provider_model_id == "deepseek-v4-pro")
         .unwrap();
     assert_eq!(pro.origin_model_id, "deepseek-v4-pro");
+    assert!(!pro.capabilities.contains_key("vision"));
     assert!(matches!(pro.identity_source, ModelIdentitySource::Catalog));
     assert!(inventory.models.iter().all(|model| !matches!(
         model.provider_model_id.as_str(),
         "deepseek-chat" | "deepseek-reasoner"
     )));
+}
+
+#[test]
+fn deepseek_1214_refresh_changes_the_uid_but_keeps_exact_bindings() {
+    let catalog = catalog();
+    let providers = builtin_provider_registry(&catalog).unwrap();
+    let profile = providers
+        .profiles()
+        .find(|profile| profile.provider_profile_id == "deepseek")
+        .unwrap();
+    let build = |config: &ProviderInstanceConfig| {
+        InventoryBuilder::build(
+            profile,
+            config,
+            discovery(&["deepseek-flash"]),
+            &catalog,
+            &providers.codecs(),
+        )
+        .unwrap()
+    };
+    let mut config = instance(profile, "official");
+    config.instance_rules = Some(buckyos_api::ProviderInstanceRules {
+        model_driver_overrides: BTreeMap::from([(
+            "deepseek-flash".into(),
+            "deepseek/deepseek-v4.1-flash".into(),
+        )]),
+        ..Default::default()
+    });
+    let cached: ProviderInventorySnapshot =
+        serde_json::from_slice(&serde_json::to_vec(&build(&config)).unwrap()).unwrap();
+    config.instance_rules = None;
+    let refreshed = build(&config);
+    assert_ne!(cached.models[0].model_uid, refreshed.models[0].model_uid);
+    for (inventory, origin) in [
+        (cached, "deepseek-v4.1-flash"),
+        (refreshed, "deepseek-v4.1-flash-20261214"),
+    ] {
+        let registry =
+            crate::service::builtin_registry_for_test(&catalog, &[inventory.as_model_inventory()]);
+        let exact = registry
+            .exact_model("deepseek-flash:reasoning-high@official")
+            .unwrap();
+        assert_eq!(exact.identity.origin_model_id, origin);
+    }
+}
+
+#[test]
+fn deepseek_1214_keeps_legacy_channels_and_family_bindings_distinct() {
+    let catalog = catalog();
+    let providers = builtin_provider_registry(&catalog).unwrap();
+    let inventory = |provider: &str, id: &str| {
+        let profile = providers
+            .profiles()
+            .find(|profile| profile.provider_profile_id == provider)
+            .unwrap();
+        InventoryBuilder::build(
+            profile,
+            &instance(profile, provider),
+            discovery(&[id]),
+            &catalog,
+            &providers.codecs(),
+        )
+        .unwrap()
+        .as_model_inventory()
+    };
+    let new = [
+        inventory("deepseek", "deepseek-flash"),
+        inventory("openrouter", "deepseek/deepseek-v4.1-flash-1214"),
+    ];
+    let old = [
+        inventory("bailian", "deepseek-v4.1-flash-1214"),
+        inventory("sn", "deepseek-v4.1-flash-1017"),
+    ];
+    let bailian = old[0]
+        .models
+        .iter()
+        .find(|model| model.provider_model_id == "deepseek-v4.1-flash-1214")
+        .unwrap();
+    assert_eq!(bailian.origin_model_id, "deepseek-v4.1-flash");
+    assert_eq!(bailian.variants.len(), 4);
+    let instances = |stocks: &[crate::model::ProviderInventory], path: &str| {
+        crate::service::builtin_registry_for_test(&catalog, stocks)
+            .resolve_candidates(path, ApiType::Llm)
+            .unwrap()
+            .candidates
+            .into_iter()
+            .map(|candidate| candidate.model.identity.provider_instance_name)
+            .collect::<BTreeSet<_>>()
+    };
+    let both = [new.as_slice(), old.as_slice()].concat();
+    let current = "llm.deepseek-v4-1-flash-20261214";
+    let legacy = "llm.deepseek-v4-1-flash";
+    assert_eq!(
+        instances(&both, current),
+        BTreeSet::from(["deepseek".into(), "openrouter".into()])
+    );
+    assert_eq!(
+        instances(&both, legacy),
+        BTreeSet::from(["bailian".into(), "sn".into()])
+    );
+    assert_eq!(
+        instances(&new, "llm.deepseek-flash:none"),
+        BTreeSet::from(["deepseek".into()])
+    );
+    assert!(instances(&new, legacy).is_empty());
+    assert!(instances(&old, current).is_empty());
 }
 
 #[tokio::test]

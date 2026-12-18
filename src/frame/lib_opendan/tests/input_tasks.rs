@@ -722,10 +722,8 @@ async fn a_kept_run_can_wait_for_another_task() {
     assert_eq!(sd.state().unwrap().turns_completed, 1);
 }
 
-/// `inline` media refused by the provider: the session removes the blocks,
-/// says so in the text and retries once; the attachment stays locatable.
 #[tokio::test]
-async fn refused_inline_media_degrades_to_references_once() {
+async fn refused_inline_images_are_never_retried_as_text() {
     let env = Env::new();
     let mut spec = work_spec("look at the picture");
     spec.prompt.input.media = InputMedia::Inline;
@@ -739,16 +737,66 @@ async fn refused_inline_media_degrades_to_references_once() {
     let posted = PostedInput::msg(APP, m, MsgDelivery::default()).unwrap();
     libopendan::post_input(env.agent().as_ref(), sd.sid(), &posted).await.unwrap();
     let llm = ScriptedLlm::fallible(move |req, _| {
-        let user = req.messages.iter().rev().find(|m| m.role == AiRole::User).unwrap();
-        if user.content.iter().any(|c| matches!(c, AiContent::Image { .. })) {
+        let user = req
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.role == AiRole::User)
+            .unwrap();
+        assert!(user
+            .content
+            .iter()
+            .any(|c| matches!(c, AiContent::Image { .. })));
+        Err(llm_context::error::LLMComputeError::Provider {
+            failure: llm_context::error::ProviderFailure::Permanent,
+            message: "image input is not supported by this model".into(),
+        })
+    });
+    let r = drive(&sd, &env.deps(llm.clone()), StopWhen::Finished).await;
+    assert!(matches!(r, DriveResult::Error { .. }), "{r:?}");
+    assert_eq!(llm.count(), 1);
+}
+
+#[tokio::test]
+async fn refused_inline_documents_degrade_to_references_once() {
+    let env = Env::new();
+    let mut spec = work_spec("read the document");
+    spec.prompt.input.media = InputMedia::Inline;
+    let sd = env.create_work(spec).await;
+    let document = ndn_lib::ObjId::new(&format!("cyfile:{}", "b1".repeat(32))).unwrap();
+    let m = attach(
+        text_msg(
+            &parse_did(USER).unwrap(),
+            &parse_did(AGENT).unwrap(),
+            "what is this?",
+        ),
+        document.clone(),
+        Some("notes.pdf".into()),
+    );
+    let posted = PostedInput::msg(APP, m, MsgDelivery::default()).unwrap();
+    libopendan::post_input(env.agent().as_ref(), sd.sid(), &posted)
+        .await
+        .unwrap();
+    let llm = ScriptedLlm::fallible(move |req, _| {
+        let user = req
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.role == AiRole::User)
+            .unwrap();
+        if user
+            .content
+            .iter()
+            .any(|c| matches!(c, AiContent::Document { .. }))
+        {
             return Err(llm_context::error::LLMComputeError::Provider {
                 failure: llm_context::error::ProviderFailure::Permanent,
-                message: "image input is not supported by this model".into(),
+                message: "document input is not supported by this model".into(),
             });
         }
         let t = user.text_content();
         assert!(t.contains("blocks of this message were removed"), "{t}");
-        assert!(t.contains(&image.to_string()), "still locatable: {t}");
+        assert!(t.contains(&document.to_string()), "still locatable: {t}");
         Ok(text("cannot see it, reading the file instead"))
     });
     let r = drive(&sd, &env.deps(llm.clone()), StopWhen::Finished).await;

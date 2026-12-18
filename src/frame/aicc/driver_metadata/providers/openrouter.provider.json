@@ -25,6 +25,7 @@
     "anthropic/claude-sonnet-4.5": "claude/claude-sonnet-4-5-20250929",
     "anthropic/claude-haiku-5.5": "claude/claude-haiku-5-5",
     "anthropic/claude-haiku-4.5": "claude/claude-haiku-4-5-20251001",
+    "deepseek/deepseek-v4.1-flash-1214": "deepseek/deepseek-v4.1-flash-20261214",
     "minimax/hailuo-2.3": "minimax/MiniMax-Hailuo-2.3",
     "minimax/hailuo-3": "minimax/MiniMax-H3",
     "minimax/hailuo-3-max": "minimax/MiniMax-H3-Max",
@@ -990,7 +991,8 @@
       "variant": "reasoning-low",
       "match": {
         "origin_model_id": [
-          "deepseek-v4.1-flash"
+          "deepseek-v4.1-flash",
+          "deepseek-v4.1-flash-20261214"
         ],
         "variant": "reasoning-low"
       },
@@ -1006,6 +1008,7 @@
       "match": {
         "origin_model_id": [
           "deepseek-v4.1-flash",
+          "deepseek-v4.1-flash-20261214",
           "deepseek-v4-flash-vision-exp",
           "deepseek-v4-pro",
           "deepseek-v4-flash"
@@ -1024,6 +1027,7 @@
       "match": {
         "origin_model_id": [
           "deepseek-v4.1-flash",
+          "deepseek-v4.1-flash-20261214",
           "deepseek-v4-flash-vision-exp"
         ],
         "variant": "reasoning-max"

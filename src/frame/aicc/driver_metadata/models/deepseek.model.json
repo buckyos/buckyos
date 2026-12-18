@@ -73,6 +73,28 @@
       }
     },
     {
+      "id": "deepseek-v4.1-flash-20261214",
+      "parameter_scale": "flash",
+      "api_types": ["llm", "vision.ocr", "vision.caption"],
+      "capabilities": {
+        "streaming": true,
+        "tool_call": true,
+        "json_schema": true,
+        "vision": true,
+        "reasoning": true,
+        "max_context_tokens": 1048576,
+        "max_output_tokens": 393216
+      },
+      "llm": {
+        "spec": "deepseek-flash",
+        "effort": "high",
+        "default_effort": "high",
+        "supported_efforts": ["none", "low", "high", "max"],
+        "stability": "stable",
+        "weight": 41
+      }
+    },
+    {
       "id": "deepseek-v4.1-flash-economy",
       "parameter_scale": "flash",
       "api_types": ["llm", "vision.ocr", "vision.caption"],
@@ -141,6 +163,7 @@
   "relative_pricing": [
     {"id": "deepseek-v4-pro", "group": "token", "input_token": 1.0, "output_token": 3.0, "cache_input_token": 0.0333333333333},
     {"id": "deepseek-v4.1-flash", "group": "token", "input_token": 0.227272727273, "output_token": 0.909090909091, "cache_input_token": 0.00454545454545},
+    {"id": "deepseek-v4.1-flash-20261214", "group": "token", "input_token": 0.227272727273, "output_token": 0.909090909091, "cache_input_token": 0.00454545454545},
     {"id": "deepseek-v4.1-flash-economy", "group": "token", "input_token": 0.227272727273, "output_token": 0.909090909091, "cache_input_token": 0.00454545454545}
   ]
 }

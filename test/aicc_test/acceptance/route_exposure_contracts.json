@@ -1,9 +1,9 @@
 {
   "schema_version": 2,
-  "contract_revision": "2026-12-13.1",
-  "capability_baseline_revision": "2026-12-13.1",
-  "capability_cells_sha256": "e171b03fa5a277e2c49c236e44ea15eece895bed030983f9392a39c1317e2b11",
-  "logical_entrypoint_baseline_revision": "2026-12-13.1",
+  "contract_revision": "2026-12-18.1",
+  "capability_baseline_revision": "2026-12-18.1",
+  "capability_cells_sha256": "095bec8ff9d7378aa4324f42aaca9ea3988b66e189b1050cd30769ebad696afb",
+  "logical_entrypoint_baseline_revision": "2026-12-18.1",
   "profiles": [
     {
       "provider_driver": "typesafe",
@@ -305,6 +305,7 @@
       "provider_driver": "openrouter",
       "provider_profile_id": "openrouter",
       "covered_model_patterns": [
+  "deepseek/deepseek-v4.1-flash-1214",
   "openai/gpt-6.3-astra",
   "z-ai/glm-5.3-flash",
   "x-ai/grok-4.7",
@@ -327,6 +328,7 @@
         "logical_entrypoint_ref": "api_type_default"
       },
       "overrides": [
+  {"model_pattern": "deepseek/deepseek-v4.1-flash-1214", "api_type": "llm", "mode": "logical_routable", "logical_entrypoint": "llm.deepseek-flash"},
   {"model_pattern": "openai/gpt-6.3-astra", "api_type": "llm", "mode": "logical_routable", "logical_entrypoint": "llm.gpt-max"},
   {"model_pattern": "x-ai/grok-4.7", "api_type": "llm", "mode": "exact_only", "reason": "The xAI model family has no logical LLM mount; select its exact model."}
 ]
@@ -366,13 +368,34 @@
       "provider_profile_id": "deepseek",
       "covered_model_patterns": [
         "deepseek-flash",
-        "*"
+        "deepseek-v4-flash",
+        "deepseek-v4-flash-vision-exp",
+        "deepseek-v4-pro"
       ],
       "default_exposure": {
         "mode": "logical_routable",
         "logical_entrypoint_ref": "api_type_default"
       },
-      "overrides": []
+      "overrides": [
+        {
+          "model_pattern": "deepseek-flash",
+          "api_type": "llm",
+          "mode": "logical_routable",
+          "logical_entrypoint": "llm.deepseek-flash"
+        },
+        {
+          "model_pattern": "deepseek-v4-flash",
+          "api_type": "llm",
+          "mode": "logical_routable",
+          "logical_entrypoint": "llm.deepseek-flash"
+        },
+        {
+          "model_pattern": "deepseek-v4-flash-vision-exp",
+          "api_type": "llm",
+          "mode": "logical_routable",
+          "logical_entrypoint": "llm.deepseek-flash"
+        }
+      ]
     },
     {
       "provider_driver": "doubao-agent-plan",

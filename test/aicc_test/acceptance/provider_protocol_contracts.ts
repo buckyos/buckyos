@@ -4,6 +4,16 @@ import { fileURLToPath } from "node:url";
 import type { AcceptanceCase, ProviderModel } from "./types.ts";
 import { methodsForApiType } from "./canonical.ts";
 
+export const T15_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+export const T15_SCREENSHOT_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+
+const flashScreenshotModels = new Map([
+  ["deepseek.responses.v1", "deepseek-flash"],
+  ["openrouter.responses.v1", "deepseek/deepseek-v4.1-flash-1214"],
+]);
+
 export const REQUIRED_T15_PROVIDER_DRIVERS = [
   "openai",
   "claude",
@@ -1207,6 +1217,7 @@ export function validateProviderRequest(
   request: CapturedProviderRequest,
   apiType = contract.api_types[0],
   videoScenario?: VideoScenario,
+  selectionSeed?: string,
 ): string[] {
   const errors: string[] = [];
   if (request.method.toUpperCase() !== contract.http_method.toUpperCase()) {
@@ -1473,6 +1484,11 @@ export function validateProviderRequest(
     }
   }
   validateNestedProviderBody(contract, body, errors, requiredFields, apiType, videoScenario);
+  const flashModel = flashScreenshotModels.get(contract.id);
+  const screenshots = selectionSeed?.endsWith(".llm.tool-screenshots");
+  if (flashModel && (contract.id === "deepseek.responses.v1" || body.model === flashModel || screenshots)) {
+    validateFlashResponses(body, apiType, errors, screenshots ? flashModel : undefined);
+  }
   return errors;
 }
 
@@ -1828,6 +1844,109 @@ function validateNestedProviderBody(
       errors.push(
         "MiniMax non-instrumental music requires lyrics or lyrics_optimizer=true",
       );
+    }
+  }
+}
+
+function validateFlashResponses(
+  body: Record<string, unknown>,
+  apiType: string,
+  errors: string[],
+  screenshotModel?: string,
+): void {
+  const input = Array.isArray(body.input) ? body.input.map(recordValue) : [];
+  const calls = new Set<string>();
+  const pending = new Map<string, number>();
+  let userImages = 0;
+  input.forEach((item, index) => {
+    const path = `body field input[${index}]`;
+    if (!item) {
+      errors.push(`${path} must be an object`);
+      return;
+    }
+    const output = item.type === "function_call_output";
+    if (item.type === "function_call" || output) {
+      const id = item.call_id;
+      if (typeof id !== "string" || !id.trim()) return;
+      const allowed = ["type", "id", "status", "call_id", ...(output ? ["output"] : ["name", "arguments"])];
+      for (const key of Object.keys(item)) {
+        if (!allowed.includes(key)) errors.push(`${path}.${key} is not a function item field`);
+      }
+      if (!output) {
+        if (!pending.size) calls.clear();
+        if (calls.has(id)) errors.push(`${path}.call_id duplicates a function_call in this round`);
+        calls.add(id);
+        pending.set(id, index);
+        return;
+      }
+      if (!pending.delete(id)) {
+        errors.push(`${path}.call_id does not match a pending function_call`);
+      }
+    } else if (item.type === "reasoning") {
+      return;
+    } else if (
+      (item.type !== undefined && item.type !== "message") ||
+      typeof item.role !== "string" || !["user", "system", "developer", "assistant"].includes(item.role)
+    ) {
+      errors.push(`${path} is not a supported Flash input item`);
+      return;
+    }
+    const field = output ? "output" : "content";
+    const parts = item[field];
+    if (typeof parts === "string") return;
+    if (!Array.isArray(parts) || !parts.length) {
+      errors.push(`${path}.${field} must be a string or a non-empty content array`);
+      return;
+    }
+    parts.forEach((part, position) => {
+      const block = recordValue(part);
+      const at = `${path}.${field}[${position}]`;
+      if (!output && item.role === "assistant") {
+        if (block?.type !== "output_text" && block?.type !== "refusal") {
+          errors.push(`${at} is invalid in an assistant message`);
+        }
+      } else if (block?.type === "input_image") {
+        if (item.role === "user") userImages++;
+        if (body.model === "deepseek-v4-pro") errors.push(`${at} cannot be sent to the text-only Pro model`);
+        const png = output ? T15_SCREENSHOT_BASE64 : T15_PNG_BASE64;
+        if (block.image_url !== `data:image/png;base64,${png}`) {
+          errors.push(`${at}.image_url must carry the inline PNG fixture`);
+        }
+        if (block.detail !== undefined &&
+          (typeof block.detail !== "string" || !["low", "high", "original", "auto"].includes(block.detail))) {
+          errors.push(`${at}.detail is invalid`);
+        }
+        for (const key of Object.keys(block)) {
+          if (!["type", "image_url", "detail"].includes(key)) errors.push(`${at}.${key} is invalid for inline input_image`);
+        }
+      } else if (block?.type !== "input_text" || typeof block.text !== "string" ||
+        Object.keys(block).some((key) => key !== "type" && key !== "text")) {
+        errors.push(`${at} must be input_text or input_image`);
+      }
+    });
+  });
+  for (const index of pending.values()) {
+    errors.push(`body field input[${index}] is missing a matching function_call_output`);
+  }
+  if ((screenshotModel || ["vision.ocr", "vision.caption"].includes(apiType)) && userImages !== 1) {
+    errors.push("body field input must include exactly one user input_image for this fixture");
+  }
+  if (screenshotModel) {
+    if (body.model !== screenshotModel) errors.push(`body field model must equal ${screenshotModel}`);
+    if (input.length !== 5 || input[0]?.role !== "user" ||
+      input[1]?.type !== "function_call" || input[1].call_id !== "status-4827" || input[1].name !== "read_status" ||
+      input[2]?.type !== "function_call" || input[2].call_id !== "shot-4827" || input[2].name !== "read_screenshot") {
+      errors.push("body field input must preserve the original image and both parallel function_call items");
+    }
+    const shot = input[3];
+    if (shot?.type !== "function_call_output" || shot.call_id !== "shot-4827" ||
+      !Array.isArray(shot.output) || shot.output.length !== 1 || recordValue(shot.output[0])?.type !== "input_image") {
+      errors.push("body field input[3].output must return the screenshot as input_image for shot-4827");
+    }
+    const status = input[4];
+    if (status?.type !== "function_call_output" || status.call_id !== "status-4827" ||
+      !Array.isArray(status.output) || status.output.length !== 1 || recordValue(status.output[0])?.text !== "ready") {
+      errors.push("body field input[4].output must return the status text for status-4827");
     }
   }
 }
@@ -2726,6 +2845,17 @@ export function buildT15Manifest(
           ),
           mock_scenario: "success",
         } as AcceptanceCase);
+        const flashModel = flashScreenshotModels.get(contract.id);
+        if (apiType === "llm" && flashModel && provider.official_first_party_model_ids?.llm?.includes(flashModel)) {
+          cases.push({
+            ...common,
+            case_id: caseId(`t1.5.${provider.provider_driver}.${contract.id}.llm.tool-screenshots`),
+            tags: [...common.tags!, "tool_history", "tool_screenshots"],
+            model_selector: {kind: "exact", value: flashModel},
+            mock_scenario: "success",
+            expected_wire_fixture: `${contract.id}.request.tool-screenshots`,
+          } as AcceptanceCase);
+        }
         if (apiType === "image.txt2img") {
           const scopedModels = new Set([
             ...(provider.official_first_party_model_ids?.[apiType] ?? []),

@@ -1353,7 +1353,9 @@ impl ResourceManager {
                         .fetch(&parsed, self.limits.max_single_bytes)
                         .await?;
                     if let (Some(expected), Some(actual)) = (&metadata.mime, &fetched.mime) {
-                        if expected != actual {
+                        if expected != actual
+                            && !(actual.starts_with("image/") && mime_matches(expected, actual))
+                        {
                             return Err(ResourceError::new(
                                 ResourceFailure::MimeMismatch,
                                 "URL MIME does not match its hint",
@@ -1597,7 +1599,10 @@ impl ResourceManager {
                 ));
             }
         }
-        if metadata.mime.is_none() {
+        if metadata.mime.is_none()
+            || (metadata.mime.as_deref() == Some(DEFAULT_RESOURCE_MIME)
+                && detected_mime.is_some_and(|mime| mime.starts_with("image/")))
+        {
             metadata.mime = detected_mime.map(str::to_string);
         }
         self.ensure_mime_allowed(metadata.mime.as_deref())?;

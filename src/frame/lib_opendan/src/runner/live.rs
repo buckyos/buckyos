@@ -13,7 +13,7 @@ use agent_tool::xllm::{
     create_run_llm, hosted_waist_deps, rebuild_toolset, EffectiveConfig, LoopModel, RunRecord,
     RunStatus, XllmTask,
 };
-use buckyos_api::{AiContent, AiMessage, AiRole, AiToolResultContent};
+use buckyos_api::{AiContent, AiMessage, AiRole, AiToolResultContent, ResourceRef};
 use llm_context::deps::{Injection, LLMContextDeps, LlmClient, ToolManager};
 use llm_context::error::{LLMComputeError, ProviderFailure};
 use llm_context::outcome::{LLMContextOutcome, ResumeFill};
@@ -1044,10 +1044,6 @@ pub(super) async fn run_compacting(
     let mut successes = lc.rounds.successes();
     loop {
         let outcome = lc.ctx.run().await;
-        // `input.media = inline` and the provider refused the request (the
-        // model takes no images / documents, or an object is unreadable):
-        // degrade mechanically, once — drop the media blocks, say so in the
-        // text (which still locates every attachment) and run again.
         if let LLMContextOutcome::Error {
             error:
                 LLMComputeError::Provider {
@@ -1119,16 +1115,26 @@ pub(super) async fn run_compacting(
     }
 }
 
-/// Appended to a user message whose media blocks were removed.
-pub const MEDIA_DEGRADED_NOTE: &str = "[The image / document blocks of this message were removed because the model request was refused with them. Read the attachments listed above with tools if you need their content.]";
+pub const MEDIA_DEGRADED_NOTE: &str = "[The document blocks of this message were removed because the model request was refused with them. Read the attachments listed above with tools if you need their content.]";
+
+fn can_degrade_document(source: &ResourceRef, title: Option<&str>) -> bool {
+    let hint = match source {
+        ResourceRef::Base64 { mime, .. } => Some(mime.as_str()),
+        ResourceRef::Url { mime_hint, .. } => mime_hint.as_deref(),
+        ResourceRef::NamedObject { .. } => title,
+    };
+    crate::msg_parser::attachment_kind(None, hint, None) == "document"
+}
 
 fn strip_media(m: &mut AiMessage) -> bool {
     if m.role != AiRole::User {
         return false;
     }
     let before = m.content.len();
-    m.content
-        .retain(|c| !matches!(c, AiContent::Image { .. } | AiContent::Document { .. }));
+    m.content.retain(|part| {
+        !matches!(part, AiContent::Document { source, title }
+            if can_degrade_document(source, title.as_deref()))
+    });
     if m.content.len() == before {
         return false;
     }
@@ -1147,8 +1153,6 @@ fn strip_media(m: &mut AiMessage) -> bool {
     true
 }
 
-/// Remove the inline media blocks of the run's user messages and resume it.
-/// `None`: nothing to remove, or it was already done once for this run.
 fn degrade_inline_media(sh: &Arc<Shared>, lc: &LiveCtx) -> Result<Option<LLMContext>> {
     let mut snapshot = lc.ctx.snapshot();
     let mut meta = snapshot_host_meta(&snapshot);
@@ -1185,7 +1189,7 @@ fn degrade_inline_media(sh: &Arc<Shared>, lc: &LiveCtx) -> Result<Option<LLMCont
     lc.run
         .checkpoint_with_results(&ctx.snapshot(), Some(RunStatus::Running))?;
     log::warn!(
-        "session {}: provider refused run {run_id} with inline media; retrying once with references only",
+        "session {}: provider refused run {run_id} with inline documents; retrying once with document references",
         sh.dir.sid()
     );
     Ok(Some(ctx))

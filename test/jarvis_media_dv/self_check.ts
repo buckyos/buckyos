@@ -1,5 +1,9 @@
 import { parseToml } from "./config.ts";
 import { SCENARIOS } from "./scenarios.ts";
+import {
+  firstBottom, firstTop, PAIR_ASSETS, PAIR_CASE, screenshotPng, secondBottom, secondTop,
+} from "./screenshot_pair.ts";
+import { validateArtifactBytes } from "../aicc_test/acceptance/artifact_validation.ts";
 
 function check(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -28,6 +32,20 @@ check(
 
 const scenarioIds = SCENARIOS.map((scenario) => scenario.id);
 check(scenarioIds.length === new Set(scenarioIds).size, "scenario ids must be unique");
+const pair = SCENARIOS.find((scenario) => scenario.id === PAIR_CASE);
+check(pair?.steps.length === 2, "the screenshot case needs two steps");
+const [readPair, followup] = pair.steps;
+check(readPair.attachments?.join() === PAIR_ASSETS.join(), "screenshot order changed");
+check(!followup.attachment && !followup.attachments, "the follow-up must use history");
+const codes = [firstTop, secondTop, firstBottom, secondBottom];
+check(new Set(codes).size === 4, "screenshot codes must be distinct");
+check(!codes.some((code) => pair.steps.some((step) => step.prompt.includes(code))), "code in prompt");
+check(readPair.expect.textNone?.includes(secondBottom), "follow-up answer exposed in first reply");
+check(followup.expect.textAll?.includes(secondBottom), "follow-up must read the second screenshot");
+const shots = await Promise.all(PAIR_ASSETS.map((id) =>
+  validateArtifactBytes(screenshotPng(id), { id, label: "image/png" })
+));
+check(shots[0].sha256 !== shots[1].sha256, "screenshot bytes must differ");
 check(
   SCENARIOS.filter((scenario) => scenario.suite === "matrix").length === 16,
   "matrix suite must contain 16 scenarios",
