@@ -4916,7 +4916,6 @@ pub(crate) mod tests {
             executor: Some(ExecutorSettings {
                 enabled: true,
                 owner_agents: Some(OwnerAgentsPolicy {
-                    baseline: None,
                     enabled: true,
                     workdir_roots: vec!["/home/devtest/workspace".into()],
                     env: BTreeMap::new(),
@@ -5063,7 +5062,7 @@ pub(crate) mod tests {
                     "expires_at_ms": expires_at_ms, "generation": 1, "created_at_ms": 1,
                     "limits": buckyos_api::ExecutorLimits::default(),
                     "profiles": {"main": {
-                        "workdir_roots": ["/home/friend"], "baseline": "extended",
+                        "workdir_roots": ["/home/friend"],
                         "ops": [ExecutorOp::OpenStream, ExecutorOp::Describe, ExecutorOp::Read, ExecutorOp::Stat, ExecutorOp::ComputerObserve],
                     }},
                 },
@@ -5076,7 +5075,7 @@ pub(crate) mod tests {
         assert_eq!(offers.len(), 1, "a user who is not the zone owner has devices only");
         let offer = &offers[0];
         assert_eq!((offer.runtime_id.as_str(), offer.read_only, offer.closed), (id.as_str(), true, false));
-        assert_eq!(offer.computer, buckyos_api::ComputerAccess::Observe, "a device record of an earlier release, with its baseline, still reads");
+        assert_eq!(offer.computer, buckyos_api::ComputerAccess::Observe);
         assert!(crate::agent_runtimes::runtime_directory(&kv, "bob").await.unwrap().is_empty(), "another user's device");
 
         let jarvis = AgentId::parse("jarvis.test.buckyos.io").unwrap();
@@ -5142,7 +5141,6 @@ pub(crate) mod tests {
             executor: Some(ExecutorSettings {
                 enabled: true,
                 owner_agents: Some(OwnerAgentsPolicy {
-                    baseline: None,
                     enabled: true,
                     workdir_roots: vec!["/opt/buckyos/data/home/devtest/host-runtime".into()],
                     env: BTreeMap::new(),

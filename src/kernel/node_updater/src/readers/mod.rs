@@ -8,7 +8,7 @@ mod owner_resources;
 mod sql;
 pub use sql::configured_external_db;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Display, Formatter};
@@ -19,6 +19,8 @@ use std::path::{Component, Path, PathBuf};
 pub(crate) const AIWORKSPACE_SETTINGS_V1: &str = "buckyos.aiworkspace.settings.v1";
 pub(crate) const AICC_STORAGE_V11: i64 = 11;
 pub(crate) const MSG_CENTER_STORAGE_V13: i64 = 13;
+/// The `aiworkspace` schema ver0 wrote into its backup manifests, compared as is.
+pub(crate) const AIWORKSPACE_VER0: &str = "format 1.0, doc 7, local 1, library 2, users 1, sessions 1";
 
 /// A data change a reader hands to the transaction.
 #[derive(Debug)]

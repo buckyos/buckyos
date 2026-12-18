@@ -1115,7 +1115,6 @@ mod tests {
             profiles: BTreeMap::from([(
                 "default".into(),
                 ExecutorProfile {
-                    baseline: None,
                     run_as: None,
                     workdir_roots: vec!["/tmp".into()],
                     env: BTreeMap::new(),

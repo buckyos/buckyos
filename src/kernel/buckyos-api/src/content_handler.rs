@@ -1,6 +1,46 @@
 use crate::AppDoc;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
+
+pub const INVOKE_HANDLER_SCHEMA_VERSION: u32 = 1;
+
+/// The App page that handles an intent such as `app.install` or `file.saveas`, at
+/// `users/<user>/invoke/<action>` (that user's choice) or `system/invoke/<action>` (the Zone's).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InvokeHandler {
+    pub schema_version: u32,
+    pub app: String,
+    /// A page of the App: an absolute path without query, fragment or escapes.
+    pub path: String,
+}
+
+impl InvokeHandler {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let h: Self = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+        if h.schema_version != INVOKE_HANDLER_SCHEMA_VERSION {
+            return Err(format!("unsupported intent handler schema {}", h.schema_version));
+        }
+        if h.app.is_empty()
+            || h.app.len() > 255
+            || matches!(h.app.as_str(), "." | "..")
+            || !h.app.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.@-".contains(&b))
+        {
+            return Err(format!("invalid intent handler App {:?}", h.app));
+        }
+        if !h.path.starts_with('/')
+            || h.path.starts_with("//")
+            || h.path.len() > 4096
+            || h.path.contains(['?', '#', '\\', '%'])
+            || h.path.chars().any(char::is_control)
+            || h.path.split('/').any(|part| matches!(part, "." | ".."))
+        {
+            return Err(format!("invalid intent handler path {:?}", h.path));
+        }
+        Ok(h)
+    }
+}
 
 pub fn validate_content_handlers(doc: &AppDoc) -> Result<(), String> {
     if doc.content_handlers.is_empty() {

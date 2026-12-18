@@ -187,9 +187,6 @@ pub struct ExecutorProfile {
     #[serde(default)]
     pub principals: Vec<String>,
     pub ops: Vec<ExecutorOp>,
-    /// Read from earlier releases' records and ignored.
-    #[serde(default, skip_serializing)]
-    pub baseline: Option<crate::RuntimeBaseline>,
 }
 
 impl ExecutorProfile {
@@ -327,9 +324,6 @@ pub struct OwnerAgentsPolicy {
     /// ComputerUse granted.
     #[serde(default)]
     pub computer: ComputerAccess,
-    /// Read from earlier releases' settings and ignored.
-    #[serde(default, skip_serializing)]
-    pub baseline: Option<crate::RuntimeBaseline>,
     /// Form A-system nodes switch to this OS identity; desktop nodes omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_as: Option<ExecutorRunAs>,
@@ -346,7 +340,6 @@ impl OwnerAgentsPolicy {
             env: self.env.clone(),
             principals: vec!["did:owner-agents".into()],
             ops: self.effective_ops(),
-            baseline: None,
         };
         probe.validate("owner-agents")
     }
@@ -371,7 +364,6 @@ impl OwnerAgentsPolicy {
             env: self.env.clone(),
             principals: vec![agent_did.to_string()],
             ops: self.effective_ops(),
-            baseline: None,
         }
     }
 }
@@ -623,7 +615,6 @@ mod tests {
             env: BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]),
             principals: vec!["did:web:jarvis.test.buckyos.io".into()],
             ops: vec![ExecutorOp::OpenStream, ExecutorOp::Exec, ExecutorOp::Read],
-            baseline: None,
         }
     }
 
@@ -688,7 +679,6 @@ mod tests {
                 env: BTreeMap::new(),
                 ops: Vec::new(),
                 computer: ComputerAccess::Observe,
-                baseline: None,
                 run_as: None,
             }),
             limits: ExecutorLimits::default(),

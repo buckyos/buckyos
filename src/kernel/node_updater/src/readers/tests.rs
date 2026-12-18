@@ -719,6 +719,7 @@ fn app_rdb_prepare_leaves_creation_and_business_schema_to_the_app() {
     fs::write(&path, damaged).unwrap();
     let err = probe().unwrap_err();
     assert_eq!(err.module, "rdb");
+    assert!(err.reason.contains("App rdblab.alice.bns.did of alice, instance games"), "{err}");
     assert_eq!(fs::read(&path).unwrap(), damaged);
 }
 
@@ -2251,7 +2252,7 @@ fn installation_and_node_records_are_read_as_their_writers_store_them() {
 }
 
 /// `system/install_settings` as ver0 seeded it.
-const VER0_INSTALL_SETTINGS: &str = r#"{
+pub(crate) const VER0_INSTALL_SETTINGS: &str = r#"{
   "pre_install_apps": {
     "text-editor.buckyos.bns.did": {
       "schema_version": 1,
@@ -2689,4 +2690,300 @@ fn owner_resource_records_are_read_as_control_panel_writes_them() {
     set_config(root.path(), "services/control_panel/owner_shares/alice", share.as_bytes());
     let failure = run(root.path(), tempdir().unwrap().path()).unwrap_err();
     assert!(failure.unsupported && failure.module == "owner-resources", "{failure}");
+}
+
+/// The executor records of a ver0 Zone with a declared runtime `baseline` (dropped in ba8842760).
+pub(crate) fn ver0_executor_records() -> Vec<(String, serde_json::Value)> {
+    use serde_json::json;
+    let profile = json!({
+        "workdir_roots": ["/home/alice"], "principals": ["did:web:jarvis.zone.example.org"],
+        "ops": ["open_stream", "describe", "read"], "baseline": "extended"
+    });
+    vec![
+        (
+            "nodes/ood1/settings".into(),
+            json!({"executor": {
+                "enabled": true, "profiles": {"dev": profile},
+                "owner_agents": {"enabled": true, "workdir_roots": ["/home/alice"], "computer": "observe", "baseline": "standard"}
+            }}),
+        ),
+        (
+            "nodes/ood1/config".into(),
+            json!({
+                "node_id": "ood1", "node_did": "did:web:ood1.zone.example.org", "kernel": {}, "apps": {},
+                "frame_services": {}, "state": "running",
+                "executor": {"enabled": true, "revision": "sha256:00", "generation": 3, "auth_valid_until_ms": 1,
+                             "profiles": {"dev": profile, "agent-0123456789ab": profile}}
+            }),
+        ),
+        (
+            "services/control_panel/agent_executors/5f0c2b9e-7a1d-4c53-9d0e-0b6a3c1f2e44".into(),
+            json!({
+                "device": {
+                    "executor_id": "5f0c2b9e-7a1d-4c53-9d0e-0b6a3c1f2e44", "name": "friend-pc", "owner_user_id": "alice",
+                    "enabled": true, "expires_at_ms": null, "generation": 1, "created_at_ms": 1,
+                    "limits": ExecutorLimits::default(), "profiles": {"main": profile}
+                },
+                "credential_sha256": "sha"
+            }),
+        ),
+    ]
+}
+
+/// `value` without any `baseline` field.
+pub(crate) fn without_baselines(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => map
+            .iter()
+            .filter(|(k, _)| *k != "baseline")
+            .map(|(k, v)| (k.clone(), without_baselines(v)))
+            .collect::<serde_json::Map<_, _>>()
+            .into(),
+        other => other.clone(),
+    }
+}
+
+#[test]
+fn ver0_executor_baselines_are_dropped_with_the_other_system_config_changes_once() {
+    use serde_json::{json, Value};
+
+    let records = ver0_executor_records();
+    for (key, value) in &records {
+        assert!(serde_json::to_string(value).unwrap().contains("baseline"));
+        let accepted = match key.split('/').next().unwrap() {
+            "nodes" if key.ends_with("settings") => serde_json::from_value::<NodeSettings>(value.clone()).is_ok(),
+            "nodes" => serde_json::from_value::<NodeConfig>(value.clone()).is_ok(),
+            _ => serde_json::from_value::<AgentExecutorRecord>(value.clone()).is_ok(),
+        };
+        assert!(!accepted, "{key}: this release no longer reads a baseline");
+    }
+    for others in [false, true] {
+        let dir = tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let path = root.join("local/system_config");
+        let db = current_system_config(&path);
+        for (key, value) in &records {
+            db.insert(key.as_str(), value.to_string().as_bytes()).unwrap();
+        }
+        db.insert("system/agent_slot_unrelated", b"kept").unwrap();
+        if others {
+            db.insert("system/install_settings", VER0_INSTALL_SETTINGS.as_bytes()).unwrap();
+            let v1 = json!({"schema": AIWORKSPACE_SETTINGS_V1, "max_asset_bytes": 32 << 20});
+            db.insert("services/aiworkspace/settings", v1.to_string().as_bytes()).unwrap();
+        }
+        db.flush().unwrap();
+        drop(db);
+
+        let store = crate::transaction::Store::open(&root, &root.join("security")).unwrap();
+        let work = store.work().unwrap();
+        let changes = run(&root, work.path()).unwrap();
+        assert_eq!(changes.len(), 1, "one write of the store: {changes:?}");
+        assert_eq!(changes[0].target, path);
+        store.apply(&changes, work.path(), "test").unwrap();
+
+        let snapshot = SledStore::open_existing(&path).unwrap().snapshot().unwrap();
+        for (key, value) in &records {
+            let restored: Value = serde_json::from_slice(&snapshot[key.as_bytes()]).unwrap();
+            assert_eq!(restored, without_baselines(value), "{key}");
+        }
+        assert_eq!(snapshot[b"system/agent_slot_unrelated".as_slice()], b"kept");
+        if others {
+            let settings: Value = serde_json::from_slice(&snapshot[b"system/install_settings".as_slice()]).unwrap();
+            assert_eq!(settings, serde_json::from_str::<Value>(&boot_template("system/install_settings")).unwrap());
+            let raw = std::str::from_utf8(&snapshot[b"services/aiworkspace/settings".as_slice()]).unwrap();
+            assert!(AiWorkspaceSettings::parse(raw).is_ok());
+        }
+        assert!(run(&root, store.work().unwrap().path()).unwrap().is_empty(), "nothing is left to change");
+    }
+}
+
+/// A 1.0 Workspace folder as ver0 wrote it: a table with a formula cell and an ordinary one.
+pub(crate) fn ver0_workspace(dir: &Path, id: &str) {
+    use aiworkspace_store::schema::{DOC_DDL, LOCAL_DDL};
+    fs::create_dir_all(dir).unwrap();
+    let doc = Connection::open(dir.join("doc.sqlite")).unwrap();
+    doc.execute_batch(DOC_DDL).unwrap();
+    for (name, value) in [("workspace_id", id), ("format_version", "1.0"), ("storage_schema_version", "7")] {
+        doc.execute("INSERT INTO workspace_meta VALUES (?1,?2)", [name, value]).unwrap();
+    }
+    doc.execute(
+        "INSERT INTO entities (entity_id,type_id,schema_version,payload_json,created_seq,meta_rev,content_rev,life_rev) VALUES ('budget','buckyos.table-source',1,'{}',1,1,1,1)",
+        [],
+    )
+    .unwrap();
+    let formula = r#"{"title":"门票","price":"30.00","n":2,"total":{"$formula":{"lang":"aiws","version":"1","expr":"price * n"}}}"#;
+    doc.execute(
+        "INSERT INTO table_records (source_id,record_id,values_json,revs_json,meta_json,created_seq,rev) VALUES ('budget','r1',?1,'{}','{}',1,1)",
+        [formula],
+    )
+    .unwrap();
+    let local = Connection::open(dir.join("local.sqlite")).unwrap();
+    local.execute_batch(LOCAL_DDL).unwrap();
+    local.pragma_update(None, "user_version", 1).unwrap();
+}
+
+/// `format_version` and the first record's values of the Workspace document at `path`.
+pub(crate) fn workspace_state(path: &Path) -> (String, serde_json::Value) {
+    let db = Connection::open(path).unwrap();
+    let version = db
+        .query_row("SELECT value FROM workspace_meta WHERE key='format_version'", [], |r| r.get(0))
+        .unwrap();
+    let values: String = db
+        .query_row("SELECT values_json FROM table_records WHERE record_id='r1'", [], |r| r.get(0))
+        .unwrap();
+    (version, serde_json::from_str(&values).unwrap())
+}
+
+#[test]
+fn trash_holds_workspaces_of_its_own_category_converted_like_the_ones_in_use() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let trash = root.join("data/aiworkspace/trash");
+    let deleted = trash.join("ws_2611abcd-1765000000000");
+    let replaced = trash.join("restore_abcdefghijklmnopqrstuvwxyz");
+    let ignored = trash.join("not-a-trash-entry");
+    ver0_workspace(&deleted, "ws_2611abcd");
+    ver0_workspace(&replaced, "ws_other");
+    fs::create_dir_all(&ignored).unwrap();
+    fs::write(ignored.join("doc.sqlite"), b"never opened").unwrap();
+    assert_eq!(aiworkspace_store::trash_entry("restore_abcdefghijklmnopqrstuvwxyz"), Some(aiworkspace_store::TrashEntry::Replaced));
+
+    let store = crate::transaction::Store::open(&root, &root.join("security")).unwrap();
+    let work = store.work().unwrap();
+    let changes = run(&root, work.path()).unwrap();
+    let mut targets: Vec<_> = changes.iter().map(|c| c.target.clone()).collect();
+    targets.sort();
+    assert_eq!(targets, vec![replaced.join("doc.sqlite"), deleted.join("doc.sqlite")]);
+    assert_eq!(workspace_state(&deleted.join("doc.sqlite")).0, "1.0", "the folder is not changed before apply");
+    store.apply(&changes, work.path(), "test").unwrap();
+    for folder in [&deleted, &replaced] {
+        let (version, values) = workspace_state(&folder.join("doc.sqlite"));
+        assert_eq!(version, "1.4");
+        assert_eq!(values, serde_json::json!({"title": "门票", "price": "30.00", "n": 2}), "the formula cell is empty");
+    }
+    assert!(run(&root, store.work().unwrap().path()).unwrap().is_empty(), "a 1.4 folder is not changed");
+
+    // the trash folder must hold the Workspace its name says, and be readable
+    let moved = trash.join("ws_moved-1765000000001");
+    fs::rename(&deleted, &moved).unwrap();
+    let err = run(&root, tempdir().unwrap().path()).unwrap_err();
+    assert!(err.unsupported && err.module == "aiworkspace-trash" && err.reason.contains("identity"), "{err}");
+    fs::rename(&moved, &deleted).unwrap();
+    fs::remove_file(replaced.join("local.sqlite")).unwrap();
+    let err = run(&root, tempdir().unwrap().path()).unwrap_err();
+    assert!(err.unsupported && err.module == "aiworkspace-trash" && err.area == replaced.display().to_string(), "{err}");
+}
+
+#[test]
+fn a_converted_trash_folder_releases_its_objects_when_it_expires() {
+    use aiworkspace_store::objects::ObjectStore;
+    use aiworkspace_store::Service;
+    use std::sync::atomic::{AtomicI64, Ordering};
+    use std::sync::Arc;
+
+    let dir = tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let data = root.join("data/aiworkspace");
+    let objects = ObjectStore::embedded(
+        &dir.path().join("objects"),
+        buckyos_api::aiworkspace_bucket_decls(),
+        Some(buckyos_api::AIWORKSPACE_STORAGE_QUOTA_MIB),
+    )
+    .unwrap();
+    let clock = Arc::new(AtomicI64::new(1_791_100_800_000));
+    let service = || {
+        let c = clock.clone();
+        Service::open_with_clock(&data, objects.clone(), Arc::new(move || c.load(Ordering::SeqCst))).unwrap()
+    };
+    let alice = aiworkspace_store::Caller::user("alice");
+    let svc = service();
+    let id = svc.create_workspace(&alice, "旧工作区", None).unwrap()["workspace_id"].as_str().unwrap().to_string();
+    let key = {
+        let h = svc.workspace(&id).unwrap();
+        let mut ws = h.lock().unwrap();
+        let staged = ws.stage_asset(&alice, b"a picture").unwrap();
+        let oid = staged["object_id"].as_str().unwrap().to_string();
+        let ops = serde_json::json!([{ "op": "entity.create", "entity_id": "pic", "type_id": "buckyos.asset-ref",
+            "parent_id": "data", "order_key": "p", "name": "pic", "payload": { "object_id": oid } }]);
+        let commit = serde_json::json!({ "protocol_version": "1.0", "workspace_id": id, "epoch": ws.epoch,
+            "idempotency_key": "pic", "operations": ops });
+        let r = ws.commit(&commit, &alice, &Default::default());
+        assert_eq!(r["status"], "accepted", "{r}");
+        format!("{id}/{oid}")
+    };
+    let bucket = aiworkspace_store::objects::bucket_id("alice", "assets").unwrap();
+    assert!(objects.binding(&bucket, &key).unwrap().is_some());
+    svc.delete_workspace(&alice, &id).unwrap();
+    drop(svc);
+    // as ver0 left it: a 1.0 document the service no longer opens
+    let folder = fs::read_dir(data.join("trash")).unwrap().next().unwrap().unwrap().path();
+    Connection::open(folder.join("doc.sqlite"))
+        .unwrap()
+        .execute("UPDATE workspace_meta SET value='1.0' WHERE key='format_version'", [])
+        .unwrap();
+    let store = crate::transaction::Store::open(&root, &root.join("security")).unwrap();
+    let work = store.work().unwrap();
+    let changes = run(&root, work.path()).unwrap();
+    assert_eq!(changes.len(), 1, "{changes:?}");
+    store.apply(&changes, work.path(), "test").unwrap();
+
+    clock.fetch_add(aiworkspace_store::service::TRASH_RETENTION_MS + 1, Ordering::SeqCst);
+    let swept = service().sweep().unwrap();
+    assert_eq!(swept["trash_dropped"], 1, "{swept}");
+    assert!(!folder.exists());
+    assert!(objects.binding(&bucket, &key).unwrap().is_none(), "the folder's objects are released");
+}
+
+#[test]
+fn resolver_cache_entries_are_read_as_the_resolver_answers_them() {
+    use serde_json::json;
+    let jwt = |claims: serde_json::Value| {
+        let (key, _) = name_lib::generate_ed25519_key_pair();
+        let key = jsonwebtoken::EncodingKey::from_ed_pem(key.as_bytes()).unwrap();
+        jsonwebtoken::encode(&jsonwebtoken::Header::new(jsonwebtoken::Algorithm::EdDSA), &claims, &key).unwrap()
+    };
+    let group = "resolver/cache/did:web:team.zone.example.org/did";
+    let app = "resolver/cache/did:bns:notes.alice/app";
+    let doc = jwt(json!({"id": "did:web:team.zone.example.org", "iat": 100, "exp": 200}));
+    let state = json!({"document_status": "active", "doc_type": "group", "authority_seq": 3, "document_version": 100,
+        "effective_owner": "did:bns:alice", "updated_by": "msg-center", "updated_at": 1}).to_string();
+    let context = vec![(format!("{group}/doc"), doc.clone())];
+    let invalid = [
+        json!({"document_status": "published"}).to_string(),
+        json!({"doc_type": "group"}).to_string(),
+        json!({"document_status": "migrated", "doc_type": "group"}).to_string(),
+        "not json".to_string(),
+    ];
+    check_record("resolver-cache", &context, &format!("{group}/state"), &state, &invalid);
+    // a `did` slot that points at the slot of its type carries no document; a typed slot always does when active
+    let pointer = json!({"document_status": "active", "doc_type": "app"}).to_string();
+    check_record("resolver-cache", &[], "resolver/cache/did:bns:notes.alice/did/state", &pointer, &[]);
+    let active = json!({"document_status": "active"}).to_string();
+    let context = vec![(format!("{app}/doc"), jwt(json!({"name": "notes"})))];
+    let failures = check_record("resolver-cache", &context, &format!("{app}/state"), &json!({"document_status": "revoked"}).to_string(), &[active]);
+    assert!(failures[0].reason.contains("iat"), "{}", failures[0]);
+    check_record("resolver-cache", &[], &format!("{app}/metadata"), "free text", &[]);
+    for key in ["resolver/cache/did:bns:x/app/extra", "resolver/cache/did:bns:x", "resolver/cache/did:bns:x/app/state/more"] {
+        let root = tempdir().unwrap();
+        set_config(root.path(), key, b"{}");
+        let err = run(root.path(), tempdir().unwrap().path()).unwrap_err();
+        assert!(err.unsupported && err.module == "resolver-cache", "{key}: {err}");
+    }
+}
+
+#[test]
+fn intent_handlers_are_app_pages() {
+    use serde_json::json;
+    let handler = json!({"schema_version": 1, "app": "notes", "path": "/save"}).to_string();
+    let invalid = [
+        json!({"schema_version": 2, "app": "notes", "path": "/save"}).to_string(),
+        json!({"schema_version": 1, "app": "notes", "path": "//elsewhere"}).to_string(),
+        json!({"schema_version": 1, "app": "notes", "path": "/save", "extra": 1}).to_string(),
+    ];
+    check_record("invoke-handlers", &[], "users/alice/invoke/file.saveas", &handler, &invalid);
+    check_record("invoke-handlers", &[], "system/invoke/app.install", &handler, &invalid);
+    let root = tempdir().unwrap();
+    set_config(root.path(), "system/invoke/app.install/extra", handler.as_bytes());
+    let err = run(root.path(), tempdir().unwrap().path()).unwrap_err();
+    assert!(err.unsupported && err.module == "invoke-handlers", "{err}");
 }

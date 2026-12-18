@@ -584,7 +584,6 @@ pub(crate) fn patch_owner_agents(raw: &str, params: &Value) -> Result<String, RP
             "node.owner_agents_set changes enabled, workdir_roots or computer".into(),
         ));
     }
-    policy.remove("baseline");
     let parsed: NodeSettings = serde_json::from_value(settings.clone()).map_err(|e| reason("invalid_policy", e))?;
     if let Some(executor) = &parsed.executor {
         if let Some(policy) = executor.owner_agents.as_ref().filter(|p| p.enabled) {
@@ -756,7 +755,6 @@ mod tests {
                     "enabled": true,
                     "workdir_roots": ["/home/dev"],
                     "computer": "none",
-                    "baseline": "extended",
                     "run_as": {"uid": 1000, "gid": 1000},
                     "env": {"LANG": "C"},
                 },

@@ -88,6 +88,7 @@ pub(super) fn kernel(ctx: &mut Context) -> Result<(), Failure> {
 
 pub(super) fn applications(ctx: &mut Context) -> Result<(), Failure> {
     let mut install_settings = None;
+    let mut rewrites = Vec::new();
     for (k, v) in &ctx.snapshot {
         let Ok(key) = std::str::from_utf8(k) else {
             continue;
@@ -183,12 +184,21 @@ pub(super) fn applications(ctx: &mut Context) -> Result<(), Failure> {
                 ExtToolsDesired::parse(id, text(ctx, key, v)?).map_err(|e| ctx.unsupported(key, e))?;
             }
             ["nodes", node, "config"] => {
-                if decode::<NodeConfig>(ctx, key, v)?.node_id != *node {
+                let (config, rewritten) =
+                    without_baseline::<NodeConfig>(ctx, key, v, &["/executor/profiles/*"])?;
+                if config.node_id != *node {
                     return Err(ctx.unsupported(key, "config of another node"));
                 }
+                rewrites.extend(rewritten.map(|value| (key.to_owned(), value)));
             }
             ["nodes", _, "settings"] => {
-                decode::<NodeSettings>(ctx, key, v)?;
+                let (_, rewritten) = without_baseline::<NodeSettings>(
+                    ctx,
+                    key,
+                    v,
+                    &["/executor/profiles/*", "/executor/owner_agents"],
+                )?;
+                rewrites.extend(rewritten.map(|value| (key.to_owned(), value)));
             }
             ["nodes", node, "model_runtime", "settings"] => {
                 ModelRuntimeSettings::parse(node, text(ctx, key, v)?)
@@ -197,10 +207,43 @@ pub(super) fn applications(ctx: &mut Context) -> Result<(), Failure> {
             _ => continue,
         }
     }
-    match install_settings {
-        Some(settings) => rewrite(ctx, "system/install_settings", settings),
-        None => Ok(()),
+    rewrites.extend(install_settings.map(|settings| ("system/install_settings".to_owned(), settings)));
+    for (key, value) in rewrites {
+        rewrite(ctx, &key, value)?;
     }
+    Ok(())
+}
+
+/// ver0 executor profiles and the owner Agents policy could declare a runtime `baseline`; it was dropped
+/// (ba8842760) and the records no longer accept it. Each `/…/*` pointer names a map whose values held one;
+/// the value without it, and the record to write when one was there.
+pub(super) fn without_baseline<T: DeserializeOwned>(
+    ctx: &Context,
+    key: &str,
+    bytes: &[u8],
+    holders: &[&str],
+) -> Result<(T, Option<String>), Failure> {
+    let mut value: Value = decode(ctx, key, bytes)?;
+    let mut changed = false;
+    for holder in holders {
+        let (pointer, each) = match holder.strip_suffix("/*") {
+            Some(map) => (map, true),
+            None => (*holder, false),
+        };
+        let Some(target) = value.pointer_mut(pointer) else {
+            continue;
+        };
+        let objects: Vec<&mut Value> = match (each, target) {
+            (true, Value::Object(map)) => map.values_mut().collect(),
+            (false, target) => vec![target],
+            _ => Vec::new(),
+        };
+        for object in objects.into_iter().filter_map(Value::as_object_mut) {
+            changed |= object.remove("baseline").is_some();
+        }
+    }
+    let record = serde_json::from_value(value.clone()).map_err(|e| ctx.unsupported(key, e))?;
+    Ok((record, changed.then(|| value.to_string())))
 }
 
 /// The bundled packages as ver0 named them, with their version in the file name.
@@ -225,7 +268,7 @@ fn fixed_pikg_paths(mut settings: Value) -> Option<String> {
 }
 
 /// Writes `key` into the staged system-config. All readers share one change of the store.
-fn rewrite(ctx: &mut Context, key: &str, value: String) -> Result<(), Failure> {
+pub(super) fn rewrite(ctx: &mut Context, key: &str, value: String) -> Result<(), Failure> {
     let staged = ctx.work.join(STAGED);
     let db = SledStore::open_existing(&staged).map_err(|e| ctx.error(key, e))?;
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -360,4 +403,26 @@ fn aiworkspace_settings(ctx: &mut Context) -> Result<(), Failure> {
     AiWorkspaceSettings::parse(&raw).map_err(|e| ctx.unsupported(KEY, e))?;
 
     rewrite(ctx, KEY, raw)
+}
+
+/// `users/<user>/invoke/<action>` and `system/invoke/<action>`: the App page control-panel's `invoke.resolve`
+/// opens for an intent. Only read so far; nothing in the system writes them yet.
+pub(super) fn invoke_handlers(ctx: &mut Context) -> Result<(), Failure> {
+    for (k, v) in &ctx.snapshot {
+        let Ok(key) = std::str::from_utf8(k) else {
+            continue;
+        };
+        let parts: Vec<_> = key.split('/').collect();
+        let handler = match parts.as_slice() {
+            ["users", user, "invoke", action] => files::component(user) && files::component(action),
+            ["system", "invoke", action] => files::component(action),
+            ["users", _, "invoke", ..] | ["system", "invoke", ..] => false,
+            _ => continue,
+        };
+        if !handler {
+            return Err(ctx.unsupported(key, "unrecognized intent handler key"));
+        }
+        InvokeHandler::parse(text(ctx, key, v)?).map_err(|e| ctx.unsupported(key, e))?;
+    }
+    Ok(())
 }

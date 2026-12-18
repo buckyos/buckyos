@@ -326,3 +326,84 @@ mod tests {
         }
     }
 }
+
+/// `resolver/cache/<escaped DID>/<slot>/{state,doc,metadata}`: the answers the Zone gives for DIDs it publishes
+/// (msg-center's groups, control-panel's App DIDs). Nothing writes them again: a lost entry leaves the DID
+/// unresolvable from other Zones until its owner publishes it again. Checked the way sys_config's resolver reads
+/// them (`zone_did_resolver.rs`, `cache_answer` and `default_slot_answer`); `metadata` is free text it ignores.
+pub(super) fn resolver_cache(ctx: &mut Context) -> Result<(), Failure> {
+    use serde_json::Value;
+    for (raw_key, bytes) in &ctx.snapshot {
+        let Ok(key) = std::str::from_utf8(raw_key) else {
+            continue;
+        };
+        let Some(rest) = key.strip_prefix("resolver/cache/") else {
+            continue;
+        };
+        let parts: Vec<_> = rest.split('/').collect();
+        let [did, slot, leaf] = parts.as_slice() else {
+            return Err(ctx.unsupported(key, "unrecognized resolver cache key"));
+        };
+        if did.is_empty() || slot.is_empty() {
+            return Err(ctx.unsupported(key, "unrecognized resolver cache key"));
+        }
+        let text = std::str::from_utf8(bytes).map_err(|e| ctx.unsupported(key, e))?;
+        match *leaf {
+            "metadata" => {}
+            "doc" => drop(
+                name_lib::EncodedDocument::from_str(text.to_owned())
+                    .map_err(|e| ctx.unsupported(key, e))?,
+            ),
+            "state" => {
+                let doc = ctx
+                    .snapshot
+                    .get(format!("resolver/cache/{did}/{slot}/doc").as_bytes())
+                    .map(|doc| String::from_utf8_lossy(doc).into_owned());
+                resolver_state(text, doc, slot).map_err(|e| ctx.unsupported(key, e))?;
+            }
+            _ => return Err(ctx.unsupported(key, "unrecognized resolver cache key")),
+        }
+    }
+    return Ok(());
+
+    fn resolver_state(state: &str, doc: Option<String>, slot: &str) -> Result<(), String> {
+        let state: Value = serde_json::from_str(state).map_err(|e| e.to_string())?;
+        let status = state["document_status"].as_str().ok_or("missing document_status")?;
+        if status == "missing" {
+            return Ok(());
+        }
+        if !matches!(status, "active" | "expired" | "revoked" | "tombstoned" | "migrated") {
+            return Err(format!("unknown document_status {status}"));
+        }
+        // The `did` slot names the type of its document; without one it points at the slot of that type.
+        let doc_type = match (slot, state.get("doc_type")) {
+            ("did", None | Some(Value::Null)) => name_lib::DEFAULT_DID_DOC_TYPE,
+            ("did", Some(Value::String(t))) if t.is_empty() || t == "did" => name_lib::DEFAULT_DID_DOC_TYPE,
+            ("did", Some(Value::String(t))) => name_lib::DidDocType::from(t.as_str()),
+            ("did", Some(_)) => return Err("doc_type must be a string".into()),
+            (slot, _) => name_lib::DidDocType::from(slot),
+        };
+        if status == "active" && doc.is_none() && slot == "did" && doc_type != name_lib::DEFAULT_DID_DOC_TYPE {
+            return Ok(());
+        }
+        for field in ["effective_owner", "migration_target"] {
+            if let Some(did) = state[field].as_str() {
+                DID::from_str(did).map_err(|e| format!("{field}: {e}"))?;
+            }
+        }
+        if status == "migrated" && state["migration_target"].as_str().is_none() {
+            return Err("migrated entry requires migration_target".into());
+        }
+        let Some(doc) = doc else {
+            return if status == "active" { Err("active entry requires an inline doc".into()) } else { Ok(()) };
+        };
+        let doc = name_lib::EncodedDocument::from_str(doc).map_err(|e| e.to_string())?;
+        if status == "active" && doc_type != name_lib::DidDocType::Info {
+            let claims = doc.to_json_value().map_err(|e| e.to_string())?;
+            if claims["iat"].as_u64().is_none() && claims["exp"].as_u64().is_none() {
+                return Err("active document carries neither iat nor exp".into());
+            }
+        }
+        Ok(())
+    }
+}

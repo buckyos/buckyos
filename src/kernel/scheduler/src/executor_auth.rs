@@ -484,7 +484,6 @@ mod tests {
                 profiles: BTreeMap::from([(
                     "dev".to_string(),
                     ExecutorProfile {
-                        baseline: None,
                         run_as: Some(ExecutorRunAs { uid: 1001, gid: 1001 }),
                         workdir_roots: vec!["/home/devtest/ws".into()],
                         env: BTreeMap::new(),
@@ -599,7 +598,6 @@ mod tests {
             env: BTreeMap::new(),
             ops: Vec::new(),
             computer: ComputerAccess::Control,
-            baseline: None,
             run_as: None,
         });
         input.insert("nodes/ood1/settings".into(), serde_json::to_string(&settings).unwrap());

@@ -1002,3 +1002,209 @@ fn another_edition_gets_the_device_document_signed_again_by_the_owner() {
     let did_json = read_json(&target.join("local/identity/ood1.zone.example.org/did.json")).unwrap();
     assert_eq!(did_json["support_container"], false);
 }
+
+/// The reader schemas each released version wrote into its backups (`tests/released/<version>-schemas.json`).
+fn released_schemas() -> Vec<(String, Value)> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/released");
+    let mut out: Vec<(String, Value)> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), read_json(&p).unwrap()))
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    assert!(out.iter().any(|(name, _)| name == "ver0-schemas.json"));
+    out
+}
+
+/// A Workspace document, `ws_ver0aaaa`, and an aiworkspace data folder around it, as ver0 left them.
+fn ver0_workspace_data(root: &Path) -> PathBuf {
+    let data = root.join("data/aiworkspace");
+    let dir = data.join("workspaces/ws_ver0aaaa");
+    crate::readers::tests::ver0_workspace(&dir, "ws_ver0aaaa");
+    for (name, version, ddl) in [
+        ("sessions.sqlite", 1i64, include_str!("../../../../frame/aiworkspace/store/src/session/sessions.sql")),
+        ("users.sqlite", 1, include_str!("../../../../frame/aiworkspace/store/src/users.sql")),
+        ("library.sqlite", i64::from(aiworkspace_store::library::SCHEMA_VERSION), aiworkspace_store::library::DDL),
+    ] {
+        let db = rusqlite::Connection::open(data.join(name)).unwrap();
+        db.execute_batch(ddl).unwrap();
+        db.pragma_update(None, "user_version", version).unwrap();
+    }
+    dir
+}
+
+fn assert_ver0_workspace_converted(source: &Path, target: &Path) {
+    let (version, values) = crate::readers::tests::workspace_state(
+        &target.join("data/aiworkspace/workspaces/ws_ver0aaaa/doc.sqlite"),
+    );
+    assert_eq!(version, "1.4");
+    assert_eq!(values, json!({"title": "门票", "price": "30.00", "n": 2}), "the formula cell is empty, the others stay");
+    for name in ["library.sqlite", "users.sqlite", "sessions.sqlite", "workspaces/ws_ver0aaaa/local.sqlite"] {
+        let file = |root: &Path| fs::read(root.join("data/aiworkspace").join(name)).unwrap();
+        assert_eq!(file(target), file(source), "{name}");
+    }
+}
+
+#[test]
+fn ver0_workspace_backup_is_migrated_on_restore() {
+    let node = activated();
+    ver0_workspace_data(&node.root);
+    let backup = exported(&node);
+    edit_manifest(&backup, |m| {
+        m["source"]["build"] = "0+build261207".into();
+        m["source"]["schemas"]["aiworkspace"] = crate::readers::AIWORKSPACE_VER0.into();
+    });
+    let (status, r) = inspect(&backup, None);
+    assert_eq!(status, "success", "{}", r.reason);
+    assert!(r.extra["modules"].as_array().unwrap().iter().any(|m| m["id"] == "aiworkspace" && m["action"] == "convert"));
+    let target = empty_node(&node.base, "target");
+    let (status, r) = import(&target, &backup);
+    assert_eq!(status, "success", "{}", r.reason);
+    assert_ver0_workspace_converted(&node.root, &target);
+
+    edit_manifest(&backup, |m| {
+        m["source"]["schemas"]["aiworkspace"] = "format 0.9, doc 7, local 1, library 2, users 1, sessions 1".into();
+    });
+    let (status, r) = inspect(&backup, None);
+    assert_eq!((status, r.module.as_str()), ("unsupported_schema", "aiworkspace"));
+}
+
+/// Every reader whose schema a released version wrote differently is converted on restore. A reader whose
+/// `schema` changed needs a branch in `inspect::modules` (Node Updater 设计 §5).
+#[test]
+fn every_released_manifest_is_restorable() {
+    let node = activated();
+    let backup = exported(&node);
+    let mut manifest: Manifest = serde_json::from_value(read_json(&backup.join(MANIFEST)).unwrap()).unwrap();
+    let local = reader_schemas();
+    manifest.source.build = Some("0+build261207".into());
+    for (name, schemas) in released_schemas() {
+        manifest.source.schemas = schemas.clone();
+        let modules = inspect::modules(&manifest);
+        assert_eq!(modules.len(), schemas.as_object().unwrap().len(), "{name}");
+        for m in &modules {
+            let differs = local.get(m["id"].as_str().unwrap()) != Some(&m["source"]);
+            let expected = if differs { "convert" } else { "same" };
+            assert_eq!(m["action"], expected, "{name}: {m}");
+        }
+        if name == "ver0-schemas.json" {
+            let mut converted: Vec<&str> = modules
+                .iter()
+                .filter(|m| m["action"] == "convert")
+                .map(|m| m["id"].as_str().unwrap())
+                .collect();
+            converted.sort();
+            assert_eq!(converted, ["aicc", "aiworkspace", "msg-center", "service-settings"]);
+        }
+    }
+}
+
+/// One ver0 backup with every format 0.7.1 converts: aiworkspace settings v1, the versioned package paths,
+/// msg-center 13, AICC 11, a 1.0 Workspace in use and in the trash, and executor records with a `baseline`.
+#[test]
+fn a_ver0_backup_with_every_old_format_is_restored_in_one_import() {
+    use crate::readers::tests::{ver0_executor_records, ver0_workspace, without_baselines, VER0_INSTALL_SETTINGS};
+
+    let node = activated();
+    let root = &node.root;
+    let db = sled::open(root.join("local/system_config")).unwrap();
+    db.insert("services/aiworkspace/settings", json!({"schema": "buckyos.aiworkspace.settings.v1", "max_asset_bytes": 32 << 20, "max_ops": 456}).to_string().as_bytes()).unwrap();
+    db.insert("system/install_settings", VER0_INSTALL_SETTINGS.as_bytes()).unwrap();
+    let executors = ver0_executor_records();
+    for (key, value) in &executors {
+        db.insert(key.as_str(), value.to_string().as_bytes()).unwrap();
+    }
+    db.flush().unwrap();
+    drop(db);
+
+    fs::create_dir_all(root.join("data/msg-center")).unwrap();
+    let messages = rusqlite::Connection::open(root.join("data/msg-center/msg-center-main.db")).unwrap();
+    for ddl in [
+        buckyos_api::MSG_CENTER_RDB_SCHEMA_SQLITE,
+        include_str!("../../../../frame/msg_center/src/groups.sql"),
+        include_str!("../../../../frame/msg_center/src/notify.sql"),
+        "PRAGMA user_version=13; INSERT INTO group_states VALUES('g','history')",
+    ] {
+        messages.execute_batch(ddl).unwrap();
+    }
+    drop(messages);
+
+    fs::create_dir_all(root.join("data/aicc")).unwrap();
+    let aicc = rusqlite::Connection::open(root.join("data/aicc/aicc-usage-log.db")).unwrap();
+    for ddl in [
+        include_str!("../../../../frame/aicc/src/storage/schema.sql"),
+        include_str!("../../../../frame/aicc/src/storage/policy.sql"),
+        include_str!("../../../../frame/aicc/src/storage/voice.sql"),
+        "INSERT INTO aicc_schema_meta VALUES ('aicc',11,0)",
+    ] {
+        aicc.execute_batch(ddl).unwrap();
+    }
+    let binding = json!({
+        "runtime_generation": 1, "origin_provider": "openai", "exact_model": "sora-2@openai-video",
+        "provider_model_id": "sora-2", "provider_instance_name": "openai-video",
+        "protocol_adapter_id": "openai-videos", "operation": "videos.create",
+        "api_type": "video.generate", "remote_task_id": "video_1", "result_artifacts": {},
+        "cancel_supported": true, "resume": null, "pricing": null, "reported_cost_currency": null
+    });
+    let record = json!({
+        "scope": {"tenant_id": "tenant-a", "method": "video.generate", "key": "task-1"},
+        "usage_event_id": "usage-1", "trace_id": null, "user_id": "alice", "caller_app_id": "app-a",
+        "request_model": "video.generate", "body_fingerprint": "fp", "task_id": "task-1",
+        "event_ref": "task-1/events", "state": "running", "output": null, "error": null,
+        "created_at_ms": 1, "expires_at_ms": 2, "binding": binding
+    });
+    aicc.execute(
+        "INSERT INTO aicc_execution_record VALUES ('tenant-a','video.generate','task-1','task-1','fp','running',?1,1,2)",
+        [record.to_string()],
+    )
+    .unwrap();
+    drop(aicc);
+
+    ver0_workspace_data(root);
+    ver0_workspace(&root.join("data/aiworkspace/trash/ws_ver0bbbb-1765000000000"), "ws_ver0bbbb");
+
+    let backup = exported(&node);
+    let ver0 = released_schemas().into_iter().find(|(name, _)| name == "ver0-schemas.json").unwrap().1;
+    edit_manifest(&backup, |m| {
+        m["source"]["build"] = "0+build261207".into();
+        m["source"]["schemas"] = ver0;
+    });
+    let (status, r) = inspect(&backup, None);
+    assert_eq!(status, "success", "{}", r.reason);
+    let target = empty_node(&node.base, "target");
+    let (status, r) = import(&target, &backup);
+    assert_eq!(status, "success", "{}", r.reason);
+
+    let config = system_config::sled_provider::SledStore::open_existing(&target.join("local/system_config"))
+        .unwrap()
+        .snapshot()
+        .unwrap();
+    let value = |key: &str| -> Value { serde_json::from_slice(&config[key.as_bytes()]).unwrap() };
+    let settings = buckyos_api::AiWorkspaceSettings::parse(&value("services/aiworkspace/settings").to_string()).unwrap();
+    assert_eq!((settings.max_asset_bytes, settings.max_ops), (buckyos_api::AiWorkspaceSettings::default().max_asset_bytes, 456));
+    let packages = value("system/install_settings");
+    assert_eq!(packages["agent_templates"]["jarvis.buckyos.bns.did"]["pikg_path"], "data/cache/jarvis.buckyos.bns.did.pikg");
+    assert_eq!(packages["pre_install_apps"]["text-editor.buckyos.bns.did"]["pikg_path"], "data/cache/text-editor.buckyos.bns.did.pikg");
+    for (key, record) in &executors {
+        let mut expected = without_baselines(record);
+        if key == "nodes/ood1/settings" {
+            // the source's host execution settings stay with the source computer (`executor_owner_agents`)
+            expected["executor"].as_object_mut().unwrap().remove("owner_agents");
+        }
+        assert_eq!(value(key), expected, "{key}");
+    }
+
+    let messages = rusqlite::Connection::open(target.join("data/msg-center/msg-center-main.db")).unwrap();
+    let version: u64 = messages.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+    assert_eq!(version, buckyos_api::MSG_CENTER_RDB_SCHEMA_VERSION);
+    let aicc = rusqlite::Connection::open(target.join("data/aicc/aicc-usage-log.db")).unwrap();
+    let raw: String = aicc.query_row("SELECT record_json FROM aicc_execution_record", [], |r| r.get(0)).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&raw).unwrap()["binding"]["origin_model"], "sora-2");
+
+    assert_ver0_workspace_converted(root, &target);
+    let (version, values) = crate::readers::tests::workspace_state(
+        &target.join("data/aiworkspace/trash/ws_ver0bbbb-1765000000000/doc.sqlite"),
+    );
+    assert_eq!((version.as_str(), values), ("1.4", json!({"title": "门票", "price": "30.00", "n": 2})));
+}

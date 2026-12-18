@@ -69,6 +69,23 @@ fn io(e: std::io::Error) -> WsError {
     WsError::io(e.to_string())
 }
 
+/// A folder in `trash/` that the sweep releases and removes after `TRASH_RETENTION_MS`. Other names never expire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrashEntry<'a> {
+    /// `<workspace id>-<ms>`: `ws.delete` moved the Workspace here at `at_ms`.
+    Deleted { workspace_id: &'a str, at_ms: i64 },
+    /// `restore_<random>`: the folder a restore replaced; it expires by its modification time.
+    Replaced,
+}
+
+pub fn trash_entry(name: &str) -> Option<TrashEntry<'_>> {
+    if is_prefixed_id("restore_", name) {
+        return Some(TrashEntry::Replaced);
+    }
+    let (workspace_id, at) = name.rsplit_once('-')?;
+    Some(TrashEntry::Deleted { workspace_id, at_ms: at.parse().ok()? })
+}
+
 impl Service {
     pub fn open(data_dir: &Path, objects: Arc<ObjectStore>) -> WsResult<Service> {
         Self::open_with_clock(data_dir, objects, system_clock())
@@ -172,13 +189,11 @@ impl Service {
         for entry in std::fs::read_dir(self.data_dir.join("trash")).map_err(io)? {
             let entry = entry.map_err(io)?;
             let name = entry.file_name().to_string_lossy().to_string();
-            let at: Option<i64> = name.rsplit('-').next().and_then(|s| s.parse().ok());
-            let restore_backup = is_prefixed_id("restore_", &name);
             let modified = entry.metadata().ok().and_then(|m| m.modified().ok()).map(|t| t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0));
-            let expired = match (at, restore_backup) {
-                (Some(t), false) => now - t > TRASH_RETENTION_MS,
-                (_, true) => modified.is_some_and(|t| now - t > TRASH_RETENTION_MS),
-                _ => false,
+            let expired = match trash_entry(&name) {
+                Some(TrashEntry::Deleted { at_ms, .. }) => now - at_ms > TRASH_RETENTION_MS,
+                Some(TrashEntry::Replaced) => modified.is_some_and(|t| now - t > TRASH_RETENTION_MS),
+                None => false,
             };
             if expired {
                 self.release_folder(&entry.path())?;

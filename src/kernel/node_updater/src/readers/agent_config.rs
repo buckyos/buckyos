@@ -1,5 +1,5 @@
 //! The Agent records control-panel keeps in system-config beside each Agent's spec.
-use super::config::{decode, text};
+use super::config::{decode, rewrite, text, without_baseline};
 use super::{files, Context, Failure};
 use buckyos_api::pikg::{sign_app_doc_jwt, verify_app_doc_jwt};
 use buckyos_api::{
@@ -8,6 +8,7 @@ use buckyos_api::{
 };
 
 pub(super) fn agents(ctx: &mut Context) -> Result<(), Failure> {
+    let mut rewrites = Vec::new();
     for (k, v) in &ctx.snapshot {
         let Ok(key) = std::str::from_utf8(k) else {
             continue;
@@ -54,7 +55,9 @@ pub(super) fn agents(ctx: &mut Context) -> Result<(), Failure> {
                 held(ctx, key, &reservation.owner_user_id, agent)?;
             }
             ["services", "control_panel", "agent_executors", id] => {
-                let record: AgentExecutorRecord = decode(ctx, key, v)?;
+                let (record, rewritten) =
+                    without_baseline::<AgentExecutorRecord>(ctx, key, v, &["/device/profiles/*"])?;
+                rewrites.extend(rewritten.map(|value| (key.to_owned(), value)));
                 if id.len() != 36
                     || uuid::Uuid::parse_str(id).is_err()
                     || record.device.executor_id != *id
@@ -69,6 +72,9 @@ pub(super) fn agents(ctx: &mut Context) -> Result<(), Failure> {
             }
             _ => continue,
         }
+    }
+    for (key, value) in rewrites {
+        rewrite(ctx, &key, value)?;
     }
     Ok(())
 }

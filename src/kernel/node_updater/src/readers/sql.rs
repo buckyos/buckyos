@@ -71,9 +71,9 @@ pub(super) fn discover(ctx: &mut Context) -> Result<(), Failure> {
         if let Some(user) = owner {
             let paths = app_rdb_paths(ctx.root, app, user, &configs)
                 .map_err(|e| ctx.unsupported(name, e))?;
-            for (_, _, path) in paths {
+            for (instance, _, path) in paths {
                 claim(ctx, &mut claimed, &path)?;
-                app_databases.push(path);
+                app_databases.push((format!("App {app} of {user}, instance {instance}"), path));
             }
             continue;
         }
@@ -132,8 +132,11 @@ pub(super) fn discover(ctx: &mut Context) -> Result<(), Failure> {
         ctx.rdb
             .insert(k, paths.into_iter().map(|(_, p)| p).collect());
     }
-    for path in app_databases {
-        Database::check_app_catalog(ctx, &path)?;
+    for (instance, path) in app_databases {
+        Database::check_app_catalog(ctx, &path).map_err(|mut failure| {
+            failure.reason = format!("{} ({instance})", failure.reason);
+            failure
+        })?;
     }
     Ok(())
 }
@@ -965,7 +968,6 @@ fn check_workspace_layout<'a>(
 }
 
 pub(super) fn workspaces(ctx: &mut Context) -> Result<(), Failure> {
-    use aiworkspace_store::schema::{DOC_DDL, LOCAL_DDL};
     let data = ctx.root.join("data/aiworkspace");
     stores(
         ctx,
@@ -1001,43 +1003,68 @@ pub(super) fn workspaces(ctx: &mut Context) -> Result<(), Failure> {
         if !id.starts_with("ws_") {
             continue;
         }
-        let doc = Database::copy(ctx, &dir.join("doc.sqlite"))?
-            .ok_or_else(|| ctx.unsupported(dir.display(), "workspace document missing"))?;
-        let local = Database::copy(ctx, &dir.join("local.sqlite"))?
-            .ok_or_else(|| ctx.unsupported(dir.display(), "workspace local DB missing"))?;
-        let upgraded = doc.conn.execute(
-            // 1.1 to 1.4 only add (viewport placements; record references, people, option looks, trees, base dates;
-            // a table's view part and display defaults), and 1.4 takes cell formulas away: an older document is 1.4
-            // once its formula cells are empty
-            "UPDATE workspace_meta SET value='1.4' WHERE key='format_version' AND value IN ('1.0', '1.1', '1.2')",
+        let id = id.to_owned();
+        workspace_folder(ctx, &dir, Some(&id))?;
+    }
+    Ok(())
+}
+
+/// One Workspace folder (`doc.sqlite` and `local.sqlite`), in use or in the trash: an older document becomes the
+/// current format; `id` is the Workspace the folder must hold, when its name says which.
+fn workspace_folder(ctx: &mut Context, dir: &Path, id: Option<&str>) -> Result<(), Failure> {
+    use aiworkspace_store::schema::{DOC_DDL, LOCAL_DDL};
+    let doc = Database::copy(ctx, &dir.join("doc.sqlite"))?
+        .ok_or_else(|| ctx.unsupported(dir.display(), "workspace document missing"))?;
+    let local = Database::copy(ctx, &dir.join("local.sqlite"))?
+        .ok_or_else(|| ctx.unsupported(dir.display(), "workspace local DB missing"))?;
+    let upgraded = doc.conn.execute(
+        // 1.1 to 1.4 only add (viewport placements; record references, people, option looks, trees, base dates;
+        // a table's view part and display defaults), and 1.4 takes cell formulas away: an older document is 1.4
+        // once its formula cells are empty
+        "UPDATE workspace_meta SET value='1.4' WHERE key='format_version' AND value IN ('1.0', '1.1', '1.2')",
+        [],
+    ).map_err(|e| ctx.unsupported(dir.display(), e))? == 1;
+    if upgraded {
+        aiworkspace_store::workspace::empty_formula_cells(&doc.conn).map_err(|e| ctx.unsupported(dir.display(), e))?;
+    }
+    aiworkspace_store::workspace::validate_workspace_storage(&doc.conn, &local.conn)
+        .map_err(|e| ctx.unsupported(dir.display(), e))?;
+    let stored_id = doc
+        .conn
+        .query_row(
+            "SELECT value FROM workspace_meta WHERE key='workspace_id'",
             [],
-        ).map_err(|e| ctx.unsupported(dir.display(), e))? == 1;
-        if upgraded {
-            aiworkspace_store::workspace::empty_formula_cells(&doc.conn).map_err(|e| ctx.unsupported(dir.display(), e))?;
-        }
-        aiworkspace_store::workspace::validate_workspace_storage(&doc.conn, &local.conn)
-            .map_err(|e| ctx.unsupported(dir.display(), e))?;
-        let stored_id = doc
-            .conn
-            .query_row(
-                "SELECT value FROM workspace_meta WHERE key='workspace_id'",
-                [],
-                |r| r.get::<_, String>(0),
-            )
-            .map_err(|e| ctx.unsupported(dir.display(), e))?;
-        if stored_id != id {
-            return Err(ctx.unsupported(dir.display(), "workspace identity mismatch"));
-        }
-        check_workspace_layout(
-            ctx,
-            &doc,
-            &[DOC_DDL],
-            &[("session_events", aiworkspace_store::session::EVENTS_DDL)],
-        )?;
-        check_layout(ctx, &local, &reference(ctx, &[LOCAL_DDL])?)?;
-        if upgraded {
-            doc.stage(ctx)?;
-        }
+            |r| r.get::<_, String>(0),
+        )
+        .map_err(|e| ctx.unsupported(dir.display(), e))?;
+    if id.is_some_and(|id| stored_id != id) {
+        return Err(ctx.unsupported(dir.display(), "workspace identity mismatch"));
+    }
+    check_workspace_layout(
+        ctx,
+        &doc,
+        &[DOC_DDL],
+        &[("session_events", aiworkspace_store::session::EVENTS_DDL)],
+    )?;
+    check_layout(ctx, &local, &reference(ctx, &[LOCAL_DDL])?)?;
+    if upgraded {
+        doc.stage(ctx)?;
+    }
+    Ok(())
+}
+
+/// `data/aiworkspace/trash`: a deleted Workspace (`<id>-<ms>`) and the copy a restore replaced (`restore_<random>`)
+/// stay there 30 days, then aiworkspace opens each to release its objects; it opens only the current format.
+pub(super) fn trash(ctx: &mut Context) -> Result<(), Failure> {
+    for dir in ctx.entries(&ctx.root.join("data/aiworkspace/trash"))? {
+        let name = dir.file_name().and_then(|s| s.to_str()).unwrap_or("").to_owned();
+        let id = match aiworkspace_store::trash_entry(&name) {
+            Some(aiworkspace_store::TrashEntry::Deleted { workspace_id, .. }) => Some(workspace_id),
+            Some(aiworkspace_store::TrashEntry::Replaced) => None,
+            // Never expires, so never opened: aiworkspace leaves it where it is.
+            None => continue,
+        };
+        workspace_folder(ctx, &dir, id)?;
     }
     Ok(())
 }

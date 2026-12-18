@@ -156,7 +156,6 @@ async fn an_exploration_reads_on_a_read_only_runtime() {
         profiles: BTreeMap::from([(
             "dev".into(),
             ExecutorProfile {
-                baseline: None,
                 run_as: None,
                 workdir_roots: vec![work.to_string_lossy().to_string()],
                 env: BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]),

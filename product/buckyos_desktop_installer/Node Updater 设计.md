@@ -87,12 +87,12 @@ Desktop 的 System Config 将应用配置和系统内核配置保存在本机 `$
 
 - 改结构必须同时升版本标记。同一个版本号下不改结构，加表、加列、加必填字段都算。
 - 旧格式只由 `node_updater` 的 reader 转换。服务打开数据时只接受当前版本：不在启动时自行升级，不把读不懂的数据当作不存在，不用默认值顶替缺失的必填内容。
-- 同一个变更里更新 `readers.toml` 的 `schema`，并给 reader 加上从上一个正式发布版本转换的代码和测试。
+- 同一个变更里更新 `readers.toml` 的 `schema`，并给 reader 加上从上一个正式发布版本转换的代码和测试，再在 `backup/inspect.rs` 的 `modules()` 里加恢复分支（下面第 2 步）。
 
 审计不依赖 Git commit hook，按以下步骤进行：
 
 1. 业务照常提交代码。
-2. 定期 review `readers.toml`，每周版本前必须 review 一次。在仓库根目录运行 `python3 .github/scripts/audit-node-readers.py`，列出本仓和各依赖仓库自上次 review 以来动过的已登记格式。再对照上一个正式发布版本 tag 上的 `readers.toml`：`schema` 一栏变了的 reader 必须有从那个版本转换的代码，否则用户的覆盖安装会被拒绝。
+2. 定期 review `readers.toml`，每周版本前必须 review 一次。在仓库根目录运行 `python3 .github/scripts/audit-node-readers.py`，列出本仓和各依赖仓库自上次 review 以来动过的已登记格式。再对照上一个正式发布版本 tag 上的 `readers.toml`：`schema` 一栏变了的 reader 必须有从那个版本转换的代码，否则用户的覆盖安装会被拒绝。除了转换代码，还要在 `backup/inspect.rs` 的 `modules()` 里给它加恢复分支：备份清单里是那个版本的 `schema` 串时返回 `convert`。没有这个分支，那个版本导出的备份恢复时会被拒绝。`tests/released/` 下每个正式版有一份清单夹具（`<版本>-schemas.json`，从该版本 tag 上的 `readers.toml` 生成，不手写），测试检查每一份里 `schema` 不同的 reader 都会被转换；每发一个正式版，往这个目录加一份。
 3. 脚本只看已登记的文件，review 还要找出新的持久化数据：新增的 system-config key、数据库和表、节点本地文件。有新数据时补登记，确认它带有版本标记。
 4. 无论有没有改动，review 后都更新 `readers.toml`。有改动时，继续完成 Node Updater 的开发和测试。
 5. 同时核对备份与恢复（第 8 节）：新增的持久化数据是否落在导出范围内（`backup/scope.rs`）；是否新增了持久化的绝对路径或宿主信息（要补导入转换，登记 `convert`）；是否新增了对外发布的地址（要进验收清单）；是否新增了往数据区写文件的入口（新名字要过 [path_usage.md](../../doc/path_usage.md) 的文件名规则）。
@@ -104,6 +104,7 @@ Desktop 的 System Config 将应用配置和系统内核配置保存在本机 `$
 | `[review].changed` | 最近一次改动登记或 reader 代码的 review 日期。本次没有改动时保留原值 |
 | `[review].conclusion` | review 结论，没有改动也要写明 |
 | `[audited_sources]` | 各依赖仓库已核对到的提交（完整 SHA） |
+| `[[reader]].schema` | 这份数据的格式版本。只写版本，不写说明：它会写进每一份备份的清单，恢复时逐字比较，改一下措辞，已发布版本的备份就恢复不了。“从哪个版本转换”“新版本包含什么”写在该 reader 上方的注释里 |
 | `[[reader]].convert` | 可选。恢复到另一个目录或宿主系统时，这份数据的导入转换（`backup/convert.rs` 里的函数名，见第 8 节） |
 
 `[review]` 从 ver0 起记录正式的复核。ver0 之前的记录是 Node Updater 开发期间的试运行，不保留。

@@ -1,14 +1,40 @@
 [review]
-commit = "6449a3ada8388d8f017089a2e9973d982e646ceb"
-date = 2026-12-06
-changed = 2026-12-06
+commit = "58fe9b5db8a6e9c8100257353bbbbee51f702f71"
+date = 2026-12-17
+changed = 2026-12-17
 conclusion = """
-ver0：第一个公开发布版本的基线。本文件登记的格式就是 ver0 的格式，以这个提交的代码为准。
-ver0 之前的构建写下的数据不算历史版本：reader 一律返回 unsupported_schema，node_updater 不做任何转换。
-此前的复核记录是 node_updater 开发期间的试运行，不再保留。从 ver0 起，每个版本发布前按《Node Updater 设计》§5 复核并更新本节。
-登记时核对了：各 reader 的版本号与代码里的常量一致（aiworkspace 的 library 由 1 改为 2，aicc 由 10 改为 11）；依赖仓库里登记的格式源文件自上次记录以来没有改动。
+0.7.1（beta2.2-ver1）发布前复核，对照 ver0（tag beta2.2-ver0）上的本文件。ver0 之前的构建写下的数据仍一律返回 unsupported_schema。
 
-已登记：system-config 里各服务读回的键（内核、应用与节点、服务设置、身份与 SSO、Agent 配置、owner 资源、配置订阅），各服务的 SQLite 库（含 AICC 的 JSON 列、nfs 的 kv 行），节点身份（node_identity、owner 签名的 Device/Zone 文档、设备私钥、TLS 证书元数据与 keyref）和启动配置，ext tools 的安装、版本与在线项记录，AgentRoot（会话与 TodoList、Goal 与作业定义、记忆、技能、归属、模板同步记录、运行时与工作区登记、感知），AI 工作区，named store、fs_meta、包索引、kmsg、executor 记录，text-editor 的桶数据。
+ver0 → 0.7.1 变了的格式，覆盖安装由 reader 转换，恢复 ver0 的备份也走同样的转换（ver0 的清单见 tests/released/ver0-schemas.json，inspect 的 modules() 对其中四项返回 convert）：
+- service-settings：buckyos.aiworkspace.settings v1 → v2（ae5bd036c），旧的 32 MiB 默认上传上限改成新的默认值。
+- application-config：system/install_settings 里内置 PIKG 的路径去掉版本号（d458f6894）。格式没变，schema 串不变。
+- msg-center：13 → 14（ad7ddba9b），表结构相同，只改版本号。
+- aicc：11 → 12（f27657590），执行记录的 binding 补上 origin_model。
+- aiworkspace：工作区文档 1.0 → 1.4（684a3be0d、b3ec84923、99b28f1b0、ca94673fb），公式单元格变空。这是 1.4 的设计，用户看得见，发布说明要写。
+- 结构变了但没升版本的：ba8842760 去掉了运行时基线检查（owner 12-17 裁决 Q1）。system-config 里 nodes/*/settings 的 executor.profiles.*.baseline 和 executor.owner_agents.baseline、nodes/*/config 的 executor.profiles.*.baseline、services/control_panel/agent_executors/* 的 device.profiles.*.baseline 由 reader 去掉，和上面几处 system-config 的改动合成一次写入；代码里的只读字段已删。这几类没有版本标记，schema 串不变。
+- 例外，不转换：AgentRoot 里运行时记录的 caps.baseline、baseline_check、tools_check，会话配置里冻结的 runtime.requirement.tools、runtime.frozen.caps.baseline*、cmd_skills[].missing_commands，TodoList 的 attempts[].baseline。服务读到后忽略。
+- 22bd6a9b3 起 jump 是保留应用名，reader 校验 system/app_registry 时不查保留名单（Q2，owner：之前能装 App 的都是开发者，不检查）。ver0 的 Zone 如果有叫 jump 的应用，升级后 scheduler 的校验会失败，要先卸载它。
+- config-feed 的 areas 扩到整个 config_feed 目录（b49f56b93：按兼容版本分目录，基础版本的目录名不变），schema 不变。
+
+本次补登记：
+- aiworkspace-trash：回收站 data/aiworkspace/trash 里的工作区单独成一类（Q3，owner：当成不同分类来看），1.0 的同样转换成 1.4。不转换的话，到期清理时打不开，对象不会释放。
+- resolver-cache：resolver/cache/<did>/<doc_type>/{doc,state,metadata}。群 DID 的 ver0 就在写，App DID 的是 23a5d77f8 新加的。丢了没有谁会重写，不算可重建。state 没有版本标记。
+- invoke-handlers：users/*/invoke/* 和 system/invoke/*，schema_version 1，目前只有读取点。
+- audit 补上 kernel/buckyos-api/src/app_doc.rs、content_handler.rs 和 frame/msg_center/src/group_sync.rs。
+
+ver0 的数据在 0.7.1 上读得出的变化，不用转换：
+- reader 同时接受 1.1、1.2 的工作区文档。它们从未发布，留着给开发环境的 Zone。
+- 1.4 里加进工作区的内容（便签墙、订单、明信片、足迹、模板数据、画布参数）对 1.0 的文档都是只增不减。local_meta 新增 upload_key、pending_footprint/*；user_state 新增会过期的 @map-locations:*。
+- msg-center 的 JoinedGroupState 加了可选的 unverified（f8f9362ad）；NotifySource 加了 4 个可选字段（7b8187d83）；msg_idempotency 多了操作域 app_send_v1。
+- AppDoc 加了可选的 window.mobile_browser_open 和 content_handlers[].intents.share。
+- task-manager 的内置 schema download/v1 到版本 3，是启动时补的种子行，库版本 8 不变。
+- nfs 的 shares 表出现 source_path 为 repo:* 的货架链接，评分写进 meta_records，DDL 不变。
+- worklog 的 Outcome 加了可选的 call_id，新增 kind process_ended。
+- #828 之前留下的悬空子调用帧，由服务打开会话时自己收掉（lib_opendan/src/runner/reconcile.rs），是修中断留下的运行状态，不是格式转换。
+- 升级后的 Zone 里 services/msg-center/spec 的 rdb_instances 版本仍写着 13。打开数据库用的是编译进去的常量，没有读这个字段做比较的地方。
+- 应用声明的 rdb_instances（#879，bd037c156）：库已存在时只校验 SQLite 目录完整，不动业务表；库损坏时报出应用和实例。
+
+依赖仓库：ver0 用的提交按时间推为 buckyos-base 15d3ec5、cyfs-ndn edc84ba、cyfs-gateway f17e06e4，到下面记录的提交之间没有改已登记的格式。
 
 声明为可重建（不写 reader；括号里是丢了或读不懂时谁、何时重建）：
 - system-config：system/scheduler/snapshot（scheduler 读不懂即丢弃、整套重排）；services/control_panel/app_mutations/*（300 秒租约，reconcile 读不懂即回收）；system/product（control-panel 每次启动按 etc/product.json 重写）；system/content_registry（scheduler 每轮重算）；system/control_panel/pre_install_apps/*（只写的诊断，每轮对账覆盖）；nodes/*/gateway_config、gateway_info（scheduler 每轮重算）；nodes/*/ext_tools/*、ext_tools_online/*、model_runtime/status、model_runtime/models/*（节点每轮重写的报告；重新下载请求丢了等于没请求）；services/*/info、instances/*、static_evidence/*（scheduler、node_daemon 启动后重写）；users/*/agents/*/info（Loader 每次加载重写）；users/*/apps/*/doc_state（定期重新检查）；users/*/desktop/<session>/*、services/control_panel/settings/locale（界面状态，逐字段容忍读取，读不懂回到默认）。
@@ -24,13 +50,15 @@ ver0 之前的构建写下的数据不算历史版本：reader 一律返回 unsu
 
 不登记：开发环境专用的 etc/.buckycli/、etc/ca.cert、security/ca_key.pem、security/scheduler/、security/readme，AgentRoot 的 state/notifies/、shares/，Desktop 不部署的 slog_server 库。用户文件、App 数据、第三方和手写格式原样保留：storage/apps/*、data/home/*/.local/share/*、Desktop 的 .lnk 与 .widget、agents/.archived/*、security/oauth/*、msg-center 的 tg_sessions、手写的 gateway yaml、用户文件的桶。
 
-没有做：用全新安装的 ver0 Zone 的数据跑一遍 migrate 和 export（发布前必须通过）。判为要登记、还没登记的：AI 工作区的 trash/ 和工作区目录里的 .opendan-workspace.json；AgentRoot 的 state/artifacts/、state/deliveries.jsonl、state/browser/visits.json、sync/<task>/task.json、runtime_ops/、state/sessions/.ids/；spider 桶（_data/*、_read/）。
+没有做：拿真实数据验证（装正式的 0.7.0 包、用一阵、覆盖安装 0.7.1，再把 0.7.0 时的备份恢复到 0.7.1）。上面的转换只在测试里跑过，发布前要补。
+
+还没登记的（定义它们的源文件自 ver0 没有动过，这次不挡发布；登记之前它们改了格式不会被发现）：工作区目录里的 .opendan-workspace.json；AgentRoot 的 state/artifacts/、state/deliveries.jsonl、state/browser/visits.json、sync/<task>/task.json、runtime_ops/、state/sessions/.ids/；spider 桶（_data/*、_read/）。
 """
 
 [audited_sources]
-buckyos-base = "11a1f26c3f6b64b07c89f9a61e29e9543d59a232"
-cyfs-gateway = "d05b7af6059343a30cacbd5ea9ea6f6af5d5b68d"
-cyfs-ndn = "a4fb768f308166327b54176712d3e97188c9d81b"
+buckyos-base = "1767664250b4070e96e9c4f01c486449f6a1ee9c"
+cyfs-gateway = "8676f65afa29226835aad8b7963494cc455038f7"
+cyfs-ndn = "00817b5e1992bccbabff75a4eb84d1f79d2e319e"
 
 [[reader]]
 id = "system-config"
@@ -60,9 +88,20 @@ rust = "config::applications"
 owner = "scheduler"
 areas = ["kv/system/app_registry", "kv/users/*/apps/*/install_record", "kv/users/*/agents/*/spec", "kv/users/*/agents/*/install_record", "kv/system/scheduler/install_plan_executions", "kv/system/scheduler/shortcut_mutations", "kv/system/install_settings", "kv/services/control_panel/app_availability", "kv/users/*/apps/*/removal", "kv/services/*/removal", "kv/services/gateway/settings", "kv/system/ext_tools/desired", "kv/nodes/*/config", "kv/nodes/*/settings", "kv/nodes/*/model_runtime/settings"]
 schema = "registry 1, app 4, agent 1, install plan execution 1, shortcut mutation 1, install settings (agent template 1), availability 1, buckyos.gateway.settings.v1, buckyos.ext_tools.desired/1, buckyos.model_runtime.settings/1; removal request/report, NodeConfig, NodeSettings without marker"
-audit = ["kernel/buckyos-api/src/app_schema.rs", "kernel/scheduler/src/install_plan_executor.rs", "kernel/buckyos-api/src/pikg_trust.rs", "frame/control_panel/src/agent_signing.rs", "kernel/buckyos-api/src/scheduler_client.rs", "kernel/buckyos-api/src/app_install.rs", "kernel/scheduler/src/system_config_builder.rs", "rootfs/etc/scheduler/boot.template.toml", "kernel/buckyos-api/src/app_availability.rs", "frame/control_panel/src/app_servcie_mgr.rs", "frame/control_panel/src/app_installer.rs", "kernel/buckyos-api/src/app_lifecycle.rs", "kernel/scheduler/src/app.rs", "kernel/node_daemon/src/app_mgr.rs", "kernel/buckyos-api/src/gateway_control.rs", "kernel/buckyos-api/src/ext_tools.rs", "frame/control_panel/src/ext_tools_feed.rs", "frame/control_panel/src/ext_tools_mgr.rs", "kernel/buckyos-api/src/control_panel.rs", "kernel/buckyos-api/src/node_executor.rs", "kernel/node_daemon/src/node_executor_host.rs", "frame/control_panel/src/agent_runtimes.rs", "kernel/buckyos-api/src/local_models.rs", "kernel/node_daemon/src/model_runtime/mod.rs"]
+audit = ["kernel/buckyos-api/src/app_schema.rs", "kernel/scheduler/src/install_plan_executor.rs", "kernel/buckyos-api/src/pikg_trust.rs", "frame/control_panel/src/agent_signing.rs", "kernel/buckyos-api/src/scheduler_client.rs", "kernel/buckyos-api/src/app_install.rs", "kernel/scheduler/src/system_config_builder.rs", "rootfs/etc/scheduler/boot.template.toml", "kernel/buckyos-api/src/app_availability.rs", "frame/control_panel/src/app_servcie_mgr.rs", "frame/control_panel/src/app_installer.rs", "kernel/buckyos-api/src/app_lifecycle.rs", "kernel/scheduler/src/app.rs", "kernel/node_daemon/src/app_mgr.rs", "kernel/buckyos-api/src/gateway_control.rs", "kernel/buckyos-api/src/ext_tools.rs", "frame/control_panel/src/ext_tools_feed.rs", "frame/control_panel/src/ext_tools_mgr.rs", "kernel/buckyos-api/src/control_panel.rs", "kernel/buckyos-api/src/node_executor.rs", "kernel/node_daemon/src/node_executor_host.rs", "frame/control_panel/src/agent_runtimes.rs", "kernel/buckyos-api/src/local_models.rs", "kernel/node_daemon/src/model_runtime/mod.rs", "kernel/buckyos-api/src/app_doc.rs", "kernel/buckyos-api/src/content_handler.rs"]
 depends = ["system-config"]
 
+[[reader]]
+id = "invoke-handlers"
+library = "buckyos-api"
+rust = "config::invoke_handlers"
+owner = "control-panel"
+areas = ["kv/users/*/invoke", "kv/system/invoke"]
+schema = "1"
+audit = ["kernel/buckyos-api/src/content_handler.rs", "frame/control_panel/src/invoke.rs"]
+depends = ["system-config"]
+
+# buckyos.aiworkspace.settings.v2：ver0 是 v1，reader 把旧的 32 MiB 默认上传上限改成新的默认值（ae5bd036c）。
 [[reader]]
 id = "service-settings"
 library = "aicc"
@@ -81,6 +120,17 @@ rust = "identity_config::identity"
 areas = ["kv/system/rbac/policy", "kv/users/*/doc", "kv/users/*/settings", "kv/users/*/profile", "kv/devices/*/doc", "kv/devices/*/info", "kv/system/user_groups", "kv/security/*/key"]
 schema = "1; user groups and projections without marker; security keys Ed25519 PKCS#8 PEM"
 audit = ["kernel/buckyos-api/src/control_panel.rs", "kernel/buckyos-api/src/rbac_config.rs", "kernel/buckyos-api/src/device_identity.rs", "kernel/sys_config_service/src/main.rs", "buckyos-base:src/name-lib/src/device.rs", "buckyos-base:src/name-lib/src/user.rs", "buckyos-base:src/name-lib/src/user_profile.rs", "kernel/buckyos-api/src/user_groups.rs", "frame/control_panel/src/user_group_mgr.rs", "frame/control_panel/src/user_mgr.rs", "kernel/scheduler/src/system_config_builder.rs", "kernel/verify_hub/src/main.rs", "buckyos-base:src/name-lib/src/utility.rs"]
+depends = ["system-config"]
+
+# Zone 替自己发布的 DID 给出的回答（群文档、App DID 文档）。丢了没有谁会重写，别的 Zone 解析不到，要等发布方重新发布。
+[[reader]]
+id = "resolver-cache"
+library = "name-lib"
+owner = "system-config (zone_did_resolver); msg-center, control-panel publish"
+rust = "identity_config::resolver_cache"
+areas = ["kv/resolver/cache"]
+schema = "state without marker, doc EncodedDocument, metadata free text"
+audit = ["kernel/sys_config_service/src/zone_did_resolver.rs", "frame/msg_center/src/group_publication.rs", "frame/control_panel/src/app_did_publication.rs"]
 depends = ["system-config"]
 
 [[reader]]
@@ -143,6 +193,7 @@ schema = "8"
 audit = ["kernel/task_manager/src/task_store.rs", "kernel/buckyos-api/src/task_mgr.rs"]
 depends = ["rdb"]
 
+# 14：ver0 是 13，表结构相同，reader 只把版本号改成 14（ad7ddba9b）。
 [[reader]]
 id = "msg-center"
 library = "buckyos-api"
@@ -150,7 +201,7 @@ rust = "sql::messages"
 owner = "msg-center"
 areas = ["rdb/msg-center/msg-center-main"]
 schema = "14"
-audit = ["kernel/sqlite_schema/src/lib.rs", "frame/msg_center/src/msg_box_db.rs", "frame/msg_center/src/app_conversation.rs", "frame/msg_center/src/owner_session_db.rs", "frame/msg_center/src/group_store.rs", "frame/msg_center/src/group_types.rs", "frame/msg_center/src/notify.rs", "frame/msg_center/src/groups.sql", "frame/msg_center/src/notify.sql", "kernel/buckyos-api/src/msg_center_client.rs"]
+audit = ["kernel/sqlite_schema/src/lib.rs", "frame/msg_center/src/msg_box_db.rs", "frame/msg_center/src/app_conversation.rs", "frame/msg_center/src/owner_session_db.rs", "frame/msg_center/src/group_store.rs", "frame/msg_center/src/group_types.rs", "frame/msg_center/src/notify.rs", "frame/msg_center/src/groups.sql", "frame/msg_center/src/notify.sql", "kernel/buckyos-api/src/msg_center_client.rs", "frame/msg_center/src/group_sync.rs"]
 depends = ["rdb"]
 
 [[reader]]
@@ -183,13 +234,14 @@ schema = "publisher trust 1, config feed sources 1, local test 1, buckyos.config
 audit = ["kernel/config_feed/src/settings.rs", "kernel/config_feed/src/trust.rs", "kernel/config_feed/src/store.rs", "frame/aicc/src/settings/metadata_feed.rs", "frame/control_panel/src/config_feed_settings.rs", "kernel/buckyos-api/src/pikg_trust.rs", "frame/local_models/src/feed.rs", "frame/local_models/src/main.rs", "frame/control_panel/src/model_apps.rs"]
 depends = ["system-config"]
 
+# 12：ver0 是 11，reader 给执行记录的 binding 补上 origin_model（f27657590）。
 [[reader]]
 id = "aicc"
 library = "aicc"
 rust = "sql::aicc"
 owner = "aicc"
 areas = ["rdb/aicc/aicc-usage-log"]
-schema = "12 (from 11)"
+schema = "12"
 audit = ["frame/aicc/src/storage/mod.rs", "frame/aicc/src/storage/policy.rs", "frame/aicc/src/storage/schema.sql", "frame/aicc/src/storage/policy.sql", "frame/aicc/src/storage/voice.sql", "frame/aicc/src/storage/routing.rs", "frame/aicc/src/storage/api_token.rs", "frame/aicc/src/storage/voice.rs", "frame/aicc/src/storage/policy/catalog.rs", "frame/aicc/src/storage/policy/transfer.rs", "frame/aicc/src/execution/mod.rs", "frame/aicc/src/policy/pricing.rs", "frame/aicc/src/policy/mod.rs", "frame/aicc/src/catalog/schema.rs", "frame/aicc/src/provider/inventory.rs", "frame/aicc/src/provider/mod.rs", "kernel/buckyos-api/src/aicc_quota.rs", "kernel/buckyos-api/src/aicc_routing.rs", "kernel/buckyos-api/src/aicc_usage_log.rs"]
 depends = ["rdb"]
 
@@ -324,14 +376,28 @@ schema = "1"
 audit = ["kernel/kmsg/src/sled_msg_queue.rs"]
 depends = []
 
+# format 1.4：ver0 是 1.0，reader 把 1.0、1.1、1.2 的文档改成 1.4，公式单元格变空（1.1、1.2 从未发布，
+# 留着给开发环境的 Zone）。1.4 新增讨论的结论、投票与表决、图片、清单、表情回应、便签墙的格位与置顶、
+# 表格的视图部分与显示默认值；对 1.0 的文档都是只增不减。
 [[reader]]
 id = "aiworkspace"
 library = "aiworkspace-store"
 rust = "sql::workspaces"
 owner = "aiworkspace"
 areas = ["file/data/aiworkspace/workspaces/*", "file/data/aiworkspace/sessions.sqlite", "file/data/aiworkspace/users.sqlite", "file/data/aiworkspace/library.sqlite"]
-schema = "format 1.4 (from 1.0, 1.1, 1.2; formula cells become empty; includes annotation resolution/poll/vote, pictures, checklists, reactions, sticky-note-wall slots and pins, table view part and display defaults), doc 7, local 1, library 2, users 1, sessions 1"
+schema = "format 1.4, doc 7, local 1, library 2, users 1, sessions 1"
 audit = ["kernel/sqlite_schema/src/lib.rs", "frame/aiworkspace/store/src/users.rs", "frame/aiworkspace/store/src/session/registry.rs", "frame/aiworkspace/store/src/workspace.rs", "frame/aiworkspace/store/src/schema.rs", "frame/aiworkspace/store/src/entries.rs", "frame/aiworkspace/store/src/acl.rs", "frame/aiworkspace/store/src/users.sql", "frame/aiworkspace/store/src/library.rs", "frame/aiworkspace/store/src/session/mod.rs", "frame/aiworkspace/store/src/session/sessions.sql", "frame/aiworkspace/store/src/service.rs", "frame/aiworkspace/core/src/model.rs", "frame/aiworkspace/core/src/types.rs", "frame/aiworkspace/core/src/plan.rs", "frame/aiworkspace/core/src/materialize.rs", "frame/aiworkspace/core/src/tableview.rs", "frame/aiworkspace/core/src/value.rs"]
+depends = []
+
+# 回收站里的工作区（删除的、恢复时换下来的）单独成一类：保留 30 天，到期时 aiworkspace 打开它释放对象，只认当前格式。
+[[reader]]
+id = "aiworkspace-trash"
+library = "aiworkspace-store"
+rust = "sql::trash"
+owner = "aiworkspace"
+areas = ["file/data/aiworkspace/trash/*"]
+schema = "format 1.4, doc 7, local 1"
+audit = ["frame/aiworkspace/store/src/service.rs", "frame/aiworkspace/store/src/workspace.rs", "frame/aiworkspace/store/src/schema.rs", "frame/aiworkspace/store/src/entries.rs", "frame/aiworkspace/store/src/acl.rs", "frame/aiworkspace/store/src/session/mod.rs", "frame/aiworkspace/core/src/model.rs", "frame/aiworkspace/core/src/types.rs", "frame/aiworkspace/core/src/plan.rs", "frame/aiworkspace/core/src/materialize.rs", "frame/aiworkspace/core/src/tableview.rs", "frame/aiworkspace/core/src/value.rs", "frame/aiworkspace/core/src/id.rs"]
 depends = []
 
 [[reader]]
