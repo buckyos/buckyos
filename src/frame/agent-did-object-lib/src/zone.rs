@@ -2,6 +2,7 @@
 //! data root behind `cyfs:///` paths, and the caller's session token, sent only to the Zone's own origins
 //! (agent-object-url TODO §6 第 3 段).
 
+use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
 
 use async_trait::async_trait;
@@ -16,6 +17,9 @@ pub trait ZoneAccess: Send + Sync {
     /// `$BUCKYOS_ROOT/data`: DFS paths are files below it.
     fn data_root(&self) -> PathBuf;
     async fn session_token(&self) -> Option<String>;
+    async fn https_gateway(&self, _target: &Url) -> Option<SocketAddr> {
+        None
+    }
 }
 
 /// The process's BuckyOS runtime: an Agent's container, a zone service, the dev CLI run inside one.
@@ -32,11 +36,47 @@ fn tool_endpoint() -> Option<std::ffi::OsString> {
     std::env::var_os("BUCKYOS_TOOL_ENDPOINT")
 }
 
+fn tool_token() -> Option<String> {
+    std::env::var("BUCKYOS_APPCLIENT_SESSION_TOKEN")
+        .ok()
+        .filter(|token| !token.trim().is_empty())
+}
+
+fn tool_zone_document(endpoint: &str, host: &str, config: &str) -> Option<name_lib::ZoneDocument> {
+    if !matches!(
+        host,
+        "127.0.0.1" | "host.docker.internal" | "host.wslc.internal"
+    ) || endpoint.strip_suffix('/').unwrap_or(endpoint)
+        != format!("http://{host}:{}", buckyos_api::DEFAULT_NODE_GATEWAY_PORT)
+    {
+        return None;
+    }
+    serde_json::from_str::<buckyos_api::ZoneConfig>(config)
+        .ok()?
+        .zone_document()
+        .ok()
+}
+
+pub(crate) fn tool_gateway() -> Option<(name_lib::ZoneDocument, String)> {
+    tool_token()?;
+    let host = std::env::var("BUCKYOS_HOST_GATEWAY").ok()?;
+    let zone = tool_zone_document(
+        tool_endpoint()?.to_str()?,
+        &host,
+        &std::env::var("BUCKYOS_ZONE_CONFIG").ok()?,
+    )?;
+    Some((zone, host))
+}
+
 #[async_trait]
 impl ZoneAccess for RuntimeZoneAccess {
     fn gateway_origin(&self) -> Option<String> {
         if let Some(endpoint) = tool_endpoint() {
-            return web_origin(endpoint.to_str()?);
+            return Some(
+                web_endpoint(endpoint.to_str()?)?
+                    .origin()
+                    .ascii_serialization(),
+            );
         }
         let runtime = buckyos_api::get_buckyos_api_runtime().ok()?;
         Some(format!(
@@ -47,15 +87,29 @@ impl ZoneAccess for RuntimeZoneAccess {
     }
 
     fn zone_host(&self) -> Option<String> {
-        if let Some(endpoint) = tool_endpoint() {
-            let url = Url::parse(endpoint.to_str()?).ok()?;
-            return (url.scheme() == "https")
-                .then(|| url.host_str().map(str::to_owned))
-                .flatten();
-        }
-        let runtime = buckyos_api::get_buckyos_api_runtime().ok()?;
-        let document = runtime.get_zone_config()?.zone_document().ok()?;
-        Some(buckyos_api::zone_document_hostname(&document).to_ascii_lowercase())
+        let document = if let Some(endpoint) = tool_endpoint() {
+            let url = web_endpoint(endpoint.to_str()?)?;
+            if url.scheme() == "https" {
+                return url.host_str().map(str::to_owned);
+            }
+            tool_gateway()?.0
+        } else {
+            let runtime = buckyos_api::get_buckyos_api_runtime().ok()?;
+            runtime.get_zone_config()?.zone_document().ok()?
+        };
+        let host = buckyos_api::zone_document_hostname(&document).to_ascii_lowercase();
+        matches!(url::Host::parse(&host), Ok(url::Host::Domain(ref domain)) if *domain == host)
+            .then_some(host)
+    }
+
+    async fn https_gateway(&self, target: &Url) -> Option<SocketAddr> {
+        let target = target.clone();
+        tokio::task::spawn_blocking(move || {
+            let host = crate::local_gateway::trusted_gateway_host(&target)?;
+            (host.as_str(), 443).to_socket_addrs().ok()?.next()
+        })
+        .await
+        .ok()?
     }
 
     fn data_root(&self) -> PathBuf {
@@ -64,9 +118,7 @@ impl ZoneAccess for RuntimeZoneAccess {
 
     async fn session_token(&self) -> Option<String> {
         if tool_endpoint().is_some() {
-            return std::env::var("BUCKYOS_APPCLIENT_SESSION_TOKEN")
-                .ok()
-                .filter(|token| !token.trim().is_empty());
+            return tool_token();
         }
         let runtime = buckyos_api::get_buckyos_api_runtime().ok()?;
         let _ = runtime.renew_token_from_verify_hub().await;
@@ -74,7 +126,7 @@ impl ZoneAccess for RuntimeZoneAccess {
     }
 }
 
-fn web_origin(endpoint: &str) -> Option<String> {
+fn web_endpoint(endpoint: &str) -> Option<Url> {
     let url = Url::parse(endpoint).ok()?;
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()
@@ -83,7 +135,7 @@ fn web_origin(endpoint: &str) -> Option<String> {
     {
         return None;
     }
-    Some(url.origin().ascii_serialization())
+    Some(url)
 }
 
 /// An origin of this Zone: the gateway origin, the Zone host or one of its subdomains.
@@ -108,26 +160,41 @@ pub fn is_zone_url(zone: &dyn ZoneAccess, url: &str) -> bool {
         && (host == zone_host || host.ends_with(&format!(".{zone_host}")))
 }
 
-/// An HTTP client that presents the caller's session to `url` when it is one of the Zone's origins.
-pub async fn client_for(zone: &dyn ZoneAccess, url: &str) -> reqwest::Client {
-    let mut headers = reqwest::header::HeaderMap::new();
-    if is_zone_url(zone, url) {
-        if let Some(token) = zone.session_token().await {
-            if let Ok(value) = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}")) {
-                headers.insert(reqwest::header::AUTHORIZATION, value);
-            }
-        }
-    }
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .default_headers(headers)
-        .build()
-        .unwrap_or_default()
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_injected_node_gateway_can_use_the_zone_document() {
+        let doc = serde_json::json!({
+            "id": "did:web:test.example", "hostname": "published.zone.test",
+            "owner": "did:web:owner.test", "oods": ["ood1"], "boot_jwt": "",
+            "authentication": [], "verificationMethod": [], "iat": 1, "exp": 4102444800u64
+        });
+        let config = buckyos_api::ZoneConfig::new(doc.to_string());
+        let config = serde_json::to_string(&config).unwrap();
+        for host in ["127.0.0.1", "host.docker.internal", "host.wslc.internal"] {
+            let endpoint = format!("http://{host}:3180/");
+            let zone = tool_zone_document(&endpoint, host, &config).unwrap();
+            assert_eq!(
+                buckyos_api::zone_document_hostname(&zone),
+                "published.zone.test"
+            );
+            assert!(tool_zone_document(&endpoint, host, "{}").is_none());
+        }
+        for endpoint in [
+            "http://host.docker.internal:3181",
+            "http://host.docker.internal:3180/path",
+            "http://host.docker.internal:3180?zone=other",
+            "http://host.docker.internal:3180#other",
+            "http://user@host.docker.internal:3180",
+            "http://127.0.0.1:3180",
+            "https://host.docker.internal:3180",
+        ] {
+            assert!(tool_zone_document(endpoint, "host.docker.internal", &config).is_none());
+        }
+        assert!(tool_zone_document("http://other.test:3180", "other.test", &config).is_none());
+    }
 
     pub struct TestZone {
         pub origin: Option<String>,
