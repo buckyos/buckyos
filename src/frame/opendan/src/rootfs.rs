@@ -915,6 +915,26 @@ mod tests {
     }
 
     #[test]
+    fn a_new_package_keeps_what_was_changed_before_the_first_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let (pkg, next, root) = (dir.path().join("pkg"), dir.path().join("next"), dir.path().join("root"));
+        for (package, version) in [(&pkg, "v1"), (&next, "v2")] {
+            fs::create_dir_all(package).unwrap();
+            fs::write(package.join("role.md"), format!("role {version}")).unwrap();
+            fs::write(package.join("self.md"), format!("self {version}")).unwrap();
+        }
+        ensure_layout(&root).unwrap();
+        fs::write(root.join("role.md"), "by hand").unwrap();
+        sync_agent(&pkg, &root);
+
+        let r = sync_agent(&next, &root);
+        assert_eq!(fs::read_to_string(root.join("role.md")).unwrap(), "by hand");
+        assert_eq!(fs::read_to_string(root.join("self.md")).unwrap(), "self v2");
+        assert_eq!((paths(&r.kept), paths(&r.updated)), (vec!["role.md"], vec!["self.md"]));
+        assert_eq!(r.kept[0].reason, Some(KeptReason::Modified));
+    }
+
+    #[test]
     fn files_the_template_dropped_go_unless_the_agent_changed_them() {
         let dir = tempfile::tempdir().unwrap();
         let (pkg, skills, root) = (dir.path().join("pkg"), dir.path().join("skills"), dir.path().join("root"));
