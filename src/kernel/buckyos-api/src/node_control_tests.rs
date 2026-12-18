@@ -172,6 +172,7 @@ fn instance_scope_matches_only_this_users_root() {
         command: command.into(),
         args: command.into(),
         uid: Some(uid),
+        executable: None,
     };
     assert!(scope.contains(&process(10, 501, "/opt/buckyos/bin/scheduler/scheduler")));
     assert!(!scope.contains(&process(11, 502, "/opt/buckyos/bin/scheduler/scheduler")));
@@ -182,6 +183,70 @@ fn instance_scope_matches_only_this_users_root() {
         501,
         "/opt/buckyos/bin/node-daemon/BuckyOS Runtime.app/Contents/MacOS/node_daemon"
     )));
+}
+
+fn windows_process(pid: u32, executable: Option<&str>) -> ProcessInfo {
+    let name = executable
+        .and_then(|path| path.rsplit('\\').next())
+        .unwrap_or("System")
+        .to_string();
+    ProcessInfo {
+        pid,
+        command: name.clone(),
+        args: executable.unwrap_or(&name).to_string(),
+        uid: None,
+        executable: executable.map(str::to_string),
+    }
+}
+
+#[test]
+fn windows_processes_under_the_root_leave_out_the_app_and_this_process() {
+    let processes = vec![
+        windows_process(10, Some(r"C:\BuckyOS\libexec\buckyos-tool\runtime\deno.exe")),
+        windows_process(11, Some(r"c:\buckyos\tools\versions\ext-core\program\soffice.bin")),
+        windows_process(12, Some(r"C:\BuckyOS\BuckyOSApp\buckyosapp.exe")),
+        windows_process(13, Some(r"C:\BuckyOS2\bin\node-daemon\node_daemon.exe")),
+        windows_process(14, Some(r"C:\Windows\System32\wscript.exe")),
+        windows_process(15, None),
+        windows_process(std::process::id(), Some(r"C:\BuckyOS\bin\node-updater\node_updater.exe")),
+    ];
+    for root in [r"C:\BuckyOS", r"C:\BuckyOS\", "C:/BuckyOS", r"\\?\C:\BuckyOS"] {
+        let pids: Vec<u32> = windows_processes_under(Path::new(root), &processes)
+            .into_iter()
+            .map(|p| p.pid)
+            .collect();
+        assert_eq!(pids, vec![10, 11], "root {root}");
+    }
+    assert!(windows_processes_under(Path::new(r"C:\"), &processes).is_empty());
+    assert!(windows_processes_under(Path::new("C:"), &processes).is_empty());
+    assert!(is_desktop_client(r"C:\BuckyOS\BuckyOSApp\BuckyOSApp.exe"));
+    assert!(!is_desktop_client(r"C:\BuckyOS\bin\node-daemon\node_daemon.exe"));
+}
+
+#[test]
+fn a_windows_stop_takes_in_native_apps_under_the_root() {
+    let root = std::env::temp_dir().join(format!("nc-win-stop-{}", std::process::id()));
+    let mut host = detect_host_control_state_at(root);
+    host.platform = NodePlatform::Windows;
+    host.launch_agent = None;
+    host.buckyos_root = PathBuf::from(r"C:\BuckyOS");
+    let processes = vec![
+        windows_process(20, Some(r"C:\BuckyOS\bin\node-daemon\node_daemon.exe")),
+        windows_process(21, Some(r"C:\BuckyOS\libexec\buckyos-tool\runtime\deno.exe")),
+        windows_process(22, Some(r"C:\BuckyOS\BuckyOSApp\buckyosapp.exe")),
+        windows_process(23, Some(r"C:\Other\deno.exe")),
+    ];
+    let pids: Vec<u32> = runtime_processes(&host, &processes, &[])
+        .into_iter()
+        .map(|p| p.pid)
+        .collect();
+    assert_eq!(pids, vec![20, 21]);
+    host.platform = NodePlatform::Linux;
+    let pids: Vec<u32> = runtime_processes(&host, &processes, &[])
+        .into_iter()
+        .map(|p| p.pid)
+        .collect();
+    assert_eq!(pids, vec![20]);
 }
 
 #[test]

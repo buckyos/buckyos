@@ -1,7 +1,8 @@
 //! Whether this installation is running, and stopping / starting it through
 //! `buckyos_api::node_control`. Only processes whose executable lives under the
 //! root, and containers that mount it, count: another installation on the same
-//! computer does not.
+//! computer does not, and neither does the BuckyOS App, which on Windows lives
+//! under the root but is a client that stays open.
 use super::refuse;
 use anyhow::Result;
 use buckyos_api::node_control::{self, NodeStartRequest, NodeStopRequest};
@@ -149,7 +150,7 @@ pub fn running(root: &Path) -> Vec<String> {
     let prefixes = prefixes(root);
     let mut found: Vec<String> = executables()
         .into_iter()
-        .filter(|(_, path)| under(&prefixes, path))
+        .filter(|(_, path)| under(&prefixes, path) && !node_control::is_desktop_client(path))
         .map(|(pid, path)| format!("pid={pid} {path}"))
         .collect();
     found.sort();
