@@ -5,13 +5,13 @@ import {
   ChevronDown,
   ChevronRight,
   Crown,
-  Loader2,
   RefreshCw,
   RotateCcw,
   Search,
   SlidersHorizontal,
   Trash2,
 } from 'lucide-react'
+import { LoadingOrb } from '../../components/LoadingOrb'
 import { useI18n } from '../../i18n/provider'
 import { useViewerIsAdmin } from '../settings/hooks/use-viewer-is-admin'
 import { useFormFactor } from '../../models/DesktopUIDataModel'
@@ -136,7 +136,7 @@ export function RoutingPage({ view, groupNames }: { view: string; groupNames: Re
           title={t('aiCenter.routing.refresh', 'Refresh routing')}
           className="aic-icon-btn"
         >
-          <RefreshCw size={16} strokeWidth={1.5} className={isValidating ? 'animate-spin' : ''} />
+          {isValidating ? <LoadingOrb size={16} decorative /> : <RefreshCw size={16} strokeWidth={1.5} />}
         </button>
       )}
     </header>
@@ -158,7 +158,7 @@ export function RoutingPage({ view, groupNames }: { view: string; groupNames: Re
       <div className="flex flex-col gap-4">
         {header}
         <div role="status" className="flex items-center justify-center gap-2 py-16 text-sm" style={muted}>
-          <Loader2 size={20} className="animate-spin" />{t('aiCenter.routing.loading', 'Loading routing directory…')}
+          <LoadingOrb size={20} decorative />{t('aiCenter.routing.loading', 'Loading routing directory…')}
         </div>
       </div>
     )
@@ -470,7 +470,7 @@ function DirectoryDetail({
             <CandidateTreeView preview={preview} kinds={kinds} showSkipped={showSkipped} onOpen={onOpen} />
           ) : (
             <div className="flex items-center gap-2 py-6 text-sm" style={muted}>
-              <Loader2 size={16} className="animate-spin" />{t('aiCenter.routing.previewLoading', 'Resolving route…')}
+              <LoadingOrb size={16} decorative />{t('aiCenter.routing.previewLoading', 'Resolving route…')}
             </div>
           )}
         </section>
@@ -537,7 +537,7 @@ function WinnerHeader({
           </>
         ) : (
           <div className="flex items-start gap-2 text-sm">
-            {loading ? <Loader2 size={16} className="mt-0.5 animate-spin" style={muted} /> : <AlertTriangle size={16} className="mt-0.5 shrink-0" style={{ color: 'var(--aic-ink-warn)' }} />}
+            {loading ? <LoadingOrb size={16} decorative className="mt-0.5" /> : <AlertTriangle size={16} className="mt-0.5 shrink-0" style={{ color: 'var(--aic-ink-warn)' }} />}
             <div className="min-w-0">
               <p className="font-medium">{loading ? t('aiCenter.routing.previewLoading', 'Resolving route…') : t('aiCenter.routing.noWinner', 'No model can serve this directory right now')}</p>
               {!loading && (preview?.error ?? directory.error ?? (error ? String(error) : undefined)) && (

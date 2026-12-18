@@ -1,5 +1,6 @@
-import { ArrowLeft, ChevronDown, ChevronUp, Loader2, Search } from 'lucide-react'
+import { ArrowLeft, ChevronDown, ChevronUp, Search } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
+import { LoadingOrb } from '../../LoadingOrb'
 import { useI18n } from '../../../i18n/provider'
 import type { MessageObject } from '../model/msgobj'
 import type { ConversationMessageReader } from '../history/types'
@@ -166,7 +167,7 @@ export function ConversationSearchBar({ reader, hasOlder, onLoadOlder, onFocus, 
         />
       </label>
       <span role="status" className="flex max-w-[40%] shrink-0 items-center gap-1.5 text-xs tabular-nums text-[color:var(--cp-muted)]" data-testid="conversation-search-status">
-        {seeking ? <Loader2 size={14} className="shrink-0 animate-spin" aria-hidden /> : null}
+        {seeking ? <LoadingOrb size={14} decorative /> : null}
         <span className="truncate">{status}</span>
       </span>
       <button type="button" onClick={older} disabled={!canOlder} className={iconButtonClass} aria-label={t('messagehub.search.older')} title={t('messagehub.search.older')} data-testid="conversation-search-older">
@@ -194,7 +195,7 @@ export function ConversationSearchNav({ query, reader, hasOlder, onLoadOlder, on
       data-position={position}
     >
       <span role="status" className="flex min-w-0 items-center gap-1.5 text-xs tabular-nums text-[color:var(--cp-muted)]" data-testid="conversation-search-status">
-        {seeking ? <Loader2 size={14} className="shrink-0 animate-spin" aria-hidden /> : null}
+        {seeking ? <LoadingOrb size={14} decorative /> : null}
         <span className="truncate">{status}</span>
       </span>
       <button type="button" onClick={older} disabled={!canOlder} className="flex size-9 shrink-0 items-center justify-center rounded-full text-[color:var(--cp-text)] disabled:opacity-40" aria-label={t('messagehub.search.older')} title={t('messagehub.search.older')} data-testid="conversation-search-older">

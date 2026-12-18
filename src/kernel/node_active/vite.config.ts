@@ -21,6 +21,7 @@ export default defineConfig({
 
   },
   resolve: {
+    dedupe: ["react"],
     alias: {
       "@": resolve(__dirname, "src"),
     }

@@ -33,6 +33,8 @@
     "jsx": "react-jsx",
     "lib": ["DOM", "DOM.Iterable", "ESNext"],
     "paths": {
+      "react": ["node_modules/@types/react"],
+      "react/*": ["node_modules/@types/react/*"],
       "@/*": ["src/*"],
       "@/components/*": ["components/*"],
       "@/utils/*": ["utils/*"]

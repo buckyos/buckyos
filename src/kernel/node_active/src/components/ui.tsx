@@ -4,6 +4,8 @@ import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { copyTextToClipboard } from "../utils/clipboard";
 
+export { LoadingOrb } from "../../../../frame/desktop/src/components/LoadingOrb";
+
 export type Tone = "success" | "warning" | "danger" | "accent" | "muted";
 
 const toneColor: Record<Tone, string> = {

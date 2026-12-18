@@ -7,7 +7,6 @@ import {
   Alert,
   Box,
   Button,
-  CircularProgress,
   IconButton,
   InputAdornment,
   Link,
@@ -18,6 +17,7 @@ import { Eye, EyeOff, ExternalLink, Fingerprint } from 'lucide-react'
 import { requestServiceLaunch } from '../api/app_launch'
 import { describeLoginTarget, describeShare, fetchSsoConfig, shareIdentities } from '../api/sso'
 import { isZoneWorkspaceUrl } from '../app/aiworkspace/links'
+import { LoadingOrb } from '../components/LoadingOrb'
 import { useI18n } from '../i18n/provider'
 import { useDocumentTitle } from '../presentation/documentHead'
 import { useZonePresentation } from '../presentation/zone'
@@ -358,7 +358,7 @@ const LoginPage = () => {
   if (handoff) {
     return (
       <Box sx={{ minHeight: '100dvh', display: 'grid', placeItems: 'center' }} data-testid="login-handoff">
-        <CircularProgress size={28} />
+        <LoadingOrb size={28} role="progressbar" label={t('states.loading')} />
       </Box>
     )
   }
@@ -578,7 +578,7 @@ const LoginPage = () => {
             sx={{ position: 'relative' }}
           >
             {submitting ? (
-              <CircularProgress size={22} color="inherit" />
+              <LoadingOrb size={22} role="progressbar" label={t('states.loading')} />
             ) : (
               t('sso.login.submit')
             )}

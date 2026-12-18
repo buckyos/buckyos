@@ -9,6 +9,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { X } from 'lucide-react'
 import { defaultPaper, frameFits, orientationOf, paperOf, pdfFileName, PAPER_NAMES, PAPERS, type Orientation, type Paper, type PaperName } from '@print/page'
 import { SYSTEM_DEFAULT } from '@print/fonts'
+import { LoadingOrb } from '../../../../components/LoadingOrb'
 import { downloadExtToolsOnline, fetchExtToolsStatus, type ExtToolsStatusResponse } from '../../../../api/settings'
 import { useSaveToZone } from '../../../../components/saveToZone'
 import { useI18n } from '../../../../i18n/provider'
@@ -236,7 +237,7 @@ function PrintDialog({ target, onClose, onFonts }: { target: PrintTarget; onClos
       {blocked && !busy && <div className="aiws-warning" role="status" data-testid="aiws-print-blocked">{blocked}</div>}
       {busy && (
         <div className="aiws-print-progress" role="status" data-testid="aiws-print-progress" data-phase={phase}>
-          <span className="aiws-print-spinner" aria-hidden="true" />
+          <LoadingOrb size={14} decorative />
           <span className="aiws-grow">{phaseText[phase]}</span>
           {phase !== 'place' && <button type="button" data-testid="aiws-print-cancel" disabled={phase === 'save'} onClick={cancel}>{t('aiworkspace.common.cancel')}</button>}
         </div>

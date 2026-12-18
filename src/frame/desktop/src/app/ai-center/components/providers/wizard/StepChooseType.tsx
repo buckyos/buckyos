@@ -1,4 +1,5 @@
-import { CheckCircle2, CircleAlert, CircleDashed, Cloud, HardDrive, Loader2, RefreshCw, Server } from 'lucide-react'
+import { CheckCircle2, CircleAlert, CircleDashed, Cloud, HardDrive, RefreshCw, Server } from 'lucide-react'
+import { LoadingOrb } from '../../../../../components/LoadingOrb'
 import { useI18n } from '../../../../../i18n/provider'
 import { LOCAL_MODELS_PROVIDER_PROFILE, type KnownProviderProfile, type ProviderSetupCatalog, type ProviderType, type ProviderView } from '../../../../../api/aicc_mgr'
 
@@ -59,7 +60,7 @@ function providerCardState(counts: ProviderProfileCounts): ProviderCardState {
 
 export function StepChooseType({ selected, onSelect, providers, catalog, loading, error, onRetry }: StepChooseTypeProps) {
   const { t } = useI18n()
-  if (loading) return <div className="flex min-h-48 items-center justify-center gap-2 text-sm" style={{ color: 'var(--cp-muted)' }}><Loader2 className="animate-spin" size={18} />{t('aiCenter.wizard.loadingCatalog', 'Loading provider catalog...')}</div>
+  if (loading) return <div className="flex min-h-48 items-center justify-center gap-2 text-sm" style={{ color: 'var(--cp-muted)' }}><LoadingOrb size={18} decorative />{t('aiCenter.wizard.loadingCatalog', 'Loading provider catalog...')}</div>
   if (error) return <div className="flex min-h-48 flex-col items-center justify-center gap-3 text-sm" style={{ color: 'var(--aic-ink-error)' }}><span>{t('aiCenter.wizard.catalogFailed', 'Could not load provider catalog.')}</span><button type="button" onClick={onRetry} className="inline-flex min-h-11 items-center gap-2 rounded-lg px-4" style={{ border: '1px solid var(--aic-line)', color: 'var(--cp-text)' }}><RefreshCw size={16} />{t('common.retry', 'Retry')}</button></div>
   // `local-models` registers the Zone's local Provider itself: it is not one to add.
   const profiles = (catalog?.providers ?? []).filter((profile) => profile.provider_profile_id !== LOCAL_MODELS_PROVIDER_PROFILE)

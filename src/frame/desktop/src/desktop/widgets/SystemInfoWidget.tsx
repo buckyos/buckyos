@@ -2,6 +2,7 @@ import { Button, Dialog, DialogActions, DialogContent, DialogTitle, IconButton }
 import { Info, RefreshCw } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import useSWR from 'swr'
+import { LoadingOrb } from '../../components/LoadingOrb'
 import { fetchCurrentAccount } from '../../api/account'
 import { fetchBuckyOSInfo, fetchZonePresentation } from '../../api/settings'
 import { parseUserType } from '../../api/user_type'
@@ -90,7 +91,7 @@ export function SystemInfoWidget() {
           onClick={() => { void refreshAccount(); void refreshSoftware(); void refreshZone() }}
           data-testid="system-info-refresh"
         >
-          <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />
+          {refreshing ? <LoadingOrb size={14} decorative /> : <RefreshCw size={14} />}
         </IconButton>
       </header>
       <div className="widget-interactive min-h-0 flex-1 overflow-auto overscroll-contain" data-testid="system-info-fields">

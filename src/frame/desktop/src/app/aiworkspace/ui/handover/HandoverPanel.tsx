@@ -10,9 +10,10 @@
  * files over (SourceHandover.tsx); the AI Workspace window gives a handover that came without a target its target
  * (AIWorkspaceAppPanel). A failure stays in the panel. On a phone the panel is a bottom sheet. */
 
+import { LoadingOrb } from '../../../../components/LoadingOrb'
 import { useWorkspaceEvent } from '../window'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ChevronDown, ChevronLeft, ChevronRight, Folder, FolderLock, FolderOpen, Loader2, Plus, Search, X } from 'lucide-react'
+import { ChevronDown, ChevronLeft, ChevronRight, Folder, FolderLock, FolderOpen, Plus, Search, X } from 'lucide-react'
 import type { AiwsClient } from '../../api/client'
 import { describeError } from '../../api/session'
 import type { EntityEnvelope, WorkspaceListItem } from '../../api/types'
@@ -152,7 +153,7 @@ export function HandoverPanel({ client, unavailable, names, notice, initialWorks
         )}
         {busy || failure ? (
           <div className="border-t border-[color:var(--cp-border)] px-4 py-2 text-[12px] leading-5">
-            {busy ? <span className="flex items-center gap-2 text-[color:var(--cp-muted)]" role="status" data-testid="aiws-handover-busy"><Loader2 size={14} className="shrink-0 animate-spin" />{busy}</span> : null}
+            {busy ? <span className="flex items-center gap-2 text-[color:var(--cp-muted)]" role="status" data-testid="aiws-handover-busy"><LoadingOrb size={14} decorative />{busy}</span> : null}
             {failure && !busy ? <span role="alert" className="block text-[color:var(--cp-danger,#c62828)] [overflow-wrap:anywhere]" data-testid="aiws-handover-failure">{failure}</span> : null}
           </div>
         ) : null}

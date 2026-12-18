@@ -1,5 +1,6 @@
 import { useRef } from 'react'
-import { AlertCircle, Loader2, Pause, Play } from 'lucide-react'
+import { AlertCircle, Pause, Play } from 'lucide-react'
+import { LoadingOrb } from '../../LoadingOrb'
 import { useI18n } from '../../../i18n/provider'
 import type { VoiceNote } from '../model/msgobj'
 import { formatVoiceDuration, resampleWaveform, voiceBarCount } from './voice'
@@ -35,7 +36,7 @@ export function VoiceNoteView({ id, source, voice, isSelf }: { id: string; sourc
   return (
     <div className="mh-voice" data-self={isSelf || undefined} data-testid="voice-note" data-state={playback.playing ? 'playing' : playback.loading ? 'loading' : active ? 'paused' : 'idle'} data-no-details>
       <button type="button" className="mh-voice-play" onClick={() => voicePlayer.toggle(id, source)} aria-label={playLabel} title={playLabel} data-testid="voice-play">
-        {playback.error ? <AlertCircle size={20} /> : playback.loading ? <Loader2 size={20} className="animate-spin" /> : playback.playing ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" className="translate-x-px" />}
+        {playback.error ? <AlertCircle size={20} /> : playback.loading ? <LoadingOrb size={20} decorative monochrome /> : playback.playing ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" className="translate-x-px" />}
       </button>
       <div className="flex min-w-0 flex-col gap-1">
         <div

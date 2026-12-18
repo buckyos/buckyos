@@ -1,7 +1,8 @@
 /* eslint-disable react-refresh/only-export-components */
-import { Copy, Download, FolderCheck, FolderDown, Import, Link, Loader2, Send, X } from 'lucide-react'
+import { Copy, Download, FolderCheck, FolderDown, Import, Link, Send, X } from 'lucide-react'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { handlerOfApp, type HandlerPlan, type TransferableContentRef, type TransferableSessionContext } from 'buckyos/content'
+import { LoadingOrb } from '../../components/LoadingOrb'
 import { useI18n } from '../../i18n/provider'
 import { ensurePreviewProvider } from '../../components/preview/provider'
 import { isCyfsPathRef, isObjectIdRef, type ContentRef, type PreviewReadRef, type PreviewSessionContext } from '../../components/preview/types'
@@ -135,7 +136,7 @@ export function OpenWithSheet({ target, onClose, preferFullApp, overlay = 'absol
           {handlers.map(plan => <button type="button" key={plan.handlerKey} className="rounded-xl border px-3 py-2 text-left" onClick={() => { void openContent({ source, session, origin: target.origin }, { handlerKey: plan.handlerKey, name, mime: mediaType, size, exclude }); onClose() }}>{handlerLabel(plan)}</button>)}
           {zoneSave ? (
             <button type="button" onClick={save} disabled={saving?.phase === 'saving'} data-testid="preview-open-with-save" data-state={saving?.phase ?? 'idle'} className="flex items-center gap-2 rounded-xl border border-[color:var(--cp-border)] px-3 py-2 text-left text-[13px] hover:border-[color:var(--cp-accent)] disabled:opacity-60">
-              {saving?.phase === 'saving' ? <Loader2 size={15} className="shrink-0 animate-spin" /> : saving?.phase === 'saved' ? <FolderCheck size={15} className="shrink-0" /> : <FolderDown size={15} className="shrink-0" />}
+              {saving?.phase === 'saving' ? <LoadingOrb size={15} decorative /> : saving?.phase === 'saved' ? <FolderCheck size={15} className="shrink-0" /> : <FolderDown size={15} className="shrink-0" />}
               <span className="min-w-0 [overflow-wrap:anywhere]">
                 {saving?.phase === 'saving' ? t('delivery.saving', 'Saving to My Files…') : saving?.phase === 'saved' ? t('delivery.saved', 'Saved to {{path}}', { path: saving.path }) : t('delivery.saveToMyFiles', 'Save to My Files…')}
               </span>
@@ -158,7 +159,7 @@ export function OpenWithSheet({ target, onClose, preferFullApp, overlay = 'absol
           ) : null}
           {sendOffered ? (
             <button type="button" onClick={send} disabled={sendState !== 'ready'} data-testid="preview-open-with-send-copy" data-state={sendState} className="flex items-center gap-2 rounded-xl border border-[color:var(--cp-border)] px-3 py-2 text-[13px] hover:border-[color:var(--cp-accent)] disabled:opacity-60">
-              {sendState === 'ready' ? <Send size={15} /> : <Loader2 size={15} className="animate-spin" />} {sendState === 'ready' ? t('delivery.sendCopy', 'Send a copy…') : t('delivery.preparingCopy', 'Preparing a copy…')}
+              {sendState === 'ready' ? <Send size={15} /> : <LoadingOrb size={15} decorative />} {sendState === 'ready' ? t('delivery.sendCopy', 'Send a copy…') : t('delivery.preparingCopy', 'Preparing a copy…')}
             </button>
           ) : null}
           {failure ? (

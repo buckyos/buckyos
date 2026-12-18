@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react'
-import { Loader2, RefreshCw } from 'lucide-react'
+import { RefreshCw } from 'lucide-react'
+import { LoadingOrb } from '../../../../components/LoadingOrb'
 import { useI18n } from '../../../../i18n/provider'
 import { formatBytes } from '../../../settings/components/shared/format'
 import { Modal } from '../shared/Modal'
@@ -29,7 +30,7 @@ export function HardwarePanel({ lm, onClose }: { lm: LocalModelsView; onClose: (
 
   return <Modal title={t('aiCenter.local.hw.title')} onClose={onClose} testId="local-hardware-panel">
     {failed && <p role="alert" className="aic-notice mb-3 text-[13px]" data-tone="warning">{(failed as { unavailable?: boolean }).unavailable ? t('aiCenter.local.unavailable') : message(failed)}</p>}
-    {!hardware.data && !failed && <p role="status" className="flex items-center gap-2 py-6 text-sm" style={muted}><Loader2 size={16} className="animate-spin" />{t('aiCenter.local.hw.loading')}</p>}
+    {!hardware.data && !failed && <p role="status" className="flex items-center gap-2 py-6 text-sm" style={muted}><LoadingOrb size={16} decorative />{t('aiCenter.local.hw.loading')}</p>}
     <div className="flex flex-col gap-6">
       {nodes.map((node) => <NodeHardware key={node.node_id} node={node} lm={lm} multiple={nodes.length > 1}
         modelNode={modelNode}

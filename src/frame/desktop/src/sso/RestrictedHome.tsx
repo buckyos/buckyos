@@ -5,7 +5,7 @@
  */
 
 import { useEffect, useState } from 'react'
-import { Alert, Button, CircularProgress } from '@mui/material'
+import { Alert, Button } from '@mui/material'
 import { AppWindow, LogOut } from 'lucide-react'
 import type { CurrentIdentity } from 'buckyos'
 import { requestAppLaunch } from '../api/app_launch'
@@ -13,6 +13,7 @@ import { fetchAppList, type AppSummary } from '../api/app_mgr'
 import { backendAppText, DESKTOP_BUILTIN_APP_IDS } from '../app/backend-apps'
 import { AuthPageFrame } from '../auth/AuthPageFrame'
 import { signOutToLogin } from '../auth/signOut'
+import { LoadingOrb } from '../components/LoadingOrb'
 import { useI18n } from '../i18n/provider'
 import { useDocumentTitle } from '../presentation/documentHead'
 import { DEFAULT_PRESENTATION_LOCALE, pickLocalized } from '../presentation/model'
@@ -80,7 +81,8 @@ function RestrictedApps() {
           key={app.app_instance_id}
           fullWidth
           variant="outlined"
-          startIcon={opening === app.app_instance_id ? <CircularProgress size={14} /> : <AppWindow size={16} />}
+          aria-busy={opening === app.app_instance_id}
+          startIcon={opening === app.app_instance_id ? <LoadingOrb size={14} decorative /> : <AppWindow size={16} />}
           disabled={opening !== null}
           onClick={() => void open(app)}
           sx={{ justifyContent: 'flex-start' }}

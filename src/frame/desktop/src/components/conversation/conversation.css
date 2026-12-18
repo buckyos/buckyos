@@ -351,10 +351,6 @@ button.mh-sender-avatar:focus-visible {
   background: color-mix(in srgb, currentColor 7%, transparent);
 }
 
-.mh-task-spin {
-  animation: mh-task-spin 1.4s linear infinite;
-}
-
 /* Work session cards under an Agent bubble: narrow (phone) cards keep the output tokens and the time. */
 .mh-work {
   container-type: inline-size;
@@ -518,12 +514,7 @@ button.mh-sender-avatar:focus-visible {
   opacity: 0.5;
 }
 
-@keyframes mh-task-spin {
-  to { transform: rotate(360deg); }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .mh-task-spin,
   .mh-row[data-highlight="true"] .mh-bubble {
     animation: none;
   }

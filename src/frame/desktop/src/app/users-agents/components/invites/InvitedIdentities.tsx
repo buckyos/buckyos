@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
-import { Alert, Button, CircularProgress } from '@mui/material'
+import { Alert, Button } from '@mui/material'
 import { callControlPanel } from '../../../../api/user_mgr'
+import { LoadingOrb } from '../../../../components/LoadingOrb'
 import { useI18n } from '../../../../i18n/provider'
 import { AccountInviteForm } from './AccountInviteForm'
 
@@ -31,7 +32,7 @@ export function InvitedIdentities() {
   return <div className="space-y-4 p-4">
     <h2>{t('sso.userInvite.directory','Invited identities')}</h2>
     <Button onClick={() => setAll(!all)}>{all ? t('sso.userInvite.filterExternal','Show users without Zone login') : t('sso.userInvite.showAll','Show all invited identities')}</Button>
-    {error ? <Alert severity="error">{error}</Alert> : !users ? <CircularProgress size={20} /> : null}
+    {error ? <Alert severity="error">{error}</Alert> : !users ? <LoadingOrb size={20} role="progressbar" label={t('states.loading')} /> : null}
     {users?.filter(user => all || !user.account_did).length === 0 && <p>{t('sso.userInvite.empty','No invitations have identified a recipient yet.')}</p>}
     {users?.filter(user => all || !user.account_did).map(user => <section key={user.did} className="space-y-2">
       <h3 className="break-all font-semibold">{user.did}</h3>

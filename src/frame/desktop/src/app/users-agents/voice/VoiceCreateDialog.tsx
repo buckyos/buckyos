@@ -2,10 +2,11 @@
 
 import { useEffect, useRef, useState } from 'react'
 import {
-  Alert, Button, Checkbox, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, LinearProgress, MenuItem, TextField,
+  Alert, Button, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, LinearProgress, MenuItem, TextField,
 } from '@mui/material'
 import { FileAudio, Mic, RotateCcw, Square } from 'lucide-react'
 import { AudioError, deleteRecording, getRecording, onRecordingState, startRecording, stopRecording } from 'buckyos'
+import { LoadingOrb } from '../../../components/LoadingOrb'
 import { useI18n } from '../../../i18n/provider'
 import { usePickFiles } from '../../../sysdlg/select/pickFiles'
 import type { LmModelEntry } from '../../ai-center/datamodel/local-models'
@@ -256,7 +257,7 @@ export function VoiceCreateDialog({ models, voices, onClose, onCreated }: {
             </>
           )}
 
-          {converting ? <p role="status" className="flex items-center gap-2 text-xs" style={muted}><CircularProgress size={12} />{t('usersAgents.voice.converting')}</p> : null}
+          {converting ? <p role="status" className="flex items-center gap-2 text-xs" style={muted}><LoadingOrb size={12} decorative />{t('usersAgents.voice.converting')}</p> : null}
           {sample ? (
             <div className="space-y-1" data-testid="self-voice-preview">
               <p className="text-xs" style={muted}>{t('usersAgents.voice.preview', undefined, { length: clock(sample.seconds) })}</p>
@@ -284,7 +285,8 @@ export function VoiceCreateDialog({ models, voices, onClose, onCreated }: {
       <DialogActions>
         <Button variant="text" disabled={busy} onClick={onClose}>{t('common.cancel')}</Button>
         <Button disabled={!ready || saving} onClick={() => void save()} data-testid="self-voice-save"
-          startIcon={saving ? <CircularProgress size={13} color="inherit" /> : undefined}>
+          aria-busy={saving}
+          startIcon={saving ? <LoadingOrb size={13} decorative /> : undefined}>
           {t('usersAgents.voice.save')}
         </Button>
       </DialogActions>

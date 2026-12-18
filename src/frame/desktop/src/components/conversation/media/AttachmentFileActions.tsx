@@ -1,6 +1,7 @@
-import { Download, FolderCheck, FolderDown, Loader2, Send } from 'lucide-react'
+import { Download, FolderCheck, FolderDown, Send } from 'lucide-react'
 import { useState } from 'react'
 import { extensionOf, mediaTypeFromExtension } from 'buckyos/content'
+import { LoadingOrb } from '../../LoadingOrb'
 import { canSendCopy, offersDownload, prepareSendCopy, SEND_COPY_MAX_BYTES, sendCopyState, sendPreparedCopy, useSendCopyState } from '../../delivery'
 import { useI18n } from '../../../i18n/provider'
 import { useSaveToZone } from '../../saveToZone'
@@ -43,7 +44,7 @@ export function SaveButton({ attachment, name, kind, innerPath, compact = false,
       data-testid="attachment-save"
       data-state={state.phase}
     >
-      {state.phase === 'saving' ? <Loader2 size={size} className="animate-spin" /> : state.phase === 'saved' ? <FolderCheck size={size} /> : <FolderDown size={size} />}
+      {state.phase === 'saving' ? <LoadingOrb size={size} decorative monochrome /> : state.phase === 'saved' ? <FolderCheck size={size} /> : <FolderDown size={size} />}
     </button>
   )
 }
@@ -85,7 +86,7 @@ export function DownloadButton({ attachment, name, innerPath, compact = false }:
       data-testid="attachment-download"
       data-state={state}
     >
-      {state === 'loading' ? <Loader2 size={compact ? 14 : 18} className="animate-spin" /> : <Download size={compact ? 14 : 18} />}
+      {state === 'loading' ? <LoadingOrb size={compact ? 14 : 18} decorative monochrome /> : <Download size={compact ? 14 : 18} />}
     </button>
   )
 }
@@ -139,7 +140,7 @@ function SendCopyButton({ attachment, name, innerPath, compact }: { attachment: 
       data-testid="attachment-send-copy"
       data-state={failed ? 'failed' : state}
     >
-      {state === 'preparing' ? <Loader2 size={compact ? 14 : 18} className="animate-spin" /> : <Send size={compact ? 14 : 18} />}
+      {state === 'preparing' ? <LoadingOrb size={compact ? 14 : 18} decorative monochrome /> : <Send size={compact ? 14 : 18} />}
     </button>
   )
 }

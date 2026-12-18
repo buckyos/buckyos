@@ -1,5 +1,6 @@
 import { useContext, useEffect, useState, type CSSProperties } from 'react'
-import { AlarmClock, ArrowUpRight, Bell, ChevronDown, ChevronRight, Clock, Flag, ListChecks, LoaderCircle, MessageCircleQuestion, MessageSquare, Play, Radio, RotateCcw, type LucideIcon } from 'lucide-react'
+import { AlarmClock, ArrowUpRight, Bell, ChevronDown, ChevronRight, Clock, Flag, ListChecks, MessageCircleQuestion, MessageSquare, Play, Radio, RotateCcw, type LucideIcon } from 'lucide-react'
+import { LoadingOrb } from '../../LoadingOrb'
 import { useI18n } from '../../../i18n/provider'
 import { bodyTextClass, bubbleStyle, bubbleWidthClass, rowClass, type MessageRenderContext } from '../history/bubble'
 import { LinkifiedText, MessageMarkdown } from '../history/MessageMarkdown'
@@ -71,7 +72,7 @@ function ActivationView({ view, id, activation, open }: ActivationViewProps) {
         {meta ? <span className="min-w-0 truncate tabular-nums">· {meta}</span> : null}
       </button>
       {unfolded ? <Process view={view} sid={item.session_id} turn={item.seq} report={activation?.summary ?? ''} /> : null}
-      {open ? <p className="flex items-center gap-2 text-[14px] text-[color:var(--cp-muted)]" role="status" data-testid="goal-working"><LoaderCircle size={15} className="mh-task-spin shrink-0" aria-hidden /><span className="min-w-0 truncate">{status || t('messagehub.worklog.working')}</span></p> : null}
+      {open ? <p className="flex items-center gap-2 text-[14px] text-[color:var(--cp-muted)]" role="status" data-testid="goal-working"><LoadingOrb size={15} decorative /><span className="min-w-0 truncate">{status || t('messagehub.worklog.working')}</span></p> : null}
       {activation ? <Conclusion view={view} activation={activation} /> : null}
       {activation ? <Works view={view} id={id} activation={activation} /> : null}
     </section>

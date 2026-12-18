@@ -2,8 +2,9 @@
  * press), Alt+↑/↓ on the handle with the keyboard. */
 
 import clsx from 'clsx'
-import { CircleAlert, FileText, Folder, GripVertical, Loader2, Mic, RotateCw, Video, X } from 'lucide-react'
+import { CircleAlert, FileText, Folder, GripVertical, Mic, RotateCw, Video, X } from 'lucide-react'
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { LoadingOrb } from '../../../components/LoadingOrb'
 import { useI18n } from '../../../i18n/provider'
 import type { AttachmentInput } from '../datamodel/inputs'
 import { MediaThumb } from '../MediaThumb'
@@ -124,7 +125,7 @@ export function AttachmentList({ items, attachments, idPrefix }: { items: Attach
             <span className="hs-compose-thumb" aria-hidden>
               {preview ? <img src={preview} alt="" /> : attachment.kind === 'image' && attachment.object ? <MediaThumb objId={attachment.object} alt="" className="h-full w-full object-cover" /> : <KindIcon kind={attachment.kind} />}
             </span>
-            {attachment.status === 'uploading' ? <Loader2 size={14} className="flex-shrink-0 animate-spin" style={{ color: 'var(--cp-muted)' }} /> : attachment.status === 'failed' ? <CircleAlert size={14} className="flex-shrink-0" style={{ color: 'var(--hs-danger-ink)' }} /> : null}
+            {attachment.status === 'uploading' ? <LoadingOrb size={14} decorative /> : attachment.status === 'failed' ? <CircleAlert size={14} className="flex-shrink-0" style={{ color: 'var(--hs-danger-ink)' }} /> : null}
             <span className="min-w-0 flex-1 truncate">
               {attachment.name}
               <span style={{ color: 'var(--cp-muted)' }}>{attachment.status === 'uploading' ? ` · ${attachment.progress ?? 0}%` : attachment.error ? ` · ${attachment.error}` : ''}</span>

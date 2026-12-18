@@ -2,8 +2,9 @@
 
 import { useState } from 'react'
 import useSWR from 'swr'
-import { Alert, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle } from '@mui/material'
+import { Alert, Button, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle } from '@mui/material'
 import { AudioLines, Library, Plus, Trash2 } from 'lucide-react'
+import { LoadingOrb } from '../../../../components/LoadingOrb'
 import { useI18n } from '../../../../i18n/provider'
 import { desktopUIStore } from '../../../../models/DesktopUIDataModel'
 import { useViewerIsAdmin } from '../../../settings/hooks/use-viewer-is-admin'
@@ -98,7 +99,7 @@ function MyVoice() {
       ) : null}
 
       {voices.isLoading ? (
-        <p role="status" className="mt-3 flex items-center gap-2 text-xs" style={muted}><CircularProgress size={12} />{t('usersAgents.voice.loading')}</p>
+        <p role="status" className="mt-3 flex items-center gap-2 text-xs" style={muted}><LoadingOrb size={12} decorative />{t('usersAgents.voice.loading')}</p>
       ) : voices.error ? (
         <Alert severity="error" className="mt-3" data-testid="self-voice-list-error"
           action={<Button size="small" color="inherit" onClick={() => void voices.mutate()}>{t('common.retry')}</Button>}>
@@ -166,7 +167,8 @@ function DeleteVoiceDialog({ voice, onClose, onDeleted }: { voice: VoiceInfo; on
       <DialogActions>
         <Button variant="text" disabled={busy} onClick={onClose}>{t('common.cancel')}</Button>
         <Button color="error" disabled={busy} onClick={() => void remove()} data-testid="self-voice-delete-confirm"
-          startIcon={busy ? <CircularProgress size={13} color="inherit" /> : undefined}>
+          aria-busy={busy}
+          startIcon={busy ? <LoadingOrb size={13} decorative /> : undefined}>
           {t('usersAgents.voice.delete')}
         </Button>
       </DialogActions>

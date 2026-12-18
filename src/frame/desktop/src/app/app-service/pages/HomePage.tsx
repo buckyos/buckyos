@@ -5,12 +5,12 @@ import {
   ChevronRight,
   CircleStop,
   Download,
-  Loader2,
   PackageOpen,
   Plus,
   RotateCcw,
   ServerCog,
 } from 'lucide-react'
+import { LoadingOrb } from '../../../components/LoadingOrb'
 import { useI18n } from '../../../i18n/provider'
 import { useWindowMenu } from '../../../desktop/windows/MobileNavContext'
 import { useFormFactor } from '../../../models/DesktopUIDataModel'
@@ -49,7 +49,7 @@ function StatusIcon({ status }: { status: AppServiceItem['status'] }) {
     case 'running':
       return <CheckCircle2 {...props} />
     case 'starting':
-      return <Loader2 {...props} className="animate-spin" />
+      return <LoadingOrb size={props.size} decorative />
     case 'installing':
       return <Download {...props} />
     case 'error':

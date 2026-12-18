@@ -1,7 +1,8 @@
 import clsx from 'clsx'
-import { ChevronRight, Inbox, Loader2, Search, X } from 'lucide-react'
+import { ChevronRight, Inbox, Search, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { HeaderEvent } from 'buckyos/app-frame'
+import { LoadingOrb } from '../../../components/LoadingOrb'
 import { useAppScrollContainer, useMobileBackHandler, useMobileHeader } from '../../../desktop/windows/MobileNavContext'
 import { useI18n } from '../../../i18n/provider'
 import { FeedCard } from '../card/FeedCard'
@@ -221,7 +222,7 @@ export function FeedPage({ query, onQueryChange, readingMode, onReadingModeChang
           : objIds.map(objId => <FeedCard key={objId} objId={objId} mode={readingMode === 'immersive' ? 'standard' : readingMode} />)}
         <div ref={sentinelRef} />
         {isLoadingMore ? (
-          <div className="flex items-center justify-center gap-2 py-6 text-[13px]" style={{ color: 'var(--cp-muted)' }}><Loader2 size={16} className="animate-spin" />{t('homestation.state.loadingMore', 'Loading more…')}</div>
+          <div className="flex items-center justify-center gap-2 py-6 text-[13px]" style={{ color: 'var(--cp-muted)' }}><LoadingOrb size={16} decorative />{t('homestation.state.loadingMore', 'Loading more…')}</div>
         ) : hasMore && ready ? (
           <div className="flex justify-center py-4"><button type="button" className="hs-btn" onClick={loadMore} data-testid="hs-load-more">{t('homestation.state.loadMore', 'Load more')}</button></div>
         ) : ready && objIds.length > 0 ? (

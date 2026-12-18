@@ -1,3 +1,4 @@
+import { LoadingOrb } from '../../../components/LoadingOrb'
 import { AttachmentGallery } from './AttachmentGallery'
 import clsx from 'clsx'
 import {
@@ -7,7 +8,6 @@ import {
   Globe,
   Headphones,
   History,
-  Loader2,
   Lock,
   MapPin,
   Pause,
@@ -258,7 +258,7 @@ export function ResourceOverlay({ state, objId, kind }: { state: ResourceState; 
   if (state === 'preparing') {
     return (
       <span className="flex items-center gap-2 rounded-full px-3 py-1 text-[13px] font-medium" style={{ background: ON_MEDIA, color: 'white' }} data-testid="hs-resource-state" data-state="preparing">
-        <Loader2 size={14} className="animate-spin" />
+        <LoadingOrb size={14} decorative monochrome />
         {kind === 'video' ? t('homestation.resources.preparingVideo', 'Preparing video…') : t('homestation.resources.preparingAudio', 'Preparing audio…')}
       </span>
     )

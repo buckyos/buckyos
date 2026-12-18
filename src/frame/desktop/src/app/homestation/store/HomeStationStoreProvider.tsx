@@ -1,4 +1,4 @@
-import { Loader2 } from 'lucide-react'
+import { LoadingOrb } from '../../../components/LoadingOrb'
 import { useEffect, useState, type ReactNode } from 'react'
 import { useI18n } from '../../../i18n/provider'
 import { ErrorState } from '../ui/primitives'
@@ -20,7 +20,7 @@ function StoreGate({ children }: { children: ReactNode }) {
       {status === 'error' ? (
         <ErrorState onRetry={() => setAttempt(value => value + 1)} />
       ) : (
-        <Loader2 size={22} className="animate-spin" style={{ color: 'var(--cp-muted)' }} aria-label={t('homestation.state.loading', 'Loading…')} />
+        <LoadingOrb size={22} label={t('homestation.state.loading', 'Loading…')} />
       )}
     </div>
   )

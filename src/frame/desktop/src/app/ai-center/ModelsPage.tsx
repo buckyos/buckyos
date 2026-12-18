@@ -1,9 +1,10 @@
 import { useId, useMemo, useState, useSyncExternalStore } from 'react'
 import { Dialog } from '@mui/material'
-import { ChevronDown, Cpu, Download, Layers, Loader2, Monitor, RefreshCw, Search, X } from 'lucide-react'
+import { ChevronDown, Cpu, Download, Layers, Monitor, RefreshCw, Search, X } from 'lucide-react'
 import { useForm, useWatch } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import useSWR from 'swr'
+import { LoadingOrb } from '../../components/LoadingOrb'
 import { useI18n } from '../../i18n/provider'
 import { useAICCStore } from './hooks/use-aicc-store'
 import { WeightFactorControl } from './components/routing/WeightFactorControl'
@@ -91,7 +92,7 @@ export function ModelsPage({ navigate, onUseModel }: { navigate?: (page: AICente
         </div>
         <button type="button" onClick={() => void mutate()} disabled={isValidating} aria-label={t('aiCenter.models.refresh')} title={t('aiCenter.models.refresh')}
           className="aic-icon-btn">
-          <RefreshCw size={16} strokeWidth={1.5} className={isValidating ? 'animate-spin' : ''} />
+          {isValidating ? <LoadingOrb size={16} decorative /> : <RefreshCw size={16} strokeWidth={1.5} />}
         </button>
       </header>
       <UnpricedModelsNotice onOpenPrices={navigate ? () => navigate('prices') : undefined} />
@@ -132,7 +133,7 @@ export function ModelsPage({ navigate, onUseModel }: { navigate?: (page: AICente
         <button type="button" className="min-h-11 px-3 underline" onClick={() => void mutate()}>{t('common.retry')}</button>
       </div>}
       {isLoading && !data && <div role="status" className="flex items-center justify-center gap-2 py-16 text-sm" style={muted}>
-        <Loader2 size={20} className="animate-spin" />{t('aiCenter.models.loading')}
+        <LoadingOrb size={20} decorative />{t('aiCenter.models.loading')}
       </div>}
       {data && <>
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs" style={muted}>
@@ -252,7 +253,7 @@ function ModelCard({ model, marks, download, onClick }: { model: ModelCardView; 
       {marks.limit && <LimitStatusDot status={marks.limit} />}
     </div>
     {download !== undefined && <span className="flex items-center gap-1.5 text-xs" data-testid="model-card-download">
-      <Loader2 size={12} strokeWidth={1.5} className="animate-spin" />
+      <LoadingOrb size={12} decorative />
       {download === null ? t('aiCenter.local.state.downloading') : t('aiCenter.local.download.percent', undefined, { percent: Math.round(download) })}
     </span>}
     {(marks.price || marks.lowBalance) && <div className="flex w-full flex-wrap items-center gap-x-3 gap-y-1">

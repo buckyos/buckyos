@@ -15,6 +15,7 @@
  */
 
 import { Menu, MenuItem } from '@mui/material'
+import { LoadingOrb } from './LoadingOrb'
 import './preview/files.css'
 import clsx from 'clsx'
 import {
@@ -33,7 +34,6 @@ import {
   Import,
   Info,
   Link,
-  Loader2,
   Lock,
   Maximize2,
   Minimize2,
@@ -481,9 +481,10 @@ export function ContentPreview(props: ContentPreviewProps) {
 }
 
 function PreviewLoading(props: ContentPreviewProps) {
+  const { t } = useI18n()
   return (
-    <div className={clsx('flex h-full w-full items-center justify-center', props.className)} style={props.style} data-testid={props['data-testid']} data-status="resolving" role="status">
-      <Loader2 className="animate-spin text-[color:var(--cp-muted)]" size={22} />
+    <div className={clsx('flex h-full w-full items-center justify-center', props.className)} style={props.style} data-testid={props['data-testid']} data-status="resolving" role="status" aria-label={t('states.loading')}>
+      <LoadingOrb size={22} decorative />
     </div>
   )
 }
@@ -1676,7 +1677,7 @@ function ContentViewer(props: ContentPreviewProps) {
               {/* Save → copy → send (TODO #798 §3): where the content goes and what the receiver gets. */}
               {canSave ? (
                 <MenuItem disabled={save?.phase === 'saving'} onClick={() => closeMenuThen(saveCurrent)} data-testid="content-preview-menu-save" data-state={save?.phase ?? 'idle'}>
-                  {save?.phase === 'saving' ? <Loader2 size={16} className="mr-3 animate-spin text-[color:var(--cp-muted)]" />
+                  {save?.phase === 'saving' ? <LoadingOrb size={16} decorative className="mr-3" />
                     : save?.phase === 'saved' ? <FolderCheck size={16} className="mr-3 text-[color:var(--cp-muted)]" />
                       : <FolderDown size={16} className="mr-3 text-[color:var(--cp-muted)]" />}
                   {save?.phase === 'saving' ? t('delivery.saving', 'Saving to My Files…')
@@ -1697,7 +1698,7 @@ function ContentViewer(props: ContentPreviewProps) {
               {canCopyPicture ? (
                 // Open until the picture is on the clipboard: a large one takes a moment to encode.
                 <MenuItem disabled={copyingPicture} onClick={() => copyPicture(() => setMenuAnchor(null))} data-testid="content-preview-menu-copy-image">
-                  {copyingPicture ? <Loader2 size={16} className="mr-3 animate-spin text-[color:var(--cp-muted)]" /> : <ImageIcon size={16} className="mr-3 text-[color:var(--cp-muted)]" />}
+                  {copyingPicture ? <LoadingOrb size={16} decorative className="mr-3" /> : <ImageIcon size={16} className="mr-3 text-[color:var(--cp-muted)]" />}
                   {copyingPicture ? t('delivery.copyingImage', 'Copying image…') : t('delivery.copyImage', 'Copy image')}
                   <kbd className="ml-auto min-w-5 rounded-[4px] border border-[color:var(--cp-border)] px-1 pl-1 text-center font-sans text-[11px] leading-4 text-[color:var(--cp-muted)]">{MOD_KEY}+C</kbd>
                 </MenuItem>
@@ -1715,7 +1716,7 @@ function ContentViewer(props: ContentPreviewProps) {
                   data-testid="content-preview-menu-send-copy"
                   data-state={sendState}
                 >
-                  {sendState === 'preparing' ? <Loader2 size={16} className="mr-3 animate-spin text-[color:var(--cp-muted)]" /> : <Send size={16} className="mr-3 text-[color:var(--cp-muted)]" />}
+                  {sendState === 'preparing' ? <LoadingOrb size={16} decorative className="mr-3" /> : <Send size={16} className="mr-3 text-[color:var(--cp-muted)]" />}
                   {sendState === 'preparing' ? t('delivery.preparingCopy', 'Preparing a copy…') : t('delivery.sendCopy', 'Send a copy…')}
                 </MenuItem>
               ) : null}
@@ -1971,7 +1972,7 @@ function StatusOverlay({
   return (
     <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center" data-testid="content-preview-loading" data-phase={status}>
       <div className="flex min-w-[220px] flex-col items-center gap-3 rounded-[12px] border border-[color:var(--files-hairline)] bg-[color:var(--cp-surface-opaque)] px-6 py-5 shadow-[var(--files-float-shadow)]">
-        <Loader2 size={20} className={clsx('text-[color:var(--cp-muted)]', !reducedMotion && 'animate-spin')} />
+        <LoadingOrb size={20} decorative />
         <div className="text-[13px] font-medium">
           {converting ? t('preview.status.preparing', 'Preparing preview') : t('preview.status.loading', 'Loading')}
         </div>

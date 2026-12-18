@@ -8,8 +8,9 @@
  */
 
 import { invokeToJump, zoneUrlToInvoke } from 'buckyos/invoke'
-import { AlertTriangle, Check, Copy, ExternalLink, FileText, Folder, Globe, Home, Link2, Loader2, MessageSquare, Rocket } from 'lucide-react'
+import { AlertTriangle, Check, Copy, ExternalLink, FileText, Folder, Globe, Home, Link2, MessageSquare, Rocket } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { LoadingOrb } from '../components/LoadingOrb'
 import { useI18n } from '../i18n/provider'
 import {
   ShareError,
@@ -273,7 +274,7 @@ export function ShareDialog({ params, onDone, shell = true }: { params: ShareDia
     if (!plan && !error) {
       return (
         <p className="flex items-center gap-2 text-sm text-[var(--cp-muted)]" data-testid="share-dialog-loading">
-          <Loader2 size={16} className="animate-spin" aria-hidden />
+          <LoadingOrb size={16} decorative />
           {t('share.dialog.loading')}
         </p>
       )
@@ -333,7 +334,7 @@ export function ShareDialog({ params, onDone, shell = true }: { params: ShareDia
       return (
         <section className="space-y-3" data-testid={`share-dialog-target-${step.app}`}>
           {!fit ? (
-            <p className="flex items-center gap-2 text-sm text-[var(--cp-muted)]"><Loader2 size={16} className="animate-spin" aria-hidden />{t('share.dialog.loading')}</p>
+            <p className="flex items-center gap-2 text-sm text-[var(--cp-muted)]"><LoadingOrb size={16} decorative />{t('share.dialog.loading')}</p>
           ) : fit.mode === 'attachment' ? (
             <p className="text-sm">{t(`share.dialog.target.attachment.${step.app}`, '', { name })}</p>
           ) : (
@@ -344,7 +345,7 @@ export function ShareDialog({ params, onDone, shell = true }: { params: ShareDia
           <div className="flex flex-wrap justify-end gap-2">
             <Btn testId="share-dialog-target-back" onClick={() => setStep({ kind: 'home' })}>{t('share.dialog.target.back')}</Btn>
             <Btn primary disabled={!fit || busy} testId="share-dialog-target-continue" onClick={() => void handoff(step.app)}>
-              {busy && <Loader2 size={16} className="animate-spin" aria-hidden />}
+              {busy && <LoadingOrb size={16} decorative monochrome />}
               {t('share.dialog.target.continue')}
             </Btn>
           </div>
@@ -445,7 +446,7 @@ export function ShareDialog({ params, onDone, shell = true }: { params: ShareDia
           ) : (
             <div className="flex justify-end">
               <Btn primary type="submit" disabled={busy || passwordMissing} testId="share-dialog-create">
-                {busy && <Loader2 size={16} className="animate-spin" aria-hidden />}
+                {busy && <LoadingOrb size={16} decorative monochrome />}
                 {busy ? t('share.dialog.creating') : t('share.dialog.create')}
               </Btn>
             </div>

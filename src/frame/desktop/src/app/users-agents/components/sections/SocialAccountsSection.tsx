@@ -2,9 +2,10 @@
 
 import { useState } from 'react'
 import { AlertCircle, Check, Clock, Eye, EyeOff, Plus, Trash2 } from 'lucide-react'
-import { Alert, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, TextField } from '@mui/material'
+import { Alert, Button, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, TextField } from '@mui/material'
 import type { SocialAccount } from '../../datamodel/types'
 import { useUsersAgentsStore } from '../../hooks/use-users-agents-store'
+import { LoadingOrb } from '../../../../components/LoadingOrb'
 import { useI18n } from '../../../../i18n/provider'
 import { errorMessage, isTelegramAccountId } from '../../../agent-setup/model'
 
@@ -167,9 +168,10 @@ export function SocialAccountsSection({ accounts, ownProfile = false }: SocialAc
                       size="small"
                       aria-label={t('usersAgents.social.remove', undefined, { platform: account.platform })}
                       disabled={removing === account.id}
+                      aria-busy={removing === account.id}
                       onClick={() => void handleRemove(account)}
                     >
-                      {removing === account.id ? <CircularProgress size={12} color="inherit" /> : <Trash2 size={12} />}
+                      {removing === account.id ? <LoadingOrb size={12} decorative /> : <Trash2 size={12} />}
                     </IconButton>
                   )}
                 </div>
@@ -204,7 +206,8 @@ export function SocialAccountsSection({ accounts, ownProfile = false }: SocialAc
           <Button variant="text" disabled={saving} onClick={closeDialog}>{t('common.cancel')}</Button>
           <Button
             disabled={saving || !isTelegramAccountId(telegramId)}
-            startIcon={saving ? <CircularProgress size={13} color="inherit" /> : undefined}
+            aria-busy={saving}
+            startIcon={saving ? <LoadingOrb size={13} decorative /> : undefined}
             onClick={() => void saveTelegram()}
           >
             {t('common.save')}

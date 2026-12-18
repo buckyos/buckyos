@@ -1,7 +1,8 @@
 /* ── TaskCenter – new URL download ── */
 
 import { useState, type FormEvent } from 'react'
-import { Alert, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, TextField } from '@mui/material'
+import { Alert, Button, Dialog, DialogActions, DialogContent, DialogTitle, TextField } from '@mui/material'
+import { LoadingOrb } from '../../../components/LoadingOrb'
 import { useI18n } from '../../../i18n/provider'
 import { isDownloadableUrl } from '../../../api/downloads'
 import { useTaskCenterStore } from '../hooks/use-task-center-store'
@@ -101,7 +102,8 @@ export function NewDownloadDialog({ open, onClose, onCreated }: NewDownloadDialo
             type="submit"
             variant="contained"
             disabled={!urlValid || submitting}
-            startIcon={submitting ? <CircularProgress size={14} color="inherit" /> : undefined}
+            aria-busy={submitting}
+            startIcon={submitting ? <LoadingOrb size={14} decorative /> : undefined}
             data-testid="task-download-submit"
           >
             {t('taskCenter.download.start', 'Download')}

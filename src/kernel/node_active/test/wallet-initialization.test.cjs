@@ -33,7 +33,7 @@ async function mount({ runtime = "AppRuntime", readUser = async () => identity }
     for (const [name, value] of Object.entries(exports)) this.setExport(name, value);
   }, { context });
   const node = (type, props) => ({ type, props });
-  const muiNames = ["Alert", "Box", "Button", "CircularProgress", "CssBaseline", "Stack", "ThemeProvider", "Typography"];
+  const muiNames = ["Alert", "Box", "Button", "CssBaseline", "Stack", "ThemeProvider", "Typography"];
   const modules = {
     react: module({
       useState(initial) {
@@ -74,7 +74,7 @@ async function mount({ runtime = "AppRuntime", readUser = async () => identity }
     "./components/ActiveWizard": module({ default: "ActiveWizard" }),
     "./components/LanguageSwitch": module({ default: "LanguageSwitch" }),
     "./components/ThemeToggle": module({ default: "ThemeToggle" }),
-    "./components/ui": module({ BrandMark: "BrandMark", StatusDot: "StatusDot" }),
+    "./components/ui": module({ BrandMark: "BrandMark", LoadingOrb: "LoadingOrb", StatusDot: "StatusDot" }),
     "./theme": module({ createActiveTheme: (mode) => ({ mode }) }),
   };
   const source = fs.readFileSync(path.join(__dirname, "../src/App.tsx"), "utf8");

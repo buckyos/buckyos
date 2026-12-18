@@ -1,7 +1,7 @@
 /* ── Local space user detail page ── */
 
 import { useRef, useState } from 'react'
-import { Alert, Chip, Button, CircularProgress } from '@mui/material'
+import { Alert, Chip, Button } from '@mui/material'
 import { Key, Link, ShieldAlert, Trash2 } from 'lucide-react'
 import type { LocalUserEntity } from '../../datamodel/types'
 import { AccountInviteForm } from '../invites/AccountInviteForm'
@@ -13,6 +13,7 @@ import { DidBindingsSection } from '../sections/DidBindingsSection'
 import { ChangePasswordDialog } from '../sections/SecuritySection'
 import { MetricCard } from '../../../../components/AppPanelPrimitives'
 import { useUsersAgentsStore, useViewerIsAdmin } from '../../hooks/use-users-agents-store'
+import { LoadingOrb } from '../../../../components/LoadingOrb'
 import { useI18n } from '../../../../i18n/provider'
 import { useSudoByPassword } from '../../../../components/sudo'
 import { errorMessage } from '../../../agent-setup/model'
@@ -321,7 +322,8 @@ export function LocalUserDetailPage({ user, onRemoved, onNotice }: LocalUserDeta
               size="small"
               color="error"
               variant="outlined"
-              startIcon={busy ? <CircularProgress size={14} color="inherit" /> : <Trash2 size={14} />}
+              aria-busy={busy}
+              startIcon={busy ? <LoadingOrb size={14} decorative /> : <Trash2 size={14} />}
               onClick={() => void handleRemove()}
               disabled={busy || committed || uncertain}
               data-testid="local-user-delete"

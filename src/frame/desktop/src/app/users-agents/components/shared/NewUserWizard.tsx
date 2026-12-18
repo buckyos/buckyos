@@ -6,7 +6,6 @@ import {
   Alert,
   Button,
   Checkbox,
-  CircularProgress,
   FormControlLabel,
   IconButton,
   TextField,
@@ -18,6 +17,7 @@ import { useSudoByPassword } from '../../../../components/sudo'
 import type { NewZoneUserInput } from '../../datamodel/types'
 import { newZoneUserInputSchema } from '../../datamodel/types'
 import { useUserGroups, useUsersAgentsStore } from '../../hooks/use-users-agents-store'
+import { LoadingOrb } from '../../../../components/LoadingOrb'
 import { useI18n } from '../../../../i18n/provider'
 import { AccountInviteForm } from '../invites/AccountInviteForm'
 import { systemGroupName } from './userGroupLabels'
@@ -487,7 +487,8 @@ export function NewUserWizard({ onClose, onCreated, onOpenDeletedUsers }: NewUse
             variant="contained"
             type="submit"
             disabled={busy}
-            startIcon={busy ? <CircularProgress color="inherit" size={14} /> : <UserPlus size={14} />}
+            aria-busy={busy}
+            startIcon={busy ? <LoadingOrb size={14} decorative /> : <UserPlus size={14} />}
           >
             {phase === 'sudo'
               ? t('usersAgents.newUser.waitingPermission')

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Ban, Check, ChevronDown, ChevronRight, CircleAlert, CircleCheck, CirclePause, CircleX, Clock, Copy, LoaderCircle, RefreshCw } from 'lucide-react'
+import { Ban, Check, ChevronDown, ChevronRight, CircleAlert, CircleCheck, CirclePause, CircleX, Clock, Copy, RefreshCw } from 'lucide-react'
+import { LoadingOrb } from '../../LoadingOrb'
 import { useI18n } from '../../../i18n/provider'
 import { copyText } from '../../delivery'
 import type { TaskWatchNode } from '../../../api/task_mgr'
@@ -10,11 +11,10 @@ import { messageObjId, messageRelations } from '../history/relations'
 import { getTaskWatch, useTaskChildren, useTaskEvents, useTaskExpanded, useTaskSummary, useTaskTree } from './index'
 import { taskAreaView, taskNodeState, toneColor, type TaskText, type TaskTone } from './taskView'
 
-/** `spin: false` stills the active spinner (a state that may be outdated). */
-export function ToneIcon({ tone, size = 15, spin = true }: { tone: TaskTone; size?: number; spin?: boolean }) {
+export function ToneIcon({ tone, size = 15, animated = true }: { tone: TaskTone; size?: number; animated?: boolean }) {
   const props = { size, 'aria-hidden': true, style: { color: toneColor[tone] }, className: 'mt-0.5 shrink-0' }
   switch (tone) {
-    case 'active': return <LoaderCircle {...props} className={spin ? `${props.className} mh-task-spin` : props.className} />
+    case 'active': return <LoadingOrb size={size} decorative animated={animated} className={props.className} />
     case 'waiting': return <Clock {...props} />
     case 'paused': return <CirclePause {...props} />
     case 'success': return <CircleCheck {...props} />

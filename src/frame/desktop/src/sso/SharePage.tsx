@@ -1,6 +1,6 @@
 import { accessDenialOf, type CurrentIdentity, type SsoPublicConfig } from 'buckyos'
 import { useEffect, useState, type ReactNode } from 'react'
-import { Alert, Button, CircularProgress, Divider, FormControlLabel, Radio, RadioGroup } from '@mui/material'
+import { Alert, Button, Divider, FormControlLabel, Radio, RadioGroup } from '@mui/material'
 import { ChevronRight, UserRound } from 'lucide-react'
 import { useLocation, useParams } from 'react-router-dom'
 import {
@@ -14,6 +14,7 @@ import {
 } from '../api/sso'
 import { AuthPageFrame } from '../auth/AuthPageFrame'
 import { endSessionInPlace } from '../auth/signOut'
+import { LoadingOrb } from '../components/LoadingOrb'
 import { useI18n } from '../i18n/provider'
 import { useDocumentTitle } from '../presentation/documentHead'
 import { useZonePresentation } from '../presentation/zone'
@@ -63,7 +64,7 @@ function Invitation({ inviteId }: { inviteId: string }) {
   }, [inviteId, identity])
 
   if (view === null) return <Alert severity="error">{t('sso.share.unavailable')}</Alert>
-  if (!view || view.identity !== identity) return <CircularProgress size={24} />
+  if (!view || view.identity !== identity) return <LoadingOrb size={24} role="progressbar" label={t('states.loading')} />
   return (
     <ShareCard
       view={view}
@@ -256,7 +257,8 @@ function ShareCard({ view, switched, onSignOut }: { view: ShareView; switched: b
           disabled={busy || !choice}
           sx={accepting ? { '&.Mui-disabled': { bgcolor: 'primary.main', color: 'primary.contrastText' } } : undefined}
           onClick={() => void accept()}
-          startIcon={accepting ? <CircularProgress size={18} color="inherit" /> : undefined}
+          aria-busy={accepting}
+          startIcon={accepting ? <LoadingOrb size={18} monochrome decorative /> : undefined}
           data-testid="sso-share-accept"
         >
           {t(accepting ? 'sso.share.accepting' : unknown ? 'sso.share.retryAs' : 'sso.share.accept')}

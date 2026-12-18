@@ -1,4 +1,5 @@
 import { Plus, RotateCw, ScanSearch } from 'lucide-react'
+import { LoadingOrb } from '../../components/LoadingOrb'
 import { useI18n } from '../../i18n/provider'
 import type { ReadingQuery, ThreadSummary, TopicView } from './datamodel/types'
 import { filterOptions, readingModeOptions } from './feedViews'
@@ -56,7 +57,7 @@ export function FilterBar({ query, readingMode, topics, onQueryChange, onReading
               data-testid="hs-refresh"
               onClick={onRefresh}
             >
-              <RotateCw size={18} className={refreshing ? 'animate-spin' : undefined} />
+              {refreshing ? <LoadingOrb size={18} decorative /> : <RotateCw size={18} />}
             </button>
           </div>
         ) : null}

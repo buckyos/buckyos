@@ -1,7 +1,7 @@
 /* ── System user groups and address book projection rules (admin only) ── */
 
 import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
-import { Alert, Button, Chip, CircularProgress, IconButton, TextField } from '@mui/material'
+import { Alert, Button, Chip, IconButton, TextField } from '@mui/material'
 import { ArrowRight, Pencil, Plus, RotateCcw, Trash2, UsersRound, X } from 'lucide-react'
 import {
   ASSIGNABLE_USER_TYPES,
@@ -11,6 +11,7 @@ import {
   type ContactProjectionRule,
 } from '../../../../api/user_type'
 import { errorMessage } from '../../../agent-setup/model'
+import { LoadingOrb } from '../../../../components/LoadingOrb'
 import { useI18n } from '../../../../i18n/provider'
 import { useLocalUsers, useSelf, useUserGroups, useUsersAgentsStore } from '../../hooks/use-users-agents-store'
 import type { SystemUserGroup } from '../../datamodel/types'
@@ -113,7 +114,8 @@ function CreateGroupForm({ groups }: { groups: readonly SystemUserGroup[] }) {
           size="small"
           variant="contained"
           disabled={busy || !id || idInvalid || idTaken || !name.trim()}
-          startIcon={busy ? <CircularProgress color="inherit" size={14} /> : <Plus size={14} />}
+          aria-busy={busy}
+          startIcon={busy ? <LoadingOrb size={14} decorative /> : <Plus size={14} />}
         >
           {t('usersAgents.userGroups.create')}
         </Button>
@@ -149,7 +151,7 @@ function GroupCard({ group, accounts }: { group: SystemUserGroup; accounts: read
             <div className="mt-1 text-[12px]" style={{ color: 'var(--cp-muted)' }}>{group.description}</div>
           ) : null}
         </div>
-        {busy ? <CircularProgress size={14} /> : null}
+        {busy ? <LoadingOrb size={14} role="progressbar" label={t('states.loading')} /> : null}
         <IconButton
           size="small"
           title={t('usersAgents.userGroups.rename', undefined, { name: group.name })}

@@ -1,5 +1,6 @@
-import { Loader2, Plus, RotateCw } from 'lucide-react'
+import { Plus, RotateCw } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { LoadingOrb } from '../../../components/LoadingOrb'
 import { useMobileBackHandler } from '../../../desktop/windows/MobileNavContext'
 import { useI18n } from '../../../i18n/provider'
 import type { ListRule, RuleTestResult, ThreadDraft, ThreadDraftSource } from '../datamodel/types'
@@ -41,7 +42,7 @@ function Preview({ result, testing }: { result: RuleTestResult | null; testing: 
     <section className="mt-6" aria-live="polite" data-testid="hs-wizard-preview">
       <div className="flex items-center gap-2">
         <h3 className="hs-section-title">{t('homestation.threads.previewTitle', 'What it finds now')}</h3>
-        {testing ? <Loader2 size={14} className="animate-spin" style={{ color: 'var(--cp-muted)' }} aria-label={t('homestation.threads.previewTesting', 'Looking…')} /> : null}
+        {testing ? <LoadingOrb size={14} label={t('homestation.threads.previewTesting', 'Looking…')} /> : null}
       </div>
       {!result ? null : result.total === 0 ? (
         <p className="hs-section-note" data-testid="hs-wizard-preview-empty">{t('homestation.threads.previewNone', 'Nothing in what you already have. New items that match will go to the Thread.')}</p>
@@ -278,7 +279,7 @@ export function ThreadWizard({ page }: { page: Extract<HsPage, { name: 'thread-w
             <textarea id="hs-wizard-sentence" className="hs-input mt-2 resize-none" rows={2} maxLength={300} value={sentence} onChange={event => setSentence(event.target.value)} data-testid="hs-wizard-sentence" />
             {sentenceChanged ? (
               <button type="button" className="hs-link mt-2 text-[13px]" disabled={drafting || !query} onClick={() => runDraft({ query })} data-testid="hs-wizard-redraft">
-                {drafting ? <Loader2 size={14} className="animate-spin" /> : <RotateCw size={14} />}
+                {drafting ? <LoadingOrb size={14} decorative /> : <RotateCw size={14} />}
                 {t('homestation.threads.redraft', 'Suggest again for the new sentence')}
               </button>
             ) : null}
@@ -328,12 +329,12 @@ export function ThreadWizard({ page }: { page: Extract<HsPage, { name: 'thread-w
             <div className="hs-sticky-actions">
               {hasCondition && preview ? (
                 <p className="mb-2 flex items-center justify-center gap-2 text-[13px] leading-5 tabular-nums" style={{ color: 'var(--cp-muted)' }} data-testid="hs-wizard-footer-count">
-                  {testing ? <Loader2 size={12} className="animate-spin" /> : null}
+                  {testing ? <LoadingOrb size={12} decorative /> : null}
                   {t('homestation.threads.footerCount', 'Finds {{n}} now', { n: preview.total })}
                 </p>
               ) : null}
               <button type="button" className="hs-btn is-primary is-block" disabled={!canConfirm} onClick={() => void confirm()} data-testid="hs-wizard-confirm">
-                {busy ? <Loader2 size={16} className="animate-spin" /> : null}
+                {busy ? <LoadingOrb size={16} decorative monochrome /> : null}
                 {editing ? t('homestation.threads.save', 'Save') : t('homestation.threads.create', 'Create Thread')}
               </button>
             </div>

@@ -78,6 +78,10 @@ test('progress only refreshes the task area; the final edit replaces the body in
   const before = await unread(page)
   await page.evaluate(id => window.__messageHubMockTasks.update(id, { phase: 'Running', waitReason: undefined, message: 'Running the UI tests' }), RUNNING)
   await expect(live.getByTestId('task-line-1')).toHaveText('Working · Running the UI tests')
+  const loading = live.getByTestId('message-task').locator('.cp-orb')
+  await expect(loading).toBeVisible()
+  await expect(loading).toHaveAttribute('aria-hidden', 'true')
+  await expect(loading.locator('.cp-orb__ink path').first()).toHaveCSS('animation-name', 'cp-orb-trace')
   await expect(live).toContainText('Got it, working on it')
   expect(await anchors(page)).toHaveLength(10)
   expect(await unread(page)).toBe(before)
@@ -106,6 +110,7 @@ test('progress only refreshes the task area; the final edit replaces the body in
   await expect(live.locator('strong', { hasText: 'All 12 checks pass.' })).toBeVisible()
   await expect(live.getByText('Got it, working on it')).toHaveCount(0)
   await expect(live.getByTestId('message-task')).toHaveAttribute('data-state', 'succeeded')
+  await expect(loading).toHaveCount(0)
   expect(await anchors(page)).toHaveLength(10)
   expect(await unread(page)).toBe(before)
   // The session preview reads the effective content.
@@ -132,6 +137,7 @@ test('expanding a bubble shows the Turn task tree level by level and releases it
   await expect(tree.getByTestId('task-node')).toHaveCount(3)
   await expect(tree.locator(`[data-task-id="${RUNNING}.tests"]`)).toContainText('Work session: run UI tests')
   await expect(tree.locator(`[data-task-id="${RUNNING}.tests"]`)).toContainText('Working · Running 42 Playwright specs')
+  await expect(tree.locator(`[data-task-id="${RUNNING}.tests"] .cp-orb`)).toBeVisible()
   await expect(tree.locator(`[data-task-id="${RUNNING}.docs"]`)).toContainText('Waiting for an external dependency · Queued behind another edit · Waiting for the doc lock')
   await expect(tree.locator(`[data-task-id="${RUNNING}.explore"]`)).toHaveAttribute('data-state', 'succeeded')
   // The details did not open: the expand button is its own control.
@@ -169,6 +175,7 @@ test('click and keyboard reveal the toolbar, whose Details action opens the live
   // The task section is live.
   await page.evaluate(id => window.__messageHubMockTasks.update(id, { phase: 'Running', waitReason: undefined, message: 'Almost there' }), RUNNING)
   await expect(details.getByTestId('detail-task-summary')).toContainText('Working · Almost there')
+  await expect(details.getByTestId('detail-task-summary').locator('.cp-orb')).toBeVisible()
   await expect(details.getByTestId('detail-task-events')).toContainText('PhaseChanged')
   await details.getByRole('button', { name: 'Close' }).click()
   await expect(details).toHaveCount(0)
@@ -493,6 +500,7 @@ test('a Turn that created work sessions shows their two-line cards instead of th
   await expect(simple.getByTestId('message-task')).toHaveCount(0)
   const builds = workCard(page, 'msg-cw-6', 'work-builds')
   await expect(builds).toHaveAttribute('data-state', 'running')
+  await expect(builds.locator('.cp-orb')).toBeVisible()
   await expect(builds.getByTestId('work-card-title')).toHaveText('Run both slow builds')
   await expect(builds.getByTestId('work-card-time')).toHaveText(/^4m\d\ds$/)
   await expect(builds.getByTestId('work-card-tokens')).toHaveText('in 86.4k · out 9.1k')
@@ -594,9 +602,10 @@ test('clicking a card opens that session\'s continuous work log with its work co
   await expect(log.getByText('Turn ended', { exact: true })).toHaveCount(1)
   await expect(log.getByText('Starting both builds in the background.')).toBeAttached()
   await expect(log.getByText('Both builds finished without errors.')).toBeVisible()
+  await expect(log.getByTestId('worklog-scroll').locator('.cp-orb')).toBeVisible()
   const info = log.getByTestId('work-info')
   await expect(info.getByTestId('work-info-objective')).toContainText('Run both slow builds.')
-  await expect(info.getByTestId('work-info-runtime')).toHaveText('container')
+  await expect(info.getByTestId('work-info-runtime')).toHaveText('private')
   await expect(info.getByTestId('work-info-workspace')).toHaveText('ws-buckyos · read_write')
   await expect(info.getByTestId('work-info-tokens')).toHaveText('gpt-6.1-sol · in 86.4k · out 9.1k')
   await expect(info.getByTestId('work-info-report')).toHaveCount(0)
@@ -614,6 +623,7 @@ test('clicking a card opens that session\'s continuous work log with its work co
   await expect(log.getByRole('heading', { name: 'T01 Survey the current state' })).toBeVisible()
   await expect(log.getByTestId('work-info-report')).toContainText('Found 3 places that disagree with the source')
   await expect(log.getByTestId('work-info-finished')).toBeVisible()
+  await expect(log.getByTestId('worklog-scroll').locator('.cp-orb')).toHaveCount(0)
 })
 
 test('finished cards stop all reads; a refused read keeps the task area', async ({ page }) => {
@@ -630,6 +640,7 @@ test('finished cards stop all reads; a refused read keeps the task area', async 
   }, WORK.simple)
   const builds = workCard(page, 'msg-cw-6', 'work-builds')
   await expect(builds).toHaveAttribute('data-state', 'succeeded')
+  await expect(builds.locator('.cp-orb')).toHaveCount(0)
   await expect(builds.getByTestId('work-card-line')).toHaveText('Both builds passed')
   const time = await builds.getByTestId('work-card-time').textContent()
   const reads = { simple: await workReads(page, WORK.simple), done: await workReads(page, WORK.done) }

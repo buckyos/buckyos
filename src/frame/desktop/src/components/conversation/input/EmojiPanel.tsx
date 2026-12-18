@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Car, Clock, Coffee, Flag, Heart, Lightbulb, Loader2, PawPrint, Search, Smile, Trophy } from 'lucide-react'
+import { Car, Clock, Coffee, Flag, Heart, Lightbulb, PawPrint, Search, Smile, Trophy } from 'lucide-react'
+import { LoadingOrb } from '../../LoadingOrb'
 import { useI18n } from '../../../i18n/provider'
 import { loadEmojiGroups, recentEmoji, rememberEmoji, searchEmoji, type EmojiGroup, type EmojiGroupId, type EmojiItem } from './emoji'
 import './emojiPanel.css'
@@ -130,7 +131,7 @@ export function EmojiPanel({ onPick, onClose }: { onPick: (emoji: string) => voi
               <EmojiGrid items={section.items} label={groupLabel(section.id)} tabbable={index === 0} />
             </section>
           ))}
-        {!groups && !failed && !results ? <div className="mh-emoji-empty"><Loader2 size={18} className="animate-spin" aria-hidden /></div> : null}
+        {!groups && !failed && !results ? <div className="mh-emoji-empty"><LoadingOrb size={18} label={t('states.loading')} /></div> : null}
       </div>
       {!results ? (
         <div className="mh-emoji-tabs" role="toolbar" aria-label={t('messagehub.emoji.categories')} onMouseDown={(event) => event.preventDefault()}>

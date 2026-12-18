@@ -2,8 +2,9 @@
  * the author's own picture; a video picks a frame. What is shown here is exactly what gets uploaded. */
 
 import clsx from 'clsx'
-import { ImagePlus, Loader2 } from 'lucide-react'
+import { ImagePlus } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { LoadingOrb } from '../../../components/LoadingOrb'
 import { useI18n } from '../../../i18n/provider'
 import { captureFrame, firstLitFrame, seekTo } from '../covers/media'
 import { previewCoverPicture, type CoverPicture } from '../covers/picture'
@@ -65,7 +66,7 @@ export function ArticleCoverPicker({ choice, onChoice, data, picture, current, o
         {choice.kind === 'template' ? <TemplateCanvas template={choice.template} data={data} picture={picture} width={PREVIEW_WIDTH} height={PREVIEW_HEIGHT} className="h-full w-full" /> : null}
         {choice.kind === 'own' ? <img src={choice.url} alt="" className="h-full w-full object-cover" /> : null}
         {choice.kind === 'current' && current ? <MediaThumb objId={current.object} file={current.file} className="h-full w-full object-cover" /> : null}
-        {choice.kind === 'own' && choice.status === 'uploading' ? <span className="hs-compose-cover-busy"><Loader2 size={18} className="animate-spin" /></span> : null}
+        {choice.kind === 'own' && choice.status === 'uploading' ? <span className="hs-compose-cover-busy"><LoadingOrb size={18} decorative /></span> : null}
       </div>
       <div className="hs-scroll-x mt-3 flex gap-2 overflow-x-auto pb-1" role="radiogroup" aria-label={t('homestation.compose.cover.templates', 'Cover templates')}>
         {current ? (
@@ -137,7 +138,7 @@ export function VideoCoverPicker({ file, onCapture }: { file: File; onCapture: (
       <p className="hs-compose-label">{t('homestation.compose.cover.frame', 'Cover frame')}</p>
       <div className="hs-compose-frame">
         <video ref={video} src={url} muted playsInline preload="auto" />
-        {state === 'loading' ? <span className="hs-compose-cover-busy"><Loader2 size={18} className="animate-spin" /></span> : null}
+        {state === 'loading' ? <span className="hs-compose-cover-busy"><LoadingOrb size={18} decorative /></span> : null}
       </div>
       {state === 'ready' && duration > 0 ? (
         <input

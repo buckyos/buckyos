@@ -1,3 +1,4 @@
+import { LoadingOrb } from '../../../../components/LoadingOrb'
 import { ProviderRulesPanel } from './ProviderRulesPanel'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ChevronDown, ChevronRight, Filter, MoreHorizontal, Power, RefreshCw, Save, Search, ShieldCheck, Trash2 } from 'lucide-react'
@@ -368,7 +369,7 @@ function ProviderDetailPanelBody({ provider, routingWeight, onDeleted, onBack, o
                 style={{ background: 'var(--cp-surface-opaque)', border: '1px solid var(--aic-line)', boxShadow: '0 8px 24px rgba(0,0,0,0.12)' }}
               >
                 <MenuAction
-                  icon={<RefreshCw size={14} className={refreshingModels ? 'animate-spin' : ''} />}
+                  icon={refreshingModels ? <LoadingOrb size={14} decorative /> : <RefreshCw size={14} />}
                   label={refreshingModels ? t('aiCenter.providers.refreshingModels', 'Refreshing Models') : t('aiCenter.providers.refreshModels', 'Refresh Models')}
                   onClick={() => runAction('refresh')}
                   disabled={refreshingModels || !config.enabled}
@@ -1020,7 +1021,7 @@ function UpdateKeyDialog({
             disabled={loading}
             className="aic-btn aic-btn-primary min-h-10"
           >
-            {loading && <RefreshCw size={14} className="animate-spin" />}
+            {loading && <LoadingOrb size={14} decorative monochrome />}
             {loading ? t('common.saving', 'Saving...') : t('common.save', 'Save')}
           </button>
         </div>

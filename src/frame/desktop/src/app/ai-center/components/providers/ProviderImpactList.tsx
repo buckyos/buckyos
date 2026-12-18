@@ -1,5 +1,6 @@
 import useSWR from 'swr'
-import { ArrowRight, Loader2 } from 'lucide-react'
+import { ArrowRight } from 'lucide-react'
+import { LoadingOrb } from '../../../../components/LoadingOrb'
 import { useI18n } from '../../../../i18n/provider'
 import { useRoutingApi } from '../../hooks/use-routing-api'
 import { usecaseImpact } from '../../datamodel/usecases'
@@ -20,7 +21,7 @@ export function ProviderImpactList({ provider }: { provider: string }) {
     return usecaseImpact(current.rows, without.rows)
   }, { revalidateOnFocus: false })
   if (error) return <p className="break-words text-xs" style={{ color: 'var(--aic-ink-error)' }}>{t('aiCenter.providers.impactFailed', 'Could not check which usecases change: {{error}}', { error: errorText(error) })}</p>
-  if (!data) return <p role="status" className="flex items-center gap-1.5 text-xs" style={muted}><Loader2 size={12} className="animate-spin" />{t('aiCenter.providers.impactLoading', 'Checking the usecases it serves…')}</p>
+  if (!data) return <p role="status" className="flex items-center gap-1.5 text-xs" style={muted}><LoadingOrb size={12} decorative />{t('aiCenter.providers.impactLoading', 'Checking the usecases it serves…')}</p>
   if (data.length === 0) return <p className="text-xs" data-testid="provider-impact" data-count={0} style={muted}>{t('aiCenter.providers.impactNone', 'No usecase of the Zone default changes.')}</p>
   return (
     <div className="flex flex-col gap-1.5" data-testid="provider-impact" data-count={data.length}>

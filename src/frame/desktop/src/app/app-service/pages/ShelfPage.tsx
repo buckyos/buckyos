@@ -4,7 +4,8 @@
  * this Zone (notepads/shelf-publish-app-did-todo.md §2.6): the list marks the version the DID names. */
 
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { AlertTriangle, ArrowLeft, Link2, Loader2, PackageOpen, Upload } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, Link2, PackageOpen, Upload } from 'lucide-react'
+import { LoadingOrb } from '../../../components/LoadingOrb'
 import { useI18n } from '../../../i18n/provider'
 import { useMobileHeader, useWindowMenu } from '../../../desktop/windows/MobileNavContext'
 import { useWindowDialog } from '../../../desktop/windows/dialogs'
@@ -269,7 +270,7 @@ export function ShelfPage({ onNavigate }: { onNavigate: (nav: AppServiceNav) => 
         {known && !isAdmin && <span className="text-xs" style={{ color: 'var(--cp-muted)' }} data-testid="app-service-shelf-admin-only">{t('appServiceManage.adminOnly')}</span>}
         {busy && (
           <span className="inline-flex items-center gap-2 text-xs" style={{ color: 'var(--cp-muted)' }} role="status">
-            <Loader2 size={14} className="animate-spin" aria-hidden="true" />
+            <LoadingOrb size={14} decorative />
             {busy}
           </span>
         )}

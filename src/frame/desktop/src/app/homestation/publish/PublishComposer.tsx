@@ -1,8 +1,9 @@
-import { CalendarClock, CircleAlert, FileUp, FilePen, FolderUp, Image, LayoutDashboard, Link2, Loader2, Mic, RotateCw, Video, X } from 'lucide-react'
+import { CalendarClock, CircleAlert, FileUp, FilePen, FolderUp, Image, LayoutDashboard, Link2, Mic, RotateCw, Video, X } from 'lucide-react'
 import type { Node as PMNode } from 'prosemirror-model'
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent, type FormEvent, type RefObject } from 'react'
 import { Controller, useForm, useWatch } from 'react-hook-form'
 import useSWR from 'swr'
+import { LoadingOrb } from '../../../components/LoadingOrb'
 import { useWindowDialog } from '../../../desktop/windows/dialogs'
 import { useI18n } from '../../../i18n/provider'
 import { standaloneFrame } from '../../standalone/frame'
@@ -595,7 +596,7 @@ function Composer({ seed, variant, edit, onPublished, guardRef }: { seed: Compos
   const pictures = mode === 'article' ? images.summarize(article.sources) : null
   const submitButton = (
     <button type="submit" className="hs-btn is-primary" disabled={busy || uploading || failed || !!pictures?.uploading} data-testid={`${idPrefix}-submit`}>
-      {busy ? <Loader2 size={16} className="animate-spin" /> : null}
+      {busy ? <LoadingOrb size={16} decorative monochrome /> : null}
       {submitLabel}
     </button>
   )

@@ -1,6 +1,7 @@
-import { Loader2, Pencil, ScanSearch, Trash2 } from 'lucide-react'
+import { Pencil, ScanSearch, Trash2 } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
 import useSWR from 'swr'
+import { LoadingOrb } from '../../../components/LoadingOrb'
 import { useWindowDialog } from '../../../desktop/windows/dialogs'
 import { useI18n } from '../../../i18n/provider'
 import { ConfirmBody } from '../actionDialogs'
@@ -114,7 +115,7 @@ export function ThreadPage({ id }: { id: string }) {
 
   const actions = thread ? (
     <button type="button" className="hs-icon-btn" disabled={deleting} aria-label={t('homestation.threads.delete', 'Delete')} title={t('homestation.threads.delete', 'Delete')} onClick={() => void confirmDelete()} data-testid="hs-thread-delete">
-      {deleting ? <Loader2 size={18} className="animate-spin" /> : <Trash2 size={18} />}
+      {deleting ? <LoadingOrb size={18} decorative /> : <Trash2 size={18} />}
     </button>
   ) : undefined
   const ready = !list.isLoading && !list.error
@@ -150,7 +151,7 @@ export function ThreadPage({ id }: { id: string }) {
             ) : null}
             {objIds.map(objId => <FeedCard key={objId} objId={objId} variant="thread" reason={<ThreadReason objId={objId} meta={meta[objId]} onRemove={() => void remove(objId)} />} />)}
             {list.isLoadingMore ? (
-              <div className="flex items-center justify-center gap-2 py-6 text-[13px]" style={{ color: 'var(--cp-muted)' }}><Loader2 size={16} className="animate-spin" />{t('homestation.state.loadingMore', 'Loading more…')}</div>
+              <div className="flex items-center justify-center gap-2 py-6 text-[13px]" style={{ color: 'var(--cp-muted)' }}><LoadingOrb size={16} decorative />{t('homestation.state.loadingMore', 'Loading more…')}</div>
             ) : list.hasMore && ready ? (
               <div className="flex justify-center py-4"><button type="button" className="hs-btn" onClick={list.loadMore} data-testid="hs-load-more">{t('homestation.state.loadMore', 'Load more')}</button></div>
             ) : null}

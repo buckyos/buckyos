@@ -4,7 +4,6 @@ import {
   Box,
   Button,
   Checkbox,
-  CircularProgress,
   FormControlLabel,
   IconButton,
   Stack,
@@ -16,7 +15,7 @@ import { useTranslation } from "react-i18next";
 import { inspectCertificate } from "../../../active_lib";
 import { codeText, errorText, type ErrorText } from "../../errors";
 import type { CertificateCheckItem, CertificateInspection, DomainState } from "../../types";
-import { ErrorAlert, Section, StatusDot, StatusLine, mono, type Tone } from "../ui";
+import { ErrorAlert, Section, LoadingOrb, StatusDot, StatusLine, mono, type Tone } from "../ui";
 
 const MAX_UPLOAD_BYTES = 1024 * 1024;
 
@@ -287,7 +286,8 @@ const CertificatePanel = ({ domain, state, onState }: Props) => {
         variant="contained"
         onClick={check}
         disabled={busy || (files.length === 0 && !pasted.trim())}
-        startIcon={busy ? <CircularProgress size={16} thickness={5} color="inherit" /> : undefined}
+        aria-busy={busy}
+        startIcon={busy ? <LoadingOrb size={16} decorative /> : undefined}
         sx={{ alignSelf: "flex-start" }}
       >
         {t("cert_check_button")}

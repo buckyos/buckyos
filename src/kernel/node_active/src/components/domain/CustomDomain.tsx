@@ -3,7 +3,6 @@ import {
   Alert,
   Box,
   Button,
-  CircularProgress,
   FormControlLabel,
   Radio,
   RadioGroup,
@@ -35,7 +34,7 @@ import {
 import { errorText, type ErrorText } from "../../errors";
 import type { CheckItem, DomainMode, DomainState, PlannedRecord, RecordPlan, WizardData } from "../../types";
 import type { UpdateWizard } from "../ActiveWizard";
-import { ChoiceCard, ErrorAlert, Section, StatusLine } from "../ui";
+import { ChoiceCard, ErrorAlert, LoadingOrb, Section, StatusLine } from "../ui";
 import CertificatePanel from "./CertificatePanel";
 import CheckList from "./CheckList";
 import DnsApiPanel, { type DnsFields } from "./DnsApiPanel";
@@ -227,7 +226,8 @@ const CustomDomain = ({ wizardData, onUpdate, onEditing }: Props) => {
           type="submit"
           variant={inspection ? "outlined" : "contained"}
           disabled={inspecting || !domain}
-          startIcon={inspecting ? <CircularProgress size={16} thickness={5} color="inherit" /> : undefined}
+          aria-busy={inspecting}
+          startIcon={inspecting ? <LoadingOrb size={16} decorative /> : undefined}
           sx={{ height: 56, flexShrink: 0, minWidth: 120 }}
         >
           {t("domain_inspect_button")}

@@ -5,7 +5,7 @@
  * the page is view only. */
 
 import { useMediaQuery } from '@mui/material'
-import { Eye, Keyboard, KeyboardOff, RefreshCw } from 'lucide-react'
+import { Eye, Keyboard, KeyboardOff } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { LoadingOrb } from '../../../components/LoadingOrb'
 import { useI18n } from '../../../i18n/provider'
@@ -524,7 +524,7 @@ export function ScreenView() {
       ) : null}
       {status === 'reconnecting' ? (
         <div className={frame ? 'ab-screen-banner' : 'ab-screen-cover'} role="status" data-testid="ab-screen-reconnecting">
-          <RefreshCw size={14} className="ab-spin" aria-hidden />
+          <LoadingOrb size={14} decorative />
           <span>{attempts > 2 ? t('agentBrowser.screen.reconnectingLong', 'Still trying to reach the browser…') : t('agentBrowser.screen.reconnecting', 'Connection lost. Reconnecting…')}</span>
         </div>
       ) : null}

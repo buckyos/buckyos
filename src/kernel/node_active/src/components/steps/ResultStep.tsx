@@ -1,5 +1,5 @@
 import { Check, Copy, ExternalLink, RotateCw, TriangleAlert } from "lucide-react";
-import { Alert, Box, Button, CircularProgress, Snackbar, Stack, Typography } from "@mui/material";
+import { Alert, Box, Button, Snackbar, Stack, Typography } from "@mui/material";
 import { QRCodeSVG } from "qrcode.react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -10,7 +10,7 @@ import { diagnoseStartup, probeReadme } from "../../startupProbe";
 import { WizardData } from "../../types";
 import { copyTextToClipboard } from "../../utils/clipboard";
 import { openExternalUrl } from "../../utils/external";
-import { StatusDot, mono } from "../ui";
+import { LoadingOrb, StatusDot, mono } from "../ui";
 import type { Activated } from "./ReviewStep";
 
 type Props = {
@@ -181,14 +181,14 @@ const ResultStep = ({ wizardData, activated }: Props) => {
       case "starting":
         return (
           <>
-            <CircularProgress size={28} thickness={4} />
+            <LoadingOrb size={28} role="progressbar" label={t("result_starting")} />
             <Heading title={t("result_starting")}>{t("result_starting_hint")}</Heading>
           </>
         );
       case "checking":
         return (
           <>
-            <CircularProgress size={28} thickness={4} />
+            <LoadingOrb size={28} role="progressbar" label={t("result_checking")} />
             <Heading title={t("result_checking")}>{`public.${accessHostname}`}</Heading>
           </>
         );

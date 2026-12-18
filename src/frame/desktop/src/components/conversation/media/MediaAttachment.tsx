@@ -1,7 +1,8 @@
-import { Bookmark, BookmarkCheck, File, FileArchive, FileText, Film, FolderOpen, ImageOff, Loader2, Music, Play } from 'lucide-react'
+import { Bookmark, BookmarkCheck, File, FileArchive, FileText, Film, FolderOpen, ImageOff, Music, Play } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import { readZoneContent } from 'buckyos/content'
 import { contentRefsRepresentations } from 'buckyos/transfer'
+import { LoadingOrb } from '../../LoadingOrb'
 import { writeTransferEvent } from '../../../transfer'
 import { networkCache } from '../../network/cache'
 import { usePreviewInlineVideo } from '../../preview/inlineVideo'
@@ -257,7 +258,7 @@ function ObjectAttachment({ attachment, isSelf, onKind }: { attachment: MessageA
         data-attachment-box={media ? label : undefined}
       >
         <span className={`flex items-center gap-1.5 break-all text-xs ${media ? 'absolute inset-0 justify-center p-2' : ''}`}>
-          {fetching && <Loader2 size={12} className="shrink-0 animate-spin" />}
+          {fetching && <LoadingOrb size={12} decorative monochrome />}
           <span>{status}</span>
         </span>
       </div>
@@ -385,7 +386,7 @@ function ThumbnailTile({ attachment, kind, info, dragOut = false }: { attachment
           ? <img src={ready.url} alt={attachment.label} className="absolute inset-0 size-full object-contain" decoding="async" draggable={dragOut ? false : undefined} />
           : (
             <div className="absolute inset-0 flex items-center justify-center" style={{ color: 'var(--cp-muted)' }} role="img" aria-label={attachment.label}>
-              {thumbnail.status === 'loading' ? <Loader2 size={20} className="animate-spin" /> : isVideo ? <Film size={28} /> : <File size={28} />}
+              {thumbnail.status === 'loading' ? <LoadingOrb size={20} decorative /> : isVideo ? <Film size={28} /> : <File size={28} />}
             </div>
           )}
         {isVideo ? (
@@ -468,7 +469,7 @@ function CollectButton({ attachment, name, compact = false, overlay = false }: {
       data-testid="attachment-collect"
       data-state={state}
     >
-      {state === 'saving' ? <Loader2 size={size} className="animate-spin" /> : state === 'saved' ? <BookmarkCheck size={size} /> : <Bookmark size={size} />}
+      {state === 'saving' ? <LoadingOrb size={size} decorative monochrome /> : state === 'saved' ? <BookmarkCheck size={size} /> : <Bookmark size={size} />}
     </button>
   )
 }

@@ -10,6 +10,7 @@
   --cp-border: color-mix(in srgb, var(--cp-text) 12%, transparent);
   --cp-border-strong: color-mix(in srgb, var(--cp-text) 24%, transparent);
   --cp-accent: oklch(0.553 0.171 265);
+  --cp-app-violet: oklch(0.58 0.13 292);
   --cp-accent-surface: color-mix(in srgb, var(--cp-accent) 6%, var(--cp-surface));
   --cp-success: oklch(0.6 0.13 160);
   --cp-warning: oklch(0.7 0.13 65);

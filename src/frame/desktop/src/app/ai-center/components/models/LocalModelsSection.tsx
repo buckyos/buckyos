@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import useSWR from 'swr'
-import { ChevronDown, Cpu, GitFork, Loader2, Play, RefreshCw, Square, Trash2, X } from 'lucide-react'
+import { ChevronDown, Cpu, GitFork, Play, RefreshCw, Square, Trash2, X } from 'lucide-react'
+import { LoadingOrb } from '../../../../components/LoadingOrb'
 import { useI18n } from '../../../../i18n/provider'
 import { formatBytes, formatRelative } from '../../../settings/components/shared/format'
 import { useManagementSudo } from '../../../app-service/data/sudo'
@@ -49,7 +50,7 @@ export function LocalModelsSection({ lm, onOpenHardware, onViewTask, onUseModel 
       <button type="button" className="min-h-10 px-2 underline" onClick={() => void lm.refresh()}>{t('common.retry')}</button>
     </div>}
     {lm.error && !lm.unavailable && <div role="alert" className="aic-notice text-[13px]" data-tone="error">{t('aiCenter.local.error')} {lm.error.message}</div>}
-    {lm.loading && <p role="status" className="flex items-center gap-2 py-3 text-sm" style={muted}><Loader2 size={16} className="animate-spin" />{t('aiCenter.local.loading')}</p>}
+    {lm.loading && <p role="status" className="flex items-center gap-2 py-3 text-sm" style={muted}><LoadingOrb size={16} decorative />{t('aiCenter.local.loading')}</p>}
     {lm.models && count === 0 && <p className="aic-card px-4 py-5 text-sm leading-5" style={muted} data-testid="local-models-empty">{t('aiCenter.local.empty')}</p>}
     {count > 0 && <ul className="aic-card flex flex-col divide-y" style={{ borderColor: 'var(--aic-line)' }}>
       {failures.map((failure) => <FailedInstallRow key={failure.task_id} failure={failure} lm={lm} />)}
@@ -119,11 +120,11 @@ function FailedInstallRow({ failure, lm }: { failure: LocalInstallFailure; lm: L
     <div className="flex flex-wrap items-center gap-2 pt-1">
       {failure.retryable && <button type="button" className="aic-btn aic-q-touch" data-size="sm" disabled={busy !== null}
         aria-label={t('aiCenter.local.failure.retryLabel', undefined, { name })} onClick={() => void act('retry')}>
-        {busy === 'retry' ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} strokeWidth={1.5} />}{t('common.retry')}
+        {busy === 'retry' ? <LoadingOrb size={14} decorative /> : <RefreshCw size={14} strokeWidth={1.5} />}{t('common.retry')}
       </button>}
       <button type="button" className="aic-btn aic-btn-ghost aic-q-touch" data-size="sm" disabled={busy !== null}
         aria-label={t('aiCenter.local.failure.abandonLabel', undefined, { name })} onClick={() => void act('abandon')}>
-        {busy === 'abandon' ? <Loader2 size={14} className="animate-spin" /> : <X size={14} strokeWidth={1.5} />}{t('aiCenter.local.failure.abandon')}
+        {busy === 'abandon' ? <LoadingOrb size={14} decorative /> : <X size={14} strokeWidth={1.5} />}{t('aiCenter.local.failure.abandon')}
       </button>
     </div>
     {error && <p role="alert" className="aic-ink-error break-words text-xs">{error}</p>}
@@ -205,10 +206,10 @@ function LocalModelRow({ entry, lm, hardware, onUseModel }: {
     {(canChange || (onUseModel && isRoutable(entry))) && <div className="flex flex-wrap items-center gap-2 pt-1">
       {canChange && (loaded
         ? <button type="button" className="aic-btn aic-q-touch" data-size="sm" disabled={busy !== null} onClick={() => void run('unload')}>
-          {busy === 'unload' ? <Loader2 size={14} className="animate-spin" /> : <Square size={14} strokeWidth={1.5} />}{t('aiCenter.local.unload')}
+          {busy === 'unload' ? <LoadingOrb size={14} decorative /> : <Square size={14} strokeWidth={1.5} />}{t('aiCenter.local.unload')}
         </button>
         : <button type="button" className="aic-btn aic-q-touch" data-size="sm" disabled={busy !== null || entry.state === 'stopping'} onClick={() => void run('load')}>
-          {busy === 'load' ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} strokeWidth={1.5} />}{t('aiCenter.local.load')}
+          {busy === 'load' ? <LoadingOrb size={14} decorative /> : <Play size={14} strokeWidth={1.5} />}{t('aiCenter.local.load')}
         </button>)}
       {onUseModel && isRoutable(entry) && <button type="button" className="aic-btn aic-q-touch" data-size="sm" data-testid="local-model-use-for"
         aria-label={t('aiCenter.local.useForLabel', undefined, { model: entry.exact_model })} onClick={() => onUseModel(entry.exact_model)}>
@@ -261,7 +262,7 @@ function DeployLine({ entry, deploy, lm, canRetry }: { entry: LmModelEntry; depl
       </p>
       {canRetry && <button type="button" className="aic-btn aic-q-touch shrink-0" data-size="sm" disabled={retrying || !entry.settings.engine}
         aria-label={t('aiCenter.local.deploy.retryLabel', undefined, { name: entry.show_name })} onClick={() => void retry()}>
-        {retrying ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} strokeWidth={1.5} />}{t('common.retry')}
+        {retrying ? <LoadingOrb size={14} decorative /> : <RefreshCw size={14} strokeWidth={1.5} />}{t('common.retry')}
       </button>}
     </div>
     {error && <p role="alert" className="aic-ink-error break-words">{error}</p>}
@@ -377,7 +378,7 @@ function ModelSettings({ id, entry, lm, removal, onRemoveStarted }: {
         <Trash2 size={14} strokeWidth={1.5} />{t('aiCenter.local.delete')}
       </button>
       {removal?.state === 'running' && <p role="status" className="flex items-center gap-2 text-xs" style={muted} data-testid="local-model-delete-state">
-        <Loader2 size={14} className="animate-spin" />{t('aiCenter.local.deleting')}
+        <LoadingOrb size={14} decorative />{t('aiCenter.local.deleting')}
       </p>}
       {(removal?.state === 'failed' || removal?.state === 'canceled') && <p role="alert" className="aic-ink-error break-words text-xs leading-5" data-testid="local-model-delete-error">
         {removal.state === 'canceled' ? t('aiCenter.local.delete.canceled')

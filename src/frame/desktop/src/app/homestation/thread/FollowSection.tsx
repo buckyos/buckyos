@@ -1,5 +1,6 @@
-import { CalendarClock, ExternalLink, Layers, Loader2, Newspaper } from 'lucide-react'
+import { CalendarClock, ExternalLink, Layers, Newspaper } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
+import { LoadingOrb } from '../../../components/LoadingOrb'
 import { useWindowDialog, type WindowDialogControls } from '../../../desktop/windows/dialogs'
 import { useI18n } from '../../../i18n/provider'
 import { ConfirmBody } from '../actionDialogs'
@@ -134,7 +135,7 @@ export function FollowSection({ thread, keywordOnly }: { thread: Thread; keyword
     return (
       <div className="mt-3" data-testid="hs-follow" data-state={keywordOnly ? 'no-agent' : 'off'}>
         <button type="button" className="hs-btn is-small" disabled={busy || keywordOnly} onClick={() => void edit()} data-testid="hs-follow-open">
-          {busy ? <Loader2 size={16} className="animate-spin" /> : <Newspaper size={16} />}
+          {busy ? <LoadingOrb size={16} decorative /> : <Newspaper size={16} />}
           {t('homestation.follow.title', 'Follow up')}
         </button>
         <p className="hs-section-note" data-testid="hs-follow-hint">
@@ -172,7 +173,7 @@ export function FollowSection({ thread, keywordOnly }: { thread: Thread; keyword
       <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] leading-5">
         <button type="button" className="hs-link" disabled={busy} onClick={() => void edit()} data-testid="hs-follow-change">{t('homestation.follow.change', 'Change')}</button>
         <button type="button" className="hs-link is-danger" disabled={busy} onClick={() => void stop()} data-testid="hs-follow-stop">{t('homestation.follow.stop', 'Stop following')}</button>
-        {busy ? <Loader2 size={14} className="animate-spin" style={{ color: 'var(--cp-muted)' }} /> : null}
+        {busy ? <LoadingOrb size={14} decorative /> : null}
       </div>
     </section>
   )

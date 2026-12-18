@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { ChevronDown, ChevronUp, CloudDownload, RefreshCw, Settings2 } from 'lucide-react'
+import { LoadingOrb } from '../../../../components/LoadingOrb'
 import { useI18n } from '../../../../i18n/provider'
 import {
   providersBehind,
@@ -174,7 +175,7 @@ export function ConfigFeedStatusCard() {
         )}
         {isAdmin && status && (
           <button type="button" disabled={checking} onClick={() => void checkNow()} className="inline-flex min-h-9 items-center gap-1 rounded-md px-2 text-xs transition-colors hover:bg-[color:var(--aic-hover)] disabled:opacity-60" style={{ color: 'var(--cp-text)' }} data-testid="aicenter-config-feed-check">
-            <RefreshCw size={14} className={checking ? 'animate-spin' : undefined} aria-hidden="true" />
+            {checking ? <LoadingOrb size={14} decorative /> : <RefreshCw size={14} aria-hidden="true" />}
             {checking ? t('aiCenter.configFeed.checking', 'Checking…') : t('aiCenter.configFeed.checkNow', 'Check now')}
           </button>
         )}
