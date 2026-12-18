@@ -180,6 +180,28 @@ test('to-dos: the task being done, what it waits for, the queue in turn; a faile
   expect(await rpc(page, 'browser.ensure')).toEqual([])
 })
 
+test('a blocked task stops the queue too, in amber, saying it is blocked rather than failed', async ({ page }, testInfo) => {
+  await seed(page, {})
+  await openApp(page)
+  await page.getByTestId('ab-agent-fab').tap()
+  await expect.poll(async () => (await rpc(page, 'browser.bind_default')).length).toBeGreaterThan(0)
+  await page.getByTestId('ab-chat-sheet-close').tap()
+  await mock(page, (control, agent) => {
+    control.tasks.add(agent, 'Clean up the old logs')
+    control.tasks.add(agent, 'Compare two laptops')
+  })
+  await expect(page.getByTestId('ab-task-current')).toContainText('Clean up the old logs', { timeout: 10_000 })
+  await mock(page, (control, agent) => control.tasks.block(agent, 'The host logs are not visible from this container.'))
+  const halted = page.getByTestId('ab-task-halted')
+  await expect(halted).toContainText('The queue stopped: “Clean up the old logs” is blocked', { timeout: 10_000 })
+  await expect(halted).toHaveAttribute('data-tone', 'attention')
+  await expect(halted).toHaveAttribute('data-state', 'blocked')
+  await expect(halted.getByTestId('ab-task-halted-line')).toHaveText('The host logs are not visible from this container.')
+  await shot(page, testInfo, 'home-tasks-blocked')
+  await page.getByTestId('ab-task-continue').tap()
+  await expect(page.getByTestId('ab-task-current')).toContainText('Compare two laptops', { timeout: 10_000 })
+})
+
 test('papers and gardens are one list, newest update first; a paper opens its latest issue, a garden its App', async ({ page }, testInfo) => {
   const feed = sample('feed') as { status: Record<string, unknown> }
   await seed(page, {

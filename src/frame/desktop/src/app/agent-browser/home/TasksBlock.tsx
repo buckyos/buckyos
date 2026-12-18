@@ -61,12 +61,14 @@ function Halted({ task, waiting }: { task: BrowserTask; waiting: number }) {
   }
   const name = taskName(t, task)
   return (
-    <div className="ab-task" data-tone="failed" role="status" data-testid="ab-task-halted" data-sid={task.sid} data-state={task.state}>
+    <div className="ab-task" data-tone={task.state === 'blocked' ? 'attention' : 'failed'} role="status" data-testid="ab-task-halted" data-sid={task.sid} data-state={task.state}>
       <span className="ab-site-dot" aria-hidden />
       <div className="ab-site-text">
-        <p className="ab-site-main">{task.state === 'failed'
-          ? t('agentBrowser.home.tasks.haltedFailed', 'The queue stopped: “{{task}}” failed', { task: name })
-          : t('agentBrowser.home.tasks.haltedStopped', 'The queue stopped: “{{task}}” was stopped', { task: name })}</p>
+        <p className="ab-site-main">{task.state === 'blocked'
+          ? t('agentBrowser.home.tasks.haltedBlocked', 'The queue stopped: “{{task}}” is blocked', { task: name })
+          : task.state === 'failed'
+            ? t('agentBrowser.home.tasks.haltedFailed', 'The queue stopped: “{{task}}” failed', { task: name })
+            : t('agentBrowser.home.tasks.haltedStopped', 'The queue stopped: “{{task}}” was stopped', { task: name })}</p>
         {task.line ? <p className="ab-site-sub ab-site-clamp" data-testid="ab-task-halted-line">{task.line}</p> : null}
         <p className="ab-site-sub">{t('agentBrowser.home.tasks.haltedHint', '{{count}} waiting. They start only when you continue.', { count: waiting })}</p>
       </div>

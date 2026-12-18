@@ -47,7 +47,7 @@ function start(work: MockWork) {
   work.line = 'working'
 }
 
-function finish(work: MockWork, state: 'succeeded' | 'failed' | 'stopped') {
+function finish(work: MockWork, state: 'succeeded' | 'failed' | 'blocked' | 'stopped') {
   work.state = state
   work.paused = null
   work.finishedAt = now()
@@ -170,6 +170,13 @@ export const mockTasksControl = {
   },
   fail(agentId: string, sid?: string) {
     finish(currentOf(agentId, sid), 'failed')
+    settle(conversationOf(agentId))
+  },
+  /** The task being done ends on a `blocked` report: like a failure it stops the queue. */
+  block(agentId: string, line: string, sid?: string) {
+    const work = currentOf(agentId, sid)
+    finish(work, 'blocked')
+    work.line = line
     settle(conversationOf(agentId))
   },
   /** The task being done waits for the owner's answer (`needs_input`, its question among the owner's notifications), or goes on after it. Returns the question's id. */

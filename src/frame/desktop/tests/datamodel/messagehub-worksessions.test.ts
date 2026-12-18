@@ -1,4 +1,4 @@
-import { cardUsage, displayModel, formatDuration, formatTokens, localizeLine, parseWorkCards, todoTitle, visibleTodos, workDuration, workTone, type WorkCard, type WorkCards, type WorkTodo } from '../../src/components/conversation/worksessions/model.ts'
+import { cardUsage, displayModel, formatDuration, formatTokens, isWorkFinished, localizeLine, parseWorkCards, todoTitle, visibleTodos, workDuration, workTone, type WorkCard, type WorkCards, type WorkTodo } from '../../src/components/conversation/worksessions/model.ts'
 import { WorkCardsWatch } from '../../src/components/conversation/worksessions/watch.ts'
 import type { WorkCardsRequest } from '../../src/components/conversation/worksessions/source.ts'
 import { worklogRows, type WorklogEntry } from '../../src/components/conversation/worklog/model.ts'
@@ -36,6 +36,14 @@ Deno.test('known runtime lines are localized, the model\'s own words are kept, e
   equal(localizeLine('running the two builds', 'running'), 'running the two builds')
   equal([localizeLine('', 'queued'), localizeLine(' ', 'needs_input'), localizeLine('', 'paused'), localizeLine('', 'stopped'), localizeLine('', 'succeeded')], [{ key: 'messagehub.work.line.queued' }, { key: 'messagehub.work.line.needsInput' }, { key: 'messagehub.work.line.paused' }, { key: 'messagehub.work.line.stopped' }, ''])
   equal((['queued', 'running', 'needs_input', 'paused', 'succeeded', 'failed', 'stopped'] as const).map(workTone), ['waiting', 'active', 'waiting', 'paused', 'success', 'failed', 'canceled'])
+})
+
+Deno.test('a session that ended blocked is its own state: finished, amber, and its line says it stopped short', () => {
+  const parsed = parseWorkCards({ agent_did: 'did:agent:a', session_id: 'ui', task_id: 't', complete: true, sessions: [card({ state: 'blocked', line: 'No old service logs can be deleted in this container.', finished_at_ms: 9 })] })!
+  equal(parsed.sessions.map(item => item.state), ['blocked'])
+  equal([isWorkFinished('blocked'), workTone('blocked')], [true, 'waiting'])
+  equal(localizeLine('No old service logs can be deleted in this container.', 'blocked'), { key: 'messagehub.work.line.blockedReason', vars: { reason: 'No old service logs can be deleted in this container.' } })
+  equal(localizeLine(' ', 'blocked'), { key: 'messagehub.work.line.blocked' })
 })
 
 Deno.test('answers are validated: unknown states drop the card, todos are ordered, nested cards carry no todos', () => {

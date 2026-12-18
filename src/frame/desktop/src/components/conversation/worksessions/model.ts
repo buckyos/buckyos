@@ -1,6 +1,7 @@
 import type { TaskText, TaskTone } from '../tasks/taskView'
 
-export type WorkState = 'queued' | 'running' | 'needs_input' | 'paused' | 'succeeded' | 'failed' | 'stopped'
+/** `blocked`: it ended on a `blocked` report, waiting on something only the user can give (access, a decision). */
+export type WorkState = 'queued' | 'running' | 'needs_input' | 'paused' | 'succeeded' | 'failed' | 'blocked' | 'stopped'
 export type WorkShape = 'simple' | 'plan' | 'explore'
 /**
  * Why a session is paused: the owner paused it, its parent was paused, the host restarted while it worked, its Goal is
@@ -49,7 +50,7 @@ export type WorkNode = WorkCard & { children: WorkCard[] }
 export interface WorkTree { agent_did: string; session_id: string; complete: boolean; sessions: WorkNode[] }
 export interface WorkCards { agent_did: string; session_id: string; task_id: string; complete: boolean; sessions: WorkCard[] }
 
-const STATES: readonly WorkState[] = ['queued', 'running', 'needs_input', 'paused', 'succeeded', 'failed', 'stopped']
+const STATES: readonly WorkState[] = ['queued', 'running', 'needs_input', 'paused', 'succeeded', 'failed', 'blocked', 'stopped']
 const SHAPES: readonly WorkShape[] = ['simple', 'plan', 'explore']
 const PAUSE_SOURCES: readonly PauseSource[] = ['user', 'parent', 'interrupted', 'goal', 'queue']
 /** Levels of sessions a work tree lists under the session it is read for. */
@@ -179,7 +180,7 @@ export function workDuration(card: Pick<WorkCard, 'created_at_ms' | 'finished_at
 }
 
 export function isWorkFinished(state: WorkState): boolean {
-  return state === 'succeeded' || state === 'failed' || state === 'stopped'
+  return state === 'succeeded' || state === 'failed' || state === 'blocked' || state === 'stopped'
 }
 
 /** Whether a card or anything under it still changes. */
@@ -196,6 +197,7 @@ export function workTone(state: WorkState): TaskTone {
   switch (state) {
     case 'running': return 'active'
     case 'needs_input':
+    case 'blocked':
     case 'queued': return 'waiting'
     case 'paused': return 'paused'
     case 'succeeded': return 'success'
@@ -216,6 +218,7 @@ const DEFAULT_LINES: Partial<Record<WorkState, string>> = {
   queued: 'messagehub.work.line.queued',
   needs_input: 'messagehub.work.line.needsInput',
   paused: 'messagehub.work.line.paused',
+  blocked: 'messagehub.work.line.blocked',
   stopped: 'messagehub.work.line.stopped',
 }
 
@@ -228,6 +231,8 @@ export function localizeLine(line: string, state: WorkState, paused?: PauseSourc
   if (state === 'paused' && paused) return { key: PAUSED_LINES[paused] }
   const value = line.trim()
   if (!value) return DEFAULT_LINES[state] ? { key: DEFAULT_LINES[state]! } : ''
+  // The report alone can read like a result ("nothing here can be deleted"): say it stopped short.
+  if (state === 'blocked') return { key: 'messagehub.work.line.blockedReason', vars: { reason: value } }
   let match = /^waiting for (\d+) task\(s\)$/.exec(value)
   if (match) return { key: 'messagehub.work.line.waitingTasks', vars: { count: Number(match[1]) } }
   match = /^waiting for (\d+) sub session\(s\)$/.exec(value)

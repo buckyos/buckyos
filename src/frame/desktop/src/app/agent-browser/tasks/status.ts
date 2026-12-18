@@ -44,6 +44,7 @@ export function statusSentence(t: Translate, snapshot: AgentBrowserSnapshot): st
     case 'idle':
       if (tasks?.halted) {
         const after = taskName(tasks.halted)
+        if (tasks.halted.state === 'blocked') return t('agentBrowser.status.haltedBlocked', 'The queue is stopped: “{{task}}” is blocked and needs something from you. {{count}} waiting until you continue it in Home.', { task: after, count: waiting })
         return tasks.halted.state === 'failed'
           ? t('agentBrowser.status.haltedFailed', 'The queue is stopped: “{{task}}” failed. {{count}} waiting until you continue it in Home.', { task: after, count: waiting })
           : t('agentBrowser.status.haltedStopped', 'The queue is stopped: “{{task}}” was stopped. {{count}} waiting until you continue it in Home.', { task: after, count: waiting })

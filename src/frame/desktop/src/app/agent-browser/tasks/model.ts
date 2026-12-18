@@ -2,14 +2,14 @@
  * Agent Service keeps the rest queued (paused with `queue`) and stops the queue after a task that failed or was
  * stopped. Read from `ui.conversation` and `session.work_tree`, the way MessageHub's Agent panel reads them. */
 
-import { isWorkFinished, type WorkCard, type WorkTree } from '../../../components/conversation/worksessions/model'
+import { isWorkFinished, type WorkCard, type WorkState, type WorkTree } from '../../../components/conversation/worksessions/model'
 import type { AgentBrowserSnapshot } from '../store/store'
 
 export interface BrowserTask {
   sid: string
   title: string
   line: string
-  state: 'running' | 'paused' | 'needs_input' | 'queued' | 'succeeded' | 'failed' | 'stopped'
+  state: WorkState
   /** Why a `paused` task is paused: the owner (`user`), the queue (`queue`), … */
   paused?: string
   todos: { done: number; total: number } | null

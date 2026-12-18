@@ -37,6 +37,8 @@ function useText() {
 
 function WorkStateIcon({ state, stale, size }: { state: WorkState; stale: boolean; size: number }) {
   if (state === 'needs_input') return <MessageCircleQuestion size={size} aria-hidden style={{ color: toneColor.waiting }} className="mt-0.5 shrink-0" />
+  // The same mark as a blocked Todo: it stopped short, it did not break.
+  if (state === 'blocked') return <CircleSlash size={size} aria-hidden style={{ color: toneColor.waiting }} className="mt-0.5 shrink-0" />
   return <ToneIcon tone={workTone(state)} size={size} spin={!stale} />
 }
 

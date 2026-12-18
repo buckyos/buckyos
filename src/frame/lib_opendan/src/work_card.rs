@@ -40,12 +40,16 @@ pub enum CardState {
     Paused,
     Succeeded,
     Failed,
+    /// Ended on a `blocked` report: it could not go on without something only
+    /// the user can give (access, a decision). The session's outcome is
+    /// `failed`, so what depends on it does not start; the card tells it apart.
+    Blocked,
     Stopped,
 }
 
 impl CardState {
     pub fn is_terminal(self) -> bool {
-        matches!(self, CardState::Succeeded | CardState::Failed | CardState::Stopped)
+        matches!(self, CardState::Succeeded | CardState::Failed | CardState::Blocked | CardState::Stopped)
     }
 }
 
@@ -197,6 +201,7 @@ fn state_of(cfg: &SessionConfig, st: &SessionState) -> CardState {
     let goal = cfg.session.kind == SessionKind::Goal && cfg.session.goal.is_some();
     match (st.run_state, st.outcome) {
         (RunState::Finished, Some(Outcome::Succeeded)) => CardState::Succeeded,
+        (RunState::Finished, Some(Outcome::Failed)) if ended_blocked(st) => CardState::Blocked,
         (RunState::Finished, Some(Outcome::Failed)) => CardState::Failed,
         (RunState::Finished, _) => CardState::Stopped,
         _ if st.paused.is_some() => CardState::Paused,
@@ -204,6 +209,15 @@ fn state_of(cfg: &SessionConfig, st: &SessionState) -> CardState {
         (RunState::Created | RunState::Ready, _) if st.turn_seq == 0 => CardState::Queued,
         _ => CardState::Running,
     }
+}
+
+/// Whether the failure the session ended with is its own `blocked` report
+/// (`runner/outcome.rs` records it as `reported_failure`), not an error.
+fn ended_blocked(st: &SessionState) -> bool {
+    st.last_error.as_ref().is_some_and(|e| {
+        e.get("kind").and_then(|v| v.as_str()) == Some("reported_failure")
+            && e.get("outcome").and_then(|v| v.as_str()) == Some("blocked")
+    })
 }
 
 /// The first line of what the session ended with: its answer, else its
@@ -236,7 +250,7 @@ fn line_of(state: CardState, sd: &SessionDir, st: &SessionState) -> String {
     let report = || report_line(sd, st);
     match state {
         CardState::Stopped | CardState::Succeeded => report(),
-        CardState::Failed => st
+        CardState::Failed | CardState::Blocked => st
             .last_error
             .as_ref()
             .and_then(|e| e.get("message"))

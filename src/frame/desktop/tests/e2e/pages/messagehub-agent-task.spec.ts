@@ -523,6 +523,22 @@ test('a Turn that created work sessions shows their two-line cards instead of th
   await expect(analyze.getByTestId('message-task')).toHaveCount(0)
 })
 
+test('a work session that ended blocked has its own amber card, not a failure: the line says it stopped short', async ({ page }) => {
+  await openSession(page, WORK_SESSION, 'msg-cw-8')
+  await page.evaluate(({ id, ui }) => {
+    const cards = window.__messageHubMockWorkCards
+    cards.set(id, { agent_did: 'did:buckyos:agent:codeassistant', session_id: ui, task_id: id, complete: true, sessions: [{ session_id: 'work-logs', shape: 'simple', title: 'Clean up the old service logs', created_at_ms: Date.now() - 32_000, finished_at_ms: Date.now(), state: 'blocked', line: 'No old service logs can be deleted in this container.', usage: { input_tokens: 52_000, output_tokens: 830, rounds: 3, models: [{ model: 'gpt-6.3-astra', input_tokens: 52_000, output_tokens: 830 }] }, model: 'gpt-6.3-astra', subtree_usage: null, todos: null }] })
+    window.__messageHubMockTasks.add({ taskId: `${id}.work-logs`, parentId: id, name: 'Clean up the old service logs', phase: 'Terminal', outcome: 'Failed', input: { agent_did: 'did:buckyos:agent:codeassistant', session_id: 'work-logs', turn: 1 } }, true)
+    window.__messageHubMockTasks.update(id, { phase: 'Terminal', outcome: 'Succeeded', message: 'created a work session' })
+  }, { id: WORK.analyze, ui: 'ui-session-work' })
+  const logs = workCard(page, 'msg-cw-8', 'work-logs')
+  await expect(logs).toHaveAttribute('data-state', 'blocked')
+  await expect(logs.getByTestId('work-card-line')).toHaveText('Blocked: No old service logs can be deleted in this container.')
+  await expect(logs.locator('svg.lucide-circle-slash')).toHaveCount(1)
+  await expect(logs.locator('svg.lucide-circle-x')).toHaveCount(0)
+  await bubble(page, 'msg-cw-8').screenshot({ path: `${process.env.WORK_SHOTS ?? 'test-results'}/messagehub-work-blocked.png` })
+})
+
 test('a plan card sums its Todos; the TodoList folds, remembers a hand-set state, lists unbound Todos as one line and long lists as "N more"', async ({ page }) => {
   await openSession(page, WORK_SESSION, 'msg-cw-8')
   const plan = workCard(page, 'msg-cw-4', 'plan-docs')

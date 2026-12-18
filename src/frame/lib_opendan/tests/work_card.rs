@@ -179,6 +179,21 @@ async fn every_state_has_its_line() {
         s.state.last_error = Some(json!({ "kind": "x", "message": "the build broke\nat line 3" }));
         s.state.finished_at_ms = Some(9);
     });
+    // How runner/outcome.rs records a work session that ended on its own report.
+    let blocked = child(&env, &ui, UI_TASK, Some("Blocked"), "work", None).await;
+    edit(&blocked, |s, _| {
+        s.state.run_state = RunState::Finished;
+        s.state.outcome = Some(Outcome::Failed);
+        s.state.last_error = Some(json!({ "kind": "reported_failure", "outcome": "blocked", "message": "the host logs are out of reach" }));
+        s.state.finished_at_ms = Some(9);
+    });
+    let gave_up = child(&env, &ui, UI_TASK, Some("Gave up"), "work", None).await;
+    edit(&gave_up, |s, _| {
+        s.state.run_state = RunState::Finished;
+        s.state.outcome = Some(Outcome::Failed);
+        s.state.last_error = Some(json!({ "kind": "reported_failure", "outcome": "failed", "message": "no build passes" }));
+        s.state.finished_at_ms = Some(9);
+    });
     let stopped = child(&env, &ui, UI_TASK, Some("Stopped"), "work", None).await;
     edit(&stopped, |s, _| {
         s.state.run_state = RunState::Finished;
@@ -189,7 +204,7 @@ async fn every_state_has_its_line() {
     let all = cards(&env, &ui).await;
     assert_eq!(all.session_id, ui.sid());
     assert_eq!(all.task_id, UI_TASK);
-    assert_eq!(all.sessions.len(), 10);
+    assert_eq!(all.sessions.len(), 12);
     assert!(all.sessions.windows(2).all(|w| w[0].created_at_ms <= w[1].created_at_ms));
     let expect = [
         (&queued, CardState::Queued, ""),
@@ -201,6 +216,8 @@ async fn every_state_has_its_line() {
         (&answered, CardState::Succeeded, "A: build-A-done"),
         (&reported, CardState::Succeeded, "Both builds passed."),
         (&failed, CardState::Failed, "the build broke"),
+        (&blocked, CardState::Blocked, "the host logs are out of reach"),
+        (&gave_up, CardState::Failed, "no build passes"),
         (&stopped, CardState::Stopped, ""),
     ];
     for (sd, state, line) in expect {

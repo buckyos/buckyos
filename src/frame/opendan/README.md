@@ -201,7 +201,7 @@ WebUI 通过同源 `/api/opendan` 访问托管本页面的 Agent，由 zone 网�
     "session_id": "…", "shape": "simple | plan | explore",
     "title": "…",                 // ≤60 chars：create-worksession --title；没有时取 objective 首个非空行
     "created_at_ms": 0, "finished_at_ms": null,
-    "state": "queued | running | needs_input | paused | succeeded | failed | stopped",
+    "state": "queued | running | needs_input | paused | succeeded | failed | blocked | stopped",
     "turns": 0,                   // 开过的 Turn 数；0 = 从没开始（还在排队，或没开始就被停止）
     "line": "…",                  // ≤160 chars，见下
     "usage": { "input_tokens": 0, "output_tokens": 0, "rounds": 0,
@@ -215,8 +215,8 @@ WebUI 通过同源 `/api/opendan` 访问托管本页面的 Agent，由 zone 网�
 ```
 
 - 筛选：`sessions.children_of([sid])` 中 `origin.parent_task == task_id` 的 session，按 `created_at_ms` 排序；plan 再读 `children_of([plan])` 与 `todos.json`，Todo 卡不再嵌 `todos`。
-- `state` 自上而下取第一条：Finished 按 outcome（无 outcome 视为 stopped）→ `paused` → 等输入（`needs_input`）→ 还没开过 Turn 的 Created / Ready（`queued`）→ 其余 `running`（包括在等自己的任务、子 session 或 timer）。
-- `line`：succeeded / stopped 取结局的首个非空行（`state.result.answer`，其次提交的 report，最后是 report.md 去掉 `# Report — …` 与 `- session:` 等头部之后的正文）；failed 取 `last_error.message`，没有再取结局；paused 取暂停原因（因排队暂停的除外）；running 时 Turn 开着取 `one_line_status`（实时：调用带 `intent` 时就是 intent），Turn 之间取最后一个已关闭 Turn 绑定的 `summary`（该 Turn 的回复）。needs_input、queued、因排队暂停的（`paused: queue`）以及没有原因的 paused / stopped 为空串，由 UI 用本地化文案。
+- `state` 自上而下取第一条：Finished 按 outcome（无 outcome 视为 stopped；outcome 为 failed、而 `last_error` 是它自己 `blocked` 的报告（`kind: reported_failure`、`outcome: blocked`）时为 `blocked`，即缺用户才能给的东西，如权限、决定）→ `paused` → 等输入（`needs_input`）→ 还没开过 Turn 的 Created / Ready（`queued`）→ 其余 `running`（包括在等自己的任务、子 session 或 timer）。
+- `line`：succeeded / stopped 取结局的首个非空行（`state.result.answer`，其次提交的 report，最后是 report.md 去掉 `# Report — …` 与 `- session:` 等头部之后的正文）；failed / blocked 取 `last_error.message`，没有再取结局；paused 取暂停原因（因排队暂停的除外）；running 时 Turn 开着取 `one_line_status`（实时：调用带 `intent` 时就是 intent），Turn 之间取最后一个已关闭 Turn 绑定的 `summary`（该 Turn 的回复）。needs_input、queued、因排队暂停的（`paused: queue`）以及没有原因的 paused / stopped 为空串，由 UI 用本地化文案。
 - `usage` 每次调用全量读该 session 的 `usage.jsonl`，不读 `static.json`（多 Turn Work 运行中为 0）；xllm 接手的 run 的推理只记在 run.json，这部分不计入。
 - 鉴权同 `session.read`（只读白名单 `is_read`，owner/root 读权限）；被拒或 Agent 不认识这个方法时 Desktop 退回原来的任务区。
 
