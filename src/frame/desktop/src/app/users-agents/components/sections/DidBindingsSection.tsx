@@ -1,10 +1,11 @@
 /* ── DIDs of other Zones that sign in as this account (another Zone's AICC using this Zone's AI) ── */
 
 import { useEffect, useState } from 'react'
-import { Alert, Button, CircularProgress, IconButton, TextField } from '@mui/material'
+import { Alert, Button, IconButton, TextField } from '@mui/material'
 import { Link2, X } from 'lucide-react'
 import { addDidBinding, listDidBindings, removeDidBinding, type DidBinding } from '../../../../api/user_mgr'
 import { errorMessage } from '../../../agent-setup/model'
+import { LoadingOrb } from '../../../../components/LoadingOrb'
 import { useI18n } from '../../../../i18n/provider'
 import { useViewerIsAdmin } from '../../hooks/use-users-agents-store'
 import type { LocalUserEntity } from '../../datamodel/types'
@@ -58,7 +59,7 @@ export function DidBindingsSection({ user }: { user: LocalUserEntity }) {
         <h3 className="font-display text-sm font-semibold" style={{ color: 'var(--cp-text)' }}>
           {t('usersAgents.didBinding.title')}
         </h3>
-        {busy ? <CircularProgress size={14} /> : null}
+        {busy ? <LoadingOrb size={14} role="progressbar" label={t('states.loading')} /> : null}
       </div>
       <p className="mb-3 text-[12px]" style={{ color: 'var(--cp-muted)' }}>{t('usersAgents.didBinding.hint')}</p>
       {error && <Alert severity="error" className="mb-2">{error}</Alert>}

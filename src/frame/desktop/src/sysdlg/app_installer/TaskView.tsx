@@ -1,5 +1,6 @@
-import { Loader2, PackageCheck } from 'lucide-react'
+import { PackageCheck } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { LoadingOrb } from '../../components/LoadingOrb'
 import { useI18n } from '../../i18n/provider'
 import { NOTIFY_PERMISSION } from '../../shared/permissions.ts'
 import { cancelTask, confirmTask, retryTask, taskStatus, toInstallerError, type InstallerCallError } from './rpc'
@@ -93,7 +94,7 @@ export function TaskView({ taskId, onFollow, onBackground, onOpenApp, onOpenMode
   return (
     <div className="space-y-5" data-testid="app-installer-live-task">
       <div className="flex items-start gap-3">
-        {phase === 'Terminal' ? <PackageCheck size={24} aria-hidden /> : <Loader2 className="animate-spin" size={24} aria-hidden />}
+        {phase === 'Terminal' ? <PackageCheck size={24} aria-hidden /> : <LoadingOrb size={24} decorative />}
         <div className="min-w-0">
           <h2 className="text-lg font-semibold">
             {t(outcome === 'Canceled' ? 'app22.installCanceled'
@@ -119,7 +120,7 @@ export function TaskView({ taskId, onFollow, onBackground, onOpenApp, onOpenMode
           {typeof snapshot.progress?.percent === 'number' ? <progress className="mt-2 block w-full" value={snapshot.progress.percent} max={100} aria-label={t('app22.progress')} /> : null}
         </section>
       ) : null}
-      {!snapshot && !error ? <Loader2 className="animate-spin" size={24} aria-hidden /> : null}
+      {!snapshot && !error ? <LoadingOrb size={24} label={t('states.loading')} /> : null}
       {committed ? <p data-testid="app-installer-commit-boundary" className="rounded-xl border border-[var(--cp-border)] p-4 text-sm">{t('app22.committed')}</p> : null}
       {approval ? (
         <section data-testid="app-installer-approval" className="space-y-3 rounded-xl border border-[var(--cp-border)] p-4">

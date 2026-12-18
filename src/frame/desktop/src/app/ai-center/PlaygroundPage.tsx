@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import useSWR from 'swr'
 import { Play, RefreshCw, Square } from 'lucide-react'
+import { LoadingOrb } from '../../components/LoadingOrb'
 import { useI18n } from '../../i18n/provider'
 import { isMockRuntime } from '../../runtime'
 import { cancelPlaygroundTask, getPlaygroundTask, invokePlayground, listPlaygroundModels } from '../../api/aicc_playground'
@@ -125,7 +126,7 @@ export function PlaygroundPage({ active = true }: { active?: boolean }) {
   return <div className="flex min-w-0 flex-col gap-6" style={{ color: 'var(--cp-text)' }}>
     <div className="flex items-start justify-between gap-3">
       <div className="min-w-0"><h1 className="aic-page-title">{t('aiCenter.playground.title')}</h1><p className="aic-page-desc">{t('aiCenter.playground.subtitle')}</p></div>
-      <button type="button" aria-label={t('aiCenter.playground.refreshModels')} disabled={isLoading} onClick={() => void mutate()} className="aic-icon-btn max-md:!size-10"><RefreshCw size={16} strokeWidth={1.5} className={isLoading ? 'animate-spin' : ''} /></button>
+      <button type="button" aria-label={t('aiCenter.playground.refreshModels')} disabled={isLoading} onClick={() => void mutate()} className="aic-icon-btn max-md:!size-10">{isLoading ? <LoadingOrb size={16} decorative /> : <RefreshCw size={16} strokeWidth={1.5} />}</button>
     </div>
     {isMockRuntime() && <p className="aic-notice !items-start" data-tone="warning"><DotSlot tone="warning" />{t('aiCenter.playground.mock')}</p>}
     <div className="grid min-w-0 items-start gap-6" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 320px), 1fr))' }}>

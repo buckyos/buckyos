@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { ArrowDown, ArrowUp, Loader2, Plus, Radar, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, Plus, Radar, Trash2 } from 'lucide-react'
+import { LoadingOrb } from '../../../../../components/LoadingOrb'
 import { useI18n } from '../../../../../i18n/provider'
 import { useAICCStore } from '../../../hooks/use-aicc-store'
 import type {
@@ -121,7 +122,7 @@ function ProbePanel({ draft, catalog, onUpdate, onSwitchProfile }: CustomEndpoin
         disabled={running || !draft.base_url.trim()}
         className="aic-btn aic-btn-ghost inline-flex min-h-10 items-center justify-center gap-2"
       >
-        {running ? <Loader2 size={15} className="animate-spin" /> : <Radar size={15} />}
+        {running ? <LoadingOrb size={15} decorative /> : <Radar size={15} />}
         {running ? t('aiCenter.wizard.custom.probing', 'Probing...') : t('aiCenter.wizard.custom.probe', 'Probe endpoint')}
       </button>
 

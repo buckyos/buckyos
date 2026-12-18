@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Box, CircularProgress, Stack, Typography } from "@mui/material";
+import { Alert, Box, Stack, Typography } from "@mui/material";
 import { useTranslation } from "react-i18next";
 import { StepKey, WalletUser, WizardData, ActiveWizzardData } from "../types";
 import { createInitialWizardData, type SignedActivation } from "../../active_lib";
@@ -9,7 +9,7 @@ import SecurityStep from "./steps/SecurityStep";
 import ReviewStep, { type Activated } from "./steps/ReviewStep";
 import ResultStep from "./steps/ResultStep";
 import { useRegionProbe } from "./useRegionProbe";
-import { mono } from "./ui";
+import { LoadingOrb, mono } from "./ui";
 
 export type UpdateWizard = (
   partial: Partial<WizardData> | ((previous: WizardData) => Partial<WizardData>),
@@ -21,8 +21,8 @@ type Props = {
 };
 
 const LoadingLine = ({ label }: { label: string }) => (
-  <Stack direction="row" spacing={1.5} alignItems="center" sx={{ py: 2 }}>
-    <CircularProgress size={16} thickness={5} />
+  <Stack role="status" direction="row" spacing={1.5} alignItems="center" sx={{ py: 2 }}>
+    <LoadingOrb size={16} decorative />
     <Typography variant="body2" color="text.secondary">
       {label}
     </Typography>

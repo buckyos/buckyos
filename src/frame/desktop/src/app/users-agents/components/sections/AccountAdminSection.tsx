@@ -1,10 +1,11 @@
 /* ── Account type, per-account permissions and system user groups of a listed user ── */
 
 import { useState } from 'react'
-import { Alert, Chip, CircularProgress, Switch, TextField } from '@mui/material'
+import { Alert, Chip, Switch, TextField } from '@mui/material'
 import { X } from 'lucide-react'
 import { changeTypeTargets, type AssignableUserType } from '../../../../api/user_type'
 import { errorMessage } from '../../../agent-setup/model'
+import { LoadingOrb } from '../../../../components/LoadingOrb'
 import { useI18n } from '../../../../i18n/provider'
 import { useUserGroups, useUsersAgentsStore, useViewerIsAdmin } from '../../hooks/use-users-agents-store'
 import type { LocalUserEntity } from '../../datamodel/types'
@@ -100,7 +101,7 @@ export function AccountAdminSection({ user }: { user: LocalUserEntity }) {
         <h3 className="font-display text-sm font-semibold" style={{ color: 'var(--cp-text)' }}>
           {t('usersAgents.account.title')}
         </h3>
-        {busy ? <CircularProgress size={14} /> : null}
+        {busy ? <LoadingOrb size={14} role="progressbar" label={t('states.loading')} /> : null}
       </div>
 
       <div className="space-y-3">

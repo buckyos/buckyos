@@ -10,6 +10,7 @@
 import clsx from 'clsx'
 import { ChevronRight, CornerLeftUp, FolderClosed, HardDrive, Network, RefreshCw, Server, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { LoadingOrb } from '../../../components/LoadingOrb'
 import { useI18n } from '../../../i18n/provider'
 import {
   mountErrorReason,
@@ -43,10 +44,6 @@ interface Props {
 }
 
 const DEVICE_ROOT = 'file:///'
-
-function Spinner() {
-  return <RefreshCw size={14} className="shrink-0 animate-spin text-[color:var(--cp-muted)]" aria-hidden />
-}
 
 export function MountWizard({ request, mobile, requestSudo, onClose, onAdded }: Props) {
   if (!request) return null
@@ -322,7 +319,7 @@ function Wizard({ request, mobile, requestSudo, onClose, onAdded }: Props & { re
                           ? t('filebrowser.mount.scanning', 'Looking for file servers on your network…')
                           : t('filebrowser.mount.found', 'File servers on your network')}
                       </span>
-                      {scanning ? <Spinner /> : (
+                      {scanning ? <LoadingOrb size={14} decorative /> : (
                         <button type="button" className="files-btn files-btn-ghost !h-7 gap-1.5 !px-2 text-[12px]" onClick={scan} data-testid="mount-scan">
                           <RefreshCw size={13} />
                           {t('filebrowser.mount.rescan', 'Scan again')}
@@ -335,7 +332,7 @@ function Wizard({ request, mobile, requestSudo, onClose, onAdded }: Props & { re
                 </div>
                 <div className={clsx('overflow-y-auto', mobile ? 'max-h-[40vh] min-h-[160px]' : 'h-[208px]')}>
                   {loading ? (
-                    <div className="flex h-full items-center justify-center gap-2 text-[13px] text-[color:var(--cp-muted)]" data-testid="mount-loading"><Spinner />{t('filebrowser.mount.connecting', 'Connecting…')}</div>
+                    <div className="flex h-full items-center justify-center gap-2 text-[13px] text-[color:var(--cp-muted)]" data-testid="mount-loading"><LoadingOrb size={14} decorative />{t('filebrowser.mount.connecting', 'Connecting…')}</div>
                   ) : needAccount ? (
                     <AccountForm
                       credentials={credentials}

@@ -7,7 +7,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Alert, Button, CircularProgress, TextField } from '@mui/material'
+import { Alert, Button, TextField } from '@mui/material'
 import { ArrowRight, Fingerprint, LogIn, UserPlus, UserRound } from 'lucide-react'
 import { accessDenialOf, buckyos, type AccessDenial, type CurrentIdentity, type EntryDescriptor, type EntryMethod, type EntryService } from 'buckyos'
 import { describeEntry, joinWorkspaceEntry, parseEntryService, registerAccount } from '../api/sso'
@@ -16,6 +16,7 @@ import { AuthPageFrame } from '../auth/AuthPageFrame'
 import { loginWithPassword } from '../auth/passwordLogin'
 import { endSessionInPlace } from '../auth/signOut'
 import { useSignInAction, type SignInAction } from './useSignInAction'
+import { LoadingOrb } from '../components/LoadingOrb'
 import { useI18n } from '../i18n/provider'
 import { useDocumentTitle } from '../presentation/documentHead'
 import { currentZoneHost } from '../presentation/zone'
@@ -239,7 +240,7 @@ export function RegisterForm({ service, entryId, redirectUrl, onCancel, sharedAc
       {failure ? <FailureNotice failure={failure} identity={null} /> : null}
       <div className="flex gap-2">
         <Button type="submit" variant="contained" disabled={busy} data-testid="sso-register-submit">
-          {busy ? <CircularProgress size={18} color="inherit" /> : t('sso.register.submit', 'Create account and continue')}
+          {busy ? <LoadingOrb size={18} role="progressbar" label={t('states.loading')} /> : t('sso.register.submit', 'Create account and continue')}
         </Button>
         <Button variant="text" disabled={busy} onClick={onCancel}>
           {t('sso.common.cancel', 'Cancel')}
@@ -349,7 +350,7 @@ export function EntryPage() {
       </Alert>
     )
   } else if (!resource || !descriptor || !identity) {
-    body = <div className="flex justify-center py-6"><CircularProgress size={28} /></div>
+    body = <div className="flex justify-center py-6"><LoadingOrb size={28} role="progressbar" label={t('states.loading')} /></div>
   } else if (signedIn && panel !== 'switch') {
     const name = identityDisplayName(identity)
     // Coming back from a sign-in (`join=1`) enters on its own; the button shows it is under way.
@@ -366,7 +367,7 @@ export function EntryPage() {
           onClick={() => { setBusy(true); setFailure(null); void enter() }}
           data-testid="sso-entry-continue"
         >
-          {joining ? <CircularProgress size={18} color="inherit" /> : t('sso.entry.continueAs', 'Continue as {{name}}', { name })}
+          {joining ? <LoadingOrb size={18} role="progressbar" label={t('states.loading')} /> : t('sso.entry.continueAs', 'Continue as {{name}}', { name })}
         </Button>
         <Button fullWidth variant="text" disabled={joining} onClick={() => setPanel('switch')} data-testid="sso-entry-switch">
           {t('sso.entry.switch', 'Use another identity')}

@@ -1,6 +1,7 @@
-import { Bookmark, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Heart, Loader2, MessageCircle, Repeat2, X } from 'lucide-react'
+import { Bookmark, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Heart, MessageCircle, Repeat2, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import useSWR from 'swr'
+import { LoadingOrb } from '../../components/LoadingOrb'
 import { ContentPreview } from '../../components/ContentPreview'
 import { useMobileBackHandler } from '../../desktop/windows/MobileNavContext'
 import { useI18n } from '../../i18n/provider'
@@ -210,7 +211,7 @@ export function ImmersiveMode({ query, onClose }: { query: ReadingQuery; onClose
       </div>
 
       <div className="relative flex min-h-0 flex-1 items-center justify-center">
-        {list.isLoading ? <Loader2 size={28} className="animate-spin" color="white" /> : null}
+        {list.isLoading ? <LoadingOrb size={28} label={t('homestation.state.loading', 'Loading…')} monochrome className="text-white" /> : null}
         {!list.isLoading && objIds.length === 0 ? (
           <div className="px-8 text-center" style={{ color: 'rgba(255,255,255,0.75)' }} data-testid="hs-immersive-empty">
             <p className="text-[15px] font-semibold">{t('homestation.immersive.empty', 'Nothing to show in this view')}</p>

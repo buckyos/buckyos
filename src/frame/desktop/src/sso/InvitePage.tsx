@@ -7,12 +7,13 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useParams } from 'react-router-dom'
-import { Alert, Button, CircularProgress } from '@mui/material'
+import { Alert, Button } from '@mui/material'
 import { ArrowRight, LogIn, Send } from 'lucide-react'
 import { accessDenialOf, ANONYMOUS_IDENTITY, type AccessDenial, type CurrentIdentity } from 'buckyos'
 import { describeInvite, loginByInvite, requestInviteResend, type InviteDescribeResult, type InviteResendResult } from '../api/sso'
 import { AuthPageFrame } from '../auth/AuthPageFrame'
 import { endSessionInPlace } from '../auth/signOut'
+import { LoadingOrb } from '../components/LoadingOrb'
 import { useI18n } from '../i18n/provider'
 import { useDocumentTitle } from '../presentation/documentHead'
 import { DenialNotice } from './DenialNotice'
@@ -90,7 +91,7 @@ function ResendPanel({ inviteId }: { inviteId: string }) {
       {result ? <Alert severity={messages[result].severity} data-testid="sso-invite-resend-result" data-status={result}>{messages[result].text}</Alert> : null}
       {result !== 'submitted' ? (
         <Button fullWidth variant="contained" startIcon={<Send size={16} />} disabled={busy} onClick={() => void request()} data-testid="sso-invite-resend">
-          {busy ? <CircularProgress size={18} color="inherit" /> : t('sso.invite.resend.request', 'Request a new link')}
+          {busy ? <LoadingOrb size={18} role="progressbar" label={t('states.loading')} /> : t('sso.invite.resend.request', 'Request a new link')}
         </Button>
       ) : null}
     </div>
@@ -172,12 +173,12 @@ export function InvitePage() {
   let body: ReactNode
   switch (view.kind) {
     case 'loading':
-      body = <div className="flex justify-center py-6"><CircularProgress size={28} /></div>
+      body = <div className="flex justify-center py-6"><LoadingOrb size={28} role="progressbar" label={t('states.loading')} /></div>
       break
     case 'entering':
       body = (
-        <div className="flex flex-col items-center gap-3 py-4" data-testid="sso-invite-entering">
-          <CircularProgress size={28} />
+        <div role="status" className="flex flex-col items-center gap-3 py-4" data-testid="sso-invite-entering">
+          <LoadingOrb size={28} decorative />
           <p className="text-sm" style={{ color: 'var(--cp-muted)' }}>
             {t('sso.invite.entering', 'Signing in as {{name}}…', { name: view.invite.show_name || view.invite.user_id })}
           </p>

@@ -1,9 +1,9 @@
 import { RotateCw } from 'lucide-react'
+import { LoadingOrb } from '../../../components/LoadingOrb'
 import { useI18n } from '../../../i18n/provider'
 import type { RefObject } from 'react'
 import { PULL_TRIGGER, usePullToRefresh } from './pullToRefresh'
 
-/** The round mark below the host's title row: it turns with the pull and spins while the check runs. */
 export function PullIndicator({ scrollRef, refresh }: { scrollRef: RefObject<HTMLElement | null>; refresh: (() => Promise<void>) | null }) {
   const { t } = useI18n()
   // Here and not in the feed: a pull re-renders the mark, not the cards.
@@ -27,7 +27,9 @@ export function PullIndicator({ scrollRef, refresh }: { scrollRef: RefObject<HTM
       data-testid="hs-pull-refresh"
       data-state={refreshing ? 'refreshing' : ready ? 'ready' : 'pulling'}
     >
-      <RotateCw size={18} className={refreshing ? 'animate-spin' : undefined} style={refreshing ? undefined : { transform: `rotate(${Math.round((pull / PULL_TRIGGER) * 270)}deg)` }} />
+      {refreshing ? <LoadingOrb size={18} decorative /> : (
+        <RotateCw size={18} style={{ transform: `rotate(${Math.round((pull / PULL_TRIGGER) * 270)}deg)` }} />
+      )}
     </div>
   )
 }

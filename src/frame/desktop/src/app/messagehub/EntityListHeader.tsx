@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Check, Loader2, MoreVertical, Pencil, Plus } from 'lucide-react'
+import { Check, MoreVertical, Pencil, Plus } from 'lucide-react'
+import { LoadingOrb } from '../../components/LoadingOrb'
 import { useI18n } from '../../i18n/provider'
 import { HubAvatar } from './HubAvatar'
 import type { EntityType } from './types'
@@ -153,7 +154,7 @@ export function EntityListHeader({
           </span>
         ) : status ? (
           <span className="flex min-w-0 items-center gap-1.5 text-[15px] font-medium" style={{ color: 'var(--cp-muted)' }} data-testid="hub-sync-status" aria-hidden>
-            <Loader2 size={14} className="shrink-0 animate-spin" />
+            <LoadingOrb size={14} decorative />
             <span className="min-w-0 truncate">{status}</span>
           </span>
         ) : (

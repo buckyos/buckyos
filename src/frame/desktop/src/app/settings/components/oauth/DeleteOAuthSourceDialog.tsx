@@ -1,6 +1,7 @@
-import { Alert, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle } from '@mui/material'
+import { Alert, Button, Dialog, DialogActions, DialogContent, DialogTitle } from '@mui/material'
 import { useEffect, useState } from 'react'
 import { fetchOAuthSourceAccounts, type OAuthSource, type OAuthSourceAccount } from '../../../../api/sso'
+import { LoadingOrb } from '../../../../components/LoadingOrb'
 import { useI18n } from '../../../../i18n/provider'
 
 type Accounts = { kind: 'loading' } | { kind: 'failed' } | { kind: 'ready'; accounts: OAuthSourceAccount[] }
@@ -53,8 +54,8 @@ export function DeleteOAuthSourceDialog({
       <DialogContent className="space-y-3">
         {error ? <Alert severity="error" onClose={() => setError(null)}>{error}</Alert> : null}
         {accounts.kind === 'loading' ? (
-          <div className="flex items-center gap-2 text-sm" style={{ color: 'var(--cp-muted)' }}>
-            <CircularProgress size={14} />
+          <div role="status" className="flex items-center gap-2 text-sm" style={{ color: 'var(--cp-muted)' }}>
+            <LoadingOrb size={14} decorative />
             {t('sso.provider.checkingAccounts', 'Checking which accounts sign in with it…')}
           </div>
         ) : accounts.kind === 'failed' ? (

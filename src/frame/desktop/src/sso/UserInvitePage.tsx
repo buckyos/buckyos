@@ -1,11 +1,12 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { useParams } from 'react-router-dom'
-import { Alert, Button, CircularProgress } from '@mui/material'
+import { Alert, Button } from '@mui/material'
 import { accessDenialOf } from 'buckyos'
 import { acceptUserInvite, fetchUserInvite, type UserInviteResponse } from '../api/user_mgr'
 import { OAuthButtons } from './OAuthButtons'
 import { AuthPageFrame } from '../auth/AuthPageFrame'
 import { endSessionInPlace } from '../auth/signOut'
+import { LoadingOrb } from '../components/LoadingOrb'
 import { useI18n } from '../i18n/provider'
 import { useDocumentTitle } from '../presentation/documentHead'
 import { denialText } from './denial'
@@ -77,7 +78,7 @@ export function UserInvitePage() {
   if (failed) {
     body = <Alert severity="error">{t('sso.userInvite.loadFailed', 'This invitation could not be loaded. Check the link or try again later.')}</Alert>
   } else if (!invitation || !identity) {
-    body = <CircularProgress size={28} />
+    body = <LoadingOrb size={28} role="progressbar" label={t('states.loading')} />
   } else if (accepted || invitation.invite.state === 'accepted') {
     body = (
       <div className="space-y-4">
@@ -122,7 +123,7 @@ export function UserInvitePage() {
           <form className="space-y-4" onSubmit={(event) => void accept(event)} data-testid="user-invite-form">
             <p>{t('sso.userInvite.binding', 'Confirm the binding to this Zone in your DID wallet. The Zone will check your published OwnerDocument when you accept.')}</p>
             <Button type="submit" variant="contained" disabled={busy} data-testid="user-invite-accept">
-              {busy ? <CircularProgress size={18} color="inherit" /> : t('sso.userInvite.accept', 'Accept invitation')}
+              {busy ? <LoadingOrb size={18} role="progressbar" label={t('states.loading')} /> : t('sso.userInvite.accept', 'Accept invitation')}
             </Button>
           </form>
         )}

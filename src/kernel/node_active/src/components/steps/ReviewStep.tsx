@@ -3,7 +3,6 @@ import {
   Box,
   Button,
   Checkbox,
-  CircularProgress,
   FormControlLabel,
   MenuItem,
   Stack,
@@ -25,7 +24,7 @@ import { CheckItem, GatewayType, RelayRegionOutcome, WizardData } from "../../ty
 import type { UpdateWizard } from "../ActiveWizard";
 import { UntrustedImpact } from "../domain/CertificatePanel";
 import CheckList from "../domain/CheckList";
-import { ErrorAlert, Lead, StatusLine, StepActions, mono } from "../ui";
+import { ErrorAlert, Lead, LoadingOrb, StatusLine, StepActions, mono } from "../ui";
 
 export type Activated = {
   accessHostname: string;
@@ -221,7 +220,8 @@ const ReviewStep = ({ wizardData, onUpdate, onActivated, onBack, isWalletRuntime
           size="large"
           onClick={activate}
           disabled={loading}
-          startIcon={loading ? <CircularProgress size={16} thickness={5} color="inherit" /> : undefined}
+          aria-busy={loading}
+          startIcon={loading ? <LoadingOrb size={16} decorative /> : undefined}
           sx={{ minWidth: 120 }}
         >
           {loading ? t("activating") : t("activate_button")}

@@ -8,7 +8,6 @@ import {
   FileCode2,
   KeyRound,
   Layers,
-  Loader2,
   Play,
   RotateCw,
   ScrollText,
@@ -19,6 +18,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react'
+import { LoadingOrb } from '../../../components/LoadingOrb'
 import { useI18n } from '../../../i18n/provider'
 import { useMobileHeader } from '../../../desktop/windows/MobileNavContext'
 import { useWindowDialog } from '../../../desktop/windows/dialogs'
@@ -83,14 +83,7 @@ function stateColor(state: string) {
 function StateMark({ state }: { state: string }) {
   const color = stateColor(state)
   if (state === 'starting' || state === 'pulling' || state === 'installing') {
-    return (
-      <Loader2
-        size={14}
-        className="animate-spin"
-        style={{ color }}
-        aria-hidden="true"
-      />
-    )
+    return <LoadingOrb size={14} decorative />
   }
   if (
     ['error', 'activation_failed', 'not_running', 'missing'].includes(state)
@@ -482,7 +475,7 @@ function OperationNotice({ operation, onDismiss }: { operation: FollowedOperatio
         background: failed ? 'color-mix(in srgb, var(--cp-danger) 6%, var(--cp-surface))' : 'var(--cp-surface)',
       }}
     >
-      {running ? <Loader2 size={15} className="animate-spin" aria-hidden="true" style={{ color: 'var(--cp-accent)' }} /> : <Dot color={failed ? 'var(--cp-danger)' : operation.state === 'succeeded' ? 'var(--cp-success)' : 'var(--cp-muted)'} />}
+      {running ? <LoadingOrb size={15} decorative /> : <Dot color={failed ? 'var(--cp-danger)' : operation.state === 'succeeded' ? 'var(--cp-success)' : 'var(--cp-muted)'} />}
       <div className="min-w-0 flex-1 text-sm" style={{ color: 'var(--cp-text)' }}>
         <p>{text}</p>
         {operation.error && <p className="mt-1 break-words text-xs" style={{ color: 'var(--cp-muted)' }}>{operation.error}</p>}
@@ -821,7 +814,7 @@ function ManageSection({
               </button>
             ) : (
               <button type="button" disabled={!offered('upgrade') || checking} onClick={() => void runCheck()} className={buttonBase} style={quietButton} data-testid="app-service-upgrade-check">
-                {checking && <Loader2 size={14} className="animate-spin" aria-hidden="true" />}
+                {checking && <LoadingOrb size={14} decorative />}
                 {t(checking ? 'appServiceManage.upgrade.checking' : 'appServiceManage.upgrade.check')}
               </button>
             )}

@@ -1,7 +1,7 @@
 /* ── Self (current user) detail page ── */
 
 import { useState } from 'react'
-import { Alert, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle } from '@mui/material'
+import { Alert, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle } from '@mui/material'
 import { useSelf, useUsersAgentsStore } from '../../hooks/use-users-agents-store'
 import { HeaderSection } from '../sections/HeaderSection'
 import { SocialAccountsSection } from '../sections/SocialAccountsSection'
@@ -13,6 +13,7 @@ import { SELF_EDITABLE_INFO_KEYS } from '../../datamodel/transforms'
 import { errorMessage } from '../../../agent-setup/model'
 import { ImagePicker } from '../../../../presentation/ImagePicker'
 import { AVATAR_IMAGE } from '../../../../presentation/imageFile'
+import { LoadingOrb } from '../../../../components/LoadingOrb'
 import { useI18n } from '../../../../i18n/provider'
 
 type SaveState =
@@ -86,7 +87,8 @@ function AvatarDialog({
         <Button variant="text" disabled={saving} onClick={onClose}>{t('common.cancel')}</Button>
         <Button
           disabled={saving}
-          startIcon={saving ? <CircularProgress size={13} color="inherit" /> : undefined}
+          aria-busy={saving}
+          startIcon={saving ? <LoadingOrb size={13} decorative /> : undefined}
           onClick={() => void save()}
           data-testid="self-avatar-save"
         >

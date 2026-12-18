@@ -4,7 +4,6 @@ import {
   Box,
   Button,
   Checkbox,
-  CircularProgress,
   FormControlLabel,
   MenuItem,
   Stack,
@@ -25,7 +24,7 @@ import type {
   RecordWriteResult,
 } from "../../types";
 import { openExternalUrl } from "../../utils/external";
-import { ErrorAlert, Section, StatusDot, StatusLine, mono, type Tone } from "../ui";
+import { ErrorAlert, Section, LoadingOrb, StatusDot, StatusLine, mono, type Tone } from "../ui";
 import { formatRecord } from "./RecordCard";
 
 const PROVIDER_GUIDE_BASE = "https://github.com/buckyos/buckyos/blob/main/sdk";
@@ -326,7 +325,8 @@ const DnsApiPanel = ({ setup, state, plan, fields, onFields, onState, onApplied 
             variant="contained"
             onClick={apply}
             disabled={busy || (!hasCredential && !formComplete)}
-            startIcon={busy ? <CircularProgress size={16} thickness={5} color="inherit" /> : undefined}
+            aria-busy={busy}
+            startIcon={busy ? <LoadingOrb size={16} decorative /> : undefined}
             sx={{ alignSelf: "flex-start" }}
           >
             {t(applied ? "dns_write_again" : "dns_write_button")}

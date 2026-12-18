@@ -1,5 +1,6 @@
-import { ChevronLeft, ChevronRight, ExternalLink, FileText, Layers, LayoutDashboard, Loader2, Shapes } from 'lucide-react'
+import { ChevronLeft, ChevronRight, ExternalLink, FileText, Layers, LayoutDashboard, Shapes } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { LoadingOrb } from '../../../../components/LoadingOrb'
 import { usePreviewThumbnail } from '../../../../components/preview/thumbnail'
 import type { WindowDialogControls } from '../../../../desktop/windows/dialogs'
 import { useI18n } from '../../../../i18n/provider'
@@ -144,7 +145,7 @@ export function MakeCard({ source, workRef, store, onDone, onBack }: { source: C
   return (
     <div className="space-y-4" data-testid="hs-aiws-making" data-phase={making.phase}>
       <p className="flex items-center gap-3 text-[15px] leading-[22px]" role="status">
-        <Loader2 size={18} className="flex-shrink-0 animate-spin" style={{ color: 'var(--cp-muted)' }} aria-hidden="true" />
+        <LoadingOrb size={18} decorative />
         {t(key, fallback)}
       </p>
       {making.phase !== 'meta' ? (
@@ -254,7 +255,7 @@ export function LongReadBody({ controls, onOpened }: { controls: WindowDialogCon
         <form className="flex flex-col gap-2 sm:flex-row" onSubmit={(event) => { event.preventDefault(); if (source && !busy) open(source, () => source.aiws.createLongRead(source.client, title)) }}>
           <input className="hs-input min-w-0 flex-1" value={name} maxLength={120} onChange={(event) => setName(event.target.value)} placeholder={t('homestation.aiws.longread.defaultName', 'Long read')} aria-label={t('homestation.aiws.longread.name', 'Name of the new workspace')} data-testid="hs-aiws-longread-name" />
           <button type="submit" className="hs-btn is-primary" disabled={!source || busy} data-testid="hs-aiws-longread-create">
-            {busy ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : null}
+            {busy ? <LoadingOrb size={16} decorative monochrome /> : null}
             {t('homestation.aiws.longread.create', 'New long read')}
           </button>
         </form>

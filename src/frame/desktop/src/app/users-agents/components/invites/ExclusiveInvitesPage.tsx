@@ -5,7 +5,7 @@
  */
 
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
-import { Alert, Button, Chip, CircularProgress, MenuItem, TextField } from '@mui/material'
+import { Alert, Button, Chip, MenuItem, TextField } from '@mui/material'
 import { KeyRound, Plus, RefreshCw, RotateCcw, Ban } from 'lucide-react'
 import { accessDenialOf } from 'buckyos'
 import {
@@ -18,6 +18,7 @@ import {
   type ExclusiveInviteCreateInput,
   type InviteResource,
 } from '../../../../api/sso'
+import { LoadingOrb } from '../../../../components/LoadingOrb'
 import { useI18n } from '../../../../i18n/provider'
 import { denialAdjustText, denialText } from '../../../../sso/denial'
 import { INVITE_CHANNEL_KINDS, maskChannelTarget } from '../../../../sso/channel'
@@ -194,7 +195,7 @@ function CreateInviteForm({ limitedAccounts, onCreated }: { limitedAccounts: str
         <TextField fullWidth size="small" label={t('sso.invites.resourceTitle', 'Title the customer sees')} value={resourceTitle} disabled={busy} onChange={(event) => setResourceTitle(event.target.value)} />
       ) : null}
       {error ? <Alert severity="error" data-testid="exclusive-invite-create-error">{error}</Alert> : null}
-      <Button type="submit" size="small" variant="contained" startIcon={busy ? <CircularProgress size={14} color="inherit" /> : <Plus size={14} />} disabled={busy} data-testid="exclusive-invite-submit">
+      <Button type="submit" size="small" variant="contained" aria-busy={busy} startIcon={busy ? <LoadingOrb size={14} decorative /> : <Plus size={14} />} disabled={busy} data-testid="exclusive-invite-submit">
         {t('sso.invites.create', 'Create invitation')}
       </Button>
     </form>
@@ -366,7 +367,7 @@ export function ExclusiveInvitesPage({ inviteId }: { inviteId?: string }) {
         {loadFailed ? (
           <Alert severity="error">{loadFailed}</Alert>
         ) : !invites ? (
-          <div className="flex justify-center py-4"><CircularProgress size={22} /></div>
+          <div className="flex justify-center py-4"><LoadingOrb size={22} role="progressbar" label={t('states.loading')} /></div>
         ) : invites.length === 0 ? (
           <p className="text-sm" style={{ color: 'var(--cp-muted)' }}>{t('sso.invites.empty', 'No invitations yet.')}</p>
         ) : (

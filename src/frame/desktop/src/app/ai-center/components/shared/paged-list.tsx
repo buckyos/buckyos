@@ -1,5 +1,6 @@
 import { useEffect, useRef, type RefObject } from 'react'
 import { ChevronDown, ChevronLeft, ChevronRight, RefreshCw } from 'lucide-react'
+import { LoadingOrb } from '../../../../components/LoadingOrb'
 
 export type PagedListMode = 'pagination' | 'infinite'
 
@@ -53,7 +54,7 @@ export function InfiniteScrollSentinel({
     <div ref={sentinelRef} className="mt-3 flex min-h-11 items-center justify-center">
       {loading ? (
         <div className="inline-flex min-h-11 items-center gap-2 text-sm" style={{ color: 'var(--cp-muted)' }}>
-          <RefreshCw size={15} className="animate-spin" />
+          <LoadingOrb size={15} decorative />
           {loadingLabel}
         </div>
       ) : error ? (

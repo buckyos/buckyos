@@ -1,6 +1,7 @@
 /* eslint-disable react-refresh/only-export-components */
-import { AlertTriangle, Loader2 } from 'lucide-react'
+import { AlertTriangle } from 'lucide-react'
 import type { ReactNode } from 'react'
+import { LoadingOrb } from '../../components/LoadingOrb'
 import { useI18n } from '../../i18n/provider'
 
 export function Button({ children, onClick, disabled, primary, testId, type = 'button', danger }: {
@@ -79,7 +80,7 @@ export function Section({ title, children, testId }: { title: ReactNode; childre
 export function Busy({ label }: { label: string }) {
   return (
     <p role="status" className="flex items-center gap-2 text-sm">
-      <Loader2 className="animate-spin" size={17} aria-hidden />
+      <LoadingOrb size={17} decorative />
       {label}
     </p>
   )

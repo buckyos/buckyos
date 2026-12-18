@@ -1,6 +1,7 @@
-import { AlertTriangle, CheckCircle, Download, FileText, Loader2, RefreshCw, Terminal, XCircle } from 'lucide-react'
+import { AlertTriangle, CheckCircle, Download, FileText, RefreshCw, Terminal, XCircle } from 'lucide-react'
 import { Button, IconButton, Switch, TextField, Tooltip } from '@mui/material'
 import { useEffect, useState } from 'react'
+import { LoadingOrb } from '../../../components/LoadingOrb'
 import { useI18n } from '../../../i18n/provider'
 import { useSudoByPassword } from '../../../components/sudo'
 import { isMockRuntime } from '../../../runtime'
@@ -36,7 +37,7 @@ const diagnosticIcons = {
   pass: CheckCircle,
   warn: AlertTriangle,
   fail: XCircle,
-  pending: Loader2,
+  pending: null,
 } as const
 
 const diagnosticColors: Record<DiagnosticStatus, string> = {
@@ -170,7 +171,7 @@ function DiagnosticsSection() {
               className="flex items-center gap-3 rounded-lg p-2.5"
               style={{ background: 'color-mix(in srgb, var(--cp-surface) 82%, transparent)' }}
             >
-              <Icon size={16} className={item.status === 'pending' ? 'animate-spin' : undefined} style={{ color: diagnosticColors[item.status] }} />
+              {Icon ? <Icon size={16} style={{ color: diagnosticColors[item.status] }} /> : <LoadingOrb size={16} decorative />}
               <div className="min-w-0 flex-1">
                 <span className="text-sm font-medium" style={{ color: 'var(--cp-text)' }}>{item.name}</span>
                 <p className="mt-0.5 break-words text-xs" style={{ color: 'var(--cp-muted)' }}>{item.message}</p>

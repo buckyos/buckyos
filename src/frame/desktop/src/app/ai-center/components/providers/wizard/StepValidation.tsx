@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Check, X, AlertTriangle, Loader2 } from 'lucide-react'
+import { Check, X, AlertTriangle } from 'lucide-react'
+import { LoadingOrb } from '../../../../../components/LoadingOrb'
 import { useI18n } from '../../../../../i18n/provider'
 import { useAICCStore } from '../../../hooks/use-aicc-store'
 import type { ValidationResult, WizardDraft } from '../../../../../api/aicc_mgr'
@@ -143,7 +144,7 @@ export function StepValidation({ draft, onResult }: StepValidationProps) {
   const statusIcon = (status: CheckItem['status']) => {
     switch (status) {
       case 'pending': return <div className="w-4 h-4 rounded-full" style={{ border: '2px solid var(--aic-line)' }} />
-      case 'checking': return <Loader2 size={16} className="animate-spin" style={{ color: 'var(--cp-accent)' }} />
+      case 'checking': return <LoadingOrb size={16} decorative />
       case 'ok': return <Check size={16} style={{ color: 'var(--aic-ink-ok)' }} />
       case 'warning': return <AlertTriangle size={16} style={{ color: 'var(--aic-ink-warn)' }} />
       case 'error': return <X size={16} style={{ color: 'var(--aic-ink-error)' }} />

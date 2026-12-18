@@ -16,9 +16,10 @@
  * tiles: it lists the places by day. The day shown and whether lines are drawn are the person's (`block:<id>/view`);
  * the camera is the session's. */
 
+import { LoadingOrb } from '../../../../../components/LoadingOrb'
 import { useDiscussionRecords, rememberPosition } from '../../notes/scope'
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent } from 'react'
-import { Ellipsis, Expand, Footprints, Loader2, Locate, LocateFixed, MapPin, Minus, Navigation, Plus, Route, Spline, Table2, Undo2, X } from 'lucide-react'
+import { Ellipsis, Expand, Footprints, Locate, LocateFixed, MapPin, Minus, Navigation, Plus, Route, Spline, Table2, Undo2, X } from 'lucide-react'
 import { instantiate, type ProjectedNode } from '@controls/projection'
 import {
   dayGroups, mapDayFilter, projectStops, unreferencedPlaces, fitCamera, MAX_ZOOM, MIN_ZOOM, navigateHere, navigationLegs, navigationProvider, OSM_ATTRIBUTION, OSM_COPYRIGHT_URL, panCamera, PIN_SIZE, PIN_TEMPLATE,
@@ -904,7 +905,7 @@ export function MapBody({ containerId, mode, active, size, host, pointerType, ph
             onClick={fit}><Expand size={15} aria-hidden="true" /></button>
           <button type="button" className="aiws-map-btn is-alone aiws-map-locate" {...controlInputProps(active, !locating)} aria-label={locationLabel} title={locationLabel}
             aria-busy={locating} data-testid={`aiws-map-show-location-${containerId}`} onClick={(e) => showLocation(anchorOf(e.currentTarget))}>
-            {locating ? <Loader2 className="motion-safe:animate-spin" size={17} aria-hidden="true" /> : <LocateFixed size={18} aria-hidden="true" />}
+            {locating ? <LoadingOrb size={17} decorative /> : <LocateFixed size={18} aria-hidden="true" />}
           </button>
         </div>
         {!overview && dayShown && dayLegs.length === 1 && (

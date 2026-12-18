@@ -210,11 +210,13 @@ test('what is said to a goal is posted, waits visibly, and is answered by an act
   await expect(own).not.toHaveAttribute('data-pending')
   await expect(running.getByTestId('goal-reason')).toHaveText('You wrote to it')
   await expect(running.getByTestId('goal-working')).toBeVisible()
+  await expect(running.getByTestId('goal-working').locator('.cp-orb')).toBeVisible()
   await expect(own).toHaveCount(1)
 
   await page.evaluate(goalId => window.__mockGoals.finish(goalId, { decision: 'acted', summary: 'It goes out on Fridays at 8:00.' }), WEEKLY)
   await expect(running.getByTestId('goal-conclusion')).toContainText('It goes out on Fridays at 8:00.', { timeout: 15_000 })
   await expect(running).not.toHaveAttribute('data-running')
+  await expect(running.locator('.cp-orb')).toHaveCount(0)
   await expect(page.getByTestId('goal-title').locator('xpath=..')).toContainText('woke now')
 })
 

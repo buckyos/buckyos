@@ -1,5 +1,6 @@
-import { Check, Loader2 } from 'lucide-react'
+import { Check } from 'lucide-react'
 import { useState } from 'react'
+import { LoadingOrb } from '../../../components/LoadingOrb'
 import { useI18n } from '../../../i18n/provider'
 import { useHsNav } from '../navContext'
 import { ColumnBody, PageHeader } from '../ui/primitives'
@@ -70,7 +71,7 @@ export function AgreeButton({ onAgree, className }: { onAgree: () => Promise<voi
         onAgree().catch(() => toast({ text: t('homestation.terms.agreeFailed', 'Couldn’t save your agreement. Nothing was published; try again.'), tone: 'warning' })).finally(() => setBusy(false))
       }}
     >
-      {busy ? <Loader2 size={16} className="animate-spin" /> : null}
+      {busy ? <LoadingOrb size={16} decorative monochrome /> : null}
       {t('homestation.terms.agree', 'Agree and continue')}
     </button>
   )

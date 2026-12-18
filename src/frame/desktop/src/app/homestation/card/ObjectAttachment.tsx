@@ -1,5 +1,6 @@
 import { useEffect, useState, type DragEvent } from 'react'
-import { FolderCheck, FolderDown, Loader2 } from 'lucide-react'
+import { FolderCheck, FolderDown } from 'lucide-react'
+import { LoadingOrb } from '../../../components/LoadingOrb'
 import { useSaveToZone } from '../../../components/saveToZone'
 import type { ndn } from 'buckyos'
 import { readZoneContent } from 'buckyos/content'
@@ -67,7 +68,7 @@ function SaveAttachmentButton({ objId, name }: { objId: string; name: string }) 
       : state.phase === 'saving' ? t('delivery.saving', 'Saving to My Files…')
         : t('delivery.saveNamed', 'Save {{name}} to My Files…', { name })
   return <button type="button" className="hs-file-save" onClick={run} aria-label={label} title={label} aria-busy={state.phase === 'saving'} data-testid="hs-attachment-save" data-state={state.phase}>
-    {state.phase === 'saving' ? <Loader2 size={13} className="animate-spin" /> : state.phase === 'saved' ? <FolderCheck size={13} /> : <FolderDown size={13} />}
+    {state.phase === 'saving' ? <LoadingOrb size={13} decorative /> : state.phase === 'saved' ? <FolderCheck size={13} /> : <FolderDown size={13} />}
   </button>
 }
 

@@ -1,5 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod'
-import { Loader2 } from 'lucide-react'
+import { LoadingOrb } from '../../components/LoadingOrb'
 import { useEffect, useMemo, useState } from 'react'
 import { Controller, useForm, useWatch } from 'react-hook-form'
 import type { WindowDialogControls } from '../../desktop/windows/dialogs'
@@ -136,7 +136,7 @@ export function QuoteShareBody({ controls, captureId, title, defaultAudience }: 
         <Controller control={form.control} name="audience" render={({ field }) => <AudiencePicker idPrefix="hs-quote-share" value={field.value} onChange={field.onChange} />} />
       </div>
       {!target ? (
-        <p className="mt-3 flex items-center gap-2 text-[13px] leading-5" style={{ color: 'var(--cp-muted)' }}><Loader2 size={14} className="animate-spin" />{t('homestation.share.checking', 'Checking your storage settings…')}</p>
+        <p className="mt-3 flex items-center gap-2 text-[13px] leading-5" style={{ color: 'var(--cp-muted)' }}><LoadingOrb size={14} decorative />{t('homestation.share.checking', 'Checking your storage settings…')}</p>
       ) : target.full_allowed ? (
         <label className="mt-3 flex items-start gap-2 text-[15px] leading-[22px]" data-testid="hs-quote-share-full">
           <input type="checkbox" className="mt-[5px] h-4 w-4 flex-shrink-0" checked={full} onChange={event => setFull(event.target.checked)} data-testid="hs-quote-share-full-toggle" />

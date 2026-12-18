@@ -2,8 +2,9 @@
 
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Alert, Button, Chip, CircularProgress, Switch } from '@mui/material'
+import { Alert, Button, Chip, Switch } from '@mui/material'
 import { Bot, Home, Layers, MessageSquare, Radio, Settings2, Star, Trash2, UserRound, UserRoundPlus } from 'lucide-react'
+import { LoadingOrb } from '../../../../components/LoadingOrb'
 import { useI18n } from '../../../../i18n/provider'
 import { desktopUIStore } from '../../../../models/DesktopUIDataModel'
 import { getMessageHubStore } from '../../../messagehub/store'
@@ -234,7 +235,8 @@ export function AgentDetailPage({ agent, onRemoved }: { agent: AgentEntity; onRe
               size="small"
               variant="outlined"
               disabled={mainPending}
-              startIcon={mainPending ? <CircularProgress size={13} color="inherit" /> : <Star size={14} />}
+              aria-busy={mainPending}
+              startIcon={mainPending ? <LoadingOrb size={13} decorative /> : <Star size={14} />}
               onClick={() => void makeMain()}
               data-testid="agent-set-main"
             >
@@ -273,7 +275,7 @@ export function AgentDetailPage({ agent, onRemoved }: { agent: AgentEntity; onRe
               <p className="mt-0.5 text-[12px] leading-5" style={{ color: 'var(--cp-muted)' }}>{t('agentSetup.access.groupHint')}</p>
             </div>
             <span className="flex items-center gap-1">
-              {groupPending ? <CircularProgress size={14} /> : null}
+              {groupPending ? <LoadingOrb size={14} role="progressbar" label={t('states.loading')} /> : null}
               <Switch
                 checked={agent.settings?.allow_group ?? false}
                 disabled={groupPending || !ready}
@@ -294,7 +296,7 @@ export function AgentDetailPage({ agent, onRemoved }: { agent: AgentEntity; onRe
               <p className="mt-0.5 text-[12px] leading-5" style={{ color: 'var(--cp-muted)' }}>{t('agentSetup.social.homestationHint')}</p>
             </div>
             <span className="flex items-center gap-1">
-              {socialPending === 'homestation' ? <CircularProgress size={14} /> : null}
+              {socialPending === 'homestation' ? <LoadingOrb size={14} role="progressbar" label={t('states.loading')} /> : null}
               <Switch
                 checked={homestationOn}
                 disabled={socialPending !== null || !ready}
@@ -309,7 +311,7 @@ export function AgentDetailPage({ agent, onRemoved }: { agent: AgentEntity; onRe
               <p className="mt-0.5 text-[12px] leading-5" style={{ color: 'var(--cp-muted)' }}>{t('agentSetup.social.autoShareHint')}</p>
             </div>
             <span className="flex items-center gap-1">
-              {socialPending === 'autoShare' ? <CircularProgress size={14} /> : null}
+              {socialPending === 'autoShare' ? <LoadingOrb size={14} role="progressbar" label={t('states.loading')} /> : null}
               <Switch
                 checked={homestationOn && (agent.settings?.auto_share_results ?? true)}
                 disabled={socialPending !== null || !ready || !homestationOn}
@@ -412,7 +414,7 @@ export function AgentDetailPage({ agent, onRemoved }: { agent: AgentEntity; onRe
             ) : null}
             <div className="flex flex-wrap gap-2">
               <Button size="small" variant="text" disabled={deleting} onClick={() => setConfirmDelete(false)}>{t('common.cancel')}</Button>
-              <Button size="small" color="error" disabled={deleting} startIcon={deleting ? <CircularProgress size={13} color="inherit" /> : <Trash2 size={14} />} onClick={() => void remove()}>
+              <Button size="small" color="error" disabled={deleting} aria-busy={deleting} startIcon={deleting ? <LoadingOrb size={13} decorative /> : <Trash2 size={14} />} onClick={() => void remove()}>
                 {t('usersAgents.agent.deleteAction')}
               </Button>
             </div>

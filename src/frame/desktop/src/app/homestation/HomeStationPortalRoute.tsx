@@ -1,8 +1,9 @@
 import { useMediaQuery } from '@mui/material'
-import { ExternalLink, Globe2, Loader2, LogIn, Users, Waypoints } from 'lucide-react'
+import { ExternalLink, Globe2, LogIn, Users, Waypoints } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import useSWR from 'swr'
+import { LoadingOrb } from '../../components/LoadingOrb'
 import { WindowDialogProvider } from '../../desktop/windows/dialogs'
 import { useI18n } from '../../i18n/provider'
 import './homestation.css'
@@ -267,7 +268,7 @@ export function HomeStationPortalRoute() {
         ) : home.error ? (
           <ErrorState onRetry={() => void home.mutate()} />
         ) : (
-          <div className="flex flex-1 items-center justify-center"><Loader2 size={24} className="animate-spin" style={{ color: 'var(--cp-muted)' }} aria-label={t('homestation.state.loading', 'Loading…')} /></div>
+          <div className="flex flex-1 items-center justify-center"><LoadingOrb size={24} label={t('homestation.state.loading', 'Loading…')} /></div>
         )}
       </ToastHost>
     </main>

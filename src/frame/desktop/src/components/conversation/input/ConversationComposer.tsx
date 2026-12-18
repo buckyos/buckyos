@@ -16,7 +16,6 @@ import {
   CircleDot,
   FolderOpen,
   ListChecks,
-  Loader2,
   Paperclip,
   Plus,
   Send,
@@ -24,6 +23,7 @@ import {
   Square,
   X,
 } from 'lucide-react'
+import { LoadingOrb } from '../../LoadingOrb'
 import { useI18n } from '../../../i18n/provider'
 import { FileThumb } from '../../preview/FileThumb'
 import { LinkifiedText } from '../history/MessageMarkdown'
@@ -861,7 +861,7 @@ const ConversationComposerInner = forwardRef<
     <>
       {pickerError && <p role="alert" className="px-3 pt-2 text-xs text-[color:var(--cp-danger)]">{pickerError}</p>}
       {pendingSends > 0 && <button type="button" className="px-3 text-xs underline" onClick={() => uploadAbort.current?.abort()}>{t('messagehub.cancel')} · {t('messagehub.sendingQueue', undefined, { count: pendingSends })}</button>}
-      {zonePending > 0 && <p role="status" className="flex items-center gap-1.5 px-3 pt-2 text-xs text-[color:var(--cp-muted)]" data-testid="zone-attach-pending"><Loader2 size={12} className="shrink-0 animate-spin" aria-hidden /><span className="min-w-0 flex-1">{t('messagehub.zoneAttach.reading', undefined, { count: zonePending })}</span><button type="button" className="underline" onClick={cancelZoneReads}>{t('messagehub.cancel')}</button></p>}
+      {zonePending > 0 && <p role="status" className="flex items-center gap-1.5 px-3 pt-2 text-xs text-[color:var(--cp-muted)]" data-testid="zone-attach-pending"><LoadingOrb size={12} decorative /><span className="min-w-0 flex-1">{t('messagehub.zoneAttach.reading', undefined, { count: zonePending })}</span><button type="button" className="underline" onClick={cancelZoneReads}>{t('messagehub.cancel')}</button></p>}
       {zoneFailures.length > 0 && <div role="alert" className="px-3 pt-2 text-xs text-[color:var(--cp-danger)]" data-testid="zone-attach-failed">{zoneFailures.map((failure, index) => <p key={index}>{t('messagehub.zoneAttach.failed', undefined, { name: failure.name, reason: failure.reason })}</p>)}</div>}
       {sendError && <p role="alert" className="px-3 pt-2 text-xs text-[color:var(--cp-danger)]">{t('messagehub.sendFailed')}{typeof sendError === 'string' && sendError !== 'true' ? ` ${describeSendError(sendError, t)}` : ''}</p>}
     </>

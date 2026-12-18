@@ -3,13 +3,13 @@ import {
   BellOff,
   Eraser,
   Info,
-  Loader2,
   Menu,
   MoreVertical,
   Pencil,
 } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { notifyCategoryFromSessionId } from 'buckyos'
+import { LoadingOrb } from '../../components/LoadingOrb'
 import { useAppScrollContainer, useMobileHeader } from '../../desktop/windows/MobileNavContext'
 import { useI18n } from '../../i18n/provider'
 import { ConversationSurface, type ConversationHeaderControls } from '../../components/conversation/ConversationSurface'
@@ -170,7 +170,7 @@ export function ConversationView({
             </div>
             <div role="status" data-testid="session-runtime" className="truncate pl-12 text-xs text-[color:var(--cp-accent)]">{source.runtime.map(state => `${state.memberDid === context.ownerDid ? t('messagehub.you') : session?.members[state.memberDid]?.nickname || entity.name} · ${t(`messagehub.runtime.${state.status}`)}${state.statusLine ? ` · ${state.statusLine}` : ''}`).join(' · ')}</div>
           </div>
-          {refreshing ? <span role="status" className="flex min-w-0 max-w-28 items-center gap-1.5 text-xs text-[color:var(--cp-muted)]" data-testid="conversation-refresh-status"><Loader2 size={14} className="shrink-0 animate-spin" aria-hidden /><span className="truncate">{t('states.loading')}</span></span> : null}
+          {refreshing ? <span role="status" className="flex min-w-0 max-w-28 items-center gap-1.5 text-xs text-[color:var(--cp-muted)]" data-testid="conversation-refresh-status"><LoadingOrb size={14} decorative /><span className="truncate">{t('states.loading')}</span></span> : null}
           {searchButton}
           {agentPanel ? <button type="button" onClick={agentPanel.onToggle} aria-pressed={agentPanel.open} title={t('messagehub.agentPanel.toggle')} aria-label={t('messagehub.agentPanel.toggle')} className="flex min-h-11 min-w-11 items-center justify-center rounded-lg" style={{ color: agentPanel.open ? 'var(--cp-accent)' : 'var(--cp-muted)' }} data-testid="agent-panel-toggle"><Info size={18} /></button> : null}
           <HeaderMenu label={t('messagehub.sessionMenu.label')} icon={<MoreVertical size={18} />} items={menuItems} testId="session-menu" buttonClassName="flex min-h-11 min-w-11 items-center justify-center rounded-lg text-[color:var(--cp-muted)] disabled:opacity-40" />
@@ -217,7 +217,7 @@ export function ConversationView({
       <div className="min-h-0 flex-1">{surface}</div>
       {refreshing ? (
         <span role="status" className="mh-refresh-pill pointer-events-none absolute left-1/2 z-30 flex -translate-x-1/2 items-center gap-1.5 rounded-full px-3 py-1 text-xs" style={{ top: `calc(${INSET_TOP} + 8px)` }} data-testid="conversation-refresh-status">
-          <Loader2 size={14} className="shrink-0 animate-spin" aria-hidden /><span>{t('states.loading')}</span>
+          <LoadingOrb size={14} decorative /><span>{t('states.loading')}</span>
         </span>
       ) : null}
     </div>

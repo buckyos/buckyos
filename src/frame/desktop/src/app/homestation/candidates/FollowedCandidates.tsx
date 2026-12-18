@@ -1,5 +1,6 @@
-import { CircleAlert, Inbox, Loader2, RefreshCw } from 'lucide-react'
+import { CircleAlert, Inbox, RefreshCw } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
+import { LoadingOrb } from '../../../components/LoadingOrb'
 import { useI18n } from '../../../i18n/provider'
 import { FeedCard } from '../card/FeedCard'
 import { formatTimeAgo } from '../datamodel/format'
@@ -33,7 +34,7 @@ function CandidateFooter({ entry }: { entry: CandidateEntry }) {
   return (
     <div className="hs-meta mt-3" data-testid="hs-candidate-footer" data-selection={entry.selection}>
       <span className="hs-badge" data-testid="hs-candidate-state">
-        {entry.selection === 'preparing' ? <Loader2 size={12} className="animate-spin" /> : null}
+        {entry.selection === 'preparing' ? <LoadingOrb size={12} decorative /> : null}
         {selection}
       </span>
       <span>
@@ -45,7 +46,7 @@ function CandidateFooter({ entry }: { entry: CandidateEntry }) {
       <span className="ml-auto flex items-center gap-3">
         {state === 'failed' ? <span className="hs-badge is-warning" data-testid="hs-candidate-failed"><CircleAlert size={12} />{t('homestation.catchup.failed', 'Resources unavailable right now')}</span> : null}
         <button type="button" className="hs-btn is-small" disabled={state === 'opening'} onClick={() => void open()} data-testid="hs-candidate-open">
-          {state === 'opening' ? <Loader2 size={14} className="animate-spin" /> : state === 'failed' ? <RefreshCw size={14} /> : null}
+          {state === 'opening' ? <LoadingOrb size={14} decorative /> : state === 'failed' ? <RefreshCw size={14} /> : null}
           {state === 'opening' ? t('homestation.catchup.opening', 'Preparing…') : state === 'failed' ? t('common.retry', 'Retry') : t('homestation.catchup.open', 'Open')}
         </button>
       </span>

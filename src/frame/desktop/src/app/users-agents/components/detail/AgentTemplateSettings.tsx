@@ -1,8 +1,9 @@
 /* ── Agent detail: its template (follow / update / change, XA6, M10), access and role supplement ── */
 
 import { useEffect, useState } from 'react'
-import { Alert, Button, CircularProgress, MenuItem, Switch, TextField } from '@mui/material'
+import { Alert, Button, MenuItem, Switch, TextField } from '@mui/material'
 import { ArrowUpCircle, Repeat } from 'lucide-react'
+import { LoadingOrb } from '../../../../components/LoadingOrb'
 import { useI18n } from '../../../../i18n/provider'
 import {
   fetchAgentTemplates,
@@ -68,7 +69,7 @@ function TemplateUpdatePanel({
   if (plan.status === 'loading') {
     return (
       <p role="status" className="flex items-center gap-2 text-sm text-[color:var(--cp-muted)]">
-        <CircularProgress size={14} color="inherit" />
+        <LoadingOrb size={14} decorative />
         {t('agentTemplates.plan.loading')}
       </p>
     )
@@ -130,7 +131,8 @@ function TemplateUpdatePanel({
           size="small"
           variant="contained"
           disabled={submitting}
-          startIcon={submitting ? <CircularProgress size={13} color="inherit" /> : <ArrowUpCircle size={14} />}
+          aria-busy={submitting}
+          startIcon={submitting ? <LoadingOrb size={13} decorative /> : <ArrowUpCircle size={14} />}
           onClick={() => void confirm()}
           data-testid="agent-template-plan-confirm"
         >
@@ -225,7 +227,7 @@ export function AgentTemplateSettings({ agent }: { agent: AgentEntity }) {
             <div className="space-y-2">
               <p className="text-[12px] leading-5 text-[color:var(--cp-muted)]">{t('agentTemplates.agent.changeHint')}</p>
               {choices === null ? (
-                <CircularProgress size={14} />
+                <LoadingOrb size={14} role="progressbar" label={t('states.loading')} />
               ) : (
                 <div className="flex flex-wrap items-center gap-2">
                   <TextField select size="small" label={t('agentTemplates.agent.changeLabel')} value={target} onChange={(event) => setTarget(event.target.value)} sx={{ minWidth: 220 }}>
@@ -250,7 +252,7 @@ export function AgentTemplateSettings({ agent }: { agent: AgentEntity }) {
           <p className="mt-0.5 text-[12px] leading-5 text-[color:var(--cp-muted)]">{t('agentTemplates.agent.followHint')}</p>
         </div>
         <span className="flex items-center gap-1">
-          {pending === 'follow' ? <CircularProgress size={14} /> : null}
+          {pending === 'follow' ? <LoadingOrb size={14} role="progressbar" label={t('states.loading')} /> : null}
           <Switch
             checked={follows}
             disabled={pending !== null || !ready}
@@ -297,7 +299,8 @@ export function AgentTemplateSettings({ agent }: { agent: AgentEntity }) {
             size="small"
             variant="outlined"
             disabled={pending !== null || !ready || role.trim() === savedRole.trim()}
-            startIcon={pending === 'role' ? <CircularProgress size={13} color="inherit" /> : null}
+            aria-busy={pending === 'role'}
+            startIcon={pending === 'role' ? <LoadingOrb size={13} decorative /> : null}
             onClick={() => void save('role', { roleSupplement: role })}
           >
             {t('agentTemplates.agent.save')}

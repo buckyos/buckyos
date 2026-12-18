@@ -1,5 +1,6 @@
-import { Loader2, Rss } from 'lucide-react'
+import { Rss } from 'lucide-react'
 import { useCallback, useMemo } from 'react'
+import { LoadingOrb } from '../../../components/LoadingOrb'
 import { useI18n } from '../../../i18n/provider'
 import { FeedCard } from '../card/FeedCard'
 import type { SourceItem, SourceItemsPage } from '../datamodel/types'
@@ -56,7 +57,7 @@ export function SourceFeedsPage({ source }: { source: HomeStationSource }) {
         ) : null}
         {items.map(item => <FeedCard key={item.objId} objId={item.objId} variant="source" reason={<ItemPlace item={item} />} />)}
         {list.isLoadingMore ? (
-          <div className="flex items-center justify-center gap-2 py-6 text-[13px]" style={{ color: 'var(--cp-muted)' }}><Loader2 size={16} className="animate-spin" />{t('homestation.state.loadingMore', 'Loading more…')}</div>
+          <div className="flex items-center justify-center gap-2 py-6 text-[13px]" style={{ color: 'var(--cp-muted)' }}><LoadingOrb size={16} decorative />{t('homestation.state.loadingMore', 'Loading more…')}</div>
         ) : list.hasMore && ready ? (
           <div className="flex justify-center py-4"><button type="button" className="hs-btn" onClick={list.loadMore} data-testid="hs-load-more">{t('homestation.state.loadMore', 'Load more')}</button></div>
         ) : null}

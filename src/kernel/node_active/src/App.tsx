@@ -3,7 +3,6 @@ import {
   Alert,
   Box,
   Button,
-  CircularProgress,
   CssBaseline,
   PaletteMode,
   Stack,
@@ -17,7 +16,7 @@ import { validateOwnerDocument } from "../active_lib";
 import ActiveWizard from "./components/ActiveWizard";
 import LanguageSwitch from "./components/LanguageSwitch";
 import ThemeToggle from "./components/ThemeToggle";
-import { BrandMark, StatusDot } from "./components/ui";
+import { BrandMark, LoadingOrb, StatusDot } from "./components/ui";
 import { createActiveTheme } from "./theme";
 import { WalletUser } from "./types";
 
@@ -195,8 +194,8 @@ const App = () => {
               </Stack>
             )}
             {!isInitialized ? (
-              <Stack direction="row" spacing={1.5} alignItems="center" sx={{ py: 2 }}>
-                <CircularProgress size={16} thickness={5} />
+              <Stack role="status" direction="row" spacing={1.5} alignItems="center" sx={{ py: 2 }}>
+                <LoadingOrb size={16} decorative />
                 <Typography variant="body2" color="text.secondary">
                   {t(isWalletRuntime ? "wallet_identity_loading" : "loading")}
                 </Typography>

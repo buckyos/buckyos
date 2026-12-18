@@ -684,31 +684,6 @@ html[data-phone-page] body {
   }
 }
 
-.cp-orb {
-  flex: none;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .cp-orb__ink path {
-    stroke-dasharray: 100;
-    animation: cp-orb-trace 1.6s cubic-bezier(0.45, 0, 0.45, 1) -0.96s infinite;
-  }
-
-  .cp-orb__ink path + path {
-    animation-delay: -0.48s;
-  }
-}
-
-@keyframes cp-orb-trace {
-  0% { stroke-dashoffset: 100; }
-  40%, 60% { stroke-dashoffset: 0; }
-  100% { stroke-dashoffset: -100; }
-}
-
-@keyframes cp-orb-pulse {
-  50% { opacity: 0.55; }
-}
-
 /* Music player widget: three bars that rise and fall while a track plays. */
 .cp-music-bars {
   display: inline-flex;
@@ -762,19 +737,6 @@ html[data-phone-page] body {
     animation-iteration-count: 1 !important;
     scroll-behavior: auto !important;
     transition-duration: 0s !important;
-  }
-}
-
-/* A loading spinner that stops reads as "frozen": keep the ring turning
-   (slower) under reduced motion. */
-@media (prefers-reduced-motion: reduce) {
-  .animate-spin {
-    animation-duration: 1.4s !important;
-    animation-iteration-count: infinite !important;
-  }
-
-  .cp-orb__ink {
-    animation: cp-orb-pulse 2.4s ease-in-out infinite !important;
   }
 }
 

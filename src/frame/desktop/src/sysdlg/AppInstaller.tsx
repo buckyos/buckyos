@@ -5,7 +5,8 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useMediaQuery } from '@mui/material'
 import { z } from 'zod'
-import { AlertTriangle, Loader2, PackageCheck, X } from 'lucide-react'
+import { AlertTriangle, PackageCheck, X } from 'lucide-react'
+import { LoadingOrb } from '../components/LoadingOrb'
 import { useI18n } from '../i18n/provider'
 import { AppIcon } from '../components/DesktopVisuals'
 import { useSudoByPassword } from '../components/sudo'
@@ -307,7 +308,7 @@ function CheckStep({
       )}
       {draft.status === 'inspecting' && (
         <p role="status" className="flex items-center gap-2">
-          <Loader2 className="animate-spin" size={17} />
+          <LoadingOrb size={17} decorative />
           {t('app22.check.inspecting')}
         </p>
       )}
@@ -982,7 +983,7 @@ function TaskStep({
     <div className="space-y-5">
       <div className="flex items-start gap-3">
         {task.phase === 'Running' ? (
-          <Loader2 className="animate-spin" size={24} />
+          <LoadingOrb size={24} decorative />
         ) : (
           <PackageCheck size={24} />
         )}
@@ -1400,7 +1401,7 @@ function InstallerContent({
           )
         ) : (
           <p role="status" className="flex items-center gap-2">
-            <Loader2 className="animate-spin" size={17} />
+            <LoadingOrb size={17} decorative />
             {t('app22.check.inspecting')}
           </p>
         )}
@@ -1463,7 +1464,7 @@ function MockPackageLaunch({ launch, ...props }: Omit<InstallerContentProps, 'la
   if (state.task_id) return <InstallerContent {...props} launchParams={{ task_id: state.task_id }} />
   return (
     <p role="status" className="flex items-center gap-2 p-5">
-      <Loader2 className="animate-spin" size={17} />
+      <LoadingOrb size={17} decorative />
       {t('app22.check.inspecting')}
     </p>
   )

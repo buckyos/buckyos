@@ -1,8 +1,9 @@
 import { zodResolver } from '@hookform/resolvers/zod'
-import { AlertTriangle, BellOff, CheckCircle2, Globe, Link, Loader2, Pause, Play, Rss, Search, UserPlus, Users } from 'lucide-react'
+import { AlertTriangle, BellOff, CheckCircle2, Globe, Link, Pause, Play, Rss, Search, UserPlus, Users } from 'lucide-react'
 import { useCallback, useState } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 import useSWR from 'swr'
+import { LoadingOrb } from '../../../components/LoadingOrb'
 import { useI18n } from '../../../i18n/provider'
 import { useItemActions } from '../actions'
 import { formatTimeAgo, type Translate } from '../datamodel/format'
@@ -22,9 +23,9 @@ function notifyBadge(t: Translate, notify: NotifyState) {
     case 'unsupported':
       return <span className="hs-badge" data-testid="hs-notify" data-state="unsupported"><BellOff size={12} />{t('homestation.sources.notifyUnsupported', 'Source can’t receive follow notices')}</span>
     case 'retrying':
-      return <span className="hs-badge is-warning" data-testid="hs-notify" data-state="retrying"><Loader2 size={12} />{t('homestation.sources.notifyRetrying', 'Notice pending, retrying')}</span>
+      return <span className="hs-badge is-warning" data-testid="hs-notify" data-state="retrying"><LoadingOrb size={12} decorative monochrome animated={false} />{t('homestation.sources.notifyRetrying', 'Notice pending, retrying')}</span>
     case 'pending':
-      return <span className="hs-badge" data-testid="hs-notify" data-state="pending"><Loader2 size={12} className="animate-spin" />{t('homestation.sources.notifyPending', 'Sending follow notice…')}</span>
+      return <span className="hs-badge" data-testid="hs-notify" data-state="pending"><LoadingOrb size={12} decorative />{t('homestation.sources.notifyPending', 'Sending follow notice…')}</span>
   }
 }
 
@@ -205,7 +206,7 @@ function AddSource({ followed }: { followed: Set<string> }) {
           <div className="mt-3 flex items-center gap-2">
             <input {...form.register('text')} className="hs-input" placeholder={modes.find(mode => mode.id === kind)?.placeholder} aria-label={modes.find(mode => mode.id === kind)?.placeholder} data-testid="hs-source-input" />
             <button type="submit" className="hs-btn" disabled={form.formState.isSubmitting} data-testid="hs-source-resolve">
-              {form.formState.isSubmitting ? <Loader2 size={16} className="animate-spin" /> : <Search size={16} />}
+              {form.formState.isSubmitting ? <LoadingOrb size={16} decorative /> : <Search size={16} />}
               {t('homestation.sources.resolve', 'Look up')}
             </button>
           </div>

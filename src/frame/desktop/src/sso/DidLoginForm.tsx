@@ -1,8 +1,9 @@
 import { useState, type FormEvent } from 'react'
-import { Alert, Button, CircularProgress, TextField } from '@mui/material'
+import { Alert, Button, TextField } from '@mui/material'
 import { accessDenialOf, type AccessDenial } from 'buckyos'
 import { beginDidLogin, type LoginPurpose } from '../api/sso'
 import { useSignInAction, type SignInAction } from './useSignInAction'
+import { LoadingOrb } from '../components/LoadingOrb'
 import { useI18n } from '../i18n/provider'
 import { DenialNotice } from './DenialNotice'
 
@@ -83,7 +84,7 @@ export function DidLoginForm({ redirectUrl, requiredDid, purpose, inviteId, work
       ) : null}
       <div className="flex gap-2">
         <Button type="submit" fullWidth={share} size={share ? 'large' : 'medium'} variant="contained" disabled={busy} data-testid="sso-did-submit">
-          {action.pending === 'did' ? <CircularProgress size={18} color="inherit" /> : share ? t('sso.share.verify') : t('sso.did.continue', 'Continue')}
+          {action.pending === 'did' ? <LoadingOrb size={18} role="progressbar" label={t('states.loading')} /> : share ? t('sso.share.verify') : t('sso.did.continue', 'Continue')}
         </Button>
         {onCancel ? (
           <Button variant="text" disabled={busy} onClick={onCancel}>

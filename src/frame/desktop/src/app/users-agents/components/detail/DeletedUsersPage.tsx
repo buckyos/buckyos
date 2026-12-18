@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Alert, Button, CircularProgress } from '@mui/material'
+import { Alert, Button } from '@mui/material'
 import { RotateCcw } from 'lucide-react'
 import { changeUserState, fetchUserList, type UserInfo } from '../../../../api/user_mgr'
 import { useSudoByPassword } from '../../../../components/sudo'
+import { LoadingOrb } from '../../../../components/LoadingOrb'
 import { useI18n } from '../../../../i18n/provider'
 import { errorMessage } from '../../../agent-setup/model'
 import { useSelf, useUsersAgentsStore, useViewerIsAdmin } from '../../hooks/use-users-agents-store'
@@ -126,13 +127,13 @@ export function DeletedUsersPage({ onNotice }: { onNotice: (message: string) => 
       </div>
       <Alert severity="info">{t('usersAgents.deleted.hint')}</Alert>
       {error ? <Alert severity={committed || uncertain ? 'warning' : 'error'}>{error}</Alert> : null}
-      {!loaded && !error ? <CircularProgress size={20} /> : null}
+      {!loaded && !error ? <LoadingOrb size={20} role="progressbar" label={t('states.loading')} /> : null}
       {loaded && users.length === 0 ? <p className="text-sm" style={{ color: 'var(--cp-muted)' }}>{t('usersAgents.deleted.empty')}</p> : null}
       {users.map((user) => (
         <div key={user.user_id} className="rounded-[16px] border p-4 space-y-2" style={{ borderColor: 'var(--cp-border)' }} data-testid="deleted-user" data-user-id={user.user_id}>
           <div className="font-medium text-sm" style={{ color: 'var(--cp-text)' }}>{user.show_name || user.user_id}</div>
           <div className="text-xs break-all" style={{ color: 'var(--cp-muted)' }}>{user.user_id} · {user.user_type}{user.did ? ` · ${user.did}` : ''}</div>
-          <Button size="small" disabled={busy || Boolean(committed) || Boolean(uncertain)} startIcon={busy ? <CircularProgress size={14} color="inherit" /> : <RotateCcw size={14} />} onClick={() => void restore(user)}>
+          <Button size="small" disabled={busy || Boolean(committed) || Boolean(uncertain)} aria-busy={busy} startIcon={busy ? <LoadingOrb size={14} decorative /> : <RotateCcw size={14} />} onClick={() => void restore(user)}>
             {t('usersAgents.deleted.restore')}
           </Button>
         </div>

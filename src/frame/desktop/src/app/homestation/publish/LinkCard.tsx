@@ -1,5 +1,6 @@
-import { LayoutDashboard, Link2, Loader2, X } from 'lucide-react'
+import { LayoutDashboard, Link2, X } from 'lucide-react'
 import { useState } from 'react'
+import { LoadingOrb } from '../../../components/LoadingOrb'
 import { useI18n } from '../../../i18n/provider'
 import type { LinkCardInput } from '../datamodel/inputs'
 import { MediaThumb } from '../MediaThumb'
@@ -26,7 +27,7 @@ export function LinkUrlRow({ idPrefix, busy, onFetch }: { idPrefix: string; busy
   return (
     <div className="mt-3 flex items-center gap-2">
       <input className="hs-input" value={url} placeholder="https://" inputMode="url" aria-label={t('homestation.publish.linkUrl', 'Link URL')} onChange={event => setUrl(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); onFetch(url) } }} data-testid={`${idPrefix}-link-url`} />
-      <button type="button" className="hs-btn" disabled={busy} onClick={() => onFetch(url)} data-testid={`${idPrefix}-link-fetch`}>{busy ? <Loader2 size={16} className="animate-spin" /> : null}{t('homestation.publish.linkFetch', 'Make card')}</button>
+      <button type="button" className="hs-btn" disabled={busy} onClick={() => onFetch(url)} data-testid={`${idPrefix}-link-fetch`}>{busy ? <LoadingOrb size={16} decorative /> : null}{t('homestation.publish.linkFetch', 'Make card')}</button>
     </div>
   )
 }
@@ -45,7 +46,7 @@ export function LinkOffer({ url, busy, onAccept, onDismiss }: { url: string; bus
     <div className="hs-compose-offer mt-3" data-testid="hs-publish-link-offer">
       <Link2 size={16} />
       <span className="min-w-0 flex-1 truncate">{host}</span>
-      <button type="button" className="hs-btn is-small" disabled={busy} onClick={onAccept} data-testid="hs-publish-link-offer-accept">{busy ? <Loader2 size={14} className="animate-spin" /> : null}{t('homestation.compose.makeLinkCard', 'Make a link card')}</button>
+      <button type="button" className="hs-btn is-small" disabled={busy} onClick={onAccept} data-testid="hs-publish-link-offer-accept">{busy ? <LoadingOrb size={14} decorative /> : null}{t('homestation.compose.makeLinkCard', 'Make a link card')}</button>
       <button type="button" className="hs-compose-remove" aria-label={t('homestation.compose.dismiss', 'Dismiss')} onClick={onDismiss}><X size={14} /></button>
     </div>
   )

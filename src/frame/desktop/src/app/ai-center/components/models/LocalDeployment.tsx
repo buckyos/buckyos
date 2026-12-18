@@ -1,5 +1,6 @@
 import { useId, useState } from 'react'
-import { Download, ExternalLink, Loader2 } from 'lucide-react'
+import { Download, ExternalLink } from 'lucide-react'
+import { LoadingOrb } from '../../../../components/LoadingOrb'
 import { useI18n } from '../../../../i18n/provider'
 import { formatBytes } from '../../../settings/components/shared/format'
 import {
@@ -113,7 +114,7 @@ export function LocalDeployment({ catalog, lm, aiccDeployable, onDeploy, onViewT
                 <span className="aic-dot" data-tone={STATE_TONE[displayState(model.state)]} />{t('aiCenter.local.deploy.installed')} · {t(`aiCenter.local.state.${displayState(model.state)}`)}
               </span>
                 : task ? <button type="button" className="aic-btn aic-q-touch" onClick={() => onViewTask(task.task_id)} data-testid="local-variant-downloading">
-                  <Loader2 size={14} strokeWidth={1.5} className="animate-spin" />
+                  <LoadingOrb size={14} decorative />
                   {task.percent === null ? t('aiCenter.local.state.downloading') : t('aiCenter.local.download.percent', undefined, { percent: Math.round(task.percent) })}
                 </button>
                 : sibling || entry.sibling_installed ? <p className="max-w-60 text-xs leading-5 sm:text-right" style={muted} data-testid="local-variant-sibling">
@@ -121,7 +122,7 @@ export function LocalDeployment({ catalog, lm, aiccDeployable, onDeploy, onViewT
                 </p>
                 : <button type="button" className="aic-btn aic-btn-primary aic-q-touch" disabled={!!blocked || !usable || preparing !== null} data-identifier={entry.app_did}
                   data-engine={engine ?? undefined} aria-label={t('aiCenter.local.deploy.buttonLabel', undefined, { variant: entry.variant })} onClick={() => void deploy(entry)}>
-                  {preparing === entry.app_did ? <Loader2 size={16} strokeWidth={1.5} className="animate-spin" /> : <Download size={16} strokeWidth={1.5} />}{t('aiCenter.local.deploy.button')}
+                  {preparing === entry.app_did ? <LoadingOrb size={16} decorative monochrome /> : <Download size={16} strokeWidth={1.5} />}{t('aiCenter.local.deploy.button')}
                 </button>}
             </div>
           </li>

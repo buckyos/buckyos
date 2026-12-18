@@ -2,7 +2,6 @@
 import {
   Alert,
   Button,
-  CircularProgress,
   IconButton,
   InputAdornment,
   TextField,
@@ -15,6 +14,7 @@ import {
   type FormEvent,
 } from 'react'
 import { buckyos } from 'buckyos'
+import { LoadingOrb } from './LoadingOrb'
 import { useI18n } from '../i18n/provider'
 import {
   useWindowDialog,
@@ -393,9 +393,10 @@ function SudoPasswordForm({
         </Button>
         <Button
           disabled={!canSubmit}
+          aria-busy={submitting}
           startIcon={
             submitting ? (
-              <CircularProgress color="inherit" size={16} />
+              <LoadingOrb size={16} decorative />
             ) : (
               <ShieldCheck size={16} />
             )

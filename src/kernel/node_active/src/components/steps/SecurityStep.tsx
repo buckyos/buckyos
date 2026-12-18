@@ -3,7 +3,6 @@ import {
   Alert,
   Box,
   Button,
-  CircularProgress,
   Stack,
   TextField,
   Typography,
@@ -30,7 +29,7 @@ import {
 import { errorText, type ErrorText } from "../../errors";
 import { WebOwnerMaterial, WizardData } from "../../types";
 import type { RegionProbe } from "../useRegionProbe";
-import { ErrorAlert, Lead, StepActions, mono } from "../ui";
+import { ErrorAlert, Lead, LoadingOrb, StepActions, mono } from "../ui";
 import RestoreIdentity from "./RestoreIdentity";
 
 type Props = {
@@ -366,7 +365,7 @@ const SecurityStep = ({ wizardData, onUpdate, onNext, onBack, region }: Props) =
           InputProps={{
             endAdornment:
               nameField.checking ? (
-                <CircularProgress size={16} thickness={5} />
+                <LoadingOrb size={16} role="progressbar" label={t("username_checking")} />
               ) : nameField.status === "ok" ? (
                 validAdornment
               ) : nameField.canRetry ? (
@@ -405,7 +404,7 @@ const SecurityStep = ({ wizardData, onUpdate, onNext, onBack, region }: Props) =
           InputProps={{
             endAdornment:
               activeCodeStatus === "checking" ? (
-                <CircularProgress size={16} thickness={5} />
+                <LoadingOrb size={16} role="progressbar" label={t("invite_checking")} />
               ) : activeCodeStatus === "valid" ? (
                 validAdornment
               ) : undefined,
@@ -459,7 +458,8 @@ const SecurityStep = ({ wizardData, onUpdate, onNext, onBack, region }: Props) =
           size="large"
           onClick={register}
           disabled={phase === "registering" || nameField.status !== "ok"}
-          startIcon={phase === "registering" ? <CircularProgress size={16} thickness={5} color="inherit" /> : undefined}
+          aria-busy={phase === "registering"}
+          startIcon={phase === "registering" ? <LoadingOrb size={16} decorative /> : undefined}
           sx={{ minWidth: 120 }}
         >
           {phase === "registering" ? t("registering") : t("register_button")}

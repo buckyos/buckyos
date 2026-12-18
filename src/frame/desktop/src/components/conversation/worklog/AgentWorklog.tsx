@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ArrowDown, ArrowLeft, ArrowUpRight, ChevronDown, ChevronRight, LoaderCircle } from 'lucide-react'
+import { ArrowDown, ArrowLeft, ArrowUpRight, ChevronDown, ChevronRight } from 'lucide-react'
+import { LoadingOrb } from '../../LoadingOrb'
 import { useI18n } from '../../../i18n/provider'
 import { mockReadWorkSession } from '../mock/worksessions'
 import { isMockRuntime } from '../../../runtime'
@@ -123,7 +124,7 @@ function SessionWorklog({ target, title, status, taskId, card, navigate }: { tar
       {log.error ? <p role="alert" className="mb-4 text-sm text-[color:var(--cp-muted)]">{t('messagehub.worklog.failed')} <button onClick={log.retry} className="underline">{t('messagehub.retry')}</button></p> : null}
       {page && rows.length === 0 && !log.error ? <p className="text-sm text-[color:var(--cp-muted)]">{t(target.turn ? 'messagehub.worklog.empty' : 'messagehub.worklog.emptySession')}</p> : null}
       <ol className="mh-worklog-timeline">{rows.map(row => <TimelineRow key={row.id} row={row} target={target} navigate={navigate} complete={page?.complete ?? false} />)}</ol>
-      {page && !page.complete && !log.error ? <div className="flex items-center gap-2 pl-5 text-sm text-[color:var(--cp-muted)]" role="status"><LoaderCircle size={14} className="mh-task-spin" />{t('messagehub.worklog.working')}</div> : null}
+      {page && !page.complete && !log.error ? <div className="flex items-center gap-2 pl-5 text-sm text-[color:var(--cp-muted)]" role="status"><LoadingOrb size={14} decorative />{t('messagehub.worklog.working')}</div> : null}
     </div>
     {!atBottom ? <button className="flex shrink-0 items-center justify-center gap-2 border-t border-[color:var(--cp-border)] py-2 text-xs" onClick={() => { follow.current = true; if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight; setAtBottom(true) }}><ArrowDown size={14} />{t('messagehub.worklog.latest')}</button> : null}
   </div>

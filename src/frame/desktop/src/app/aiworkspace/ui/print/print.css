@@ -13,9 +13,6 @@
 .aiws-print-fonts { display: flex; flex-direction: column; gap: 6px; font-size: 13px; overflow-wrap: anywhere; }
 .aiws-print-fonts-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .aiws-print-progress { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; background: var(--cp-surface-2); }
-.aiws-print-spinner { width: 14px; height: 14px; flex: none; border-radius: 50%; border: 2px solid var(--cp-border); border-top-color: var(--cp-accent); animation: aiws-print-spin 0.9s linear infinite; }
-@keyframes aiws-print-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .aiws-print-spinner { animation: none; } }
 .aiws-print-browser { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--cp-border); border-radius: 8px; font-size: 13px; }
 .aiws-print-browser-node { display: flex; flex-direction: column; gap: 4px; }
 .aiws-print-done { overflow-wrap: anywhere; }

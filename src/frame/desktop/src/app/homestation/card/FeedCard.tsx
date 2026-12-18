@@ -1,5 +1,6 @@
-import { Bookmark, CheckCircle2, CircleAlert, Loader2, RotateCw, Trash2 } from 'lucide-react'
+import { Bookmark, CheckCircle2, CircleAlert, RotateCw, Trash2 } from 'lucide-react'
 import { useRef } from 'react'
+import { LoadingOrb } from '../../../components/LoadingOrb'
 import { useI18n } from '../../../i18n/provider'
 import { formatCount, formatTimeAgo } from '../datamodel/format'
 import type { CardView, PublishTask } from '../datamodel/types'
@@ -36,7 +37,7 @@ export function PublishStatus({ task, onRetry }: { task?: PublishTask; onRetry?:
   const { t } = useI18n()
   if (!task) return null
   if (task.stage === 'uploading') {
-    return <span className="hs-badge" data-testid="hs-publish-status" data-stage="uploading"><Loader2 size={14} className="animate-spin" />{t('homestation.publish.uploading', 'Uploading…')}</span>
+    return <span className="hs-badge" data-testid="hs-publish-status" data-stage="uploading"><LoadingOrb size={14} decorative />{t('homestation.publish.uploading', 'Uploading…')}</span>
   }
   if (task.stage === 'failed') {
     return (
@@ -50,7 +51,7 @@ export function PublishStatus({ task, onRetry }: { task?: PublishTask; onRetry?:
   return (
     <span className="inline-flex flex-wrap items-center gap-x-3" data-testid="hs-publish-status" data-stage="published" data-delivery={delivery?.state}>
       <span className="hs-badge"><CheckCircle2 size={14} />{t('homestation.publish.published', 'Published')}</span>
-      {delivery?.state === 'delivering' ? <span className="hs-badge tabular-nums"><Loader2 size={14} className="animate-spin" />{t('homestation.publish.delivering', 'Delivering {{done}}/{{total}}', { done: delivery.delivered, total: delivery.total })}</span> : null}
+      {delivery?.state === 'delivering' ? <span className="hs-badge tabular-nums"><LoadingOrb size={14} decorative />{t('homestation.publish.delivering', 'Delivering {{done}}/{{total}}', { done: delivery.delivered, total: delivery.total })}</span> : null}
       {delivery?.state === 'delivered' ? <span className="hs-badge tabular-nums">{t('homestation.publish.delivered', 'Delivered {{done}}/{{total}}', { done: delivery.delivered, total: delivery.total })}</span> : null}
       {delivery?.state === 'partially_failed' ? (
         <>

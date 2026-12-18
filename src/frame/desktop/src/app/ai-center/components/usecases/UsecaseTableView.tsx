@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { Check, Loader2 } from 'lucide-react'
+import { Check } from 'lucide-react'
+import { LoadingOrb } from '../../../../components/LoadingOrb'
 import { useI18n } from '../../../../i18n/provider'
 import { isRevisionConflict } from '../../../../api/aicc_routing'
 import { useInvalidateUsecases, useRoutingApi, useUsecaseTable } from '../../hooks/use-routing-api'
@@ -112,7 +113,7 @@ export function UsecaseTableView({ view, groupNames, isAdmin, onChanged, pick }:
       </div>
     ) : (
       <div role="status" className="flex items-center justify-center gap-2 py-12 text-sm" style={muted}>
-        <Loader2 size={18} className="animate-spin" />{t('aiCenter.usecases.loading', 'Loading usecases…')}
+        <LoadingOrb size={18} decorative />{t('aiCenter.usecases.loading', 'Loading usecases…')}
       </div>
     )
   }

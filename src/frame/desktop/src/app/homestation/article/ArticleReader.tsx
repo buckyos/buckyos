@@ -2,10 +2,11 @@
  * article's `cydir` (`images/<name>` → the file's object). Links open in a new tab; addresses other than the article's
  * own pictures are not loaded. */
 
-import { FileText, Loader2, RefreshCw } from 'lucide-react'
+import { FileText, RefreshCw } from 'lucide-react'
 import type { Mark, Node as PMNode } from 'prosemirror-model'
 import { Fragment, useMemo, type ReactNode } from 'react'
 import useSWR from 'swr'
+import { LoadingOrb } from '../../../components/LoadingOrb'
 import { useI18n } from '../../../i18n/provider'
 import type { CardView, WrappedBody } from '../datamodel/types'
 import { MediaThumb } from '../MediaThumb'
@@ -94,11 +95,11 @@ export function ArticleReader({ view }: { view: CardView }) {
       {view.item.cover ? <MediaThumb objId={view.item.cover.object} file={view.item.cover.file} className="hs-media mt-4 w-full rounded-xl object-cover" style={{ aspectRatio: '4 / 3' }} /> : null}
       <div className="mt-6">
         {state === 'loading' ? (
-          <p className="flex items-center gap-2 text-[15px]" style={{ color: 'var(--cp-muted)' }}><Loader2 size={16} className="animate-spin" />{t('homestation.article.loading', 'Fetching the wrapped text by its object ID…')}</p>
+          <p className="flex items-center gap-2 text-[15px]" style={{ color: 'var(--cp-muted)' }}><LoadingOrb size={16} decorative />{t('homestation.article.loading', 'Fetching the wrapped text by its object ID…')}</p>
         ) : null}
         {state === 'preparing' ? (
           <div className="hs-note flex-wrap items-center">
-            <Loader2 size={16} className="animate-spin" />
+            <LoadingOrb size={16} decorative />
             <span className="min-w-0 flex-1">{t('homestation.article.preparing', 'Preparing the full text…')}</span>
             <button type="button" className="hs-btn is-small" onClick={() => void body.mutate()} data-testid="hs-article-retry"><RefreshCw size={14} />{t('homestation.article.check', 'Check again')}</button>
           </div>

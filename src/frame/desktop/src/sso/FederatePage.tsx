@@ -7,7 +7,7 @@
 
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Alert, Button, Checkbox, CircularProgress, FormControlLabel } from '@mui/material'
+import { Alert, Button, Checkbox, FormControlLabel } from '@mui/material'
 import { ArrowRight, ShieldCheck } from 'lucide-react'
 import { accessDenialOf, type AccessDenial } from 'buckyos'
 import {
@@ -21,6 +21,7 @@ import {
 } from '../api/sso'
 import { AuthPageFrame } from '../auth/AuthPageFrame'
 import { redirectToDesktopLogin } from '../auth/loginRedirect'
+import { LoadingOrb } from '../components/LoadingOrb'
 import { useI18n } from '../i18n/provider'
 import { useDocumentTitle } from '../presentation/documentHead'
 import { DenialNotice } from './DenialNotice'
@@ -164,7 +165,7 @@ export function FederatePage() {
       </div>
     )
   } else {
-    body = <div className="flex justify-center py-6"><CircularProgress size={28} /></div>
+    body = <div className="flex justify-center py-6"><LoadingOrb size={28} role="progressbar" label={t('states.loading')} /></div>
   }
 
   return (

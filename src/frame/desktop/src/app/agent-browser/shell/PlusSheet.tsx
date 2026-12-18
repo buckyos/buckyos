@@ -4,8 +4,9 @@
  * Every task goes to the browser conversation, whose Agent does one at a time: the confirmation says whether it starts
  * now or waits in the queue. */
 
-import { BookOpen, Check, ListChecks, LoaderCircle } from 'lucide-react'
+import { BookOpen, Check, ListChecks } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
+import { LoadingOrb } from '../../../components/LoadingOrb'
 import { useI18n } from '../../../i18n/provider'
 import type { PageHint } from '../api/types'
 import { useSite, useSiteController } from '../site/useSite'
@@ -171,7 +172,7 @@ function PlusList({ page, onClose }: { page: Page; onClose: () => void }) {
     add: (first) => source.state === 'source'
       ? <ChoiceItem key="add" choice="add" first={first} icon={<Check size={20} aria-hidden />} title={t('agentBrowser.plus.source', 'Already one of your sources')} detail={t('agentBrowser.plus.sourceHint', 'See everything {{site}} brought in HomeStation.', { site: source.title || host })} onClick={() => { onClose(); site.openSourceFeeds(source.sourceId) }} />
       : source.state === 'adding'
-        ? <ChoiceItem key="add" choice="add" first={first} icon={<LoaderCircle size={20} aria-hidden />} title={t('agentBrowser.plus.adding', 'Being added to your sources')} detail={t('agentBrowser.plus.addingHint', '{{name}} is setting it up. It shows in your sources when it is ready.', { name })} disabled onClick={() => undefined} />
+        ? <ChoiceItem key="add" choice="add" first={first} icon={<LoadingOrb size={20} decorative />} title={t('agentBrowser.plus.adding', 'Being added to your sources')} detail={t('agentBrowser.plus.addingHint', '{{name}} is setting it up. It shows in your sources when it is ready.', { name })} disabled onClick={() => undefined} />
         : <ChoiceItem key="add" choice="add" first={first} icon={<BookOpen size={20} aria-hidden />} title={t('agentBrowser.plus.add', 'Add this website to your sources')} detail={t('agentBrowser.plus.addHint', '{{name}} collects {{site}} from now on: new articles go to your HomeStation and your gardens.', { name, site: host })} onClick={() => setStep('add')} />,
   }
   return (

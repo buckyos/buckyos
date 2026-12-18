@@ -1,9 +1,9 @@
-import { Button, CircularProgress, Stack, TextField } from "@mui/material";
+import { Button, Stack, TextField } from "@mui/material";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { restoreWebOwner } from "../../../active_lib";
 import { errorText, type ErrorText } from "../../errors";
-import { ErrorAlert, Lead, StepActions } from "../ui";
+import { ErrorAlert, Lead, LoadingOrb, StepActions } from "../ui";
 
 type Props = {
   initialName: string;
@@ -93,7 +93,8 @@ const RestoreIdentity = ({ initialName, onCancel, onRestored }: Props) => {
           variant="contained"
           size="large"
           disabled={busy}
-          startIcon={busy ? <CircularProgress size={16} thickness={5} color="inherit" /> : undefined}
+          aria-busy={busy}
+          startIcon={busy ? <LoadingOrb size={16} decorative /> : undefined}
           sx={{ minWidth: 120 }}
         >
           {t("restore_button")}

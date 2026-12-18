@@ -2,8 +2,9 @@
 
 import { useState, type FormEvent } from 'react'
 import { Shield, Key } from 'lucide-react'
-import { Alert, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, TextField } from '@mui/material'
+import { Alert, Button, Dialog, DialogActions, DialogContent, DialogTitle, TextField } from '@mui/material'
 import { buckyos } from 'buckyos'
+import { LoadingOrb } from '../../../../components/LoadingOrb'
 import { useI18n } from '../../../../i18n/provider'
 import { changeUserPassword } from '../../../../api/user_mgr'
 import { sudoByPassword, sudoErrorText } from '../../../../components/sudo'
@@ -175,7 +176,8 @@ export function ChangePasswordDialog({ userId, sudoUserId, title, testIdPrefix =
           <Button
             type="submit"
             disabled={busy || (askCurrent && !current) || !next || !again}
-            startIcon={busy ? <CircularProgress size={13} color="inherit" /> : undefined}
+            aria-busy={busy}
+            startIcon={busy ? <LoadingOrb size={13} decorative /> : undefined}
             data-testid={`${testIdPrefix}-submit`}
           >
             {heading}

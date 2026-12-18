@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
-import { ArrowLeft, FileArchive, FileUp, FolderOpen, Loader2 } from 'lucide-react'
+import { ArrowLeft, FileArchive, FileUp, FolderOpen } from 'lucide-react'
+import { LoadingOrb } from '../../../components/LoadingOrb'
 import { useI18n } from '../../../i18n/provider'
 import { useMobileHeader } from '../../../desktop/windows/MobileNavContext'
 import { useFormFactor } from '../../../models/DesktopUIDataModel'
@@ -213,7 +214,7 @@ function MockSources({ onOpenInstaller }: { onOpenInstaller: (params: AppInstall
       {progress && (
         <section role="status" className="rounded-xl border border-[var(--cp-border)] p-4">
           <div className="flex items-center gap-2">
-            <Loader2 className="animate-spin" size={17} />
+            <LoadingOrb size={17} decorative />
             {t(`app22.source.${progress.state}`)}
           </div>
           {progress.state === 'importing' && (
