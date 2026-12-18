@@ -1,4 +1,4 @@
-use crate::{PermissionItem, RdbInstanceConfig};
+use crate::{PermissionItem, RdbInstanceDecl};
 use ::kRPC::*;
 use name_lib::DID;
 use ndn_lib::{BaseContentObject, Curator, NamedObject, ObjId, Reference};
@@ -207,7 +207,7 @@ pub struct ServiceConfigTips {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub external_mount_points: HashMap<String, Option<MountPointInfo>>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub rdb_instances: HashMap<String, RdbInstanceConfig>,
+    pub rdb_instances: HashMap<String, RdbInstanceDecl>,
     /// Application object buckets (design/arch/应用对象桶 Bucket 设计.md §4.3).
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub buckets: HashMap<String, bucket_store::BucketDecl>,

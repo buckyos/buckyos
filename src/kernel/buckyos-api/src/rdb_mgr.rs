@@ -89,6 +89,31 @@ fn default_schema_version() -> u64 {
     1
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RdbInstanceDecl {
+    pub backend: RdbBackend,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<HashMap<RdbBackend, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partitions: Option<Vec<RdbPartition>>,
+}
+
+impl RdbInstanceDecl {
+    pub fn to_config(&self) -> RdbInstanceConfig {
+        RdbInstanceConfig {
+            backend: self.backend,
+            version: self.version.unwrap_or_else(default_schema_version),
+            schema: self.schema.clone().unwrap_or_default(),
+            connection: self.connection.clone().unwrap_or_default(),
+            partitions: self.partitions.clone().unwrap_or_else(default_partitions),
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct SpecInstallView {
     spec_config: InstallConfigView,
