@@ -26,19 +26,11 @@ impl WebAdapter {
     pub fn with_client(id: String, client: Client) -> Self {
         Self { id, client }
     }
-}
 
-#[async_trait]
-impl AgentObjectAdapter for WebAdapter {
-    fn id(&self) -> &str {
-        &self.id
-    }
-
-    async fn read(
-        &self,
+    pub(super) async fn read_response(
         req: AdapterReadRequest,
+        response: reqwest::Response,
     ) -> Result<AdapterReadResponse, AgentDIDObjectError> {
-        let response = self.client.get(&req.object_ref.normalized).send().await?;
         let final_url = response.url().to_string();
         let status = response.status();
         let headers = response.headers().clone();
@@ -97,6 +89,21 @@ impl AgentObjectAdapter for WebAdapter {
                 "content_length": content_length,
             }),
         })
+    }
+}
+
+#[async_trait]
+impl AgentObjectAdapter for WebAdapter {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    async fn read(
+        &self,
+        req: AdapterReadRequest,
+    ) -> Result<AdapterReadResponse, AgentDIDObjectError> {
+        let response = self.client.get(&req.object_ref.normalized).send().await?;
+        Self::read_response(req, response).await
     }
 
     async fn x_call(

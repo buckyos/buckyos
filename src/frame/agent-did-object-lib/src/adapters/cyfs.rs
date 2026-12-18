@@ -91,12 +91,14 @@ impl CyfsAdapter {
         let Some(endpoint) = buckyos_api::object_endpoint(&url, &origin, self.zone.zone_host().as_deref()) else {
             return Ok(None);
         };
-        let http = crate::zone::client_for(self.zone.as_ref(), &endpoint).await;
-        let objects = name_client::DIDObjectClient::with_http_client(http.clone());
-        let Ok(resolved) = objects.resolve(&endpoint).await else {
+        let mut http = crate::object_http::ObjectHttp::new(self.zone.as_ref(), &endpoint).await;
+        let Ok(resolved) = self.objects.resolve(&url, &endpoint, &mut http).await else {
             return Ok(None);
         };
-        let Ok(info) = objects.read_property_from_resolved(&resolved, "info").await else {
+        let Ok(property) = self.objects.property_endpoint(&resolved, "info") else {
+            return Ok(None);
+        };
+        let Ok(info) = http.json(&property).await else {
             return Ok(None);
         };
         if info["kind"] != "file" {
@@ -107,7 +109,7 @@ impl CyfsAdapter {
             return Ok(None);
         }
         let source = format!("{}/nfs/v1/read/{node_id}", origin.trim_end_matches('/'));
-        let response = http.get(&source).send().await?;
+        let response = http.send(&source, None).await?;
         if !response.status().is_success() {
             return Err(AgentDIDObjectError::HttpError(format!("{canonical}: GET {source} returned {}", response.status())));
         }
