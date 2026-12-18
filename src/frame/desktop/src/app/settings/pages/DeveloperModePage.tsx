@@ -17,6 +17,7 @@ import {
 } from '../../../api/settings'
 import { useSettingsResource, useSettingsSnapshot, useSettingsStore } from '../hooks/use-settings-store'
 import type { Resource } from '../data/store'
+import { dataDrives, storageStatus } from '../data/drives'
 import { InfoRow, ListCard, Section, SectionNote } from '../components/shared/Section'
 import { CopyButton } from '../components/shared/CopyButton'
 import { downloadUrl, formatBytes, formatDateTime } from '../components/shared/format'
@@ -71,12 +72,16 @@ function buildDiagnostics(
     const local = devices.data.devices.find((device) => device.is_local)
     const total = local?.storage?.total_bytes
     const used = local?.storage?.used_bytes
-    if (local && total && used != null) {
+    const drives = local ? dataDrives(local, t) : []
+    for (const drive of drives) {
+      result.push({ key: `storage-${drive.mount}`, name: drive.name, status: drive.status, message: drive.space })
+    }
+    if (!drives.length && local && total && used != null) {
       const percent = Math.round((used / total) * 100)
       result.push({
         key: 'storage',
-        name: t('settings.developer.diag.storage', 'Storage'),
-        status: percent >= 90 ? 'fail' : percent >= 80 ? 'warn' : 'pass',
+        name: local.os === 'windows' ? t('settings.storage.diskOverview', 'Node disk overview') : t('settings.developer.diag.storage', 'Storage'),
+        status: storageStatus(percent),
         message: t('settings.developer.diag.storageUsage', '{{node}}: {{used}} of {{total}} used ({{percent}}%)', {
           node: local.name,
           used: formatBytes(used),

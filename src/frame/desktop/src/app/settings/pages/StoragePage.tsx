@@ -8,6 +8,7 @@ import { useI18n } from '../../../i18n/provider'
 import { isMockRuntime } from '../../../runtime'
 import { useSettingsResource, useSettingsStore } from '../hooks/use-settings-store'
 import { useViewerIsAdmin } from '../hooks/use-viewer-is-admin'
+import { DiskUsage } from '../components/DiskUsage'
 import { ListCard, Section, SectionNote, StatusBadge } from '../components/shared/Section'
 import { formatBytes, formatDateTime, formatRelative } from '../components/shared/format'
 
@@ -59,6 +60,7 @@ function byApp(buckets: readonly bucket.BucketInfo[]): AppStorage[] {
 export function StoragePage() {
   const { t } = useI18n()
   const storage = useSettingsResource('storage')
+  const devices = useSettingsResource('devices')
   const store = useSettingsStore()
   const requestSudo = useSudoByPassword()
   const isAdmin = useViewerIsAdmin()
@@ -95,6 +97,15 @@ export function StoragePage() {
 
   return (
     <div className="space-y-4" data-testid="settings-storage-page">
+      {devices.data?.devices.some(device => device.os === 'windows') && (
+        <Section
+          title={t('settings.storage.drives', 'BuckyOS drives')}
+          actions={<Button size="small" startIcon={<RefreshCw size={14} />} onClick={() => void store.load('devices', true)}>{t('settings.storage.refresh', 'Refresh')}</Button>}
+        >
+          {devices.status === 'error' && <SectionNote tone="warning">{t('settings.storage.stale', 'Could not refresh. Showing the last report.')}</SectionNote>}
+          <DiskUsage nodes={devices.data.devices} />
+        </Section>
+      )}
       <Section
         title={t('settings.storage.title', 'Storage by app')}
         description={t('settings.storage.description', 'What each app keeps for you. When an app is uninstalled, your documents and collections stay here until you delete them.')}

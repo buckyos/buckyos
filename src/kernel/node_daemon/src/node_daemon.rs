@@ -675,6 +675,20 @@ async fn update_device_info_checked(
     syste_config_client: &SystemConfigClient,
 ) -> SytemConfigResult<()> {
     let device_key = format!("devices/{}/info", device_info.name.as_str());
+    #[cfg(windows)]
+    let device_info = {
+        let mut report = device_info.clone();
+        let sampling = tokio::task::spawn_blocking(crate::windows_storage::collect);
+        if let Ok(Ok(volumes)) =
+            tokio::time::timeout(std::time::Duration::from_secs(1), sampling).await
+        {
+            report
+                .device_doc
+                .extra_info
+                .insert(STORAGE_VOLUMES_KEY.into(), json!(volumes));
+        }
+        report
+    };
     let device_info_str = serde_json::to_string(&device_info).unwrap();
     syste_config_client
         .set(device_key.as_str(), device_info_str.as_str())

@@ -524,8 +524,12 @@ impl ZoneDidResolver {
         let Some(info_str) = self.store_get(path.as_str()).await? else {
             return Ok(None);
         };
-        let device_info: DeviceInfo = serde_json::from_str(info_str.as_str())
+        let mut device_info: DeviceInfo = serde_json::from_str(info_str.as_str())
             .map_err(|e| format!("{} corrupt: {}", path, e))?;
+        device_info
+            .device_doc
+            .extra_info
+            .remove(buckyos_api::STORAGE_VOLUMES_KEY);
         serde_json::to_value(&device_info)
             .map(Some)
             .map_err(|e| format!("serialize device info {} failed: {}", path, e))

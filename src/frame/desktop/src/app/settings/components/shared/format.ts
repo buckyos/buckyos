@@ -1,24 +1,27 @@
 import { currentTextLocale } from '../../../../i18n/language'
 
 const UNITS = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
+const IEC_UNITS = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB']
 
-export function formatBytes(bytes: number | null | undefined, locale = currentTextLocale()): string {
+export function formatBytes(bytes: number | null | undefined, locale = currentTextLocale(), notation?: 'iec'): string {
   if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return '—'
+  const units = notation === 'iec' ? IEC_UNITS : UNITS
   let value = bytes
   let unit = 0
-  while (value >= 1024 && unit < UNITS.length - 1) {
+  while (value >= 1024 && unit < units.length - 1) {
     value /= 1024
     unit += 1
   }
-  return `${value.toLocaleString(locale, { maximumFractionDigits: value >= 100 || unit === 0 ? 0 : 1 })} ${UNITS[unit]}`
+  const maximumFractionDigits = unit === 0 || (notation !== 'iec' && value >= 100) ? 0 : 1
+  return `${value.toLocaleString(locale, { maximumFractionDigits })} ${units[unit]}`
 }
 
 /** `used / total` when both are known, otherwise whichever is. */
-export function formatUsage(used: number | null | undefined, total: number | null | undefined, locale = currentTextLocale()): string {
+export function formatUsage(used: number | null | undefined, total: number | null | undefined, locale = currentTextLocale(), notation?: 'iec'): string {
   if (used != null && total != null && total > 0) {
-    return `${formatBytes(used, locale)} / ${formatBytes(total, locale)} (${(used / total).toLocaleString(locale, { style: 'percent', maximumFractionDigits: 0 })})`
+    return `${formatBytes(used, locale, notation)} / ${formatBytes(total, locale, notation)} (${(used / total).toLocaleString(locale, { style: 'percent', maximumFractionDigits: 0 })})`
   }
-  return total != null ? formatBytes(total, locale) : formatBytes(used, locale)
+  return formatBytes(total ?? used, locale, notation)
 }
 
 export function formatDateTime(value: string | number | null | undefined, locale: string): string {

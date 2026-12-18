@@ -29,6 +29,47 @@ fn find_program() -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
+#[cfg(windows)]
+pub(crate) fn storage_path() -> Option<PathBuf> {
+    use windows_sys::Win32::{System::WindowsProgramming::GetUserNameW, UI::Shell::IsUserAnAdmin};
+
+    program().ok()??;
+    let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+    let mut name = [0u16; 257];
+    let mut len = name.len() as u32;
+    if unsafe { GetUserNameW(name.as_mut_ptr(), &mut len) } == 0 || len <= 1 {
+        return None;
+    }
+    let user = String::from_utf16(&name[..len as usize - 1]).ok()?;
+    session_storage_path(&local, &user, unsafe { IsUserAnAdmin() != 0 })
+}
+
+#[cfg(any(windows, test))]
+fn session_storage_path(local: &std::path::Path, user: &str, admin: bool) -> Option<PathBuf> {
+    let settings = match std::fs::read(local.join("wslc/settings.yaml")) {
+        Ok(bytes) => serde_yaml_ng::from_slice::<serde_yaml_ng::Value>(&bytes).ok()?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => serde_yaml_ng::Value::Null,
+        Err(_) => return None,
+    };
+    let base = match settings["session"].get("storagePath") {
+        None => local,
+        Some(value) => match value.as_str()? {
+            "default" => local,
+            path => std::path::Path::new(path),
+        },
+    };
+    if !base.is_absolute() {
+        return None;
+    }
+    let prefix = if admin { "wslc-cli-admin" } else { "wslc-cli" };
+    let path = base
+        .join("wslc")
+        .join("sessions")
+        .join(format!("{prefix}-{user}"))
+        .join("storage.vhdx");
+    path.is_file().then_some(path)
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) enum Projection {
     Raw,
@@ -139,6 +180,35 @@ pub(crate) fn project(raw: &str, projection: &Projection) -> Result<String, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn storage_follows_the_configured_session_and_requires_its_disk() {
+        let temp = tempfile::tempdir().unwrap();
+        let local = temp.path();
+        let default = local.join("wslc/sessions/wslc-cli-alice/storage.vhdx");
+        std::fs::create_dir_all(default.parent().unwrap()).unwrap();
+        std::fs::write(&default, []).unwrap();
+        assert_eq!(session_storage_path(local, "alice", false), Some(default));
+        assert_eq!(session_storage_path(local, "alice", true), None);
+        assert_eq!(session_storage_path(local, "bob", false), None);
+
+        let custom = local.join("container data");
+        let settings = local.join("wslc/settings.yaml");
+        std::fs::write(
+            &settings,
+            format!("session:\n  storagePath: {}\n", serde_json::json!(custom)),
+        )
+        .unwrap();
+        assert_eq!(session_storage_path(local, "alice", false), None);
+        let disk = custom.join("wslc/sessions/wslc-cli-admin-alice/storage.vhdx");
+        std::fs::create_dir_all(disk.parent().unwrap()).unwrap();
+        std::fs::write(&disk, []).unwrap();
+        assert_eq!(session_storage_path(local, "alice", true), Some(disk));
+        std::fs::write(&settings, "session:\n  storagePath: relative\n").unwrap();
+        assert_eq!(session_storage_path(local, "alice", false), None);
+        std::fs::write(settings, "session:\n  storagePath: default\n").unwrap();
+        assert!(session_storage_path(local, "alice", false).is_some());
+    }
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| value.to_string()).collect()

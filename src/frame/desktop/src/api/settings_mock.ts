@@ -30,6 +30,11 @@ function scenario(): 'empty' | 'populated' {
   return new URLSearchParams(window.location.search).get('scenario') === 'empty' ? 'empty' : 'populated'
 }
 
+function windowsStorageScenario() {
+  const mode = new URLSearchParams(window.location.search).get('windowsStorage')
+  return mode === 'shared' || mode === 'split' || mode === 'legacy' ? mode : null
+}
+
 const nowSecs = () => Math.floor(Date.now() / 1000)
 
 let devConfig: BuckyOSDevConfig = {
@@ -45,7 +50,7 @@ function buckyosInfo(): BuckyOSInfo {
     version: '0.7.0',
     build_version: '0.7.0+20261012.a3f8c2d',
     release_channel: 'beta',
-    target: 'x86_64-unknown-linux-gnu',
+    target: windowsStorageScenario() ? 'x86_64-pc-windows-msvc' : 'x86_64-unknown-linux-gnu',
     installed_at: nowSecs() - 40 * 86_400,
     updated_at: nowSecs() - 2 * 86_400,
   }
@@ -79,6 +84,33 @@ function devices(): ZoneDevice[] {
     storage: { total_bytes: 1863 * GB, used_bytes: 721 * GB },
     gpu: null,
     info_error: null,
+  }
+  const windows = windowsStorageScenario()
+  if (windows) {
+    ood1.os = 'windows'
+    ood1.os_version = 'Windows 11'
+    if (windows === 'split') {
+      ood1.storage = {
+        total_bytes: 712 * GB,
+        used_bytes: 202 * GB,
+        volumes: [
+          { mount_point: 'C:', total_bytes: 512 * GB, available_bytes: 480 * GB, roles: [] },
+          { mount_point: 'D:', total_bytes: 100 * GB, available_bytes: 20 * GB, roles: ['data', 'storage'] },
+          { mount_point: 'E:', total_bytes: 100 * GB, available_bytes: 10 * GB, roles: ['wslc'] },
+        ],
+      }
+    } else {
+      const total = Math.round(3276.8 * GB)
+      ood1.storage = { total_bytes: total, used_bytes: total - 503 * GB }
+      if (windows === 'shared') {
+        ood1.storage.volumes = [
+          { mount_point: 'C:', total_bytes: Math.round(161.6 * GB), available_bytes: Math.round(67.7 * GB), roles: [] },
+          { mount_point: 'D:', total_bytes: Math.round(115.2 * GB), available_bytes: Math.round(35.3 * GB), roles: ['data', 'storage', 'wslc'] },
+          ...['E:', 'F:', 'G:', 'H:'].map(mount_point => ({ mount_point, total_bytes: 750 * GB, available_bytes: 100 * GB, roles: [] })),
+        ]
+      }
+      return [ood1]
+    }
   }
   if (scenario() === 'empty') return [ood1]
   return [

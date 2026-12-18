@@ -56,6 +56,8 @@ Control Panel Service 是 Zone 内的**核心资源管理服务**，其本质是
 
 * 当前为**只读实体**：Control Panel 不提供设备的增删改 RPC；设备身份在 OS 引导/置备阶段确定（Desktop 版的 Settings 里“添加设备”按钮只提示暂不支持）。
 * Zone 内全部设备由 `zone.devices.list` 列出（[cluster_mgr.rs](../../src/frame/control_panel/src/cluster_mgr.rs)）：取 `devices/` 下登记的设备与 ZoneDocument `oods` 的并集（OOD 按文档顺序在前），每台读 `devices/{name}/info`（node_daemon 约每 30 秒写一次的 `DeviceInfo`，含 OS、CPU、内存、存储、GPU、IP 与 `network_observation`）。`update_time` 超过 120 秒未刷新即判为离线；从未上报的 OOD 也会列出并带 `info_error`。
+* `storage.total_bytes` 和 `storage.used_bytes` 始终是节点磁盘汇总。Windows 节点可在 `DeviceInfo.device_doc.extra_info` 中附带 `storage_volumes`，由同一次设备查询返回为 `storage.volumes[]`。每项含 `mount_point`、`total_bytes`、`available_bytes` 和 `roles`。角色 `data`、`storage`、`wslc` 分别表示 BuckyOS 的 `data/`、`storage/` 和当前 WSLC 会话虚拟磁盘所在的宿主卷。按节点内的卷 GUID 去重，共用一卷时合并角色。上报只带盘符或挂载点，省略卷 GUID 和各目录的完整路径。SN 上报和对外 DID 查询不含卷明细。
+* 设置的「系统概况」和「存储空间」优先列出在线 Windows 节点各用途卷的可用空间，使用率达到 80% 和 90% 时分别提示空间不足和即将用满。「节点磁盘总览」保留原汇总，可展开查看各节点与上报的卷。旧节点或采集失败时标明数据盘未上报。
 * 本节点的本地文件（`node_identity.json`、`{device_did}/did.json` 等）仍由 `zone_mgr` 的 `zone.overview` 聚合，用于 SN/DNS 自检。
 
 ### 2.3 App（应用）

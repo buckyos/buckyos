@@ -25,8 +25,8 @@ const wallpaperLayer = (page: Page) => page.getByTestId('desktop-background').lo
 const accountAppearance = (page: Page): Promise<any> =>
   page.evaluate(() => JSON.parse(localStorage.getItem('buckyos.mock.desktop-state.appearance') ?? '{}'))
 
-async function openSettings(page: Page, item?: string) {
-  await page.goto('/?scenario=normal')
+async function openSettings(page: Page, item?: string, windowsStorage?: 'shared' | 'split' | 'legacy') {
+  await page.goto(`/?scenario=normal${windowsStorage ? `&windowsStorage=${windowsStorage}` : ''}`)
   await openFromAllApps(page, 'settings')
   const win = page.getByTestId('window-settings')
   await expect(win.getByTestId('settings-general-page')).toBeVisible()
@@ -43,12 +43,64 @@ test.describe('settings', () => {
     const win = await openSettings(page)
     await expect(win.getByTestId('settings-software-info')).toContainText('0.7.0')
     await expect(win.getByTestId('settings-system-snapshot')).toContainText('2 of 3 online')
+    await expect(win.getByTestId('settings-system-snapshot')).toContainText('Storage Usage')
+    await expect(win.getByTestId('settings-system-snapshot')).toContainText('2.4 TB / 6.4 TB (37%)')
     await expect(win.getByText('System information, device details, and support tools.')).toHaveCount(0)
     await expect(win.getByText('Device Info', { exact: true })).toHaveCount(0)
 
     const download = page.waitForEvent('download')
     await win.getByTestId('settings-export-system-info').click()
     expect((await download).suggestedFilename()).toMatch(/^buckyos-system-info-.*\.json$/)
+  })
+
+  test('Windows storage shows one data drive for shared WSLC storage and keeps the node total separate', async ({ page }) => {
+    const win = await openSettings(page, undefined, 'shared')
+    const disks = win.getByTestId('settings-system-snapshot').getByTestId('settings-disk-usage')
+    const drive = disks.getByTestId('settings-data-volume')
+    await expect(drive).toHaveCount(1)
+    await expect(drive).toContainText('D:')
+    await expect(drive).toContainText('WSLC')
+    await expect(drive).toContainText('35.3 GiB available')
+    await expect(drive).toContainText('115.2 GiB total')
+    await expect(drive).not.toContainText('Low space')
+    await expect(disks.getByText('2.7 TB / 3.2 TB (85%)').first()).toBeVisible()
+    await expect(disks.getByText(/\bC:/)).toBeHidden()
+    await disks.getByText('Node disk overview').click()
+    await expect(disks.getByText(/\bC:/)).toBeVisible()
+    await expect(disks.getByText('79.9 GiB / 115.2 GiB (69%)')).toBeVisible()
+    await expect(disks.getByText(/\bH:/)).toBeVisible()
+
+    await win.getByRole('button', { name: 'Storage', exact: true }).click()
+    const storage = win.getByTestId('settings-storage-page').getByTestId('settings-disk-usage')
+    await expect(storage.getByTestId('settings-data-volume')).toContainText('35.3 GiB available')
+    await expect(win.getByTestId('settings-storage-total')).toContainText('kept by 5 apps')
+  })
+
+  test('Windows storage warns independently for separate data and WSLC drives in a mixed Zone', async ({ page }) => {
+    const win = await openSettings(page, 'Storage', 'split')
+    const disks = win.getByTestId('settings-storage-page').getByTestId('settings-disk-usage')
+    const drives = disks.getByTestId('settings-data-volume')
+    await expect(drives).toHaveCount(2)
+    const data = drives.filter({ hasText: /\bD:/ })
+    await expect(data).toContainText('Data drive')
+    await expect(data).toContainText('Low space')
+    const wslc = drives.filter({ hasText: /\bE:/ })
+    await expect(wslc).toContainText('WSLC')
+    await expect(wslc).toContainText('Almost full')
+    await disks.getByText('Node disk overview').click()
+    await expect(disks.getByText('ood2')).toBeVisible()
+    await win.getByRole('button', { name: 'Developer Mode', exact: true }).click()
+    const diagnostics = win.getByTestId('settings-dev-diagnostics')
+    await expect(diagnostics).toContainText('Data drive D:')
+    await expect(diagnostics).toContainText('WSLC E:')
+  })
+
+  test('Windows storage labels an older node’s aggregate without guessing the data drive', async ({ page }) => {
+    const win = await openSettings(page, undefined, 'legacy')
+    const disks = win.getByTestId('settings-system-snapshot').getByTestId('settings-disk-usage')
+    await expect(disks).toContainText('Node disk overview')
+    await expect(disks).toContainText('2.7 TB / 3.2 TB (85%)')
+    await expect(disks.getByTestId('settings-data-volume')).toHaveCount(0)
   })
 
   test('search finds inner settings and retains compact icon-only selection', async ({ page }) => {
@@ -442,6 +494,21 @@ test.describe('settings', () => {
 
 test.describe('settings on a phone', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+
+  test('Windows storage in Chinese fits a phone when opened directly', async ({ page }, testInfo) => {
+    await page.addInitScript(() => localStorage.setItem('buckyos.prototype.locale.v1', 'zh-CN'))
+    await page.goto('/?scenario=normal&windowsStorage=shared')
+    await openFromAllApps(page, 'settings')
+    await page.getByTestId('settings-mobile-list').getByRole('button', { name: '存储空间', exact: true }).tap()
+    const disks = page.getByTestId('settings-disk-usage')
+    const drive = disks.getByTestId('settings-data-volume')
+    await expect(drive).toContainText('数据盘 D:')
+    await expect(drive).toContainText('可用 35.3 GiB / 共 115.2 GiB')
+    await disks.getByText('节点磁盘总览').tap()
+    await expect(disks.getByText(/\bH:/)).toBeVisible()
+    expect(await disks.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+    await testInfo.attach('windows-storage', { body: await page.screenshot({ animations: 'disabled' }), contentType: 'image/png' })
+  })
 
   test('appearance: the picture covers the home screen and its labels turn light', async ({ page }) => {
     await page.goto('/?scenario=normal')

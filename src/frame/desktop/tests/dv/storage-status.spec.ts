@@ -43,6 +43,19 @@ test.describe('Storage status on the DV zone', () => {
     expect(totalBytes).toBeGreaterThan(0)
 
     const settings = page.getByTestId('window-settings')
+    if (localDevice.os === 'windows') {
+      const drives = localDevice.storage?.volumes?.filter(volume => volume.roles.length) ?? []
+      expect(drives.filter(volume => volume.roles.includes('data'))).toHaveLength(1)
+      expect(new Set(drives.map(volume => volume.mount_point)).size).toBe(drives.length)
+      for (const drive of drives) {
+        const rows = settings.getByTestId('settings-data-volume').filter({ hasText: drive.mount_point })
+        const local = devicesBody.result.devices.length === 1 ? rows : rows.filter({ hasText: localDevice.name })
+        await expect(local).toHaveCount(1)
+        await expect(local).toContainText(formatBytes(drive.available_bytes, undefined, 'iec'))
+        await expect(local).toContainText(formatBytes(drive.total_bytes, undefined, 'iec'))
+        if (drive.roles.includes('wslc')) await expect(local).toContainText('WSLC')
+      }
+    }
     await settings.getByRole('button', { name: 'Cluster Manager', exact: true }).click()
     await settings.getByTestId(`settings-device-${localDevice.name}`).getByRole('button').first().click()
     const detail = settings.getByTestId(`settings-device-detail-${localDevice.name}`)

@@ -21,6 +21,24 @@ pub const CONTROL_PANEL_SERVICE_NAME: &str = "control-panel";
 pub const CONTROL_PANEL_SERVICE_UNIQUE_ID: &str = "control-panel";
 pub const CONTROL_PANEL_SERVICE_PORT: u16 = 4020;
 
+pub const STORAGE_VOLUMES_KEY: &str = "storage_volumes";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageVolumeRole {
+    Data,
+    Storage,
+    Wslc,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct NodeStorageVolume {
+    pub mount_point: String,
+    pub total_bytes: u64,
+    pub available_bytes: u64,
+    pub roles: Vec<StorageVolumeRole>,
+}
+
 /// `user/control-panel/<user>/wallpapers`: the account's desktop pictures, key `<sha256[..32]>.<ext>`.
 pub const CONTROL_PANEL_WALLPAPERS_BUCKET: &str = "wallpapers";
 /// `zone/control-panel/_/agent_templates`: Agent template PIKGs installed with the CLI, key `<owner>/<app_id>/<digest>.pikg`.

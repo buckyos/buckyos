@@ -96,6 +96,13 @@ export interface NetworkEndpoint {
   scope?: string | null
 }
 
+export interface NodeStorageVolume {
+  mount_point: string
+  total_bytes: number
+  available_bytes: number
+  roles: ('data' | 'storage' | 'wslc')[]
+}
+
 /** One device of `zone.devices.list`: `devices/{name}/info` as its node_daemon reports it. */
 export interface ZoneDevice {
   name: string
@@ -121,7 +128,7 @@ export interface ZoneDevice {
   rtcp_port?: number | null
   cpu?: { model?: string | null; cores?: number | null; mhz?: number | null; usage_percent?: number | null }
   memory?: { total_bytes?: number | null; used_bytes?: number | null }
-  storage?: { total_bytes?: number | null; used_bytes?: number | null }
+  storage?: { total_bytes?: number | null; used_bytes?: number | null; volumes?: NodeStorageVolume[] }
   gpu?: {
     model: string
     total_mem_bytes?: number | null

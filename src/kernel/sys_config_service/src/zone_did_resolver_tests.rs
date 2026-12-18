@@ -101,7 +101,25 @@ async fn booted_zone_device_document_fixture() {
         let config = serde_json::to_string(&ZoneConfig::new(zone_jwt)).unwrap();
         store.create("boot/config", &config).await.unwrap();
         store.create("devices/ood1/doc", &device_jwt).await.unwrap();
+        let mut info = DeviceInfo::from_device_doc(&device);
+        info.total_space = Some(1000);
+        info.device_doc.extra_info.insert(
+            buckyos_api::STORAGE_VOLUMES_KEY.into(),
+            json!([{ "mount_point": "D:" }]),
+        );
+        store
+            .create("devices/ood1/info", &serde_json::to_string(&info).unwrap())
+            .await
+            .unwrap();
     }
+
+    let public = ZoneDidResolver {}
+        .load_device_info("ood1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(public["total_space"], 1000);
+    assert!(public.get(buckyos_api::STORAGE_VOLUMES_KEY).is_none());
 
     let response = ZoneDidResolver {}
         .serve_request(

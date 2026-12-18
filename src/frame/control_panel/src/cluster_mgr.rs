@@ -4,7 +4,8 @@
 use crate::ControlPanelServer;
 use ::kRPC::{RPCErrors, RPCRequest, RPCResponse, RPCResult};
 use buckyos_api::{
-    get_buckyos_api_runtime, zone_document_hostname, NetworkObservation, NETWORK_OBSERVATION_KEY,
+    get_buckyos_api_runtime, zone_document_hostname, NetworkObservation, NodeStorageVolume,
+    NETWORK_OBSERVATION_KEY, STORAGE_VOLUMES_KEY,
 };
 use buckyos_kit::buckyos_get_unix_timestamp;
 use chrono::{DateTime, Utc};
@@ -65,6 +66,25 @@ fn device_entry(
         (Some(usage), Some(cores)) if cores > 0 => Some((usage / cores as f32).clamp(0.0, 100.0)),
         _ => None,
     };
+    let mut storage = json!({ "total_bytes": info.total_space, "used_bytes": info.disk_usage });
+    if info.os == "windows" {
+        if let Some(volumes) = doc
+            .extra_info
+            .get(STORAGE_VOLUMES_KEY)
+            .and_then(Value::as_array)
+        {
+            let volumes: Vec<_> = volumes
+                .iter()
+                .filter_map(|value| serde_json::from_value::<NodeStorageVolume>(value.clone()).ok())
+                .filter(|v| {
+                    !v.mount_point.is_empty()
+                        && v.total_bytes > 0
+                        && v.available_bytes <= v.total_bytes
+                })
+                .collect();
+            storage["volumes"] = json!(volumes);
+        }
+    }
     let gpu = non_empty(info.gpu_info.as_ref()).map(|model| {
         json!({
             "model": model,
@@ -101,7 +121,7 @@ fn device_entry(
             "usage_percent": cpu_usage_percent,
         },
         "memory": { "total_bytes": info.total_mem, "used_bytes": info.mem_usage },
-        "storage": { "total_bytes": info.total_space, "used_bytes": info.disk_usage },
+        "storage": storage,
         "gpu": gpu,
     })
 }
@@ -318,6 +338,34 @@ mod tests {
 
         let stale = device_entry("ood1", Ok(&info), Some(&ood), true, 1_000 + 121);
         assert_eq!(stale["online"], false);
+    }
+
+    #[test]
+    fn windows_volumes_survive_device_info_without_replacing_node_totals() {
+        let mut info = sample_info(1_000);
+        info.os = "windows".into();
+        info.total_space = Some(1000);
+        info.disk_usage = Some(300);
+        let storage = |info: &DeviceInfo| {
+            device_entry("ood1", Ok(info), None, false, 1_060)["storage"].clone()
+        };
+        let totals = json!({ "total_bytes": 1000, "used_bytes": 300 });
+        assert_eq!(storage(&info), totals);
+        let drive = json!({
+            "mount_point": "D:", "total_bytes": 100, "available_bytes": 0,
+            "roles": ["data", "wslc"],
+        });
+        info.device_doc.extra_info.insert(
+            STORAGE_VOLUMES_KEY.into(),
+            json!([drive, {"mount_point": "C:"}, {"mount_point": "E:", "total_bytes": 1, "available_bytes": 2, "roles": []}]),
+        );
+        let mut info: DeviceInfo =
+            serde_json::from_str(&serde_json::to_string(&info).unwrap()).unwrap();
+        let mut expected = totals.clone();
+        expected["volumes"] = json!([drive]);
+        assert_eq!(storage(&info), expected);
+        info.os = "linux".into();
+        assert_eq!(storage(&info), totals);
     }
 
     #[test]

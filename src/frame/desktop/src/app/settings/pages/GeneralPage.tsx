@@ -5,7 +5,8 @@ import type { BuckyOSInfo, ZoneDevicesResponse } from '../../../api/settings'
 import { useSettingsResource } from '../hooks/use-settings-store'
 import { Section, InfoRow, SectionNote, StatusBadge } from '../components/shared/Section'
 import { CopyButton } from '../components/shared/CopyButton'
-import { downloadText, formatDateTime, formatUsage } from '../components/shared/format'
+import { downloadText, formatDateTime } from '../components/shared/format'
+import { DiskUsage } from '../components/DiskUsage'
 import { OpenSourcePanel } from '../components/OpenSourcePanel'
 
 function releaseChannelStatus(channel: string): 'pass' | 'warn' | 'neutral' {
@@ -16,19 +17,6 @@ function releaseChannelStatus(channel: string): 'pass' | 'warn' | 'neutral' {
 
 function unixToIso(value: number | null | undefined): string | null {
   return value && value > 0 ? new Date(value * 1000).toISOString() : null
-}
-
-/** Totals over the nodes that reported their storage. */
-function storageTotals(zone: ZoneDevicesResponse | null) {
-  let used = 0
-  let total = 0
-  for (const device of zone?.devices ?? []) {
-    if (device.storage?.total_bytes) {
-      total += device.storage.total_bytes
-      used += device.storage.used_bytes ?? 0
-    }
-  }
-  return total > 0 ? { used, total } : null
 }
 
 function systemInfoJson(software: BuckyOSInfo | null, zone: ZoneDevicesResponse | null): string {
@@ -72,7 +60,6 @@ export function GeneralPage() {
   const zone = devices.data
   const nodes = zone?.devices ?? []
   const online = nodes.filter((device) => device.online).length
-  const storage = storageTotals(zone)
 
   return (
     <div className="space-y-4" data-testid="settings-general-page">
@@ -104,10 +91,7 @@ export function GeneralPage() {
               label={t('settings.general.nodeCount', 'Nodes')}
               value={t('settings.general.nodesOnline', '{{online}} of {{total}} online', { online: String(online), total: String(nodes.length) })}
             />
-            <InfoRow
-              label={t('settings.general.storageUsage', 'Storage Usage')}
-              value={storage ? formatUsage(storage.used, storage.total) : '—'}
-            />
+            <DiskUsage nodes={nodes} />
           </div>
         ) : devices.status === 'error' ? (
           <SectionNote tone="danger">{t('settings.cluster.devicesUnavailable', 'The device list could not be loaded.')}</SectionNote>
