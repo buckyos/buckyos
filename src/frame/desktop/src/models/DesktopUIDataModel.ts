@@ -906,7 +906,7 @@ export class DesktopUIStore {
     const { gridCols, gridRows } = this.snapshot.runtime
     let next = this.layoutFromFolder(apps, formFactor, positions, layoutState.deadZone)
     next = invalidatePositions(next, gridCols, gridRows)
-    if (JSON.stringify(next.pages) === JSON.stringify(layoutState.pages)) return
+    if (positions !== null && JSON.stringify(next.pages) === JSON.stringify(layoutState.pages)) return
     this.update({ layoutState: next })
     this.persistLayout()
   }
@@ -920,20 +920,26 @@ export class DesktopUIStore {
    * Picks up changes made elsewhere (Files, another device). Coalesced and rate-limited, so callers can ask
    * on every focus; `force` skips the rate limit (after a local change in Files).
    */
-  async refreshDesktopFolder(options: { force?: boolean } = {}): Promise<void> {
+  async refreshDesktopFolder(options: { force?: boolean; restoreLayout?: boolean } = {}): Promise<void> {
+    const seq = this.initSeq
+    if (options.restoreLayout) {
+      await this.desktopFolderWriteQueue
+      await this.desktopFolderRefresh
+      if (this.isStaleInit(seq)) return
+    }
     if (!this.canEditDesktop() || this.desktopFolderWrites > 0) return
     if (this.desktopFolderRefresh) return this.desktopFolderRefresh
-    if (!options.force && Date.now() - this.lastDesktopFolderRefresh < DesktopUIStore.DESKTOP_FOLDER_REFRESH_INTERVAL) return
-    const seq = this.initSeq
+    if (!options.force && !options.restoreLayout && Date.now() - this.lastDesktopFolderRefresh < DesktopUIStore.DESKTOP_FOLDER_REFRESH_INTERVAL) return
     this.lastDesktopFolderRefresh = Date.now()
     this.desktopFolderRefresh = (async () => {
       const folder = await this.listFolder()
       if (seq !== this.initSeq || folder.unavailable || this.desktopFolderWrites > 0) return
       const entries = folder.items.map(parseDesktopEntry)
-      if (!folder.created && sameDesktopEntries(entries, this.desktopEntries)) return
+      const reset = folder.created || options.restoreLayout
+      if (!reset && sameDesktopEntries(entries, this.desktopEntries)) return
       this.acceptFolder(folder)
       // A folder created again (the user deleted it) starts over with the default arrangement.
-      this.relayoutFromFolder(folder.created ? null : undefined)
+      this.relayoutFromFolder(reset ? null : undefined)
     })().finally(() => {
       this.desktopFolderRefresh = null
     })
@@ -1774,9 +1780,18 @@ export class DesktopUIStore {
    * other items stay and follow them. Open windows are left alone.
    */
   async restoreDefaults() {
-    if (!this.defaultPayload) return
+    if (!this.defaultPayload) return false
+    const seq = this.initSeq
     const { formFactor } = this.snapshot
-    window.localStorage.removeItem(layoutStorageKey(formFactor))
+    if (this.standalone || (!this.desktopFolderAvailable && this.snapshot.scenario === 'normal')) {
+      const folder = await this.listFolder()
+      if (this.isStaleInit(seq)) return false
+      if (folder.unavailable) {
+        this.setFailure(translateNow('desktop.folder.saveFailed'))
+        return false
+      }
+      this.acceptFolder(folder)
+    }
 
     const missing: DesktopSeedItem[] = []
     if (this.canEditDesktop()) {
@@ -1792,11 +1807,26 @@ export class DesktopUIStore {
         this.desktopEntries = [...this.desktopEntries, { ...entry, name }]
       }
     }
-    this.relayoutFromFolder(null)
-    if (missing.length === 0) return
-    await this.writeFolder(async () => {
-      for (const item of missing) await writeDesktopItem(item.name, item.text, { create: true })
-    })
+    if (missing.length) {
+      let saved = false
+      await this.writeFolder(async () => {
+        for (const item of missing) await writeDesktopItem(item.name, item.text, { create: true })
+        saved = true
+      })
+      if (!saved || this.isStaleInit(seq)) return false
+    }
+    if (this.standalone) {
+      this.update({ layoutState: { ...this.defaultPayload.layout, deadZone: this.getResolvedDeadZone() } })
+      this.persistLayout()
+      if (typeof BroadcastChannel !== 'undefined') {
+        const channel = new BroadcastChannel(layoutStorageKey(formFactor))
+        channel.postMessage('restore')
+        channel.close()
+      }
+    } else {
+      this.relayoutFromFolder(null)
+    }
+    return true
   }
 
   // ========================================================================
@@ -1828,7 +1858,8 @@ export class DesktopUIStore {
 
     writeJson(windowAppearanceStorageKey, nextWindowAppearance)
 
-    const { layoutState } = this.snapshot
+    const stored = this.standalone && readJson<LayoutState>(layoutStorageKey(this.snapshot.formFactor))
+    const layoutState = stored ?? this.snapshot.layoutState
     this.update({
       layoutState: layoutState
         ? { ...layoutState, deadZone: nextDeadZone }

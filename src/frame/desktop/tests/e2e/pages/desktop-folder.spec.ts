@@ -18,6 +18,43 @@ async function center(page: Page, testId: string) {
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
 }
 
+async function expectPhoneWidgets(page: Page) {
+  const note = await page.getByTestId('desktop-item-Getting Started.widget').boundingBox()
+  const clock = await page.getByTestId('desktop-item-Clock.widget').boundingBox()
+  expect(note!.x + note!.width).toBeLessThanOrEqual(clock!.x)
+  expect(Math.abs(note!.width - clock!.width)).toBeLessThan(2)
+  expect(Math.abs(note!.y - clock!.y)).toBeLessThan(2)
+  expect(note!.height).toBeGreaterThan(clock!.height)
+  return note!.y + note!.height
+}
+
+async function expectDefaultShortcuts(page: Page, formFactor: 'desktop' | 'mobile' = 'desktop') {
+  const rows = [
+    ['agent-guide', 'messagehub', 'homestation', 'agent-browser'],
+    ['files', 'aiworkspace', 'ai-center', 'my-network'],
+    ['settings', 'app-service', 'users-agents'],
+  ]
+  const columns: number[] = []
+  let previousRowY = formFactor === 'mobile' ? await expectPhoneWidgets(page) : -Infinity
+  for (const row of rows) {
+    const points = await Promise.all(row.map((id) => center(page, `desktop-app-${id}`)))
+    expect(points[0].y).toBeGreaterThan(previousRowY)
+    previousRowY = points[0].y
+    for (const [i, point] of points.entries()) {
+      columns[i] ??= point.x
+      expect(point.x).toBeGreaterThan(i === 0 ? 0 : points[i - 1].x)
+      expect(Math.abs(point.x - columns[i])).toBeLessThan(2)
+      expect(Math.abs(point.y - points[0].y)).toBeLessThan(2)
+    }
+  }
+  if (formFactor === 'mobile') {
+    expect(columns[3]).toBeLessThan(page.viewportSize()!.width)
+  } else {
+    const clock = await center(page, 'desktop-item-Clock.widget')
+    expect(columns[0]).toBeGreaterThan(clock.x)
+  }
+}
+
 test.describe('Desktop folder', () => {
   test.use({ viewport: { width: 1440, height: 900 } })
 
@@ -35,24 +72,10 @@ test.describe('Desktop folder', () => {
     // The system info card is added by hand (Add…, Settings → Appearance).
     await expect(page.getByTestId('system-info-widget')).toHaveCount(0)
 
-    // Two rows of shortcuts to the right of the widgets.
-    const rows = [
-      ['agent-guide', 'messagehub'],
-      ['files', 'aiworkspace', 'agent-browser'],
-    ]
-    const clock = await center(page, 'desktop-item-Clock.widget')
-    let previousRowY = -Infinity
-    for (const row of rows) {
-      const points = await Promise.all(row.map((id) => center(page, `desktop-app-${id}`)))
-      for (const point of points) expect(Math.abs(point.y - points[0].y)).toBeLessThan(2)
-      for (let i = 1; i < points.length; i++) expect(points[i].x).toBeGreaterThan(points[i - 1].x)
-      expect(points[0].x).toBeGreaterThan(clock.x)
-      expect(points[0].y).toBeGreaterThan(previousRowY)
-      previousRowY = points[0].y
-    }
+    await expect(() => expectDefaultShortcuts(page)).toPass({ timeout: 5000 })
 
     // Apps without a shortcut are only under All apps, and everything fits on one screen.
-    for (const id of ['diagnostics', 'systest', 'settings', 'ai-center', 'preview', 'workflow']) {
+    for (const id of ['diagnostics', 'systest', 'task-center', 'preview', 'workflow']) {
       await expect(page.getByTestId(`desktop-app-${id}`)).toHaveCount(0)
     }
     await expect(page.locator('.swiper-slide')).toHaveCount(1)
@@ -60,7 +83,8 @@ test.describe('Desktop folder', () => {
     // The desktop is the folder: every item is a file there.
     const entries = await folderEntries(page)
     expect(Object.keys(entries).sort()).toEqual([
-      'AI Workspace.lnk', 'Agent Browser.lnk', 'Clock.widget', 'Files.lnk', 'Getting Started.widget', 'MessageHub.lnk', 'My Agent.lnk',
+      'AI Center.lnk', 'AI Workspace.lnk', 'Agent Browser.lnk', 'App Service.lnk', 'Clock.widget', 'Files.lnk',
+      'Getting Started.widget', 'HomeStation.lnk', 'MessageHub.lnk', 'My Agent.lnk', 'My Network.lnk', 'Settings.lnk', 'Users & Agents.lnk',
     ])
     expect(JSON.parse(entries['MessageHub.lnk'].text!)).toEqual({ app: 'messagehub' })
 
@@ -83,7 +107,10 @@ test.describe('Desktop folder', () => {
     await page.goto('/?scenario=normal')
     await expect(page.getByTestId('notepad-preview-使用说明.widget')).toContainText('点击 My Agent，创建你自己的 Agent')
     const names = Object.keys(await folderEntries(page))
-    expect(names).toEqual(expect.arrayContaining(['时钟.widget', '使用说明.widget', '文件.lnk', 'MessageHub.lnk', 'Agent 浏览器.lnk']))
+    expect(names).toEqual(expect.arrayContaining([
+      '时钟.widget', '使用说明.widget', '文件.lnk', 'MessageHub.lnk', 'Agent 浏览器.lnk', 'HomeStation.lnk',
+      'AI 中心.lnk', '我的网络.lnk', '设置.lnk', '应用服务.lnk', '用户与 Agent.lnk',
+    ]))
   })
 
   test('shortcuts are added from All apps and removed from the desktop; the folder keeps the change', async ({ page }) => {
@@ -178,12 +205,20 @@ test.describe('Desktop folder', () => {
     await page.setViewportSize({ width: 390, height: 844 })
     await expect(page.getByTestId('mobile-taskbar')).toBeAttached()
     await expect.poll(() => itemIds(page)).toEqual(desktopItems)
-    // The note spans the phone's width above the clock, on the one screen.
-    await expect.poll(async () => (await page.getByTestId('desktop-item-Getting Started.widget').boundingBox())?.width ?? 0).toBeGreaterThan(300)
-    const note = await page.getByTestId('desktop-item-Getting Started.widget').boundingBox()
-    const clock = await page.getByTestId('desktop-item-Clock.widget').boundingBox()
-    expect(clock!.y).toBeGreaterThanOrEqual(note!.y + note!.height)
+    await expect(() => expectPhoneWidgets(page)).toPass({ timeout: 5000 })
     await expect(page.locator('.swiper-slide')).toHaveCount(1)
+  })
+
+  test('a short phone fits the note, clock and all three shortcut rows on the first page', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 568 })
+    await page.goto('/?scenario=normal')
+    await expect(page.locator('.swiper-slide')).toHaveCount(1)
+    await expectDefaultShortcuts(page, 'mobile')
+    await expect(page.getByTestId('desktop-app-users-agents')).toBeInViewport({ ratio: 1 })
+    await expect(page.getByTestId('desktop-item-Clock.widget')).toBeInViewport()
+    await expect(page.getByTestId('desktop-item-Getting Started.widget')).toBeInViewport()
+    const text = page.locator('.cp-notepad span, .desktop-icon-label')
+    await expect.poll(() => text.evaluateAll((els) => els.filter((el) => el.scrollHeight > el.clientHeight).map((el) => el.textContent))).toEqual([])
   })
 
   test('restoring defaults brings back the default items the folder lost', async ({ page }) => {
@@ -194,12 +229,28 @@ test.describe('Desktop folder', () => {
     await expect(page.getByTestId('desktop-app-messagehub')).toBeVisible()
     await expect(page.getByTestId('notepad-preview-Getting Started.widget')).toContainText('Getting started')
     expect(Object.keys(await folderEntries(page))).toContain('Agent Browser.lnk')
-    // In the default arrangement, measured on the full-height grid (not the empty-state card).
-    const files = await center(page, 'desktop-app-files')
-    const agentBrowser = await center(page, 'desktop-app-agent-browser')
-    const note = await center(page, 'desktop-item-Getting Started.widget')
-    expect(Math.abs(files.y - agentBrowser.y)).toBeLessThan(2)
-    expect(files.x).toBeGreaterThan(note.x)
+    await expectDefaultShortcuts(page)
+  })
+
+  test('Settings restores the shortcut grid and keeps renamed shortcuts and extra items after reload', async ({ page }) => {
+    await seedDesktopFolder(page, { Preferences: 'settings', Diagnostics: 'diagnostics', Browser: 'agent-browser' }, {
+      'Plan.md': { kind: 'file', size: 42, mtime: 1 },
+    })
+    await page.goto('/?scenario=normal')
+    await page.getByTestId('desktop-app-settings').click()
+    await page.getByTestId('window-settings').getByRole('button', { name: 'Appearance', exact: true }).click()
+    await page.getByTestId('settings-restore-desktop').click()
+    await page.getByTestId('settings-restore-desktop-confirm').click()
+    await expect(page.getByTestId('settings-restore-desktop-note')).toHaveText('The desktop is back in the default arrangement.')
+    await expect(() => expectDefaultShortcuts(page)).toPass({ timeout: 5000 })
+    await page.reload()
+    await expectDefaultShortcuts(page)
+    await expect(page.getByTestId('desktop-file-Plan.md')).toBeVisible()
+    expect((await center(page, 'desktop-app-diagnostics')).y).toBeGreaterThan((await center(page, 'desktop-app-settings')).y)
+    const entries = await folderEntries(page)
+    expect(Object.keys(entries)).toEqual(expect.arrayContaining(['Preferences.lnk', 'Browser.lnk', 'Diagnostics.lnk', 'Plan.md']))
+    expect(entries['Settings.lnk']).toBeUndefined()
+    expect(entries['Agent Browser.lnk']).toBeUndefined()
   })
 
   test('Settings restores the default desktop on a phone without removing anything or closing windows', async ({ page }) => {
@@ -272,12 +323,53 @@ test.describe('Desktop folder', () => {
     await page.reload()
     await expect(page.getByTestId('desktop-app-agent-browser')).toBeAttached()
     await expect(page.locator('.swiper-slide')).toHaveCount(1)
+    await expectDefaultShortcuts(page, 'mobile')
   })
 
   test('an app with no shortcut still opens from All apps', async ({ page }) => {
     await page.goto('/?scenario=normal')
     await openFromAllApps(page, 'diagnostics')
     await expect(page.getByTestId('window-diagnostics')).toBeVisible()
+  })
+
+  test('standalone phone Settings restores the open home without duplicating existing items', async ({ page, context }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await seedDesktopFolder(page, { Browser: 'agent-browser', Preferences: 'settings' }, {
+      'Clock.widget': { kind: 'file', size: 18, mtime: 1, text: JSON.stringify({ widget: 'clock' }) },
+    })
+    await page.goto('/?scenario=normal')
+    await expect(page.getByTestId('desktop-app-agent-browser')).toBeInViewport()
+    const settings = await context.newPage()
+    await settings.setViewportSize({ width: 390, height: 844 })
+    await settings.goto('/app/settings/appearance')
+    await settings.getByTestId('settings-restore-desktop').click()
+    await settings.getByTestId('settings-restore-desktop-confirm').click()
+    await expect(settings.getByTestId('settings-restore-desktop-note')).toHaveText('The desktop is back in the default arrangement.')
+    await expect(settings.getByTestId('shell-failure-dialog')).toHaveCount(0)
+    await page.bringToFront()
+    await expect(page.getByTestId('desktop-app-homestation')).toBeInViewport()
+    await expect(() => expectDefaultShortcuts(page, 'mobile')).toPass({ timeout: 5000 })
+    const entries = Object.keys(await folderEntries(page))
+    expect(entries).toHaveLength(13)
+    expect(entries).toEqual(expect.arrayContaining(['Clock.widget', 'Browser.lnk', 'Preferences.lnk']))
+    await page.reload()
+    await expectDefaultShortcuts(page, 'mobile')
+  })
+
+  test('standalone phone Settings reports a failed restore without claiming success', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await seedDesktopFolder(page, { Preferences: 'settings' })
+    await page.route(/\/src\/api\/desktop_items\.ts$/, (route) => route.fulfill({
+      contentType: 'text/javascript',
+      body: `export * from '/src/api/desktop_items.ts?restore-original'
+        export async function writeDesktopItem() { throw new Error('permission denied') }`,
+    }))
+    await page.goto('/app/settings/appearance')
+    await page.getByTestId('settings-restore-desktop').click()
+    await page.getByTestId('settings-restore-desktop-confirm').click()
+    await expect(page.getByTestId('shell-failure-dialog')).toContainText('The Desktop folder could not be changed.')
+    await expect(page.getByTestId('settings-restore-desktop-note')).not.toHaveText('The desktop is back in the default arrangement.')
+    expect(Object.keys(await folderEntries(page))).toEqual(['Preferences.lnk'])
   })
 })
 
@@ -400,7 +492,7 @@ test.describe('AI workspace shortcuts', () => {
     await expect(failure).toContainText('The Desktop folder could not be changed')
     await failure.getByRole('button').click()
     await expect(failure).toHaveCount(0)
-    await expect(page.getByTestId('desktop-app-settings')).toBeAttached()
+    await expect(page.getByTestId('desktop-item-My notes.lnk').getByTestId('desktop-app-settings')).toBeAttached()
     await expect(page.getByTestId('desktop-app-aiws-2612a0b3')).toHaveCount(0)
     await more.click()
     await add.click()

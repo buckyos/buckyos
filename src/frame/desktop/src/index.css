@@ -371,6 +371,18 @@ html[data-phone-page] body {
   --label-padding-top: 4px;
 }
 
+[data-form-factor='mobile'] [data-widget-type='notepad'] {
+  container: mobile-note / size;
+}
+
+@container mobile-note (max-width: 165px) or (max-height: 215px) {
+  .cp-notepad {
+    padding: 10px;
+    font-size: 12px;
+    line-height: 16px;
+  }
+}
+
 .desktop-scrollbar::-webkit-scrollbar,
 .shell-scrollbar::-webkit-scrollbar {
   width: 10px;

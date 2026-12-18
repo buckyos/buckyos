@@ -1,15 +1,10 @@
 import { expect, test, type Page } from '@playwright/test'
-import { openFromAllApps, seedDefaultDesktopWith, TILE_HOLD_MS, touchTile } from '../fixtures/desktop'
+import { openFromAllApps, TILE_HOLD_MS, touchTile } from '../fixtures/desktop'
 
 test.use({
   viewport: { width: 375, height: 812 },
   hasTouch: true,
   isMobile: true,
-})
-
-// The launcher tests use the Settings, AI Center and App Service tiles, which a new account has only under All apps.
-test.beforeEach(async ({ page }) => {
-  await seedDefaultDesktopWith(page, { Settings: 'settings', 'AI Center': 'ai-center', 'App Service': 'app-service' })
 })
 
 /** An App open on the phone: the one title row (the shell's) names it. */
@@ -33,15 +28,14 @@ test('mobile viewport opens in-place app with system title bar', async ({
   await expect(page.getByText('Secure session')).toHaveCount(0)
 
   const filesTile = page.getByTestId('desktop-item-Files.lnk')
-  const beforeDrag = await filesTile.boundingBox()
+  const beforeDrag = (await filesTile.boundingBox())!
   await filesTile.hover()
   await page.mouse.down()
-  await page.mouse.move((beforeDrag?.x ?? 0) - 56, (beforeDrag?.y ?? 0) + 108, {
+  await page.mouse.move(beforeDrag.x + beforeDrag.width / 2, beforeDrag.y + beforeDrag.height * 1.5, {
     steps: 14,
   })
   await page.mouse.up()
-  const afterDrag = await filesTile.boundingBox()
-  expect(afterDrag?.x !== beforeDrag?.x || afterDrag?.y !== beforeDrag?.y).toBeTruthy()
+  await expect.poll(async () => (await filesTile.boundingBox())?.y).toBeGreaterThan(beforeDrag.y)
 
   await page.reload()
   const settingsButton = page.getByRole('button', { name: 'Settings' })

@@ -82,10 +82,10 @@ function RestoreDesktop() {
   const [restored, setRestored] = useState(false)
   const restore = async () => {
     setBusy(true)
-    await desktop.restoreDefaults()
+    const restored = await desktop.restoreDefaults()
     setBusy(false)
     setConfirming(false)
-    setRestored(true)
+    setRestored(restored)
   }
   return (
     <div className="mt-4 space-y-2">

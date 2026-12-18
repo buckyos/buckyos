@@ -1,10 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { openFromAllApps, seedDefaultDesktopWith } from '../fixtures/desktop'
-
-// These open Settings from its desktop shortcut, which a new account has only under All apps.
-test.beforeEach(async ({ page }) => {
-  await seedDefaultDesktopWith(page, { Settings: 'settings' })
-})
+import { openFromAllApps } from '../fixtures/desktop'
 
 // Minimizing a desktop window must hide it, not unmount it: an embedded web
 // app (iframe) would otherwise reload and lose its state on every restore.

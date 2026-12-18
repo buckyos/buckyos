@@ -120,6 +120,7 @@ import {
   clamp,
   columnsForWidth,
   GRID_GAP,
+  layoutStorageKey,
   rowsForHeight,
   effectiveRowHeight,
   mapPageToGrid,
@@ -357,6 +358,15 @@ export function DesktopRoute() {
   // The Desktop folder can change elsewhere (Files, another device): look again when the page comes back
   // into view, now and then while it is shown, and right after Files changes it in this page.
   const storeStatus = snap.status
+  useEffect(() => {
+    if (storeStatus !== 'success' || typeof BroadcastChannel === 'undefined') return
+    const channel = new BroadcastChannel(layoutStorageKey(formFactor))
+    channel.onmessage = (event) => {
+      if (event.data === 'restore') void store.refreshDesktopFolder({ restoreLayout: true })
+    }
+    return () => channel.close()
+  }, [formFactor, store, storeStatus])
+
   useEffect(() => {
     if (storeStatus !== 'success') return
     const changed = () => { void store.refreshWorkspaces(true) }
@@ -965,7 +975,10 @@ export function DesktopRoute() {
               <div
                 ref={setGridContainer}
                 // Its empty space has the desktop's own menu (right click, or a touch held still).
-                className="relative overflow-hidden select-none [-webkit-touch-callout:none]"
+                className={clsx(
+                  'relative overflow-hidden select-none [-webkit-touch-callout:none]',
+                  isMobile && gridSpec.rowHeight < 96 && '[--icon-padding-top:8px]',
+                )}
                 data-testid="desktop-workspace"
                 data-density={density}
                 data-form-factor={formFactor}

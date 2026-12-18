@@ -186,7 +186,9 @@ export function rowsForHeight(
   isMobile: boolean,
 ): number {
   const slotH = isMobile ? densityRowHeight[density] : desktopFixedRowHeight[density]
-  return Math.max(1, Math.floor((height + GRID_GAP) / (slotH + GRID_GAP)))
+  const rows = Math.max(1, Math.floor((height + GRID_GAP) / (slotH + GRID_GAP)))
+  if (isMobile && density !== 'large' && rows < 5 && stretchedRowHeight(height, 5) >= 90) return 5
+  return rows
 }
 
 /**

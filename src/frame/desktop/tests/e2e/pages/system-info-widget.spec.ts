@@ -118,6 +118,7 @@ for (const height of [860, 553]) test(`keeps Getting started and adds system inf
   expect(saved).toBe(original)
   await page.reload()
   await expect(note).toContainText('Getting started')
+  await expect(page.locator('.swiper-slide').nth(info.page).getByTestId('system-info-widget')).toBeAttached()
   await expect.poll(position).toEqual(info)
 })
 

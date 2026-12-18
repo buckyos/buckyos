@@ -61,11 +61,23 @@ git diff -- public/open-source/
 
 ## 默认桌面
 
-新账号的 Desktop 文件夹（`/home/<user_id>/Desktop/`）只放一屏：便笺（Getting started）、时钟，以及 My Agent、MessageHub、Files、AI Workspace、Agent 浏览器五个快捷方式；系统安装设置声明的 App 快捷方式（Text Editor）由 Control Panel 写入，排在 Agent 浏览器后面。其它内置应用（AI Center、Settings、HomeStation、Users & Agents 等）在 All apps 里。手机上便笺横跨顶部（4×2），时钟在其下方，旁边是 My Agent 和 MessageHub；电脑上时钟和便笺在左列，快捷方式在右侧两行。种子和排列在 [desktopFolder.ts](src/models/desktopFolder.ts)；只影响新账号和没有保存过位置的设备。
+新账号的 Desktop 文件夹（`/home/<user_id>/Desktop/`）默认包含时钟、入门便笺和 11 个内置应用快捷方式。电脑和手机上的快捷方式都按以下顺序排列。
+
+| 第一列 | 第二列 | 第三列 | 第四列 |
+| --- | --- | --- | --- |
+| My Agent | MessageHub | HomeStation | Agent Browser |
+| Files | AI Workspace | AI Center | My Network |
+| Settings | App Service | Users & Agents | |
+
+创建主 Agent 后，My Agent 显示其名称（如 Jarvis）。电脑上时钟和便笺在快捷方式左侧，额外快捷方式从第四行第三列开始排列。
+
+手机上便笺和时钟在顶部并排，左侧便笺占两列两行，右侧时钟占两列一行。长按便笺可调整宽度。快捷方式从便笺下方开始，按表中顺序排成三行。额外快捷方式（如 Text Editor）排在最后。小屏会尽量在首屏放下五行，放不下的图标按原顺序排到下一页。默认内容和位置由 [desktopFolder.ts](src/models/desktopFolder.ts) 定义，已保存的位置优先。
 
 AI Workspace 仍是列表入口。桌面另外从 `ws.list` 和已加入的外区目录异步加载工作区，使用[共享的启动标识](src/shared/workspaceApps.ts)。例如本区 `ws_2612a0b3` 的快捷方式内容为 `{"app":"aiws-2612a0b3"}`，同号外区工作区使用 `{"app":"aiws-2612a0b3.other.example"}`。工作区只进入[运行时应用目录](src/models/workspaceDirectory.ts)，不写入默认桌面、AppService 或 `system-apps.json`。工作区条目沿用 AI Workspace 面板，每个本区工作区独占一个可复用的窗口。
 
-已经摆过的桌面用 **Settings → Appearance → Desktop → Restore default desktop**（中文：恢复默认桌面，确认后执行）回到默认排列：只换这台设备、这种形态（手机/电脑）的位置，补回删掉的默认项，账号自己加的快捷方式、小部件和文件都保留并排在默认项后面，打开的窗口不关。桌面为空时的“恢复默认”按钮做同一件事（`DesktopUIStore.restoreDefaults`）。
+已有桌面可以在 **设置 → 外观 → 桌面 → 恢复默认桌面** 确认恢复。恢复只重排本机当前形态（手机或电脑）的桌面，补回删掉的默认项，保留自加的快捷方式、小部件、文件和已打开的窗口。桌面为空时的“恢复默认”按钮也调用 `DesktopUIStore.restoreDefaults`。
+
+客户端独立设置页会先读取桌面文件夹，补齐缺少的项目后再通知首页。首页根据当前账号可见的应用和实际屏幕尺寸重新排列，首页未打开时会在下次打开时应用默认布局。
 
 便笺点一下就进入编辑，失去焦点（或页面被切到后台）时自动保存，没有保存按钮和字数提示；Control Panel 对单个 `.widget` 文件的 64 KiB 上限仍在，超出时保存失败并提示。
 

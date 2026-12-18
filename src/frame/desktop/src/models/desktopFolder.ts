@@ -128,9 +128,15 @@ interface SeedShortcut {
 const SEED_SHORTCUTS: readonly SeedShortcut[] = [
   { app: 'agent-guide', labelKey: 'apps.agentGuide', fallback: 'My Agent' },
   { app: 'messagehub', labelKey: 'apps.messagehub', fallback: 'MessageHub' },
+  { app: 'homestation', labelKey: 'apps.homestation', fallback: 'HomeStation' },
+  { app: 'agent-browser', labelKey: 'apps.agentBrowser', fallback: 'Agent Browser' },
   { app: 'files', labelKey: 'apps.files', fallback: 'Files' },
   { app: 'aiworkspace', labelKey: 'apps.aiworkspace', fallback: 'AI Workspace' },
-  { app: 'agent-browser', labelKey: 'apps.agentBrowser', fallback: 'Agent Browser' },
+  { app: 'ai-center', labelKey: 'apps.aiCenter', fallback: 'AI Center' },
+  { app: 'my-network', labelKey: 'apps.myNetwork', fallback: 'My Network' },
+  { app: 'settings', labelKey: 'apps.settings', fallback: 'Settings' },
+  { app: 'app-service', labelKey: 'apps.appService', fallback: 'App Service' },
+  { app: 'users-agents', labelKey: 'apps.usersAgents', fallback: 'Users & Agents' },
 ]
 
 /** A display name as one file name: no separators or control characters. */
@@ -203,31 +209,35 @@ interface Arrangement {
   rows: readonly DefaultRow[]
 }
 
-/**
- * One screen. Desktop: the clock and the getting-started note on the left, the shortcuts in two rows beside them.
- * Grid coordinates are column/row.
- */
+function shortcutRows(formFactor: FormFactor): DefaultRow[] {
+  const mobile = formFactor === 'mobile'
+  const x = mobile ? 0 : 2
+  const y = mobile ? 2 : 0
+  const ids = SEED_SHORTCUTS.map(({ app }) => app)
+  if (mobile) ids.push(OTHER_APPS)
+  const rows = [
+    { page: 0, x, y, apps: ids.slice(0, 4) },
+    { page: 0, x, y: y + 1, apps: ids.slice(4, 8) },
+    { page: 0, x, y: y + 2, apps: ids.slice(8) },
+  ]
+  if (!mobile) rows.push({ page: 0, x, y: y + 3, apps: [OTHER_APPS] })
+  return rows
+}
+
 const DESKTOP_ARRANGEMENT: Arrangement = {
   widgets: [
     { target: 'widget:clock', page: 0, x: 0, y: 0, w: 2, h: 1 },
     { target: 'widget:notepad', page: 0, x: 0, y: 1, w: 2, h: 3 },
   ],
-  rows: [
-    { page: 0, x: 2, y: 0, apps: ['agent-guide', 'messagehub'] },
-    { page: 0, x: 2, y: 1, apps: ['files', 'aiworkspace', 'agent-browser', OTHER_APPS] },
-  ],
+  rows: shortcutRows('desktop'),
 }
 
-/** Phone: four columns; the note across the top, the clock below it with two shortcuts beside it. */
 const MOBILE_ARRANGEMENT: Arrangement = {
   widgets: [
-    { target: 'widget:notepad', page: 0, x: 0, y: 0, w: 4, h: 2 },
-    { target: 'widget:clock', page: 0, x: 0, y: 2, w: 2, h: 1 },
+    { target: 'widget:notepad', page: 0, x: 0, y: 0, w: 2, h: 2 },
+    { target: 'widget:clock', page: 0, x: 2, y: 0, w: 2, h: 1 },
   ],
-  rows: [
-    { page: 0, x: 2, y: 2, apps: ['agent-guide', 'messagehub'] },
-    { page: 0, x: 0, y: 3, apps: ['files', 'aiworkspace', 'agent-browser', OTHER_APPS] },
-  ],
+  rows: shortcutRows('mobile'),
 }
 
 /** Where the default items sit, given the targets the desktop shows in order (see `desktopEntryTarget`). */
@@ -326,18 +336,19 @@ export function buildDesktopLayout(input: BuildDesktopLayoutInput): LayoutState 
       return
     }
     const target = desktopEntryTarget(entry)
-    const slot = positions ? undefined : defaults.get(target)
+    const slot = saved.size === 0 ? defaults.get(target) : undefined
     if (slot && !usedDefaults.has(target)) {
       usedDefaults.add(target)
+      const slotIndex = coordToSlot(slot.x, slot.y, input.cols, input.rows, formFactor === 'mobile' ? 'row-major' : 'col-major')
       ensurePage(slot.page).items.push({
         ...item,
         ...(item.type === 'widget' && slot.w && slot.h ? { w: slot.w, h: slot.h } : {}),
         x: slot.x,
         y: slot.y,
-        slotIndex: coordToSlot(slot.x, slot.y, input.cols, input.rows, formFactor === 'mobile' ? 'row-major' : 'col-major'),
+        slotIndex,
         preferredPage: slot.page,
         placementType: 'auto',
-        seq: order,
+        seq: formFactor === 'mobile' ? slotIndex : order,
       })
       return
     }

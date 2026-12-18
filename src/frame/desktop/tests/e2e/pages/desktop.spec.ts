@@ -206,7 +206,7 @@ test('desktop flow opens settings window and supports locale switch', async ({
   expect(hasOverflowAtDesktopMinimum.vertical).toBeFalsy()
 
   await page.setViewportSize({ width: 780, height: 560 })
-  await expect(page.getByTestId('window-settings')).toBeVisible()
+  await expect(page.getByTestId('window-settings')).toBeInViewport({ ratio: 1 })
   const constrainedWindow = await page.getByTestId('window-settings').boundingBox()
   const closeButtonBox = await page
     .getByTestId('window-settings')
@@ -975,10 +975,7 @@ test('codeassistant history does not jump back to bottom while scrolling older m
 test('dragging a launcher icon keeps items that overflowed to another page', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 })
   // A fuller desktop than a new account's, so the small grid below cannot hold everything on one screen.
-  await seedDefaultDesktopWith(page, {
-    'AI Center': 'ai-center', 'App Service': 'app-service', HomeStation: 'homestation', 'My Network': 'my-network',
-    Settings: 'settings', 'Task Center': 'task-center', 'Users & Agents': 'users-agents',
-  })
+  await seedDefaultDesktopWith(page, { 'Task Center': 'task-center' })
   await page.goto('/?scenario=normal')
   await expect(page.getByTestId('desktop-item-MessageHub.lnk')).toBeVisible()
 
@@ -1106,12 +1103,8 @@ for (const colorScheme of ['light', 'dark'] as const) {
 
 test('phone home swipes its pages sideways: dots under them, the document stays put', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 })
-  // More than the default one screen holds (4 × 6 cells here, nine free): eleven more shortcuts. In file-name order
-  // the last two, Users & Agents and Workflow, go to the second screen.
   await seedDefaultDesktopWith(page, {
-    'AI Center': 'ai-center', 'App Service': 'app-service', Demos: 'demos', Diagnostics: 'diagnostics', HomeStation: 'homestation',
-    'My Network': 'my-network', Preview: 'preview', Settings: 'settings', 'Task Center': 'task-center', 'Users & Agents': 'users-agents',
-    Workflow: 'workflow',
+    Demos: 'demos', Diagnostics: 'diagnostics', Preview: 'preview', Studio: 'studio', 'Task Center': 'task-center', Workflow: 'workflow',
   })
   await page.goto('/?scenario=normal')
   const pages = page.getByTestId('desktop-pages')
@@ -1401,6 +1394,7 @@ test('phone client Home tab: the client draws the row, the page pads for its bar
   // The page dots sit right above the client's tabs.
   expect(await workspace.evaluate((el) => getComputedStyle(el).paddingBottom)).toBe('120px')
   expect(await page.getByTestId('mobile-pager').evaluate((el) => getComputedStyle(el).bottom)).toBe('96px')
+  await expect(page.getByTestId('desktop-app-users-agents')).toBeInViewport()
 
   await page.getByTestId('desktop-app-files').click()
   await expect.poll(async () => (await posted()).filter((m) => m.type === 'app.open').map((m) => m.payload.app)).toEqual(['files'])

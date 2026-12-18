@@ -12,6 +12,7 @@ import {
   uniqueFileName,
   type DesktopEntry,
 } from '../../src/models/desktopFolder.ts'
+import { invalidatePositions, resolveLayout, rowsForHeight } from '../../src/models/layout.ts'
 import type { AppDefinition, LayoutState } from '../../src/models/ui.ts'
 
 function assertEquals<T>(actual: T, expected: T, message: string) {
@@ -79,12 +80,15 @@ Deno.test('shortcuts open a built-in id, an AppId or an instance id', () => {
 
 Deno.test('the seed: the clock, the getting-started note and the default shortcuts, one file each', () => {
   const seed = desktopSeed((key, fallback) => (key === 'desktop.guide.text' ? 'GUIDE' : fallback ?? key))
-  assertEquals(seed.length, 7, 'item count')
+  assertEquals(seed.length, 13, 'item count')
   assertEquals(seed[0], { name: 'Clock.widget', text: '{\n  "widget": "clock"\n}\n' }, 'clock')
   assertEquals(JSON.parse(seed[1].text), { widget: 'notepad', text: 'GUIDE' }, 'note text')
-  assertEquals(new Set(seed.map((item) => item.name.toLowerCase())).size, 7, 'names are unique')
-  assertEquals(seed.slice(2).map((item) => JSON.parse(item.text).app), ['agent-guide', 'messagehub', 'files', 'aiworkspace', 'agent-browser'],
-    'the shortcuts; the other built-in apps are under All apps')
+  assertEquals(new Set(seed.map((item) => item.name.toLowerCase())).size, seed.length, 'names are unique')
+  assertEquals(seed.slice(2).map((item) => JSON.parse(item.text).app), [
+    'agent-guide', 'messagehub', 'homestation', 'agent-browser',
+    'files', 'aiworkspace', 'ai-center', 'my-network',
+    'settings', 'app-service', 'users-agents',
+  ], 'shortcut order')
   // Localized labels with separators stay one file name.
   assertEquals(fileNameStem('Users / Agents', 'x'), 'Users Agents', 'separator')
   assertEquals(fileNameStem('..', 'Fallback'), 'Fallback', 'dot name')
@@ -98,10 +102,13 @@ Deno.test('a device without saved positions shows the default arrangement', () =
   const at = positionsOf(layout)
   assertEquals(at['Clock.widget'], [0, 0, 0, 2, 1], 'clock')
   assertEquals(at['Getting Started.widget'], [0, 0, 1, 2, 3], 'note')
-  assertEquals([at['My Agent.lnk'], at['MessageHub.lnk']], [[0, 2, 0, 1, 1], [0, 3, 0, 1, 1]], 'row 1')
-  // Installed Apps' shortcuts follow the Agent Browser.
-  assertEquals([at['Files.lnk'], at['AI Workspace.lnk'], at['Agent Browser.lnk'], at['Editor.lnk']],
+  assertEquals([at['My Agent.lnk'], at['MessageHub.lnk'], at['HomeStation.lnk'], at['Agent Browser.lnk']],
+    [[0, 2, 0, 1, 1], [0, 3, 0, 1, 1], [0, 4, 0, 1, 1], [0, 5, 0, 1, 1]], 'row 1')
+  assertEquals([at['Files.lnk'], at['AI Workspace.lnk'], at['AI Center.lnk'], at['My Network.lnk']],
     [[0, 2, 1, 1, 1], [0, 3, 1, 1, 1], [0, 4, 1, 1, 1], [0, 5, 1, 1, 1]], 'row 2')
+  assertEquals([at['Settings.lnk'], at['App Service.lnk'], at['Users & Agents.lnk']],
+    [[0, 2, 2, 1, 1], [0, 3, 2, 1, 1], [0, 4, 2, 1, 1]], 'row 3')
+  assertEquals(at['Editor.lnk'], [0, 2, 3, 1, 1], 'additional shortcuts below the defaults')
   assertEquals(layout.pages.length, 1, 'one screen')
   // Default items carry their slot (column-major on the desktop grid) and order.
   const messageHub = layout.pages[0].items.find((item) => item.id === 'MessageHub.lnk')
@@ -139,13 +146,47 @@ Deno.test('saved positions win; new items are appended; documents point into the
   assertEquals(photo?.type === 'file' ? photo.path : null, '/home/alice/Desktop/photo.jpg', 'document path')
 })
 
-Deno.test('a phone has its own arrangement of the same items', () => {
-  const slots = defaultSlots('mobile', [...seedEntries(), editorShortcut].map(desktopEntryTarget))
-  assertEquals(slots.get('widget:notepad'), { target: 'widget:notepad', page: 0, x: 0, y: 0, w: 4, h: 2 }, 'note across the top')
-  assertEquals(slots.get('widget:clock'), { target: 'widget:clock', page: 0, x: 0, y: 2, w: 2, h: 1 }, 'clock below it')
-  assertEquals(slots.get('app:messagehub'), { target: 'app:messagehub', page: 0, x: 3, y: 2 }, 'next to the clock')
-  assertEquals(slots.get('app:editor.example.did'), { target: 'app:editor.example.did', page: 0, x: 3, y: 3 }, 'after the Agent Browser')
-  assertEquals(new Set([...slots.values()].map((slot) => slot.page)), new Set([0]), 'one screen')
+Deno.test('a phone places the same shortcut rows below the side-by-side note and clock', () => {
+  const entries = seedEntries()
+  const slots = defaultSlots('mobile', [...entries, editorShortcut].map(desktopEntryTarget))
+  const shortcuts = entries.filter((entry) => entry.kind === 'app')
+  shortcuts.forEach((entry, index) => {
+    const target = desktopEntryTarget(entry)
+    assertEquals(slots.get(target), { target, page: 0, x: index % 4, y: 2 + Math.floor(index / 4) }, target)
+  })
+  assertEquals(slots.get('widget:notepad'), { target: 'widget:notepad', page: 0, x: 0, y: 0, w: 2, h: 2 }, 'note on the left')
+  assertEquals(slots.get('widget:clock'), { target: 'widget:clock', page: 0, x: 2, y: 0, w: 2, h: 1 }, 'clock on the right')
+  assertEquals(slots.get('app:editor.example.did'), { target: 'app:editor.example.did', page: 0, x: 3, y: 4 }, 'after the defaults')
+  assertEquals([...slots.values()].every((slot) => slot.page === 0 && slot.x < 4 && slot.y < 5), true, 'one screen')
+})
+
+Deno.test('short phones fit five rows when possible and preserve shortcut order across pages', () => {
+  assertEquals(rowsForHeight(464, 'medium', true), 5, 'compact phone')
+  assertEquals(rowsForHeight(464, 'large', true), 3, 'large icons keep their spacing')
+  const rows = rowsForHeight(450, 'medium', true)
+  assertEquals(rows, 4, 'not enough space for five rows')
+  const layout = buildDesktopLayout({
+    entries: [...seedEntries(), editorShortcut].reverse(), folderPath: '/d', apps: [...builtins, editor],
+    formFactor: 'mobile', deadZone, positions: null, cols: 4, rows,
+  })
+  const at = positionsOf(resolveLayout(invalidatePositions(layout, 4, rows), 4, rows))
+  assertEquals(at['My Network.lnk'], [0, 3, 3, 1, 1], 'last on the first page')
+  assertEquals(at['Settings.lnk'], [1, 0, 0, 1, 1], 'first on the next page')
+  assertEquals(at['App Service.lnk'], [1, 1, 0, 1, 1], 'second')
+  assertEquals(at['Users & Agents.lnk'], [1, 2, 0, 1, 1], 'third')
+  assertEquals(at['Editor.lnk'], [1, 3, 0, 1, 1], 'extras last')
+})
+
+Deno.test('an empty layout from standalone Settings uses the phone home grid and account permissions', () => {
+  const positions: LayoutState = { version: 1, formFactor: 'mobile', deadZone, pages: [{ id: 'mobile-page-1', items: [] }] }
+  const layout = buildDesktopLayout({
+    entries: seedEntries(), folderPath: '/d', apps: builtins.filter((entry) => entry.id !== 'agent-guide'),
+    formFactor: 'mobile', deadZone, positions, cols: 4, rows: 6,
+  })
+  const at = positionsOf(layout)
+  assertEquals(at['MessageHub.lnk'], [0, 0, 2, 1, 1], 'first visible app')
+  assertEquals(at['Files.lnk'], [0, 0, 3, 1, 1], 'second row')
+  assertEquals(at['Users & Agents.lnk'], [0, 2, 4, 1, 1], 'third row')
 })
 
 Deno.test('listings compare by content', () => {

@@ -65,7 +65,7 @@ export function NotepadWidget({ item, onUpdateConfig }: DesktopWidgetProps) {
   }
 
   const shown = draft ?? stored
-  const surface = 'h-full w-full rounded-[15px] bg-[color:var(--cp-note-bg)] p-4 text-left text-[13px] leading-5 text-[color:var(--cp-note-text)]'
+  const surface = 'cp-notepad h-full w-full rounded-[15px] bg-[color:var(--cp-note-bg)] p-4 text-left text-[13px] leading-5 text-[color:var(--cp-note-text)]'
 
   if (!editing) {
     return (
