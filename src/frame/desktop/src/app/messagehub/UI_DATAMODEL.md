@@ -1265,6 +1265,7 @@ mock store 同规则）。这些账号的会话仍可经 `entityById` / launch c
   ↑/↓ 移动，Enter 或「进入」确认，双击某行直接进入；输入变化后选中项回到第一项。
 - 进入：不在列表中的先 `addPeer`；取该实体 active 会话中 `lastActiveAt` 最大的一个（`latestActiveSession`），没有会话时走默认会话规则
   （`ensureDefaultSession`，按需创建 native 会话）。这与点击实体行不同：实体行打开默认会话（群为主会话，Agent 见 §3.3.7）。
+- 与个人首次发起原生私聊时，自动登记 `dm:<对方 DID>`。发送时省略 `to_session`，双方各自的默认私聊同时承载普通消息和好友申请。已归档的默认私聊保持归档，手动新建的会话使用独立 ID。
 
 **新建会话**（`SessionDialogs.tsx`）：
 
@@ -1500,7 +1501,7 @@ export type UiSessionStateKey = keyof z.infer<typeof uiSessionStateSchema>
 - **实体详情「关系」**（`RelationSection`）：人和 Agent 显示完整的 `RelationBadge` 与 `RelationActions`（含解除好友、删除联系人），并可「在“我的网络”中打开」（`openMyNetwork({ entity })`）。群、服务、系统通知和 Agent 观察不显示。删除联系人的确认框有「同时删除与此联系人的会话」，默认不勾选：只删联系人时会话与历史保留；勾选时 `removeContact(did, { deleteSessions: true })` 在删除联系人后对本人与对方的每个非群会话（按投影归属，包括别名）调用 `msg.delete_session`，再由 `store.contactRemoved` 把该实体移出列表；正打开它时视图关闭。msg-center 在成为好友和删除联系人时把对方留在消息请求里的记录结清到 INBOX，删除后不会凭空出现请求或未读。
 - **好友请求卡片**：`machine.intent = 'buckyos.friend'`、`data.action = 'request'` 的消息（`friendNotice.ts`）渲染为卡片，状态取 `contact.list_friend_requests` 中同 `request_id` 的记录（`pending` / `accepted` / `ignored` / `rejected` / `cancelled` / `expired`），本人收到的待处理请求可接受 / 忽略 / 屏蔽（屏蔽先 `ignore` 再 `block_contact`），本人发出的可撤回。accept / reject / cancel / remove 不留邮箱记录。
 
-当前改变联系人准入并不会迁移旧 REQUEST_BOX 记录；请求计数仍按记录统计，横幅只按关系决定是否出现。群发言、成员管理等权限仍通过 GroupMgr 判断，不能从好友关系或 native 连接推导。
+单独允许消息时，旧请求仍在 `REQUEST_BOX` 中。成为好友或删除联系人后，移入 `INBOX` 的记录有新的 `record_id`。同一会话的时间线按 `msg_id` 用收件记录替换对应的请求记录，即使旧分页稍后返回也只显示一次。请求计数归零时，刷新范围覆盖已加载的请求记录。群发言、成员管理等权限仍通过 GroupMgr 判断，不能从好友关系或 native 连接推导。
 
 **新联系人与未知 DID**：store `addPeer(context, did, { name?, type? })` 把没有会话的 DID 列为实体（api：`OwnerData.peers` 进入投影，非 tunnel DID 视为 `managed`；mock：同样记在内存，有会话后从会话恢复）。launch / 路由带陌生 DID（例如 My Network 的「发消息」）时先 `addPeer` 再按默认会话规则创建 native 会话；「发起聊天」对话框（§4.1.2）里经 `contact.lookup` 找到的人、群聊里点头像后「发消息」的人，同样先 `addPeer` 再打开。
 

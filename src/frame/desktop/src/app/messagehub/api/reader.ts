@@ -113,9 +113,17 @@ export function upsertMessages(history: SessionHistory, incoming: readonly Messa
   }
   // An accepted local send is replaced by its stored record once present.
   const storedMsgIds = new Set<string>()
-  for (const message of byId.values()) { const meta = recordMeta(message); if (meta) storedMsgIds.add(meta.msgId) }
+  const inboxMsgIds = new Set<string>()
+  for (const message of byId.values()) {
+    const meta = recordMeta(message)
+    if (!meta) continue
+    storedMsgIds.add(meta.msgId)
+    if (meta.boxKind === 'INBOX') inboxMsgIds.add(meta.msgId)
+  }
   for (const [id, message] of byId) {
-    if (typeof message.ui_sent_msg_id === 'string' && storedMsgIds.has(message.ui_sent_msg_id)) { byId.delete(id); changed = true }
+    const meta = recordMeta(message)
+    const settled = meta?.boxKind === 'REQUEST_BOX' && inboxMsgIds.has(meta.msgId)
+    if (settled || (typeof message.ui_sent_msg_id === 'string' && storedMsgIds.has(message.ui_sent_msg_id))) { byId.delete(id); changed = true }
   }
   const patched = Object.keys(patch).some(key => (patch as Record<string, unknown>)[key] !== (history as unknown as Record<string, unknown>)[key])
   if (!changed && !patched) return history

@@ -39,5 +39,9 @@ async function resolveDefaultSession(store: DefaultSessionStore, context: Messag
     .filter(choice => entity.type !== 'agent' || choice.binding.kind === 'native')
     .filter(choice => !creationReason(context, entity, choice.binding))
   const connection = choices.find(choice => choice.binding.kind === 'native') ?? choices[0]
-  return connection ? store.create(context, { entityId, title: '', connection: connection.id }) : null
+  if (!connection) return null
+  const directId = `dm:${entityId}`
+  const direct = entity.type === 'person' && connection.binding.kind === 'native'
+    && !store.sessions(context, entityId).some(session => session.id === directId)
+  return store.create(context, { entityId, title: '', connection: connection.id }, direct ? directId : undefined)
 }

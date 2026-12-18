@@ -311,6 +311,75 @@ async fn friend_requests_flow_inside_one_zone() {
 }
 
 #[tokio::test]
+async fn accepting_a_friend_keeps_the_first_image_and_text_in_one_direct_session() {
+    use ndn_lib::{MsgContentFormat, RefItem, RefRole, RefTarget};
+
+    let alice = user("alice", "z.example");
+    let bob = user("bob", "z.example");
+    let (c, _tmp) = open("first-dm", "z.example", &[alice.clone(), bob.clone()]).await;
+    let create = buckyos_api::MsgCenterCreateSessionReq::from_json(json!({
+        "owner": alice, "peer_did": bob, "session_id": format!("dm:{}", bob.to_string()),
+        "binding": {"kind": "native", "targetDid": bob}, "origin": "manual"
+    }))
+    .unwrap();
+    c.handle_create_session(create, RPCContext::default()).await.unwrap();
+
+    let file = ndn_lib::build_named_object_by_json("file", &json!({"name":"photo.png"})).0;
+    let image = MsgContent {
+        format: Some(MsgContentFormat::ImagePng),
+        refs: vec![RefItem {
+            role: RefRole::Input,
+            target: RefTarget::DataObj { obj_id: file, uri_hint: None },
+            label: Some("photo.png".into()),
+        }],
+        ..Default::default()
+    };
+    let text = MsgContent { content: "33".into(), ..Default::default() };
+    let mut ids = Vec::new();
+    for (created_at_ms, content) in [(1, image), (2, text)] {
+        let msg = MsgObject {
+            from: alice.clone(),
+            to: vec![bob.clone()],
+            kind: MsgObjKind::Chat,
+            created_at_ms,
+            content,
+            ..Default::default()
+        };
+        let post = c.handle_post_send(msg, None, RPCContext::default()).await.unwrap();
+        assert!(post.ok, "{:?}", post.reason);
+        ids.push(post.msg_id.to_string());
+    }
+    assert_eq!(pump(&c).await, 2);
+    assert_eq!(dm_counts(&c, &bob, &alice).await, (2, 2));
+    let request = send_request(&c, &alice, &bob).await.request.unwrap();
+    ids.push(request.msg_id.unwrap());
+    let (pending, unread) = dm_counts(&c, &bob, &alice).await;
+    assert_eq!(pending, 3);
+    respond(&c, &bob, &request.request_id, "accept").await;
+
+    for (owner, peer, kind, expected_unread) in [
+        (&alice, &bob, MailboxKind::Sent, 0),
+        (&bob, &alice, MailboxKind::Inbox, unread),
+    ] {
+        let sessions = c
+            .list_sessions_scoped(owner.clone(), None, None, None, None, None, None)
+            .await
+            .unwrap()
+            .items;
+        assert_eq!(sessions.len(), 1);
+        let session = &sessions[0];
+        assert_eq!(session.session_id, format!("dm:{}", peer.to_string()));
+        assert_eq!((session.request_count, session.unread_count), (0, expected_unread));
+        let page = c
+            .list_session_scoped(owner.clone(), session.session_id.clone(), None, None, None, Some(false), None)
+            .await
+            .unwrap();
+        assert!(page.items.iter().all(|item| item.box_kind == kind));
+        assert_eq!(page.items.iter().map(|item| item.msg_id.to_string()).collect::<Vec<_>>(), ids);
+    }
+}
+
+#[tokio::test]
 async fn ignore_cancel_block_and_cooldown() {
     let zone = "z.example";
     let bob = user("bob", zone);

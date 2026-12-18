@@ -136,6 +136,26 @@ Deno.test('timeline items keep record context, placeholders and upsert / remove 
   equal(removeMessage(read, 'nope') === read, true)
 })
 
+Deno.test('settling requests replaces only the matching requests, even when a stale page arrives last', () => {
+  const peer = 'did:bns:alice'
+  const message = (id: string, box: SessionMessageItem['box_kind'], msg: MessageObject) => itemToMessage({
+    record_id: `${owner}|${box}|${id}|inbox`, msg_id: id, direction: box === 'SENT' ? 'out' : 'in',
+    box_kind: box, sort_key: msg.created_at_ms, from: msg.from, to: msg.to[0], msg,
+  }, owner, `dm:${peer}`, undefined, 'Unavailable')
+  const photo = chat(peer, [owner], '', 1, { content: { format: 'image/png', refs: [{ role: 'input', target: { type: 'data_obj', obj_id: 'cyfile:photo' } }] } })
+  const text = chat(peer, [owner], '33', 2)
+  const request = chat(peer, [owner], '', 3, { kind: 'operation', content: { machine: { intent: 'buckyos.friend', data: { action: 'request', request_id: 'fr' } } } })
+  const messages = [photo, text, request]
+  const pending = messages.map((msg, index) => message(String(index), 'REQUEST_BOX', msg))
+  const inbox = messages.map((msg, index) => message(String(index), 'INBOX', msg))
+  const repeated = message('another', 'REQUEST_BOX', text)
+  const sent = message('out', 'SENT', chat(owner, [peer], '33', 4))
+  const before = upsertMessages(emptyHistory, [...pending, repeated, sent])
+  const after = upsertMessages(before, inbox)
+  equal(after.messages, [inbox[0], inbox[1], repeated, inbox[2], sent])
+  equal(upsertMessages(after, pending).messages, after.messages)
+})
+
 Deno.test('attachment-only protocol objects survive timeline loading and session previews', () => {
   const message = chat(owner, [peerEndpoint], '', 10, {
     content: { format: 'text/plain', refs: [{ role: 'input', label: 'photo.png', target: { type: 'data_obj', obj_id: 'cyfile:photo' } }] },

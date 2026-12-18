@@ -334,11 +334,15 @@ export class MessageHubApiStore implements MessageHubStore {
         data.groups = groups
         data.contacts = people.contacts
         data.agentDids = people.agentDids
+        const pending = new Set(data.summaries.filter(item => item.request_count > 0).map(item => item.session_id))
         data.summaries = page.items ?? []
         this.reconcileGroupInvitations(data, context.ownerDid)
         data.nextCursor = page.next_cursor_updated_at_ms !== undefined && page.next_cursor_session_id !== undefined ? { value: page.next_cursor_updated_at_ms, sessionId: page.next_cursor_session_id } : undefined
         data.status = { phase: 'ready' }
         this.bump(data)
+        for (const summary of data.summaries) {
+          if (summary.request_count === 0 && pending.has(summary.session_id)) void this.reconcileTail(context, summary.session_id)
+        }
       } catch (error) {
         if (data.epoch !== epoch) return
         const apiError = error instanceof MessageHubApiError ? error : new MessageHubApiError(error instanceof Error ? error.message : String(error))
@@ -825,7 +829,12 @@ export class MessageHubApiStore implements MessageHubStore {
     if (!history?.loaded) return
     const epoch = data.epoch
     const newest = newestRecord(history)
+    const settled = data.summaries.find(summary => summary.session_id === sessionId)?.request_count === 0
+      ? history.messages.find(message => recordMeta(message)?.boxKind === 'REQUEST_BOX')
+      : undefined
+    const oldestRequest = settled && recordMeta(settled)
     const reached = (item: SessionMessageItem) => newest !== undefined && (item.sort_key < newest.sortKey || (item.sort_key === newest.sortKey && item.record_id <= newest.recordId))
+    const caughtUp = oldestRequest ? (item: SessionMessageItem) => item.sort_key < oldestRequest.sortKey || item.msg_id === oldestRequest.msgId : reached
     try {
       const items: SessionMessageItem[] = []
       let cursor: { sortKey: number; recordId: string } | undefined
@@ -836,7 +845,7 @@ export class MessageHubApiStore implements MessageHubStore {
         const pageItems = result.items ?? []
         items.push(...pageItems)
         cursor = result.next_cursor_sort_key !== undefined && result.next_cursor_record_id !== undefined ? { sortKey: result.next_cursor_sort_key, recordId: result.next_cursor_record_id } : undefined
-        if (!cursor || pageItems.some(reached)) { joined = true; break }
+        if (!cursor || pageItems.some(caughtUp)) { joined = true; break }
         if (!newest) break
       }
       const messages = this.pageMessages(context, sessionId, items)
@@ -1075,7 +1084,7 @@ export class MessageHubApiStore implements MessageHubStore {
   saveDraft(context: MessageHubContext, sessionId: string, value: string) { this.requireOwn(context); return this.local.update(next => { next.drafts[viewerSessionKey(context, sessionId)] = value }) }
   saveAttachments(context: MessageHubContext, sessionId: string, attachments: ComposerAttachmentInput[]) { this.requireOwn(context); return this.local.update(next => { next.draftAttachments[viewerSessionKey(context, sessionId)] = attachments }) }
 
-  async create(context: MessageHubContext, input: z.infer<typeof createSessionSchema>): Promise<Session> {
+  async create(context: MessageHubContext, input: z.infer<typeof createSessionSchema>, sessionId?: string): Promise<Session> {
     this.requireOwn(context)
     const values = createSessionSchema.parse(input)
     const entity = this.findEntity(context, values.entityId)
@@ -1091,12 +1100,15 @@ export class MessageHubApiStore implements MessageHubStore {
     const agent = this.isAgentOf(context, entity)
     const setDefault = agent && values.setDefault === true
     const memoryMode = agent && values.memoryMode && values.memoryMode !== 'normal' ? values.memoryMode : undefined
-    const state = await createSession({ owner: context.ownerDid, peer_did: entity.id, title: values.title || undefined, binding: { kind: 'native', targetDid: binding.targetDid }, origin: 'manual', ...(setDefault ? { set_default: true } : {}), ...(memoryMode ? { memory_mode: memoryMode } : {}) })
+    const state = await createSession({ owner: context.ownerDid, peer_did: entity.id, session_id: sessionId, title: values.title || undefined, binding: { kind: 'native', targetDid: binding.targetDid }, origin: 'manual', ...(setDefault ? { set_default: true } : {}), ...(memoryMode ? { memory_mode: memoryMode } : {}) })
     if (data.epoch !== epoch) throw new Error('context_changed')
     if (setDefault) this.rememberDefault(data, entity.id, { session_id: state.session_id, platform: 'native', to: context.ownerDid, to_session: state.session_id, set_at_ms: state.created_at_ms })
-    this.mergeSummaries(data, [{ session_id: state.session_id, unread_count: 0, updated_at_ms: state.updated_at_ms, last_activity_ms: state.created_at_ms, request_count: 0, lifecycle: 'active', state }])
-    data.histories.set(viewerSessionKey(context, state.session_id), { ...emptyHistory, loaded: true })
-    data.historyStatus.set(state.session_id, 'ready')
+    const existing = data.summaries.find(summary => summary.session_id === state.session_id)
+    this.mergeSummaries(data, [{ session_id: state.session_id, unread_count: 0, updated_at_ms: state.updated_at_ms, last_activity_ms: state.created_at_ms, request_count: 0, ...existing, lifecycle: state.lifecycle, state }])
+    if (!sessionId) {
+      data.histories.set(viewerSessionKey(context, state.session_id), { ...emptyHistory, loaded: true })
+      data.historyStatus.set(state.session_id, 'ready')
+    }
     this.bump(data)
     // The session exists from here on: a description that could not be saved is not a failed creation (it can be set in the session details).
     if (values.description) await this.updatePreferences(context, state.session_id, { description: values.description }).catch(error => console.warn('MessageHub session description not saved.', error))

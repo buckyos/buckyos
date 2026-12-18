@@ -108,7 +108,7 @@ export interface MessageHubStore {
   saveDraft(context: MessageHubContext, sessionId: string, value: string): Promise<void>
   saveAttachments(context: MessageHubContext, sessionId: string, attachments: ComposerAttachmentInput[]): Promise<void>
   /** A session created for an entity that is muted as a whole (every session of it is) starts muted. */
-  create(context: MessageHubContext, input: z.infer<typeof createSessionSchema>): Promise<Session>
+  create(context: MessageHubContext, input: z.infer<typeof createSessionSchema>, sessionId?: string): Promise<Session>
   manage(context: MessageHubContext, sessionId: string, action: ManageAction): Promise<void>
   preferences(context: MessageHubContext, sessionId: string): SessionPreferences
   /** Loads the owner's preferences (title, pinned, muted) of these sessions once; `preferences` reads them. */

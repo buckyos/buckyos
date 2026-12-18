@@ -594,7 +594,7 @@ export class MessageHubMockStore implements MessageHubStore {
   saveDraft(context: MessageHubContext, id: string, value: string) {
     return this.mutate(next => { this.requireOwn(context); this.requireSession(next, context, id); next.drafts[viewerSessionKey(context, id)] = value }, false)
   }
-  create(context: MessageHubContext, input: z.infer<typeof createSessionSchema>) {
+  create(context: MessageHubContext, input: z.infer<typeof createSessionSchema>, sessionId?: string) {
     const inheritMute = this.entities(context).find(item => item.id === input.entityId)?.isMuted === true
     return this.mutate(next => {
       this.requireOwn(context)
@@ -606,7 +606,7 @@ export class MessageHubMockStore implements MessageHubStore {
       const binding = this.connections(context, entity.id).find(choice => choice.id === values.connection)?.binding
       const reason = creationReason(context, entity, binding)
       if (reason || !binding) throw Error(reason)
-      const session = this.addSession(next, context, entity, binding, values.title, values.description ?? '')
+      const session = this.addSession(next, context, entity, binding, values.title, values.description ?? '', sessionId)
       if (entity.type === 'agent') {
         if (values.memoryMode && values.memoryMode !== 'normal') session.memoryMode = values.memoryMode
         if (values.setDefault) next.defaults = { ...next.defaults, [sessionKey(context.ownerDid, entity.id)]: { session: sessionKey(context.ownerDid, session.id) } }
@@ -615,8 +615,8 @@ export class MessageHubMockStore implements MessageHubStore {
       return session
     })
   }
-  private addSession(next: Snapshot, context: MessageHubContext, entity: Entity, binding: SessionBinding, title: string, description: string): Session {
-    const now = this.now(), id = crypto.randomUUID()
+  private addSession(next: Snapshot, context: MessageHubContext, entity: Entity, binding: SessionBinding, title: string, description: string, id: string = crypto.randomUUID()): Session {
+    const now = this.now()
     const session: Session = { id, ownerDid: context.ownerDid, entityId: entity.id, title: entity.name, type: 'chat', binding: binding.kind === 'tunnel' ? { ...binding, remoteContextId: id } : binding, source: binding.kind === 'tunnel' ? binding.connectionName.split(' · ')[0].toLowerCase() : 'buckyos', origin: 'manual', lifecycle: 'active', createdAt: now, lastActiveAt: now, unreadCount: 0, shared: { title, description, updatedAt: now }, members: { [context.ownerDid]: { nickname: 'Me', updatedAt: now }, [entity.id]: { nickname: entity.name, updatedAt: now } } }
     next.sessions[sessionKey(context.ownerDid, id)] = session
     return session

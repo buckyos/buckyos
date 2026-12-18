@@ -20,8 +20,8 @@ function range(start: number, count: number) {
   return Array.from({ length: count }, (_, offset) => record(start + offset))
 }
 
-async function fixture(run: (store: MessageHubApiStore, backend: { records: MailboxRecord[]; pages: number }) => Promise<void>) {
-  const backend = { records: range(1000, 10), pages: 0 }
+async function fixture(run: (store: MessageHubApiStore, backend: { records: MailboxRecord[]; pages: number }) => Promise<void>, records = range(1000, 10)) {
+  const backend = { records, pages: 0 }
   const saved = { getCurrentIdentity: buckyos.getCurrentIdentity, getAccountInfo: buckyos.getAccountInfo, getServiceRpcClient: buckyos.getServiceRpcClient, createEventReader: buckyos.createEventReader }
   buckyos.getCurrentIdentity = async () => ({ kind: 'anonymous' })
   buckyos.getAccountInfo = async () => ({ user_id: 'me', user_name: 'Me', session_token: 'test-only' })
@@ -35,7 +35,7 @@ async function fixture(run: (store: MessageHubApiStore, backend: { records: Mail
       const sorted = [...backend.records].sort((a, b) => b.sort_key - a.sort_key)
       if (method === 'msg.list_sessions') {
         const last = sorted[0]
-        const summary: SessionSummary = { session_id: session, unread_count: sorted.length, updated_at_ms: last.updated_at_ms, last_activity_ms: last.sort_key, request_count: 0, lifecycle: 'active', last_record: { record: { ...last }, msg: { from: peer, to: [owner], kind: 'chat', created_at_ms: last.sort_key, content: { content: last.record_id } } } }
+        const summary: SessionSummary = { session_id: session, unread_count: sorted.length, updated_at_ms: last.updated_at_ms, last_activity_ms: last.sort_key, request_count: sorted.filter(item => item.box_kind === 'REQUEST_BOX').length, lifecycle: 'active', last_record: { record: { ...last }, msg: { from: peer, to: [owner], kind: 'chat', created_at_ms: last.sort_key, content: { content: last.record_id } } } }
         return { items: [summary] }
       }
       if (method === 'msg.list_session') {
@@ -77,6 +77,21 @@ async function activate(store: MessageHubApiStore, backend: { pages: number }, p
   try { await settle(() => backend.pages >= pages) } finally { stop() }
   await new Promise(resolve => setTimeout(resolve, 0))
 }
+
+Deno.test('accepting a friend refreshes cached request records beyond the first tail page', async () => {
+  const inbox = range(1000, 40)
+  const requests = inbox.map(item => ({ ...item, record_id: `request:${item.record_id}`, box_kind: 'REQUEST_BOX' as const }))
+  await fixture(async (store, backend) => {
+    const context = store.defaultContext()
+    backend.records = inbox
+    await store.ensureOwner(context, true)
+    await settle(() => backend.pages >= 2)
+    const reader = store.reader(context, session)
+    const messages = await reader.readRange(0, reader.totalCount)
+    equal(messages.map(item => recordMeta(item)?.recordId), inbox.map(item => item.record_id))
+    equal(messages.every(item => recordMeta(item)?.boxKind === 'INBOX'), true)
+  }, requests)
+})
 
 Deno.test('opening a cached session reads what arrived while another session was open', async () => {
   await fixture(async (store, backend) => {

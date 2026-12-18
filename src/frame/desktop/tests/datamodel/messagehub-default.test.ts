@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import { buckyos } from 'buckyos'
+import { buckyos, type ndn } from 'buckyos'
 import { MessageHubApiStore } from '../../src/app/messagehub/api/store.ts'
 import type { DefaultSession, PeerConversations, SessionSummary } from '../../src/app/messagehub/datamodel/sessionApi.ts'
 import { readingContext } from '../../src/app/messagehub/sessionModel.ts'
@@ -30,7 +30,7 @@ interface Backend {
 }
 
 async function fixture(run: (store: MessageHubApiStore, backend: Backend) => Promise<void>) {
-  const backend: Backend = { summaries: [summary('A', 10, 100), summary('B', 20, 900), summary('C', 5, 800)], conversations: { conversations: [] }, answer: { default: native('A', { automatic: true }) }, uiState: {}, calls: [], failDefault: false }
+  const backend: Backend = { summaries: [summary('A', 10, 100), summary('B', 20, 900), summary('C', 5, 800)], conversations: { conversations: [] }, answer: { default: native('A') }, uiState: {}, calls: [], failDefault: false }
   const saved = { getCurrentIdentity: buckyos.getCurrentIdentity, getAccountInfo: buckyos.getAccountInfo, getServiceRpcClient: buckyos.getServiceRpcClient }
   const stateOf = (id: unknown) => backend.summaries.find(item => item.session_id === id)!.state!
   buckyos.getCurrentIdentity = async () => ({ kind: 'anonymous' })
@@ -57,7 +57,18 @@ async function fixture(run: (store: MessageHubApiStore, backend: Backend) => Pro
       if (method === 'msg.list_conversations') { const value = structuredClone(backend.conversations); await backend.beforeConversations?.(); return value }
       if (method === 'msg.get_session_state') return structuredClone(backend.summaries.find(item => item.session_id === input.session_id)?.state ?? null)
       if (method === 'msg.set_default_session') return input.to === owner ? native(String(input.to_session)) : { ...telegram, set_at_ms: 1 }
-      if (method === 'msg.create_session') { backend.summaries.push(summary('new', 2000, 2000)); return { ...stateOf('new'), ...(input.memory_mode ? { memory_mode: input.memory_mode } : {}) } }
+      if (method === 'msg.create_session') {
+        const created = summary(String(input.session_id ?? 'new'), 2000, 2000)
+        created.state!.peer_did = String(input.peer_did)
+        backend.summaries.push(created)
+        return { ...created.state, ...(input.memory_mode ? { memory_mode: input.memory_mode } : {}) }
+      }
+      if (method === 'msg.post_send') return { ok: true, msg_id: 'photo' }
+      if (method === 'msg.list_session') {
+        const msg = methods(backend, 'msg.post_send')[0]?.[1].msg as ndn.MsgObject | undefined
+        if (!msg || (msg.to_session ?? `dm:${msg.to[0]}`) !== input.session_id) return { items: [] }
+        return { items: [{ record_id: 'sent-photo', msg_id: 'photo', direction: 'out', box_kind: 'SENT', sort_key: msg.created_at_ms, from: owner, to: msg.to[0], msg }] }
+      }
       if (method === 'msg.restore_session') return { ...stateOf(input.session_id), lifecycle: 'active' }
       if (method === 'msg.delete_session') return { ...stateOf(input.session_id), registered: false }
       throw Error(`Unexpected RPC ${method}`)
@@ -72,6 +83,35 @@ async function fixture(run: (store: MessageHubApiStore, backend: Backend) => Pro
   }
 }
 const methods = (backend: Backend, ...names: string[]) => backend.calls.filter(([method]) => names.includes(method))
+
+Deno.test('the first native chat with a person uses the same DM as a friend request, manual sessions stay separate', () => fixture(async (store, backend) => {
+  const context = store.defaultContext()
+  const peer = 'did:bns:nina'
+  store.addPeer(context, peer, { type: 'person' })
+  equal((await store.ensureDefaultSession(context, peer))?.id, `dm:${peer}`)
+  equal((await store.ensureDefaultSession(context, peer, { writable: true }))?.id, `dm:${peer}`)
+  const photo: ndn.MsgObject = { kind: 'chat', from: owner, to: [peer], created_at_ms: 1, content: { format: 'image/png', refs: [{ role: 'input', target: { type: 'data_obj', obj_id: 'cyfile:photo' } }] } }
+  await store.forward(context, `dm:${peer}`, photo, undefined)
+  const sent = methods(backend, 'msg.post_send').map(([, input]) => input.msg as ndn.MsgObject)
+  equal(sent.map(msg => [msg.to, msg.to_session, msg.content.refs]), [[[peer], undefined, photo.content.refs]])
+  const reader = store.reader(context, `dm:${peer}`)
+  equal((await reader.readRange(0, reader.totalCount)).map(msg => msg.ui_message_id), ['sent-photo'])
+  const extra = await store.create(context, { entityId: peer, title: 'Photos', connection: 'native' })
+  equal(extra.id, 'new')
+  equal(methods(backend, 'msg.create_session').map(([, input]) => input.session_id), [`dm:${peer}`, undefined])
+  equal(store.sessions(context, peer).length, 2)
+}))
+
+Deno.test('opening a person with an archived DM leaves that conversation archived', () => fixture(async (store, backend) => {
+  const context = store.defaultContext()
+  const peer = 'did:bns:nina'
+  const archived = summary(`dm:${peer}`, 50, 1000, 'archived')
+  archived.state!.peer_did = peer
+  backend.summaries.push(archived)
+  await store.ensureOwner(context, true)
+  equal((await store.ensureDefaultSession(context, peer))?.id, 'new')
+  equal(store.sessions(context, peer, 'archived').map(session => session.id), [`dm:${peer}`])
+}))
 
 Deno.test('the main entry opens what msg-center answers, listed here even from a page that is not loaded', () => fixture(async (store, backend) => {
   const context = store.defaultContext()
