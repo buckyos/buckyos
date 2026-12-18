@@ -1980,7 +1980,10 @@ mod owner_session_tests {
         .await;
         assert_eq!(active.items.len(), 1);
         assert_eq!(active.items[0].unread_count, 1);
-        assert_eq!(active.items[0].last_activity_ms, watermark + 10);
+        // Its sender stamped it ahead of this node: it sorts at its arrival,
+        // still past the watermark.
+        let activity = active.items[0].last_activity_ms;
+        assert!(activity > watermark && activity <= watermark + 10, "{activity}");
         assert_eq!(timeline_len(&center, &owner, &session_id).await, 1);
     }
 
@@ -2191,6 +2194,7 @@ mod owner_session_tests {
         // The first message targets the session via to_session and lands there.
         let mut msg = chat_at(&owner, vec![agent.clone()], "hello", 4_000_000);
         msg.to_session = Some(first.session_id.clone());
+        let sent_at = MessageCenter::now_ms();
         let post = center.handle_post_send(msg, None, ctx()).await.unwrap();
         assert!(post.ok, "{:?}", post.reason);
         assert_eq!(timeline_len(&center, &owner, &first.session_id).await, 1);
@@ -2208,7 +2212,8 @@ mod owner_session_tests {
             .iter()
             .find(|i| i.session_id == first.session_id)
             .unwrap();
-        assert_eq!(joined.last_activity_ms, 4_000_000);
+        // What one sends sorts at its arrival, not at the device's stamp.
+        assert!(joined.last_activity_ms >= sent_at, "{}", joined.last_activity_ms);
         assert_eq!(
             joined.last_record.as_ref().unwrap().record.box_kind,
             MailboxKind::Sent
@@ -4054,6 +4059,214 @@ async fn private_edit_is_validated_on_the_receiving_side() {
         .await,
         "not-found",
     );
+}
+
+/// #874: the user's device clock may run ahead of or behind the Zone; a
+/// question still sorts before the Agent's placeholder, its edit and a
+/// direct answer, and after the answer it follows.
+mod sender_clock {
+    use super::*;
+    use ndn_lib::{MsgRelType, MsgRelation, ObjId};
+    use std::time::Duration;
+
+    const SKEW_MS: i64 = 10_000;
+
+    struct Chat {
+        center: MessageCenter,
+        _tmp: TempDir,
+        owner: DID,
+        agent: DID,
+    }
+
+    impl Chat {
+        async fn new(tag: &str) -> Self {
+            let (center, tmp) = new_center(tag).await;
+            center.set_message_hub_did(DID::new("bns", "hub"));
+            let owner = DID::new("bns", "player");
+            let agent = DID::new("bns", "jarvis");
+            center
+                .handle_grant_temporary_access(
+                    vec![agent.clone()],
+                    "clock".to_string(),
+                    3600,
+                    Some(owner.clone()),
+                    ctx(),
+                )
+                .await
+                .unwrap();
+            Self {
+                center,
+                _tmp: tmp,
+                owner,
+                agent,
+            }
+        }
+
+        /// The user's device posts a question stamped by its own clock.
+        async fn ask(&self, skew_ms: i64) -> ObjId {
+            let mut msg = make_msg(
+                self.owner.clone(),
+                vec![self.agent.clone()],
+                MsgObjKind::Chat,
+            );
+            msg.created_at_ms = MessageCenter::now_ms().saturating_add_signed(skew_ms);
+            let id = msg.gen_obj_id().0;
+            assert!(
+                self.center
+                    .handle_post_send(msg, None, ctx())
+                    .await
+                    .unwrap()
+                    .ok
+            );
+            settle().await;
+            id
+        }
+
+        /// The Agent answers on the Zone's clock: a new message, or an edit
+        /// of its placeholder.
+        async fn answer(&self, edits: Option<&ObjId>) -> ObjId {
+            let mut msg = make_msg(
+                self.agent.clone(),
+                vec![self.owner.clone()],
+                MsgObjKind::Chat,
+            );
+            msg.created_at_ms = MessageCenter::now_ms();
+            msg.relates_to = edits.map(|target| MsgRelation {
+                rel: MsgRelType::Edit,
+                target: target.clone(),
+                key: None,
+            });
+            let id = msg.gen_obj_id().0;
+            let ingress = IngressContext {
+                context_id: Some("clock".to_string()),
+                ..Default::default()
+            };
+            let dispatched = self
+                .center
+                .handle_dispatch(msg, Some(ingress), None, ctx())
+                .await
+                .unwrap();
+            assert!(dispatched.ok);
+            settle().await;
+            id
+        }
+
+        async fn timeline(&self) -> Vec<ObjId> {
+            self.center
+                .handle_list_session(
+                    self.owner.clone(),
+                    format!("dm:{}", self.agent.to_string()),
+                    None,
+                    None,
+                    None,
+                    Some(false),
+                    Some(false),
+                    ctx(),
+                )
+                .await
+                .unwrap()
+                .items
+                .into_iter()
+                .map(|item| item.msg_id)
+                .collect()
+        }
+    }
+
+    /// Records a few milliseconds apart, so no two share a sort key.
+    async fn settle() {
+        tokio::time::sleep(Duration::from_millis(3)).await;
+    }
+
+    #[tokio::test]
+    async fn questions_sort_before_their_answers_whatever_the_device_clock() {
+        for skew in [SKEW_MS, -SKEW_MS] {
+            let chat = Chat::new("clock").await;
+            let mut expected = Vec::new();
+            // Two questions answered through a placeholder and its edit.
+            for _ in 0..2 {
+                let question = chat.ask(skew).await;
+                let placeholder = chat.answer(None).await;
+                let edit = chat.answer(Some(&placeholder)).await;
+                expected.extend([question, placeholder, edit]);
+            }
+            // A direct answer, then a question asked right after it.
+            let question = chat.ask(skew).await;
+            let answer = chat.answer(None).await;
+            let next = chat.ask(skew).await;
+            expected.extend([question, answer, next]);
+            assert_eq!(chat.timeline().await, expected, "device clock {skew:+} ms");
+        }
+    }
+
+    #[tokio::test]
+    async fn stored_future_sort_keys_are_moved_back_to_arrival_on_open() {
+        let (center, tmp) = new_center("clock_migrate").await;
+        let owner = DID::new("bns", "player");
+        let agent = DID::new("bns", "jarvis");
+        center
+            .handle_grant_temporary_access(
+                vec![agent.clone()],
+                "clock".into(),
+                3600,
+                Some(owner.clone()),
+                ctx(),
+            )
+            .await
+            .unwrap();
+        for text in ["direct", "group"] {
+            let mut msg = make_msg(agent.clone(), vec![owner.clone()], MsgObjKind::Chat);
+            msg.content.content = text.to_string();
+            let ingress = IngressContext {
+                context_id: Some("clock".into()),
+                ..Default::default()
+            };
+            center
+                .handle_dispatch(msg, Some(ingress), None, ctx())
+                .await
+                .unwrap();
+        }
+        // What a record of an earlier version holds: a sort key from a
+        // device clock ahead of this node. The second one stands for a
+        // group record, ordered by its host and left as it is.
+        let future = MessageCenter::now_ms() + 60_000;
+        let pool = center.msg_box_db.pool();
+        sqlx::query("UPDATE mailbox_records SET sort_key = ?")
+            .bind(future as i64)
+            .execute(pool)
+            .await
+            .unwrap();
+        let rows: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT record_id, created_at_ms FROM mailbox_records ORDER BY record_id",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 2);
+        let (group_record, _) = &rows[1];
+        sqlx::query("UPDATE mailbox_records SET tags_json = ? WHERE record_id = ?")
+            .bind(r#"["group:did:bns:team","session_seq:7"]"#)
+            .bind(group_record)
+            .execute(pool)
+            .await
+            .unwrap();
+        drop(center);
+
+        let center = open_center_at(&format!(
+            "sqlite:///{}?mode=rwc",
+            tmp.path()
+                .join("msg-center.db")
+                .to_string_lossy()
+                .replace('\\', "/")
+        ))
+        .await;
+        let stored: Vec<(String, i64)> =
+            sqlx::query_as("SELECT record_id, sort_key FROM mailbox_records ORDER BY record_id")
+                .fetch_all(center.msg_box_db.pool())
+                .await
+                .unwrap();
+        assert_eq!(stored[0], (rows[0].0.clone(), rows[0].1));
+        assert_eq!(stored[1], (group_record.clone(), future as i64));
+    }
 }
 
 #[path = "test_app_conversation.rs"]

@@ -1333,7 +1333,7 @@ export type ConversationComposerSubmitPayload = ComposerDraft
   输入法组合中的 Enter 不提交。
 - 语音与表情（2026-10-19，§3.5.7）：空输入框的发送键是麦克风，录音得到的单个附件带 `voice`（`ComposerAttachmentInput.voice`），
   提交时成为 `ConversationComposerSubmitPayload.voice` / `OutgoingPayload.voice`；表情面板把 emoji 插入光标处，与手输文字无区别。
-- 提交即出气泡（2026-10-12）：每次提交带 `localId` 与 `submittedAt`（作为消息 `created_at_ms`，msg-center 以它为 sort_key），
+- 提交即出气泡（2026-10-12）：每次提交带 `localId` 与 `submittedAt`（作为消息 `created_at_ms`，用于显示；msg-center 按到达时间给 SENT 记录 sort_key，见 Message Center.md §2.3），
   Composer 在队列变化时调用 `store.stageOutgoing(context, sessionId, queued)`，队列里尚未发出的每一项立即显示为待发气泡
   （`ui_message_id = pending:<localId>`、`ui_staged`、`ui_delivery_status: 'sending'`，附件消息 `ui_upload.phase = 'queued'`）；
   编辑 / 撤回 / 表情不显示待发气泡。`store.send` 开始后同一气泡转为发送中：附件消息先 `preparing`（HEIC 转换、计算对象 ID）

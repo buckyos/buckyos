@@ -94,6 +94,17 @@ const DELIVERY_COLUMNS: &str = r#"
     updated_at_ms
 "#;
 
+/// Records stored before #874 took the sender's clock as `sort_key` even when
+/// it ran ahead of this Zone; their `created_at_ms` is when they arrived. Group
+/// records (tagged `session_seq:`) keep the host's acceptance order. Runs on
+/// every open and changes nothing once applied.
+const CLAMP_SORT_KEYS_TO_ARRIVAL: &str = r#"
+UPDATE mailbox_records SET sort_key = created_at_ms
+WHERE sort_key > created_at_ms
+  AND box_kind IN ('INBOX', 'SENT', 'REQUEST_BOX')
+  AND tags_json NOT LIKE '%"session_seq:%'
+"#;
+
 impl MsgBoxDbMgr {
     /// Open a pool against `connection`. A new SQLite database is created from
     /// the schema compiled into this version of the service; Postgres also
@@ -122,6 +133,10 @@ impl MsgBoxDbMgr {
         let inner = Arc::new(MsgBoxDbInner { pool, backend });
         let mgr = Self { inner };
         mgr.apply_schema(schema).await?;
+        mgr.pool()
+            .execute(CLAMP_SORT_KEYS_TO_ARRIVAL)
+            .await
+            .map_err(|e| RPCErrors::ReasonError(format!("clamp msg-center sort keys: {e}")))?;
         if backend == RdbBackend::Sqlite {
             mgr.pool()
                 .execute("PRAGMA journal_mode = WAL")

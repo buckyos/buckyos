@@ -169,7 +169,7 @@ pub struct MailboxRecord {
     pub msg_id: ObjId,           // 指向不可变 MsgObject（只存引用，不复制内容）
     pub state: RecipientState,   // 见 §2.5
     pub session_id: Option<String>, // inbox 分区及本地会话投影 key；None 是默认 inbox
-    pub sort_key: u64,           // 排序；普通记录通常 = msg.created_at_ms，群记录见下
+    pub sort_key: u64,           // 排序；普通记录见下，群记录见下
     pub tags: Vec<String>,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
@@ -182,6 +182,8 @@ pub enum MailboxKind {
     REQUEST_BOX,  // 低信任消息暂存：owner 是收件人，待用户确认
 }
 ```
+
+普通记录的排序（#874）：`sort_key` 不晚于记录到达本 Zone 的时间。本 Zone 用户经 `post_send` 发出的 SENT 记录取到达时间；其他记录取 `min(msg.created_at_ms, 到达时间)`。发送端设备时钟快或慢都不会把提问排到 Agent 的占位与回答之后，也不会把它排到它所接着的回答之前；早于删除水位创建的旧消息重放后仍然隐藏。`msg.created_at_ms` 仍是发送端时间，用于显示。早期版本写入、`sort_key` 晚于记录 `created_at_ms` 的非群记录，在 msg-center 打开数据库时改回 `created_at_ms`。
 
 群记录的排序（目标设计，见 [Self-Host-Groupv2 §5.1](<./Self-Host-Groupv2.md>)）：GROUP_INBOX 记录以及由群消息生成的成员投影记录，`sort_key` 取 host 接受消息的时间（单调不减），并另外记录 host 分配的 `group_seq` / `session_seq`；不使用发送方的 `created_at_ms`。跨 Zone 同步按序号分页，晚到的消息不会落在已同步的游标之前。
 

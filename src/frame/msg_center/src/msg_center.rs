@@ -1093,10 +1093,12 @@ impl MessageCenter {
             from_name: None,
             to: record_to,
             session_id,
-            sort_key: if msg.created_at_ms > 0 {
-                msg.created_at_ms
-            } else {
-                now_ms
+            // The sender's clock places a record no later than its arrival
+            // here: a device whose clock runs ahead would otherwise sort its
+            // question after the Agent's answer to it (#874).
+            sort_key: match msg.created_at_ms {
+                0 => now_ms,
+                sent => sent.min(now_ms),
             },
             tags,
             ingress,
@@ -2068,7 +2070,7 @@ impl MessageCenter {
             }
         }
 
-        let sent_record = Self::build_mailbox_record(
+        let mut sent_record = Self::build_mailbox_record(
             author.clone(),
             MailboxKind::Sent,
             &stored_msg,
@@ -2077,6 +2079,10 @@ impl MessageCenter {
             Vec::new(),
             "owner-sent",
         )?;
+        // The author's own Zone orders what they send by when it arrived: a
+        // device clock behind this node would put a question above the
+        // answer it follows (#874). `created_at_ms` stays the device's.
+        sent_record.sort_key = sent_record.created_at_ms;
 
         let now_ms = Self::now_ms();
         let mut delivery_records = Vec::with_capacity(envelopes.len());
