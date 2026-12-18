@@ -4,7 +4,7 @@ import { useRef, useState, type KeyboardEvent } from 'react'
 import { ChevronRight, MessageSquare } from 'lucide-react'
 import { notifyCardPath, type Task } from '../../../api/task_mgr'
 import { Meter, StatusDot } from './taskView'
-import { liveProgress, taskTone, type TaskText } from './taskModel'
+import { isActiveDownload, liveProgress, taskTone, type TaskText } from './taskModel'
 
 interface TaskRowProps {
   task: Task
@@ -99,10 +99,10 @@ export function TaskRow({
             <MessageSquare size={12} strokeWidth={1.75} />
             {text.t('taskCenter.notify.open', 'Handle in MessageHub')}
           </a>
-        ) : progress != null ? (
+        ) : progress != null || isActiveDownload(task) ? (
           <span className="tc-row-progress">
             <Meter value={progress} tone={tone} />
-            <span className="tc-num">{progress}%</span>
+            <span className="tc-num">{progress == null ? '—' : `${progress}%`}</span>
           </span>
         ) : null}
       </span>

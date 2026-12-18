@@ -9,7 +9,7 @@ import { ContentPreview } from '../../../components/ContentPreview'
 import { formatBytes } from '../../../sysdlg/shareFormat'
 import type { TaskCenterNav, TaskCenterPage } from '../components/layout/navigation'
 import { Meter, StatusDot } from '../components/taskView'
-import { taskTone, useTaskText, type TaskText } from '../components/taskModel'
+import { isActiveDownload, taskTone, useTaskText, type TaskText } from '../components/taskModel'
 
 function TaskResults({ task }: { task: Task }) {
   const { t } = useI18n()
@@ -79,18 +79,19 @@ function TaskResults({ task }: { task: Task }) {
 /** The run: one progress readout above the subtasks, drawn as dots on a line. */
 function TaskRun({ task, text, onOpen }: { task: Task; text: TaskText; onOpen: (taskId: string) => void }) {
   const total = task.children.length
-  if (task.progress == null && total === 0) return null
+  const showProgress = task.progress != null || isActiveDownload(task)
+  if (!showProgress && total === 0) return null
   const done = task.children.filter((child) => child.status === 'completed').length
   const tone = taskTone(task)
 
   return (
     <section className="tc-section" data-testid="task-run">
-      {task.progress != null && (
+      {showProgress && (
         <div className={total > 0 ? 'mb-4' : undefined}>
           <div className="mb-2 flex items-baseline justify-between gap-3">
             <span className="tc-num text-[28px] font-medium leading-8">
-              {task.progress}
-              <span className="tc-muted text-base">%</span>
+              {task.progress ?? '—'}
+              <span className={`tc-muted text-base${task.progress == null ? ' invisible' : ''}`}>%</span>
             </span>
             {total > 0 && (
               <span className="tc-muted text-xs">
@@ -245,20 +246,20 @@ export function TaskDetailPage({ taskId, page, variant, onNavigate, onClose }: T
           </p>
         )}
         {task.summary && <p className="tc-muted mt-1 text-sm">{task.summary}</p>}
-        {task.cancellable && (
+        {(task.cancellable || isActiveDownload(task)) && (
           <button
             type="button"
             onClick={() => void cancel()}
-            disabled={canceling}
+            disabled={canceling || !task.cancellable}
             className="tc-btn mt-3"
             data-variant="danger"
             data-testid="task-cancel"
           >
             <CircleStop size={14} strokeWidth={1.75} />
-            {t('taskCenter.detail.cancel', 'Cancel task')}
+            {task.pendingControlAction === 'Cancel' ? t('taskCenter.detail.canceling', 'Canceling…') : t('taskCenter.detail.cancel', 'Cancel task')}
           </button>
         )}
-        {task.pendingControlAction === 'Cancel' && task.status !== 'cancelled' && (
+        {task.pendingControlAction === 'Cancel' && task.status !== 'cancelled' && !isActiveDownload(task) && (
           <p className="tc-muted mt-2 text-xs">{t('taskCenter.detail.canceling', 'Canceling…')}</p>
         )}
         {cancelError && <p className="tc-danger mt-2 text-xs">{cancelError}</p>}
@@ -268,13 +269,13 @@ export function TaskDetailPage({ taskId, page, variant, onNavigate, onClose }: T
 
       <TaskResults key={task.taskId} task={task} />
 
-      {task.download && (
+      {(task.download || isActiveDownload(task)) && (
         <section className="tc-section" data-testid="task-download-info">
           <h3 className="tc-heading">{t('taskCenter.download.section', 'Download')}</h3>
           <dl className="tc-dl">
             <dt>{t('taskCenter.download.url', 'Link')}</dt>
-            <dd>{task.download.url}</dd>
-            {task.download.localPath && (
+            <dd>{task.download?.url ?? '—'}</dd>
+            {task.download?.localPath && (
               <>
                 <dt>{t('taskCenter.download.savedTo', 'Saved to')}</dt>
                 <dd className="tc-mono" data-testid="task-download-path">{task.download.localPath}</dd>
