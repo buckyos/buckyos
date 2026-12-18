@@ -1234,3 +1234,38 @@ async fn management_client_and_server_dispatch_all_canonical_methods() {
         assert_eq!(response.seq, seq as u64);
     }
 }
+
+#[test]
+fn a_route_trace_reads_fields_it_does_not_know_and_omits_unset_ones() {
+    use crate::{RouteFallbackKind, RouteUsecaseLayer};
+    let plain = RouteTrace {
+        final_model: Some("sd@b".into()),
+        ..RouteTrace::default()
+    };
+    assert_eq!(
+        serde_json::to_value(&plain).unwrap(),
+        json!({"attempts": [], "final_model": "sd@b"})
+    );
+    let routed: RouteTrace = serde_json::from_value(json!({
+        "attempts": [],
+        "final_model": "sd@b",
+        "usecase_layer": "app_group",
+        "route_group_ignored": true,
+        "fallback": {"kind": "coverage", "from": "llm.chat", "to": "llm.fallback", "later": 1},
+        "a_later_field": {"any": "shape"}
+    }))
+    .unwrap();
+    assert_eq!(routed.usecase_layer, Some(RouteUsecaseLayer::AppGroup));
+    assert!(routed.route_group_ignored);
+    assert_eq!(routed.fallback.unwrap().kind, RouteFallbackKind::Coverage);
+    for (layer, name) in [
+        (RouteUsecaseLayer::Default, "default"),
+        (RouteUsecaseLayer::Zone, "zone"),
+        (RouteUsecaseLayer::UserGroup, "user_group"),
+        (RouteUsecaseLayer::User, "user"),
+        (RouteUsecaseLayer::AppGroup, "app_group"),
+        (RouteUsecaseLayer::RouteGroup, "route_group"),
+    ] {
+        assert_eq!(serde_json::to_value(layer).unwrap(), json!(name));
+    }
+}

@@ -1729,7 +1729,6 @@ pub enum RouteAttemptOutcome {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
 pub struct RouteTraceAttempt {
     pub step: u32,
     pub exact_model: String,
@@ -1744,7 +1743,6 @@ pub struct RouteTraceAttempt {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
 pub struct RouteTrace {
     #[serde(default)]
     pub attempts: Vec<RouteTraceAttempt>,
@@ -1753,6 +1751,16 @@ pub struct RouteTrace {
     /// Set when the answer did not come from the usecase's own model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback: Option<crate::RouteFallback>,
+    /// The layer whose model the usecase routed to; set when the request
+    /// named a usecase. A request's `route_group` took effect when this is
+    /// `route_group`; with any other layer the group does not set this
+    /// usecase, or its model could not be used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usecase_layer: Option<crate::RouteUsecaseLayer>,
+    /// The request's `route_group` does not exist or is not the caller's own;
+    /// it was routed as if none was given. Both cases read the same.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub route_group_ignored: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

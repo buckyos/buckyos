@@ -1050,7 +1050,7 @@ resolve(用途 U, 调用者 C, 请求 R):
 2. **绑定到 App**：`routing.bindings.set {app_id, group_id}`。这个用户通过该 App（或 Agent；Agent 的 `app_id` 就是 agent_id，它的所有会话共用）发出的调用生效。
 3. **绑定到 LLM 会话**：存在 lib_opendan 的会话配置 `route_group` 里，AICC 不存。lib_opendan 调 AICC 时沿 `parent_session` 链找最近一个设了 `route_group` 的会话，把组 ID 放进请求的 `route_group`（`route.resolve`、`helper.*`）。调用时才查链，所以给父会话改组立刻对已有的子会话生效；子会话自己绑了别的组就用自己的。
 4. 同一个调用同时命中 App 绑定和会话绑定时，会话绑定优先。
-5. 请求里的 `route_group` 不属于这次调用的额度用户时当作没传，trace 标 `route_group_ignored`，不报错（避免把别人的组 ID 当探针）。
+5. 请求里的 `route_group` 不存在或不属于这次调用的额度用户时当作没传，trace 标 `route_group_ignored`，不报错，两种情况不作区分（避免把别人的组 ID 当探针）。这个标记和选出模型的层的类型（`usecase_layer`，不带组 ID）也在调用方拿到的公开 `route_trace` 里（[aicc_api设计.md §3.7](aicc_api设计.md#37-route-trace)），调用方据此判断组是否生效；要求组必须生效的调用方先用 `route.resolve` 检查，AICC 不提供“组无效就报错”的模式。
 6. 删除组时同时删除它的 App 和用户绑定；会话里残留的组 ID 在调用时被忽略并在 trace 标出。
 7. 管理员可以把自己拥有的策略组分配给指定用户（`routing.bindings.set {user_id, group_id}`）。每个用户最多有一个这样的默认组。用途按 §11.2 从低到高合并，个人、App 和会话的设置可以覆盖组中的未锁定项。
 
@@ -1171,7 +1171,7 @@ interface RouteTrace {
     on_unavailable_source: string;
     app_group?: string;
     session_group?: string;
-    route_group_ignored?: boolean;     // 请求的 route_group 不属于调用者，已忽略
+    route_group_ignored?: boolean;     // 请求的 route_group 不存在或不属于调用者，已忽略
     skipped_models?: Array<{
       from: string;                    // 被跳过的层模型
       to: string;                      // 它所在的层
@@ -1248,6 +1248,8 @@ interface UserFacingRouteSummary {
 ```
 
 > 推理响应里的公开 `route_trace`（`buckyos-api` 的 `RouteTrace`：`attempts`、`final_model`）新增类型化字段 `fallback`，形状同上；调用方（xllm、lib_opendan）据此显示警告，不从 `extra` 里猜。`fallback_applied`、`fallback_chain`、`runtime_failover_count` 和 `RouteResolveResponse.fallback_attempts` 已删除。
+>
+> 公开 `route_trace` 另带上面 `usecase` 对象的两项投影：`usecase_layer`（由 `usecase_source` 与 `app_group`、`session_group` 换算成层的类型，不带组 ID）和 `route_group_ignored`，见 [aicc_api设计.md §3.7](aicc_api设计.md#37-route-trace)。组 ID、`skipped_models` 等其余内容只在 `trace.query` 与 `routing.preview` 的 `explain` 里。
 
 > 协议层 `RouteResolveResponse.route_trace` 当前序列化为 JSON `Value` 承载上述字段，尚未提升为对外 typed struct；Rust 内部以结构化 trace 填充。
 

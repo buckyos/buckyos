@@ -369,9 +369,8 @@ impl InferencePort for FakeInference {
             input_limits: Default::default(),
             input_mime_types: Default::default(),
             route_trace: RouteTrace {
-                attempts: Vec::new(),
                 final_model: Some("model-a@primary".to_string()),
-                fallback: None,
+                ..RouteTrace::default()
             },
             inventory_revision: "inventory-1".to_string(),
         })

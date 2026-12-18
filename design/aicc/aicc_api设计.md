@@ -184,7 +184,7 @@ Response：
 说明：
 
 1. `selected_exact_model` 是 AICC 语义下的确定物理模型名，形如 `provider_model_id[:variant]@provider_instance_name`。
-2. `logical_model` 是用途时，模型由调用者的用途表决定：默认 < 管理员层 < 分配给该用户的策略组 < 用户层 < App 绑定的策略组 < 会话绑定的策略组（[aicc_router.md §11.2](aicc_router.md#11-用途表与配置层次)）。可选 `route_group` 是调用者（额度用户）自己的一个路由策略组 ID，通常由 lib_opendan 按会话绑定传入；不属于该用户的组被忽略并在 trace 中标出，不报错。请求不能直接改用途的模型，也不能打开“不可用时”策略。
+2. `logical_model` 是用途时，模型由调用者的用途表决定：默认 < 管理员层 < 分配给该用户的策略组 < 用户层 < App 绑定的策略组 < 会话绑定的策略组（[aicc_router.md §11.2](aicc_router.md#11-用途表与配置层次)）。可选 `route_group` 是调用者（额度用户）自己的一个路由策略组 ID，通常由 lib_opendan 按会话绑定传入；不存在或不属于该用户的组被忽略，不报错，响应的 `route_trace` 标出 `route_group_ignored` 和实际选出模型的层（§3.7）。请求不能直接改用途的模型，也不能打开“不可用时”策略。
 3. `provider_model_id` 是 Provider discovery 返回并用于 wire request 的原始模型名，不得替换为 `origin_model_id`。
 4. `operation` 由 Provider Rules 和 adapter 注册表解析；调用方不能指定任意 operation 或 URL。
 5. `enabled_capabilities` / `disabled_capabilities` 表达本次路由后实际启用 / 禁用的能力集合。
@@ -785,11 +785,17 @@ Credit 再按价目表条目（优先）或 `credit_rates` 折算，见 [aicc_us
     "to": "gpt-5.5-mini@sn",
     "policy": "next_model",
     "reason": "timeout"
-  }
+  },
+  "usecase_layer": "app_group",
+  "route_group_ignored": true
 }
 ```
 
 - `final_model` 是实际执行的精确模型。
+- `usecase_layer` 只在请求的是用途时出现，是选出模型的那一层的类型（[aicc_router.md §11.2](aicc_router.md#11-用途表与配置层次)），不带组 ID：`default`（没有层设可用的模型，按逻辑目录默认展开）、`zone`（管理员层）、`user_group`（分配给该用户的策略组）、`user`（用户自己的设置）、`app_group`（用户绑定到调用 App 的组）、`route_group`（请求 `route_group` 指定的组）。同一个组既是 App 的组又被请求指定时报 `route_group`。按“不可用时”策略换了模型时，仍报原来选模型的那一层，换模型看 `fallback`；由兜底 LLM 提供时报 `llm.fallback` 的那一层。
+- `route_group_ignored` 只在为 `true` 时出现：请求的 `route_group` 不存在或不属于调用者，按没传处理。两种情况返回相同，不泄露别人的组。
+- 请求带了有效的 `route_group` 时：`usecase_layer = "route_group"` 表示组生效；其他值表示组里没给这个用途设模型，或组里的模型对这次请求不可用（不在库存、被隐藏或不满足要求），由下层决定。调用方据此区分四种情况：没传组（调用方自己知道）、组生效、组有效但这个用途沿用其他层、组被忽略。
+- 响应结构对未知字段宽容：`buckyos-api` 的 `RouteTrace`、`RouteTraceAttempt`、`RouteFallback` 解析时忽略不认识的字段，以后可以加字段；请求结构仍拒绝未知字段。0.7.0 的 `buckyos-api` 还会拒绝 `route_trace` 里的未知字段，用它解析新版 AICC 响应的 Rust 调用方需要升级；WebSDK 不受影响。
 - `fallback` 只在回答不是来自用途自己的模型时出现：
   - `kind = "coverage"`：用途没有模型，由兜底 LLM 提供；`from` 是用途（如 `llm.plan`），`to` 是 `llm.fallback`。使用它的会话应显示警告。
   - `kind = "unavailable"`：原模型按“不可用时”策略被替换；`from` 是失败的精确模型，`to` 是实际使用的精确模型，`policy` 是策略，`reason` 是触发类别（如 `timeout`、`provider_unavailable`、`model_unavailable`、`upstream_quota_exhausted`、`quota_denied`、`marked_faulty`）。

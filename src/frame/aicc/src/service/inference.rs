@@ -1244,9 +1244,8 @@ impl InferencePort for RuntimeInferencePort {
                 let response = inference_response(
                     receipt,
                     RouteTrace {
-                        attempts: Vec::new(),
                         final_model: exact_model,
-                        fallback: None,
+                        ..RouteTrace::default()
                     },
                 )?;
                 return self.with_credit_cost(caller, &task_id, response).await;
@@ -2561,10 +2560,13 @@ fn route_response(decision: &RouteDecision) -> RouteResolveResponse {
 }
 
 fn public_route_trace(decision: &RouteDecision) -> RouteTrace {
+    let usecase = decision.trace.usecase.as_ref();
     RouteTrace {
         attempts: Vec::new(),
         final_model: Some(decision.selected.exact_model.clone()),
         fallback: decision.trace.fallback.clone(),
+        usecase_layer: usecase.map(crate::routing::UsecaseTrace::layer),
+        route_group_ignored: usecase.is_some_and(|usecase| usecase.route_group_ignored),
     }
 }
 

@@ -13,7 +13,8 @@ use super::policy::QuotaSource;
 use super::{FallbackTraceStep, RouteDecision, Router, RoutingError, RoutingRequest, UsecaseTrace};
 use crate::model::ExactModelName;
 use buckyos_api::{
-    AiccUsecaseRoutes, OnUnavailable, RouteFallback, RouteFallbackKind, AICC_FALLBACK_LLM,
+    AiccUsecaseRoutes, OnUnavailable, RouteFallback, RouteFallbackKind, RouteUsecaseLayer,
+    AICC_FALLBACK_LLM,
 };
 use std::collections::BTreeSet;
 
@@ -31,6 +32,29 @@ impl LayerId {
             Self::Zone => "zone".into(),
             Self::User => "user".into(),
             Self::Group(id) => format!("group:{id}"),
+        }
+    }
+}
+
+impl UsecaseTrace {
+    /// The kind of layer that chose the model, for a caller's route trace.
+    /// A group is named by how it applies: the request's `route_group`
+    /// before the App's group before the user's assigned group, since the
+    /// same group may apply more than one way.
+    pub(crate) fn layer(&self) -> RouteUsecaseLayer {
+        let Some(group) = self.usecase_source.strip_prefix("group:") else {
+            return match self.usecase_source.as_str() {
+                "zone" => RouteUsecaseLayer::Zone,
+                "user" => RouteUsecaseLayer::User,
+                _ => RouteUsecaseLayer::Default,
+            };
+        };
+        if self.session_group.as_deref() == Some(group) {
+            RouteUsecaseLayer::RouteGroup
+        } else if self.app_group.as_deref() == Some(group) {
+            RouteUsecaseLayer::AppGroup
+        } else {
+            RouteUsecaseLayer::UserGroup
         }
     }
 }

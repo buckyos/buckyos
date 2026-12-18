@@ -337,6 +337,91 @@ fn a_chosen_model_routes_and_an_unusable_one_follows_the_next_layer() {
 }
 
 #[test]
+fn the_trace_names_the_layer_kind_that_chose_the_model() {
+    let registry = registry(
+        &[
+            inventory("a", &["flux"]),
+            inventory("b", &["sd"]),
+            inventory("c", &["mj"]),
+        ],
+        &[("flux", "flux@a", 3.0), ("sd", "sd@b", 2.0), ("mj", "mj@c", 1.0)],
+    );
+    let policy = engine();
+    let all = runtime(&registry, &[]);
+    let router = Router::new(&registry, &policy, &all);
+    let chosen = |model: Option<&str>| route(model.map(|model| LockedValue::new(model.into())), None);
+    // zone < assigned user group < user < App group < the request's group.
+    let table = |session: Option<&str>, app: bool| {
+        let mut entries = vec![
+            (LayerId::Zone, chosen(Some("flux@a"))),
+            (LayerId::Group("assigned".into()), chosen(Some("sd@b"))),
+            (LayerId::User, chosen(None)),
+        ];
+        if app {
+            entries.push((LayerId::Group("app".into()), chosen(Some("mj@c"))));
+        }
+        if let Some(model) = session {
+            entries.push((LayerId::Group("session".into()), chosen(Some(model))));
+        }
+        let mut table = layers(entries);
+        table.app_group = app.then(|| "app".into());
+        table.session_group = session.map(|_| "session".into());
+        table
+    };
+    let hit = |layers: &UsecaseLayers| {
+        let route = resolve(&router, layers, &request(), true).unwrap();
+        let trace = route.decision.trace.usecase.unwrap();
+        (
+            route.decision.selected.exact_model,
+            trace.layer(),
+            trace.route_group_ignored,
+        )
+    };
+
+    assert_eq!(
+        hit(&table(Some("flux@a"), true)),
+        ("flux@a".into(), RouteUsecaseLayer::RouteGroup, false)
+    );
+    // The request's group sets nothing for this usecase, or its model cannot
+    // be used: the layers below decide, and the trace says which.
+    let mut silent = table(Some("flux@a"), true);
+    silent.layers.last_mut().unwrap().1 = BTreeMap::new();
+    assert_eq!(
+        hit(&silent),
+        ("mj@c".into(), RouteUsecaseLayer::AppGroup, false)
+    );
+    assert_eq!(
+        hit(&table(Some("missing@nowhere"), true)),
+        ("mj@c".into(), RouteUsecaseLayer::AppGroup, false)
+    );
+    assert_eq!(
+        hit(&table(None, false)),
+        ("sd@b".into(), RouteUsecaseLayer::UserGroup, false)
+    );
+    // A group that is not the caller's routes as if none was named.
+    let mut ignored = table(None, true);
+    ignored.route_group_ignored = true;
+    assert_eq!(
+        hit(&ignored),
+        ("mj@c".into(), RouteUsecaseLayer::AppGroup, true)
+    );
+    // The App's own group named again by the request: the request's group.
+    let mut same = layers(vec![(LayerId::Group("g".into()), chosen(Some("sd@b")))]);
+    same.app_group = Some("g".into());
+    same.session_group = Some("g".into());
+    assert_eq!(hit(&same).1, RouteUsecaseLayer::RouteGroup);
+
+    let user = layers(vec![(LayerId::User, chosen(Some("sd@b")))]);
+    assert_eq!(hit(&user).1, RouteUsecaseLayer::User);
+    let zone = layers(vec![(LayerId::Zone, chosen(Some("sd@b")))]);
+    assert_eq!(hit(&zone).1, RouteUsecaseLayer::Zone);
+    assert_eq!(
+        hit(&UsecaseLayers::default()),
+        ("flux@a".into(), RouteUsecaseLayer::Default, false)
+    );
+}
+
+#[test]
 fn the_default_route_ignores_observed_failures_and_is_stable() {
     let registry = registry(
         &[inventory("a", &["flux"]), inventory("b", &["flux"])],

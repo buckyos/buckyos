@@ -92,9 +92,28 @@ pub enum RouteFallbackKind {
     Unavailable,
 }
 
+/// Which layer of the caller's usecase table chose the model
+/// (design/aicc/aicc_router.md §11.2), named by kind: a route trace does not
+/// carry group ids.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RouteUsecaseLayer {
+    /// No layer sets a usable model: the default expansion of the directory.
+    Default,
+    /// The administrator's layer.
+    Zone,
+    /// The routing group assigned to the user.
+    UserGroup,
+    /// The user's own choices.
+    User,
+    /// The group the user bound to the calling App.
+    AppGroup,
+    /// The group the request named in `route_group`.
+    RouteGroup,
+}
+
 /// Why an answer did not come from the usecase's own model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct RouteFallback {
     pub kind: RouteFallbackKind,
     /// The usecase (coverage) or the exact model that failed (unavailable).
