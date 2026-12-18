@@ -1893,6 +1893,46 @@ pub struct ProcessInfo {
     pub command: String,
     pub args: String,
     pub uid: Option<u32>,
+    /// Full executable path on Windows (`Win32_Process.ExecutablePath`).
+    pub executable: Option<String>,
+}
+
+/// The BuckyOS App installs under the root on Windows (`<root>\BuckyOSApp`)
+/// but is a client of the node: stopping the node leaves it running, as
+/// `stop.ps1` and the installer do.
+pub const DESKTOP_CLIENT_EXECUTABLE: &str = "buckyosapp.exe";
+
+pub fn is_desktop_client(executable: &str) -> bool {
+    executable
+        .rsplit(['\\', '/'])
+        .next()
+        .is_some_and(|name| name.eq_ignore_ascii_case(DESKTOP_CLIENT_EXECUTABLE))
+}
+
+/// Processes whose executable lies under `root` on Windows, other than this
+/// process and the BuckyOS App. node_daemon's children (a script App's deno,
+/// tools an Agent runs) carry no BuckyOS process name.
+fn windows_processes_under<'a>(root: &Path, processes: &'a [ProcessInfo]) -> Vec<&'a ProcessInfo> {
+    let mut prefix = root.to_string_lossy().replace('/', "\\");
+    if let Some(rest) = prefix.strip_prefix(r"\\?\") {
+        prefix = rest.to_string();
+    }
+    let prefix = format!("{}\\", prefix.trim_end_matches('\\'));
+    // A drive root would take in every program on the drive.
+    if prefix.matches('\\').count() < 2 {
+        return Vec::new();
+    }
+    processes
+        .iter()
+        .filter(|p| {
+            p.pid != std::process::id()
+                && p.executable.as_deref().is_some_and(|exe| {
+                    exe.get(..prefix.len())
+                        .is_some_and(|head| head.eq_ignore_ascii_case(&prefix))
+                        && !is_desktop_client(exe)
+                })
+        })
+        .collect()
 }
 
 fn normalize_name(value: &str) -> String {
@@ -1950,6 +1990,7 @@ pub fn collect_processes() -> Vec<ProcessInfo> {
                 command,
                 args,
                 uid: fields.first().and_then(|v| v.parse().ok()),
+                executable: None,
             }
         })
         .collect()
@@ -1975,7 +2016,7 @@ fn parse_ps_rows(raw: &str, fields: usize) -> Vec<(u32, Vec<String>, String)> {
 }
 
 fn collect_processes_windows() -> Vec<ProcessInfo> {
-    let script = "Get-CimInstance Win32_Process | Select-Object ProcessId, Name, CommandLine | ConvertTo-Csv -NoTypeInformation";
+    let script = "Get-CimInstance Win32_Process | Select-Object ProcessId, Name, CommandLine, ExecutablePath | ConvertTo-Csv -NoTypeInformation";
     let raw = match run_capture("powershell", &["-NoProfile", "-Command", script]) {
         Some(text) => text,
         None => return Vec::new(),
@@ -2008,6 +2049,7 @@ fn collect_processes_windows() -> Vec<ProcessInfo> {
             command,
             args,
             uid: None,
+            executable: fields.get(3).filter(|path| !path.is_empty()).cloned(),
         });
     }
     out
@@ -3311,7 +3353,8 @@ fn wait_for_node_daemon_exit(host: &NodeHostControlState, timeout_secs: u64) -> 
 
 /// Processes a blackbox stop may act on: on macOS everything of this
 /// installation (bound user, executable under the root); elsewhere the known
-/// BuckyOS process names plus `extra` from run.plist.
+/// BuckyOS process names plus `extra` from run.plist, and on Windows also
+/// everything else under the root but the BuckyOS App.
 fn runtime_processes<'a>(
     host: &NodeHostControlState,
     processes: &'a [ProcessInfo],
@@ -3328,7 +3371,15 @@ fn runtime_processes<'a>(
         alias_set.insert(normalize_name(alias));
     }
     let aliases: Vec<String> = alias_set.into_iter().collect();
-    find_processes(processes, &aliases)
+    let mut found = find_processes(processes, &aliases);
+    if host.platform == NodePlatform::Windows {
+        for proc in windows_processes_under(&host.buckyos_root, processes) {
+            if !found.iter().any(|known| known.pid == proc.pid) {
+                found.push(proc);
+            }
+        }
+    }
+    found
 }
 
 fn blackbox_stop(req: &NodeStopRequest, host: &NodeHostControlState, report: &mut NodeStopReport) {
@@ -3345,13 +3396,17 @@ fn blackbox_stop(req: &NodeStopRequest, host: &NodeHostControlState, report: &mu
             .push("run.plist unavailable; using baseline kill list".to_string());
     }
 
-    // 进程清单：macOS 为本实例进程；其他平台为保底 + run.plist 中 kernel/frame service 名。
+    // 进程清单：macOS 为本实例进程；其他平台为保底 + run.plist 中 kernel/frame service 名，
+    // Windows 另加可执行文件在安装目录下的其余进程（BuckyOS App 除外）。
     let extra = snapshot
         .as_ref()
         .map(|snap| snap.all_process_aliases())
         .unwrap_or_default();
     let processes = collect_processes();
-    for proc in runtime_processes(host, &processes, &extra) {
+    let mut targets = runtime_processes(host, &processes, &extra);
+    // node_daemon first, so it cannot start a killed child again.
+    targets.sort_by_key(|proc| !process_matches(*proc, NODE_DAEMON_ALIASES));
+    for proc in targets {
         match kill_process_by_pid(proc.pid) {
             Ok(_) => report
                 .stopped_processes
