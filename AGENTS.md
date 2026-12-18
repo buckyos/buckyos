@@ -60,7 +60,7 @@ macOS 上 node_daemon 是 `bin/node-daemon/BuckyOS Runtime.app` 的主程序（�
 (
   cd ../../cyfs-gateway/src &&
   uvx --from "buckyos-devkit @ git+https://github.com/buckyos/buckyos-devkit.git@main" buckyos-build &&
-  uvx --from "buckyos-devkit @ git+https://github.com/buckyos/buckyos-devkit.git@main" buckyos-install
+  uvx --from "buckyos-devkit @ git+https://github.com/buckyos/buckyos-devkit.git@main" buckyos-install --app=cyfs-gateway
 )
 ```
 

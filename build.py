@@ -394,7 +394,7 @@ def build_cyfs_gateway() -> None:
         raise RuntimeError(f"missing cyfs-gateway source directory: {gateway_src}")
 
     run_command(["uv", "run", "buckyos-build.py"], cwd=gateway_src)
-    run_command(["uv", "run", "buckyos-install.py"], cwd=gateway_src)
+    run_command(["uv", "run", "buckyos-install.py", "--app=cyfs-gateway"], cwd=gateway_src)
 
 
 def start_buckyos() -> None:

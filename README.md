@@ -46,23 +46,32 @@ The shortest path to a local development Zone on macOS or Linux. Requirements, W
 git clone --branch main https://github.com/buckyos/buckyos.git
 git clone --branch main https://github.com/buckyos/cyfs-gateway.git
 cd buckyos
-python3 devenv.py            # prepares Rust, Node.js/pnpm, Deno, uv and other build dependencies
+python3 devenv.py            # prepares Rust, Node.js/pnpm, Deno, uv, Docker and other build dependencies
+```
 
+`devenv.py` installs uv and Deno under your home directory, and the terminal it ran in does not find them yet. Open a new terminal, change to the directory that holds the two repositories, and continue:
+
+```bash
 # Build and install cyfs-gateway
-cd ../cyfs-gateway/src
+cd cyfs-gateway/src
 uvx --from "buckyos-devkit @ git+https://github.com/buckyos/buckyos-devkit.git@main" buckyos-build
-uvx --from "buckyos-devkit @ git+https://github.com/buckyos/buckyos-devkit.git@main" buckyos-install --all
+uvx --from "buckyos-devkit @ git+https://github.com/buckyos/buckyos-devkit.git@main" buckyos-install --app=cyfs-gateway
 
-# Build BuckyOS, then install and start a preconfigured development Zone
+# Build BuckyOS
 cd ../../buckyos/src
 uv run buckyos-build.py
+
+# Get the worker image that Agents and script apps run in; BuckyOS never pulls it (on ARM64: latest-aarch64)
+sudo docker pull paios/aios:latest-amd64
+
+# Install and start a preconfigured development Zone
 uv run start.py --all
-uv run check.py
+uv run check.py --wait 60
 ```
 
 `start.py --all` is a fresh installation: it deletes and regenerates the configuration, identities, logs and caches. User data under `data/` and `storage/` is kept unless you add `--wipe-data`. Afterwards, use plain `uv run start.py` to install new build output and restart. The development Zone is `test.buckyos.io` with the owner `devtest`; see the [development environment guide](sdk/dev-environment.md) for how to open it and log in.
 
-On a Mac without a container runtime, add `--edition lite` to `start.py --all`. The Lite edition runs no containers, so it installs only static web apps and Deno script apps.
+On a Mac, start Docker Desktop and run `docker pull` without `sudo`. On a Mac without a container runtime, skip the pull and add `--edition lite` to `start.py --all`. The Lite edition runs no containers, so it installs only static web apps and Deno script apps.
 
 ## BuckyOS Vision
 

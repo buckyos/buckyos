@@ -46,23 +46,32 @@ Beta2.2 仍在持续完善。服务或界面的存在并不代表所有规划能
 git clone --branch main https://github.com/buckyos/buckyos.git
 git clone --branch main https://github.com/buckyos/cyfs-gateway.git
 cd buckyos
-python3 devenv.py            # 准备 Rust、Node.js/pnpm、Deno、uv 等构建依赖
+python3 devenv.py            # 准备 Rust、Node.js/pnpm、Deno、uv、Docker 等构建依赖
+```
 
+`devenv.py` 把 uv 和 Deno 装在你的主目录下，运行它的那个终端还找不到它们。新开一个终端，进入放这两个仓库的目录，再继续：
+
+```bash
 # 构建并安装 cyfs-gateway
-cd ../cyfs-gateway/src
+cd cyfs-gateway/src
 uvx --from "buckyos-devkit @ git+https://github.com/buckyos/buckyos-devkit.git@main" buckyos-build
-uvx --from "buckyos-devkit @ git+https://github.com/buckyos/buckyos-devkit.git@main" buckyos-install --all
+uvx --from "buckyos-devkit @ git+https://github.com/buckyos/buckyos-devkit.git@main" buckyos-install --app=cyfs-gateway
 
-# 构建 BuckyOS，然后安装并启动预配置的开发 Zone
+# 构建 BuckyOS
 cd ../../buckyos/src
 uv run buckyos-build.py
+
+# 拉取 Agent 和脚本应用运行用的工作镜像，BuckyOS 不会自己拉取（ARM64 上是 latest-aarch64）
+sudo docker pull paios/aios:latest-amd64
+
+# 安装并启动预配置的开发 Zone
 uv run start.py --all
-uv run check.py
+uv run check.py --wait 60
 ```
 
 `start.py --all` 是全新安装：删除并重新生成配置、身份、日志和缓存。`data/` 和 `storage/` 下的用户数据会保留，除非加 `--wipe-data`。之后要装上新的构建产物并重启，用不带参数的 `uv run start.py`。开发 Zone 是 `test.buckyos.io`，所有者是 `devtest`；怎么打开和登录见[搭建开发环境](sdk/zh_CN/dev-environment.md)。
 
-在没有容器运行时的 Mac 上，给 `start.py --all` 加上 `--edition lite`。Lite 版不运行容器，只能装静态网页应用和 Deno 脚本应用。
+在 Mac 上，先启动 Docker Desktop，`docker pull` 前面不加 `sudo`。在没有容器运行时的 Mac 上，跳过拉取镜像这一步，给 `start.py --all` 加上 `--edition lite`。Lite 版不运行容器，只能装静态网页应用和 Deno 脚本应用。
 
 ## BuckyOS 的愿景
 

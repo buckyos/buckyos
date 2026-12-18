@@ -185,3 +185,40 @@ class LogChurnTests(unittest.TestCase):
     def test_two_recent_processes_are_not_reported(self):
         self.write_logs("scheduler", ["scheduler.122.log", "scheduler.123.log"])
         self.assertEqual(self.churn_titles(), [])
+
+
+class WaitTests(unittest.TestCase):
+    def run_check(self, argv, codes):
+        results = iter(codes)
+
+        def fake_main():
+            code = next(results)
+            print(f"report {code}")
+            return code
+
+        with (
+            patch.object(check, "main", side_effect=fake_main) as main,
+            patch.object(check.time, "sleep") as sleep,
+            patch.object(check.time, "monotonic", side_effect=iter(range(0, 1000, 2))),
+            patch.object(check.sys, "stdout", new_callable=check.io.StringIO) as output,
+        ):
+            code = check.run(argv)
+        return code, main.call_count, sleep.call_count, output.getvalue()
+
+    def test_without_wait_a_failing_check_is_reported_once(self):
+        code, calls, sleeps, output = self.run_check([], [1])
+        self.assertEqual((code, calls, sleeps), (1, 1, 0))
+        self.assertEqual(output, "report 1\n")
+
+    def test_wait_checks_again_until_nothing_fails_and_prints_the_last_report(self):
+        code, calls, sleeps, output = self.run_check(["--wait", "60"], [1, 1, 0])
+        self.assertEqual((code, calls, sleeps), (0, 3, 2))
+        self.assertEqual(output.count("report"), 1)
+        self.assertTrue(output.endswith("report 0\n"))
+        self.assertIn("checking again for up to 60s", output)
+
+    def test_wait_gives_up_after_the_given_time(self):
+        code, calls, _, output = self.run_check(["--wait", "5"], [1] * 10)
+        self.assertEqual(code, 1)
+        self.assertLess(calls, 10)
+        self.assertTrue(output.endswith("report 1\n"))

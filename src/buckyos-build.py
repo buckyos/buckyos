@@ -274,6 +274,7 @@ def main(argv: list[str] | None = None) -> int:
         return 127
 
     env = os.environ.copy()
+    env.setdefault("COREPACK_ENABLE_DOWNLOAD_PROMPT", "0")
     result = _prepare_license_materials()
     if result != 0:
         return result

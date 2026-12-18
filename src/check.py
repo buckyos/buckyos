@@ -27,6 +27,7 @@
 
 from __future__ import annotations
 
+import argparse
 import csv
 import glob
 import http.client
@@ -783,5 +784,31 @@ def main() -> int:
     return 1 if has_fail else 0
 
 
+def run(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Report the state of the local BuckyOS runtime.")
+    parser.add_argument(
+        "--wait",
+        type=float,
+        default=0,
+        metavar="SECONDS",
+        help="Check again for up to SECONDS until nothing fails. A system that was just started needs a while to bring its services up.",
+    )
+    args = parser.parse_args(argv)
+
+    deadline = time.monotonic() + args.wait
+    announced = False
+    while True:
+        report = io.StringIO()
+        with redirect_stdout(report):
+            code = main()
+        if code == 0 or time.monotonic() >= deadline:
+            print(report.getvalue(), end="")
+            return code
+        if not announced:
+            print(f"Services are not all up yet; checking again for up to {args.wait:g}s ...", flush=True)
+            announced = True
+        time.sleep(2)
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run())

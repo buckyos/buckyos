@@ -46,9 +46,14 @@ SN（Super Node）是公网上的协助节点，为 Zone 提供 DDNS、证书挑
 构建机用一台与服务器同架构的 Linux，因为构建结果里带有构建机上的 Deno。把 `buckyos`、`cyfs-gateway`、`buckyos-websdk` 三个仓库检出到同一个父目录，让构建使用本地 SDK 和 CLI 源码。以下构建机命令使用 Bash，从这个父目录执行。工具链依赖见[搭建开发环境](../dev-environment.md)。
 
 ```bash
+(cd buckyos && python3 devenv.py --skip-buckyos-dir)
+```
+
+`devenv.py` 把 uv 和 Deno 装在当前用户的主目录下，运行它的那个终端还找不到它们。新开一个终端，回到这个父目录再构建：
+
+```bash
 ARCH=amd64
-(cd buckyos && python3 devenv.py --skip-buckyos-dir) &&
-  (cd cyfs-gateway/src && uv run buckyos-build --app=cyfs-gateway "$ARCH") &&
+(cd cyfs-gateway/src && uv run buckyos-build --app=cyfs-gateway "$ARCH") &&
   (cd buckyos/src && uv run buckyos-build.py "$ARCH")
 ```
 

@@ -48,7 +48,7 @@ interface MockControl {
   extensions: { askAgent?: (request: Ask) => Promise<void> }
   site: { read(key: string): string | null; put(key: string, text: string | null): void; keys(prefix?: string): string[]; setGardens(list: Garden[]): void; opened(): string[] }
   manage: { failJob(jobId: string, kind: string, summary: string): void; job(goalId: string, jobId: string): { enabled: boolean } | null; visits(agentId: string): { enabled: boolean; visits: unknown[] } }
-  tasks: { add(agentId: string, title: string): string; succeed(agentId: string, sid?: string): void; fail(agentId: string, sid?: string): void; ask(agentId: string, waiting?: boolean, sid?: string): void; list(agentId: string): Array<{ sid: string; state: string; paused: string | null }> }
+  tasks: { add(agentId: string, title: string): string; succeed(agentId: string, sid?: string): void; fail(agentId: string, sid?: string): void; block(agentId: string, line: string, sid?: string): void; ask(agentId: string, waiting?: boolean, sid?: string): void; list(agentId: string): Array<{ sid: string; state: string; paused: string | null }> }
   home: { signIn(agentId: string, host: string, via?: 'form' | 'handover'): void; report(agentId: string, host: string, signedIn: boolean, account?: string): unknown; signIns(agentId: string): Array<{ host: string; state: string; account: string | null }>; setStorage(agentId: string, sizes: { profile: number; downloads: number }): void; setTokens(agentId: string, used: { today: number; week: number }): void; notify(item: Notify): Promise<void> }
 }
 export type MockWindow = { __agentBrowserMock: MockControl; __agentBrowserMockSeed?: Seed; __asked?: Ask[] }

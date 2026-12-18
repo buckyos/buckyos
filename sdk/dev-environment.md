@@ -1,4 +1,4 @@
-<!-- source: sdk/zh_CN/dev-environment.md blob: aefc13fb434d9ae0fcfe4d46fd509702a65a068f -->
+<!-- source: sdk/zh_CN/dev-environment.md blob: ee1c03b7bcaff35e084698850d6fca86428ce6b2 -->
 # Setting up the development environment
 
 This article explains how to prepare a development environment for BuckyOS. It is written for two kinds of readers. The first are third-party app developers, who need a Zone that can install apps, the `buckyos` command-line tool and the SDK. The second are BuckyOS contributors, who build, install and run a development Zone from source. After reading it, you will know what to install on each platform, which command builds, starts, checks and stops the system, and which commands wipe configuration and data.
@@ -201,9 +201,11 @@ It also accepts `--skip-docker` (do not install a container runtime), `--skip-cr
 
 Differences between platforms:
 
-- Linux: installs build tools, CMake, OpenSSL and clang with the distribution's package manager (apt, dnf, yum, pacman or zypper); installs Node.js 24 if Node.js is missing (an existing version is left alone); installs rustup, uv and Deno, and tries to install Docker; enables pnpm through corepack; adds the musl cross-compilation target and toolchain; creates `/opt/buckyos` and makes the current user its owner. To run Docker without sudo, add yourself to the docker group and log in again.
+- Linux: installs build tools, CMake, OpenSSL, clang and unzip with the distribution's package manager (apt, dnf, yum, pacman or zypper); installs Node.js 24 if Node.js is missing (an existing version is left alone); installs rustup, uv and Deno, and tries to install Docker; enables pnpm through corepack; adds the musl cross-compilation target and toolchain; creates `/opt/buckyos` and makes the current user its owner. To run Docker without sudo, add yourself to the docker group and log in again.
 - macOS: installs `git wget pkgconf cmake openssl@3 python@3.12 node pnpm rustup uv deno`, Docker Desktop and the musl cross-compilation tools with Homebrew, and prepares `/opt/buckyos`.
 - Windows: installs Git, Python, Node.js LTS, pnpm, rustup, uv, Deno, CMake, Visual Studio 2022 Build Tools and LLVM with winget. Afterwards, check that Python is 3.12 or later. For the container runtime, it installs WSL by default and uses WSL containers; you can use Docker Desktop instead, see "Windows and WSL containers" below.
+
+After `devenv.py` finishes, open a new terminal for the following steps. On Linux, uv and Deno are installed in the current user's home directory (`~/.local/bin`, `~/.deno/bin`). The installers add these two directories to the shell configuration files, but the `PATH` of the terminal that ran `devenv.py` does not change, and running the next step there fails with `uvx: command not found`. On Windows, the software installed by winget is likewise found only from a new terminal.
 
 ### Build and install cyfs-gateway
 
@@ -212,11 +214,13 @@ Starting from the root of the `buckyos` repository:
 ```bash
 cd ../cyfs-gateway/src
 uvx --from "buckyos-devkit @ git+https://github.com/buckyos/buckyos-devkit.git@main" buckyos-build
-uvx --from "buckyos-devkit @ git+https://github.com/buckyos/buckyos-devkit.git@main" buckyos-install --all
+uvx --from "buckyos-devkit @ git+https://github.com/buckyos/buckyos-devkit.git@main" buckyos-install --app=cyfs-gateway
 cd ../../buckyos/src
 ```
 
 Building only the `buckyos` repository does not produce the gateway's executables, so this step is required the first time. Repeat it later when the gateway code is updated.
+
+`--app=cyfs-gateway` installs only the gateway, into the runtime directory (`/opt/buckyos` by default). The gateway repository also contains `web3-gateway`, which the SN uses; without `--app` it is installed as well, into `/opt/web3-gateway`. A normal user cannot create directories under `/opt`, so the command ends with a `PermissionError`. A development Zone does not need it.
 
 ### Build BuckyOS
 
@@ -242,10 +246,20 @@ When the SDK source is elsewhere, give its location with the environment variabl
 
 ### First start: fresh install
 
+Agents and script host apps run in the worker image `paios/aios`, and BuckyOS does not pull it by itself. Pull it to this machine before the first start:
+
+```bash
+sudo docker pull paios/aios:latest-amd64     # latest-aarch64 on ARM64
+```
+
+On Linux, `node_daemon` runs as root, so pulling with `sudo docker` is enough; you do not need to add yourself to the docker group. On macOS, start Docker Desktop first and leave out `sudo`. The system also starts without this image, but the preinstalled script host app and the Agents you create later cannot be deployed, and `start.py` prints the missing image and the command that pulls it at the end. Skip this step when you install the Lite edition.
+
 ```bash
 uv run start.py --all
-uv run check.py
+uv run check.py --wait 60
 ```
+
+A system that was just started needs ten seconds or more to bring up its services; `--wait 60` lets the check wait for up to 60 seconds.
 
 `--all` is a fresh install, not a restart. Following `clean_paths` in `src/bucky_project.yaml`, it deletes `etc/`, `logs/`, `local/`, `security/`, `data/var/` and `data/cache/` under the runtime directory, copies all modules again, then generates the configuration with the `dev` config group. Identities, device configuration and logs are all rebuilt, with no backup. `etc/devenv.json` (local image overrides) is kept.
 
@@ -308,6 +322,8 @@ You can also run `uv run src/check.py` from the repository root. It decides from
 
 `Overall Status` at the start of the output gives the overall state. If any item fails (`FAIL`), the exit code is 1. `control_panel` or `workflow` not running, or ports 4020 or 4070 not reachable, count only as warnings. On Linux, when run as a normal user, it cannot see which ports the root processes hold, so the port column shows `WARN ... is reachable`, the overall status is `Running With Warnings`, and the exit code is 0. As long as the ports are reachable, this is normal.
 
+Right after the system starts, not all services are up yet, and the check reports `Booting` or `Abnormal`. With `--wait <seconds>`, it checks again every 2 seconds as long as an item fails, until everything passes or the time is over, and prints only the last result.
+
 Service logs are under `$BUCKYOS_ROOT/logs`.
 
 ### Stop
@@ -359,7 +375,7 @@ So far, these have been verified on WSLC: container start, status queries, image
 - `src/buckyos-install.py`: calls devkit's install command
 - `src/start.py`: stop, update, convert data, start; `--all`, `--reinstall`, `--wipe-data`, `--edition`, `--skip-migrate`
 - `src/stop.py`: stops processes and app containers
-- `src/check.py`: activation, process and port checks
+- `src/check.py`: activation, process and port checks; `--wait`
 - `src/bucky_project.yaml`: module mapping, `clean_paths`, `data_paths`
 - `src/make_config.ts`, `src/devenv_config.ts`: config groups
 - `src/product/full.json`, `src/product/lite.json`: capabilities of the full edition and the Lite edition
