@@ -1357,6 +1357,9 @@ impl ControlPanelServer {
             "user.invite.create" => Box::pin(self.handle_user_invite_create(req, principal)),
             "user.invite.get" => Box::pin(self.handle_user_invite_get(req, principal)),
             "user.invite.accept" => Box::pin(self.handle_user_invite_accept(req, principal)),
+            "user.invite.accept_password" => {
+                Box::pin(self.handle_user_invite_accept_password(req))
+            }
             "user.delete" => Box::pin(self.handle_user_delete(req, principal)),
             "user.exclusive_invite.create" => {
                 Box::pin(self.handle_exclusive_invite_create(req, principal))

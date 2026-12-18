@@ -1014,6 +1014,10 @@ pub struct UserInviteRecord {
     pub oauth_email: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bind_existing: bool,
+    /// A password invitation (no DID, no Google): the digest of the secret its link carries.
+    /// Whoever opens the link sets the reserved account's display name and first password.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_secret_digest: Option<String>,
     pub default_user_type: UserType,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<String>,

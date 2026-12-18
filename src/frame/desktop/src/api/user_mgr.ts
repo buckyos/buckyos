@@ -183,9 +183,17 @@ export interface UserInviteRecord {
   accepted_user_id?: string | null
 }
 
+/** How the recipient of a Zone invitation signs in: a DID, Google, or a password set from the link. */
+export type UserInviteCredential = 'did' | 'google' | 'password'
+
 export interface UserInviteResponse {
   invite: UserInviteRecord
   expired?: boolean
+  /** False once it expired, was accepted, or its reserved account was deleted or suspended. */
+  available?: boolean
+  credential?: UserInviteCredential
+  /** A password invitation: whether the link carried its whole secret. */
+  link_valid?: boolean | null
   zone_did?: string
   zone_host?: string
   verified_did?: string | null
@@ -725,6 +733,8 @@ export const removeUserMsgTunnel = async (input: {
 
 export const createUserInvite = async (input: {
   inviteId?: string
+  /** `password`: the link itself lets the recipient set the account's password; no DID or Google. */
+  credential?: 'password'
   userId?: string
   googleEmail?: string
   bindExisting?: boolean
@@ -738,6 +748,7 @@ export const createUserInvite = async (input: {
 }): Promise<{ data: UserInviteResponse | null; error: unknown }> => {
   const params: Record<string, unknown> = {}
   if (input.inviteId !== undefined) params.invite_id = input.inviteId
+  if (input.credential !== undefined) params.credential = input.credential
   if (input.userId !== undefined) params.user_id = input.userId
   if (input.googleEmail !== undefined) params.google_email = input.googleEmail
   if (input.bindExisting) params.bind_existing = true
@@ -752,8 +763,24 @@ export const createUserInvite = async (input: {
 
 export const fetchUserInvite = async (
   inviteId: string,
+  secret?: string,
 ): Promise<{ data: UserInviteResponse | null; error: unknown }> =>
-  callControlPanel<UserInviteResponse>('user.invite.get', { invite_id: inviteId }, { sessionToken: null })
+  callControlPanel<UserInviteResponse>('user.invite.get', { invite_id: inviteId, ...(secret ? { secret } : {}) }, { sessionToken: null })
+
+/** The holder of a password invitation's link activates the account; then sign in with the password. */
+export const acceptPasswordInvite = async (input: {
+  inviteId: string
+  secret: string
+  /** `hashPassword(userId, password)` without a nonce. */
+  passwordHash: string
+  showName?: string
+}): Promise<{ data: UserInviteResponse | null; error: unknown }> =>
+  callControlPanel<UserInviteResponse>('user.invite.accept_password', {
+    invite_id: input.inviteId,
+    secret: input.secret,
+    password_hash: input.passwordHash,
+    ...(input.showName ? { show_name: input.showName } : {}),
+  }, { sessionToken: null })
 
 export const acceptUserInvite = async (input: {
   inviteId: string

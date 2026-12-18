@@ -557,6 +557,66 @@ fn invite_key(id: &str) -> Result<String, RPCErrors> {
     Ok(format!("{USER_INVITE_PREFIX}/{id}"))
 }
 
+/// The secret of a password invitation's link: `uinv_<base64url>`.
+const PASSWORD_INVITE_SECRET_PREFIX: &str = "uinv";
+/// A password invitation created without an expiry ends after 7 days.
+const PASSWORD_INVITE_DEFAULT_TTL_SECS: u64 = 7 * 86400;
+
+/// The record as callers see it: never the link secret's digest.
+fn invite_view(mut invite: UserInviteRecord) -> UserInviteRecord {
+    invite.link_secret_digest = None;
+    invite
+}
+
+/// The holder of a password invitation's link activates its reserved account with a display
+/// name and first password. A DID or Google invitation is never accepted this way.
+async fn accept_password_invitation(
+    kv: &dyn AgentKv,
+    invite_id: &str,
+    secret: &str,
+    password_hash: &str,
+    show_name: Option<String>,
+    zone: &DID,
+    now: u64,
+) -> Result<(String, UserInviteRecord), RPCErrors> {
+    validate_password_hash(password_hash)?;
+    let (mut invite, version) = pending_invitation(kv, invite_id, now).await?;
+    let holds_link = invite
+        .link_secret_digest
+        .as_deref()
+        .is_some_and(|digest| name_lib::bearer_token::verify(secret, digest));
+    if !holds_link
+        || invite.target_did.is_some()
+        || invite.oauth_email.is_some()
+        || invite.bind_existing
+    {
+        return Err(RPCErrors::NoPermission(
+            "The invitation link is incomplete or does not match".into(),
+        ));
+    }
+    let user_id = invite
+        .target_user_id
+        .clone()
+        .ok_or_else(|| RPCErrors::ReasonError("Invitation is missing its reserved user".into()))?;
+    if let Some(name) = show_name
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
+    {
+        invite.show_name = Some(name);
+    }
+    finish_invitation(
+        kv,
+        invite,
+        version,
+        zone,
+        user_id,
+        password_hash,
+        now,
+        HashMap::new(),
+    )
+    .await
+}
+
 fn require_invite_owner_session(
     principal: Option<&RpcAuthPrincipal>,
     owner_did: &DID,
@@ -814,6 +874,14 @@ fn owner_is_bound_to_zone(owner_config: &OwnerDocument, zone_did: &DID) -> bool 
 /// A Zone-hosted OwnerDocument (`<user>.<zone>`) and its private key. Only
 /// accounts this Zone is the canonical zone of name it as the default zone;
 /// exclusive-invite and self-registered accounts never do (D-2).
+/// The DID a local account of this Zone gets: `<user_id>.<zone>` under the Zone's method.
+fn local_account_did(user_id: &str, zone_did: &DID) -> DID {
+    DID::new(
+        zone_did.method.as_str(),
+        format!("{}.{}", user_id, zone_did.id).as_str(),
+    )
+}
+
 fn generated_owner_config(
     user_id: &str,
     show_name: &str,
@@ -823,10 +891,7 @@ fn generated_owner_config(
     let (private_key, public_key) = generate_ed25519_key_pair();
     let public_key: Jwk = serde_json::from_value(public_key)
         .map_err(|e| RPCErrors::ReasonError(format!("Invalid generated public key: {}", e)))?;
-    let user_did = DID::new(
-        zone_did.method.as_str(),
-        format!("{}.{}", user_id, zone_did.id).as_str(),
-    );
+    let user_did = local_account_did(user_id, zone_did);
     let mut owner_config = OwnerDocument::new(
         user_did,
         user_id.to_string(),
@@ -1743,8 +1808,26 @@ impl ControlPanelServer {
         let bind_existing = Self::param_bool(&req, "bind_existing").unwrap_or(false);
         let raw_did = Self::param_str(&req, "target_did");
         let raw_email = Self::param_str(&req, "google_email");
+        let password_link = match Self::param_str(&req, "credential").as_deref() {
+            None => false,
+            Some("password") => true,
+            Some(other) => {
+                return Err(RPCErrors::ParseRequestError(format!(
+                    "unknown credential `{other}`; omit it for a DID or Google invitation"
+                )))
+            }
+        };
         let runtime = get_buckyos_api_runtime()?;
         let (target_did, oauth_email) = match (raw_did, raw_email) {
+            (None, None) if password_link && target_user_id.is_some() && !bind_existing => {
+                (None, None)
+            }
+            _ if password_link => {
+                return Err(RPCErrors::ParseRequestError(
+                    "A password invitation names a new local username and no DID or Google email"
+                        .into(),
+                ))
+            }
             (Some(did), None) if !bind_existing => {
                 let settings = crate::sso_settings::load_sso_settings(&kv).await?;
                 if did.contains('*')
@@ -1786,7 +1869,11 @@ impl ControlPanelServer {
         }
         let now = buckyos_get_unix_timestamp();
         let expires_at = Self::param_u64(&req, "expires_at")
-            .or_else(|| Self::param_u64(&req, "ttl_secs").map(|ttl| now.saturating_add(ttl)));
+            .or_else(|| Self::param_u64(&req, "ttl_secs").map(|ttl| now.saturating_add(ttl)))
+            // The link alone activates the account, so it always ends.
+            .or_else(|| password_link.then(|| now.saturating_add(PASSWORD_INVITE_DEFAULT_TTL_SECS)));
+        let link_secret =
+            password_link.then(|| name_lib::bearer_token::issue(PASSWORD_INVITE_SECRET_PREFIX));
         let groups = parse_system_groups(&req).await?;
         if req.params.get("app_ids").is_some() {
             return Err(RPCErrors::ParseRequestError(
@@ -1807,6 +1894,7 @@ impl ControlPanelServer {
             groups: groups.clone(),
             oauth_email,
             bind_existing,
+            link_secret_digest: link_secret.as_deref().map(buckyos_api::invite_secret_digest),
             accepted_at: None,
             accepted_user_id: None,
         };
@@ -1842,7 +1930,8 @@ impl ControlPanelServer {
                 password: String::new(),
                 state: UserState::Pending,
                 res_pool_id: "default".to_string(),
-                is_local: false,
+                // A password invitation reserves a local account; the others one a DID signs in to.
+                is_local: password_link,
                 allow_password_change: None,
                 allow_contact_edit: None,
                 groups: groups.clone(),
@@ -1852,12 +1941,14 @@ impl ControlPanelServer {
                 .map_err(|e| RPCErrors::ReasonError(format!("Serialize error: {}", e)))?;
             tx.insert(settings_path, KVAction::Create(settings_json));
 
+            // Without a recipient DID the reservation shows the DID the account will get.
             let profile_did = target_did
                 .as_deref()
                 .map(DID::from_str)
                 .transpose()
                 .map_err(|e| RPCErrors::ParseRequestError(format!("Invalid target_did: {}", e)))?
-                .unwrap_or_else(|| DID::new("bns", user_id));
+                .unwrap_or_else(|| local_account_did(user_id, &runtime.zone_id));
+            let contact = default_contact_settings(Some(profile_did.to_string()));
             let mut profile = UserPrivateProfile::from(public_profile_from_parts(
                 profile_did,
                 Some(user_id.clone()),
@@ -1866,7 +1957,6 @@ impl ControlPanelServer {
                 None,
                 HashMap::new(),
             ));
-            let contact = default_contact_settings(target_did.clone());
             set_profile_system_contact(&mut profile, &contact)?;
             let profile_json = serde_json::to_string(&profile)
                 .map_err(|e| RPCErrors::ReasonError(format!("Serialize error: {}", e)))?;
@@ -1880,11 +1970,20 @@ impl ControlPanelServer {
             .await
             .map_err(|e| RPCErrors::ReasonError(format!("Failed to create invite: {}", e)))?;
 
+        let mut invite_url = format!(
+            "{}/users/invite/{}",
+            Self::zone_root_origin(&req, &Self::sso_zone_host(runtime)?),
+            invite_id
+        );
+        // In the fragment, so it never reaches a server log; only this response carries it.
+        if let Some(secret) = &link_secret {
+            invite_url.push_str(&format!("#s={secret}"));
+        }
         Ok(RPCResponse::new(
             RPCResult::Success(json!({
                 "ok": true,
-                "invite": invite,
-                "invite_url": format!("{}/users/invite/{}", Self::zone_root_origin(&req,&Self::sso_zone_host(runtime)?), invite_id),
+                "invite": invite_view(invite),
+                "invite_url": invite_url,
             })),
             req.seq,
         ))
@@ -2021,7 +2120,29 @@ impl ControlPanelServer {
         let now = buckyos_get_unix_timestamp();
         let expired = invite.expires_at.map(|exp| exp <= now).unwrap_or(false);
 
+        // A password invitation tells the page whether its link still carries the whole secret.
+        let link_valid = invite.link_secret_digest.take().map(|digest| {
+            Self::param_str(&req, "secret")
+                .is_some_and(|secret| name_lib::bearer_token::verify(&secret, &digest))
+        });
+        // Deleting or suspending the reserved account before acceptance cancels the invitation.
+        let reservation_open = match (&invite.target_user_id, invite.bind_existing) {
+            (Some(user), false) if invite.state == "pending" => {
+                match ZoneKv::connect().await?.get(&format!("users/{user}/settings")).await? {
+                    Some((raw, _)) => serde_json::from_str::<UserSettings>(&raw)
+                        .is_ok_and(|settings| matches!(settings.state, UserState::Pending)),
+                    None => false,
+                }
+            }
+            _ => true,
+        };
+        let available = !expired && invite.state == "pending" && reservation_open;
         let oauth = invite.oauth_email.take().is_some();
+        let credential = match (link_valid.is_some(), oauth) {
+            (true, _) => "password",
+            (false, true) => "google",
+            (false, false) => "did",
+        };
         let enabled = if oauth {
             crate::sso_settings::load_sso_settings(&ZoneKv::connect().await?)
                 .await?
@@ -2035,6 +2156,9 @@ impl ControlPanelServer {
             RPCResult::Success(json!({
                 "invite": invite,
                 "expired": expired,
+                "available": available,
+                "credential": credential,
+                "link_valid": link_valid,
                 "oauth_source": oauth.then_some("google"),
                 "source_enabled": enabled,
                 "verified_did": self.native_invite_identity(&req,"user_invite",&invite_id).await,
@@ -2108,6 +2232,48 @@ impl ControlPanelServer {
                 "user_id": user_id,
                 "state": "active",
                 "invite": invite,
+            })),
+            req.seq,
+        ))
+    }
+
+    /// `user.invite.accept_password {invite_id, secret, password_hash, show_name?}` (public):
+    /// the holder of a password invitation's link activates the reserved account;
+    /// `password_hash` is `hashPassword(user_id, password)` without a nonce. The page then
+    /// signs in with `auth.login`.
+    pub(crate) async fn handle_user_invite_accept_password(
+        &self,
+        req: RPCRequest,
+    ) -> Result<RPCResponse, RPCErrors> {
+        let invite_id = Self::require_param_str(&req, "invite_id")?;
+        let secret = Self::require_param_str(&req, "secret")?;
+        let password_hash = Self::require_param_str(&req, "password_hash")?;
+        let show_name = Self::param_str(&req, "show_name");
+        let runtime = get_buckyos_api_runtime()?;
+        let kv = ZoneKv::connect().await?;
+        // Boxed, so the dispatcher's frame holds only this handler's arguments.
+        let (user_id, invite) = Box::pin(accept_password_invitation(
+            &kv,
+            &invite_id,
+            &secret,
+            &password_hash,
+            show_name,
+            &runtime.zone_id,
+            buckyos_get_unix_timestamp(),
+        ))
+        .await?;
+        info!("invited account '{user_id}' set its password and is active");
+        if let Err(error) =
+            Box::pin(after_account_created(&user_id, "user.invite.accept_password")).await
+        {
+            warn!("Invited account {user_id} committed; RBAC refresh failed: {error}");
+        }
+        Ok(RPCResponse::new(
+            RPCResult::Success(json!({
+                "ok": true,
+                "user_id": user_id,
+                "state": "active",
+                "invite": invite_view(invite),
             })),
             req.seq,
         ))

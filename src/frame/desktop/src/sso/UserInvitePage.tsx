@@ -13,6 +13,7 @@ import { denialText } from './denial'
 import { DidLoginForm } from './DidLoginForm'
 import { IdentityCard } from './IdentityCard'
 import { useCurrentIdentity } from './identity'
+import { inviteLinkSecret, PasswordInviteForm } from './PasswordInviteForm'
 import { invitationReturnUrl } from './shareReturn'
 
 export function UserInvitePage() {
@@ -24,6 +25,8 @@ export function UserInvitePage() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [accepted, setAccepted] = useState(false)
+  // A password invitation's link carries its secret in the fragment.
+  const [secret] = useState(() => inviteLinkSecret())
   const targetDid = invitation?.invite.target_did || undefined
   const returnPage = invitationReturnUrl(window.location.href)
   const signInInterrupted = new URLSearchParams(window.location.search).has('did_error')
@@ -36,13 +39,13 @@ export function UserInvitePage() {
 
   useEffect(() => {
     let live = true
-    void fetchUserInvite(inviteId).then(({ data }) => {
+    void fetchUserInvite(inviteId, secret || undefined).then(({ data }) => {
       if (!live) return
       setInvitation(data)
       setFailed(!data)
     })
     return () => { live = false }
-  }, [inviteId])
+  }, [inviteId, secret])
 
   const switchIdentity = async () => {
     setBusy(true)
@@ -79,6 +82,26 @@ export function UserInvitePage() {
     body = <Alert severity="error">{t('sso.userInvite.loadFailed', 'This invitation could not be loaded. Check the link or try again later.')}</Alert>
   } else if (!invitation || !identity) {
     body = <LoadingOrb size={28} role="progressbar" label={t('states.loading')} />
+  } else if (invitation.credential === 'password') {
+    const userId = invitation.invite.target_user_id ?? ''
+    if (accepted || invitation.invite.state === 'accepted') {
+      body = (
+        <div className="space-y-4">
+          <Alert severity="success" data-testid="user-invite-accepted">
+            {t('sso.userInvite.passwordAccepted', 'Your account is ready. Sign in as {{user}} with your password.', { user: userId })}
+          </Alert>
+          <Button variant="contained" href={`/login?redirect_url=${encodeURIComponent(new URL('/', window.location.origin).href)}`}>
+            {t('sso.userInvite.signIn', 'Sign in')}
+          </Button>
+        </div>
+      )
+    } else if (invitation.expired || invitation.invite.state !== 'pending' || invitation.available === false) {
+      body = <Alert severity="warning" data-testid="user-invite-unavailable">{t('sso.userInvite.unavailable', 'This invitation is no longer available. Ask the person who invited you for a new link.')}</Alert>
+    } else if (!secret || invitation.link_valid === false) {
+      body = <Alert severity="warning" data-testid="user-invite-incomplete">{t('sso.invite.noSecret', 'This address is incomplete. Open the invitation link exactly as you received it, or sign in with your password if you have set one.')}</Alert>
+    } else {
+      body = <PasswordInviteForm inviteId={inviteId} secret={secret} invitation={invitation} onActivated={() => setAccepted(true)} />
+    }
   } else if (accepted || invitation.invite.state === 'accepted') {
     body = (
       <div className="space-y-4">
@@ -90,7 +113,7 @@ export function UserInvitePage() {
         </Button>
       </div>
     )
-  } else if (invitation.expired || invitation.invite.state !== 'pending') {
+  } else if (invitation.expired || invitation.invite.state !== 'pending' || invitation.available === false) {
     body = <Alert severity="warning" data-testid="user-invite-unavailable">{t('sso.userInvite.unavailable', 'This invitation is no longer available. Ask the person who invited you for a new link.')}</Alert>
   } else {
     body = (

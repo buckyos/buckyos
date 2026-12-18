@@ -13,7 +13,9 @@ export function AccountInviteForm({ onClose, initialDid = '', initialEmail = '',
   const { t } = useI18n()
   const store = useUsersAgentsStore()
   const directory = useUserGroups()
-  const [source, setSource] = useState(initialEmail || existingUser ? 'google' : 'did')
+  // A password link is the usual case: the recipient needs neither BuckyOS nor a Google account.
+  const [source, setSource] = useState<'password' | 'did' | 'google'>(
+    initialEmail || existingUser ? 'google' : initialDid ? 'did' : 'password')
   const [did, setDid] = useState(initialDid)
   const [email, setEmail] = useState(initialEmail)
   const [user, setUser] = useState(existingUser || '')
@@ -32,7 +34,8 @@ export function AccountInviteForm({ onClose, initialDid = '', initialEmail = '',
     try {
       const { data, error } = await createUserInvite({
         userId: user.trim(), userType: source === 'google' ? 'user' : type, groups, ttlSecs: Number(days) * 86400,
-        ...(source === 'google' ? { googleEmail: email.trim(), bindExisting: !!existingUser } : { targetDid: did.trim() }),
+        ...(source === 'google' ? { googleEmail: email.trim(), bindExisting: !!existingUser }
+          : source === 'password' ? { credential: 'password' as const } : { targetDid: did.trim() }),
       })
       if (!data?.invite_url) throw error || new Error(t('sso.userInvite.issueFailed', 'Could not issue this invitation.'))
       setUrl(data.invite_url)
@@ -42,7 +45,9 @@ export function AccountInviteForm({ onClose, initialDid = '', initialEmail = '',
     } finally { setBusy(false) }
   }
   if (url) return <div className="space-y-3">
-    <Alert severity="success">{t('sso.userInvite.share', 'Send this invitation link to the recipient.')}</Alert>
+    <Alert severity="success">{source === 'password'
+      ? t('sso.userInvite.passwordShare', 'Send this link to {{user}}. It is shown only this once. Whoever opens it before it expires can set the password of this account; to cancel it, delete the account while it is still waiting.', { user: user.trim().toLowerCase() })
+      : t('sso.userInvite.share', 'Send this invitation link to the recipient.')}</Alert>
     <TextField fullWidth value={url} label={t('sso.userInvite.link', 'Invitation link')} slotProps={{input:{readOnly:true}}} />
     <Button onClick={async () => { try { await navigator.clipboard.writeText(url); setCopied(true) } catch { setError(t('sso.userInvite.copyManually', 'Select the link to copy it.')) } }}>{copied ? t('sso.oneTimeLink.copied','Copied') : t('sso.oneTimeLink.copy','Copy link')}</Button>
     {error && <Alert severity="info">{error}</Alert>}<Button onClick={onClose}>{t('sso.oneTimeLink.done','Done')}</Button>
@@ -50,11 +55,13 @@ export function AccountInviteForm({ onClose, initialDid = '', initialEmail = '',
   return <form className="space-y-3 p-4" onSubmit={(e) => void submit(e)}>
     <h3>{existingUser ? t('sso.userInvite.bindGoogle','Bind Google to this account') : t('sso.userInvite.issue','Invite a user to this Zone')}</h3>
     <TextField fullWidth required disabled={!!existingUser} value={user} onChange={(e) => setUser(e.target.value)} label={t('usersAgents.newUser.username')} />
-    {!existingUser && <TextField select fullWidth value={source} SelectProps={{native:true}} onChange={e => { setSource(e.target.value); if (e.target.value === 'google') setType('user') }} label={t('sso.userInvite.credential','Login credential')}>
+    {!existingUser && <TextField select fullWidth value={source} SelectProps={{native:true}} onChange={e => { const next = e.target.value as typeof source; setSource(next); if (next === 'google') setType('user') }} label={t('sso.userInvite.credential','Login credential')}
+      helperText={source === 'password' ? t('sso.userInvite.passwordHint', 'The recipient opens the link, sets a display name and password, then signs in with this user name. No BuckyOS needed.') : undefined}>
+      <option value="password">{t('sso.userInvite.passwordCredential', 'User name and password')}</option>
       <option value="did">BuckyOS DID</option><option value="google">Google</option>
     </TextField>}
     {source === 'google' ? <TextField fullWidth type="email" required label={t('sso.userInvite.email','Google email')} value={email} onChange={e => setEmail(e.target.value)} />
-      : <TextField fullWidth required label={t('sso.userInvite.did','Recipient DID')} value={did} onChange={e => setDid(e.target.value)} />}
+      : source === 'did' ? <TextField fullWidth required label={t('sso.userInvite.did','Recipient DID')} value={did} onChange={e => setDid(e.target.value)} /> : null}
     {!existingUser && <>
       <TextField select fullWidth value={type} SelectProps={{native:true}} label={t('usersAgents.newUser.userType')} onChange={e => setType(e.target.value as 'user' | 'limited')}>
         <option value="user">{t('usersAgents.role.user')}</option>

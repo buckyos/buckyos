@@ -108,6 +108,7 @@ fn invitation_fixture() -> (UserInviteRecord, OwnerDocument) {
         show_name: Some("Invited Alice".to_string()),
         oauth_email: None,
         bind_existing: false,
+        link_secret_digest: None,
         default_user_type: UserType::User,
         groups: vec!["family".to_string()],
         accepted_at: None,
@@ -189,6 +190,174 @@ async fn google_enrollment_binds_only_the_confirmed_recipient_and_activates_cano
             .is_err()
     );
     assert_eq!(kv.snapshot(), before);
+}
+
+/// A password invitation of `carol` (Limited, group `family`) whose link carries the returned secret.
+fn password_invitation(kv: &InviteKv) -> (UserInviteRecord, String) {
+    let (mut invite, _) = invitation_fixture();
+    let secret = name_lib::bearer_token::issue(PASSWORD_INVITE_SECRET_PREFIX);
+    invite.target_did = None;
+    invite.show_name = None;
+    invite.target_user_id = Some("carol".into());
+    invite.default_user_type = UserType::Limited;
+    invite.link_secret_digest = Some(buckyos_api::invite_secret_digest(&secret));
+    kv.put(&invite_key(&invite.invite_id).unwrap(), &invite);
+    let mut reserved = account(UserType::Limited, None, PasswordState::Unset);
+    reserved.state = UserState::Pending;
+    reserved.password.clear();
+    reserved.is_local = false;
+    reserved.groups = invite.groups.clone();
+    kv.put("users/carol/settings", &reserved);
+    kv.put("users/carol/profile", &profile_from_user_id("carol"));
+    (invite, secret)
+}
+
+#[tokio::test]
+async fn password_invitation_activates_its_reservation_for_the_link_holder_once() {
+    let kv = InviteKv::default();
+    let (invite, secret) = password_invitation(&kv);
+    let zone = DID::new("web", "example.com");
+    let password = STANDARD.encode([9u8; 32]);
+    let before = kv.snapshot();
+    for (presented, hash, now) in [
+        ("uinv_wrong", password.as_str(), 50),
+        ("", password.as_str(), 50),
+        (secret.as_str(), "not-a-digest", 50),
+        (secret.as_str(), "", 50),
+        (secret.as_str(), password.as_str(), 100),
+    ] {
+        assert!(accept_password_invitation(
+            &kv,
+            &invite.invite_id,
+            presented,
+            hash,
+            None,
+            &zone,
+            now
+        )
+        .await
+        .is_err());
+    }
+    assert_eq!(kv.snapshot(), before);
+
+    let (user_id, accepted) = accept_password_invitation(
+        &kv,
+        &invite.invite_id,
+        &secret,
+        &password,
+        Some("  Carol C.  ".into()),
+        &zone,
+        50,
+    )
+    .await
+    .unwrap();
+    assert_eq!(user_id, "carol");
+    assert_eq!(accepted.state, "accepted");
+    assert_eq!(accepted.accepted_user_id.as_deref(), Some("carol"));
+    let settings: UserSettings = kv.read("users/carol/settings");
+    assert!(matches!(settings.state, UserState::Active));
+    assert_eq!(settings.user_type, UserType::Limited);
+    assert_eq!(settings.password, password);
+    assert!(settings.password_state.is_set());
+    assert!(settings.is_local);
+    assert_eq!(settings.groups, vec!["family".to_string()]);
+    let document: OwnerDocument = kv.read("users/carol/doc");
+    assert_eq!(document.id.to_string(), "did:web:carol.example.com");
+    assert_eq!(buckyos_api::owner_canonical_zone(&document), zone);
+    let profile: UserPrivateProfile = kv.read("users/carol/profile");
+    assert_eq!(profile.did, document.id);
+    assert_eq!(profile.display_name.as_deref(), Some("Carol C."));
+    assert!(kv.snapshot().contains_key("security/carol/key"));
+    assert!(kv
+        .snapshot()
+        .contains_key(&format!("{USER_INVITE_RECEIPTS_PREFIX}/{}", invite.invite_id)));
+
+    let after = kv.snapshot();
+    assert!(accept_password_invitation(
+        &kv,
+        &invite.invite_id,
+        &secret,
+        &password,
+        None,
+        &zone,
+        60
+    )
+    .await
+    .is_err());
+    assert_eq!(kv.snapshot(), after);
+}
+
+#[tokio::test]
+async fn password_invitation_respects_a_deleted_reservation_and_other_credentials() {
+    let zone = DID::new("web", "example.com");
+    let password = STANDARD.encode([9u8; 32]);
+
+    // The administrator deleted the reserved account: the link no longer activates it.
+    let kv = InviteKv::default();
+    let (invite, secret) = password_invitation(&kv);
+    let mut deleted: UserSettings = kv.read("users/carol/settings");
+    deleted.state = UserState::Deleted;
+    kv.put("users/carol/settings", &deleted);
+    let before = kv.snapshot();
+    assert!(accept_password_invitation(
+        &kv,
+        &invite.invite_id,
+        &secret,
+        &password,
+        None,
+        &zone,
+        50
+    )
+    .await
+    .is_err());
+    assert_eq!(kv.snapshot(), before);
+
+    // A DID or Google invitation never takes a password through this path, even with a
+    // digest that matches.
+    for google in [false, true] {
+        let kv = InviteKv::default();
+        let (mut invite, secret) = password_invitation(&kv);
+        invite.target_did = Some("did:web:carol.google.com".into());
+        if google {
+            invite.oauth_email = Some("carol@gmail.com".into());
+        }
+        kv.put(&invite_key(&invite.invite_id).unwrap(), &invite);
+        let before = kv.snapshot();
+        assert!(accept_password_invitation(
+            &kv,
+            &invite.invite_id,
+            &secret,
+            &password,
+            None,
+            &zone,
+            50
+        )
+        .await
+        .is_err());
+        assert_eq!(kv.snapshot(), before);
+    }
+
+    // Nor is a password invitation accepted by a DID proof.
+    let kv = InviteKv::default();
+    let (invite, _) = password_invitation(&kv);
+    let owner = generated_owner_config("carol", "Carol", &DID::new("bns", "home"), false)
+        .unwrap()
+        .0;
+    let before = kv.snapshot();
+    assert!(
+        accept_user_invitation(&kv, &invite.invite_id, &owner, &zone, &password, 50)
+            .await
+            .is_err()
+    );
+    assert_eq!(kv.snapshot(), before);
+}
+
+#[test]
+fn invite_views_never_carry_the_link_secret_digest() {
+    let (mut invite, _) = invitation_fixture();
+    invite.link_secret_digest = Some("digest".into());
+    let view = serde_json::to_value(invite_view(invite)).unwrap();
+    assert!(view.get("link_secret_digest").is_none());
 }
 
 #[tokio::test]

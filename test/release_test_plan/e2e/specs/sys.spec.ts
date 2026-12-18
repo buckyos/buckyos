@@ -28,6 +28,7 @@ import {
   deleteUserGroup,
   didOf,
   finishInstall,
+  newPassword,
   groupCard,
   hasInstalledApp,
   nextNativeDialog,
@@ -51,6 +52,7 @@ import {
   signInWith,
   trySignIn,
   uninstallApp,
+  userName,
   visit,
   visitLoggedOut,
   zoneHost,
@@ -224,6 +226,51 @@ test('SYS-03.1 用邀请链接添加一个其它 Zone 的用户，链接用过�
   await expect(again.getByTestId('user-invite-unavailable')).toBeVisible({ timeout: 60_000 })
   await rt.shot(again, '用过的链接')
   rt.review('过期失效按 SYS-03.2 隔天检查')
+})
+
+test('SYS-03.3 发链接邀请一个没有 BuckyOS 的人，他自己设密码加入，链接用过以后失效', async ({ rt }) => {
+  const me = await rt.signIn('owner')
+
+  // 管理员：「添加用户」→「邀请添加用户」，登录凭据用默认的「用户名和密码」
+  const root = await openUsersAgents(me.page)
+  await root.getByLabel(T('Add User', '添加用户')).click()
+  await root.getByRole('button', { name: T('Invite a user to this Zone', '邀请添加用户') }).click()
+  const user = userName(rt, 'rtpw')
+  await root.getByLabel(T('Local username', '本地用户名')).fill(user)
+  await expect(root.getByLabel(T('Login credential', '登录凭据'))).toHaveValue('password')
+  await expect(root.getByLabel(T('Recipient DID', '收件人 DID'))).toHaveCount(0)
+  await root.getByRole('button', { name: T('Create invitation link', '创建邀请链接') }).click()
+  const linkField = root.getByLabel(T('Invitation link', '邀请链接'))
+  await expect(linkField).toHaveValue(/\/users\/invite\/.+#s=/, { timeout: 60_000 })
+  const link = await linkField.inputValue()
+  await rt.shot(me.page, '邀请链接')
+
+  // 受邀的人：在没登录过这个 Zone 的浏览器里打开链接，填显示名称和密码
+  const page = await (await rt.newContext()).newPage()
+  await page.goto(link)
+  const form = page.getByTestId('user-invite-password-form')
+  await expect(form).toBeVisible({ timeout: 60_000 })
+  const displayName = `RTP ${user}`
+  const password = newPassword(rt)
+  await form.getByLabel(T('Display name (optional)', '显示名称（可选）')).fill(displayName)
+  await form.getByLabel(T('Password', '密码'), { exact: true }).fill(password)
+  await form.getByLabel(T('Confirm password', '确认密码')).fill(password)
+  await rt.shot(page, '设显示名称和密码')
+  await page.getByTestId('user-invite-password-submit').click()
+  await expect(page.getByRole('button', { name: 'BuckyOS' }).first()).toBeVisible({ timeout: 60_000 })
+  await rt.shot(page, '受邀人进入的桌面')
+
+  // 换一台设备，用这个用户名和刚设的密码登录
+  const again = await signInWith(rt, { user, password })
+  await rt.shot(again.page, '用用户名和密码登录')
+
+  // 用过的链接：再打开只指向登录，不能再设密码
+  const used = await (await rt.newContext()).newPage()
+  await used.goto(link)
+  await expect(used.getByTestId('user-invite-accepted')).toBeVisible({ timeout: 60_000 })
+  await expect(used.getByTestId('user-invite-password-form')).toHaveCount(0)
+  await rt.shot(used, '用过的链接')
+  rt.review(`受邀人桌面上显示的名字是「${displayName}」`)
 })
 
 test('SYS-04.1 管理员修改普通用户的密码', async ({ rt }) => {

@@ -1335,6 +1335,7 @@ impl ControlPanelServer {
                 | "auth.did.begin"
                 | "auth.oauth.begin"
                 | "user.invite.get"
+                | "user.invite.accept_password"
                 | "zone.presentation.get"
         )
     }

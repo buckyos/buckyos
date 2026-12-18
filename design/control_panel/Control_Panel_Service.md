@@ -138,9 +138,10 @@ Agent identity 与承载它的 runtime App 是两个独立对象：
 | `user.update_contact` | 本人/Admin | 改 profile 私有扩展中的 DID/tags/消息平台绑定；传 `groups` 会被拒绝（系统用户组由 `user_group.set_members` 管理） |
 | `user.profile.get` / `user.profile.set` | 本人/Admin | `users/{uid}/profile` 中的私有 profile（DID profile 只读，响应中两源合并：本地显式字段优先，DID 文档 `profile`/`meta` 只补本地为空的字段）。`set` 的文本字段三态：省略=不改、`null` 或空串=清除（回落到 DID 文档值）、字符串=设置；`avatar` 只接受 ≤192px、≤512KB 的 base64 PNG/JPEG/WebP data URL。保存后通知 msg-center 重新同步 Zone 联系人 |
 | `user.set_msg_tunnel` / `user.remove_msg_tunnel` | 本人/Admin | 增删消息平台账号绑定 |
-| `user.invite.create` | **Admin** | 生成邀请（可预建 Pending 用户或绑定已有 DID），返回 `invite_url`；`user_type` 为 `admin` / `user` / `limited`，`groups` 为已定义的系统用户组 id，接受邀请时写入账号 |
-| `user.invite.get` | **公开** | 凭 `invite_id` 读邀请详情（含过期、zone_did/host） |
+| `user.invite.create` | **Admin** | 生成邀请（可预建 Pending 用户或绑定已有 DID），返回 `invite_url`；`user_type` 为 `admin` / `user` / `limited`，`groups` 为已定义的系统用户组 id，接受邀请时写入账号。`credential:"password"` 加 `user_id`（不带 `target_did`、`google_email`）是密码邀请：对方不需要 DID 或 BuckyOS，打开链接设显示名称和密码即可。链接形如 `/users/invite/<id>#s=<secret>`，secret 只在这次响应里出现，记录只存摘要；不给有效期时默认 7 天。作废办法是删除预留的 Pending 账号 |
+| `user.invite.get` | **公开** | 凭 `invite_id` 读邀请详情（含过期、zone_did/host）。`credential` 为 `did` / `google` / `password`；密码邀请可带 `secret`，`link_valid` 表示链接是否完整 |
 | `user.invite.accept` | **目标 DID 联合登录会话** | 先以 OwnerDocument 的 DID 联合登录本 Zone，再凭 `invite_id` + `owner_config` 接受邀请；会话须为 Control Panel 用户会话且 `auth_method=did_federation`，DID 须与文档及邀请的 `target_did`（若指定）一致。文档仍须声明绑定本 Zone |
+| `user.invite.accept_password` | **公开**（凭链接 secret） | `{invite_id, secret, password_hash, show_name?}`：激活密码邀请预留的 Pending 账号，`password_hash` 为不带 nonce 的 `hashPassword(user_id, password)`；与接受 DID 邀请同一事务和 CAS。页面随后用 `auth.login` 登录。DID 或 Google 邀请不能走这条路 |
 | `user.delete` | **Admin** | 软删除（置 Deleted），不可删除本人或 Root；保留身份、凭据和数据，名称仍被占用 |
 | `user.change_password` | 本人/Admin | 本人改密受 `allow_password_change` 限制 |
 | `user.change_state` | **Admin** | 账号状态迁移；Deleted → Active 恢复原账号，不能将本人或 Root 改为非 Active |
@@ -350,13 +351,14 @@ identifier / staging handle
 | `auth.invite.describe` / `auth.invite.login` / `auth.invite.request_resend` | 专属邀请：凭 secret 读取、免密登录、申请重发 |
 | `auth.did.begin` | DID 登录：解析 canonical zone 并生成跳转 |
 | `user.invite.get` | 凭邀请链接读邀请详情 |
+| `user.invite.accept_password` | 密码邀请：凭链接 secret 设显示名称和首个密码，激活预留账号 |
 | `zone.presentation.get` | 登录页等读取 Zone 名称、描述、图标（只含展示字段，不开放 `zone.overview`） |
 
 管理员以 `sso.settings.get/set` 管理 `oauth_sources`。Google 使用固定的 `id=google`、`kind=google`、`webhost=google.com` 及官方端点。填写 `display_name`、`enabled`、`client_id` 和 `secret_ref`。凭据引用是 `$BUCKYOS_ROOT/security/oauth/<secret_ref>` 里的文件名。精确 HTTPS 回调是 `https://<zone>/sso/oauth/<id>/callback`，可显式登记或采用此默认值。自定义 OIDC 还须登记 `webhost`、`issuer`、`authorization_endpoint`、`token_endpoint`、`jwks_uri`。纯 OAuth 使用 `kind=oauth2`、受保护的 `account_endpoint` 及其 `id_field`、`email_field`、`email_verified_field`。停用来源用 `enabled=false`，保留命名空间和绑定。已保存来源的 `id`、`kind`、`webhost`、`issuer` 不能修改（纯 OAuth 的 `issuer` 就是 `account_endpoint`）。`oauth_sources` 里省略某个来源即删除它：外部主体记录与账号绑定保留，这四项记入 `services/control_panel/oauth/retired_sources`，此后只有四项都相同的来源能占用其中任一个 `id`、`webhost` 或 `issuer`，重新添加后原绑定恢复可用。删除前用 `sso.oauth_source.accounts {source_id}`（管理员）列出绑定到该来源 issuer 的未删除本地账号 `{accounts:[{user_id,show_name,email,state}]}`。[来源配置类型](../../src/kernel/buckyos-api/src/oauth.rs) · [来源的保存与删除](../../src/frame/control_panel/src/sso_settings.rs)
 
 ### 6.2 后端：公开 HTTP 路由
 
-用户从 `/users/invite/:inviteId` 开始，以绑定本邀请的原生证明或 Google 证明调用 `user.invite.accept`。CP 从身份的权威来源核对已发布的 OwnerDocument、根公钥和 Zone 绑定。Google 路径核对已验证邮箱和上游主体。凭据、账号、邀请和绑定的更新使用同一事务。邀请用途的证明不给浏览器创建根域系统会话。
+用户从 `/users/invite/:inviteId` 开始，以绑定本邀请的原生证明或 Google 证明调用 `user.invite.accept`；密码邀请则凭链接片段里的 secret 调用 `user.invite.accept_password`，再以用户名和密码登录。CP 从身份的权威来源核对已发布的 OwnerDocument、根公钥和 Zone 绑定。Google 路径核对已验证邮箱和上游主体。凭据、账号、邀请和绑定的更新使用同一事务。邀请用途的证明不给浏览器创建根域系统会话。
 
 | 路由 | 方法 | 用途 |
 |---|---|---|

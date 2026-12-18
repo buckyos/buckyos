@@ -79,6 +79,13 @@ interface MockAccount {
 }
 
 /** Per-account facts of the Zone's users; `null` overrides mean the type default. */
+/** A password invitation keeps its link secret here; the real server keeps only its digest. */
+type MockUserInvite = UserInviteRecord & { link_secret?: string }
+
+function publicUserInvite({ link_secret: _secret, ...invite }: MockUserInvite): UserInviteRecord {
+  return invite
+}
+
 interface MockZoneUser {
   user_type: string
   state?: string
@@ -152,7 +159,7 @@ interface MockState {
   session?: MockSession
   /** Hybrid SSO state; a partial seed is merged over the defaults. */
   sso?: Partial<MockSso>
-  user_invites?: Record<string, UserInviteRecord>
+  user_invites?: Record<string, MockUserInvite>
   /** `apps.app_login.*`: the owner's switch per App instance (EXT-09 / EXT-11). */
   app_logins?: Record<string, { enabled: boolean; updated_by: string; updated_at: number }>
   /** `apps.availability.*`: the owner's policy per App instance; unset is `owner_default`. */
@@ -319,6 +326,11 @@ function stringParam(params: Record<string, unknown>, key: string): string {
   const value = params[key]
   if (typeof value !== 'string' || !value.trim()) throw new MockRpcError(`missing param ${key}`)
   return value.trim()
+}
+
+function optionalStringParam(params: Record<string, unknown>, key: string): string {
+  const value = params[key]
+  return typeof value === 'string' ? value.trim() : ''
 }
 
 function isLimited(account: MockAccount) {
@@ -1681,18 +1693,43 @@ function handle(state: MockState, method: string, params: Record<string, unknown
     }
     case 'user.invite.create': {
       requireAdmin(state)
-      const userId = stringParam(params, 'user_id')
-      const targetDid = stringParam(params, 'target_did')
-      if (!userId || !targetDid) throw new MockRpcError('A user and target DID are required')
+      const userId = stringParam(params, 'user_id').trim().toLowerCase()
+      const targetDid = optionalStringParam(params, 'target_did')
+      const password = optionalStringParam(params, 'credential') === 'password'
+      if (!userId || (password ? !!targetDid : !targetDid)) {
+        throw new MockRpcError(password ? 'A password invitation names a new local username and no DID' : 'A user and target DID are required')
+      }
       if (state.zone_users[userId]) throw new MockRpcError('Account already exists')
       const id = crypto.randomUUID()
-      const invite: UserInviteRecord = {invite_id:id, target_user_id:userId, target_did:targetDid, created_at:nowSecs(),
+      const secret = password ? `uinv_${crypto.randomUUID().replaceAll('-', '')}` : undefined
+      const invite: MockUserInvite = {invite_id:id, target_user_id:userId, ...(password ? {} : {target_did:targetDid}), created_at:nowSecs(),
         created_by:state.account.user_id, state:'pending', default_user_type: stringParam(params,'user_type') || 'user',
         groups: Array.isArray(params.groups) ? params.groups.map(String) : [],
-        expires_at: nowSecs() + Number(params.ttl_secs || 604800)}
+        expires_at: nowSecs() + Number(params.ttl_secs || 604800), ...(secret ? {link_secret: secret} : {})}
       ;(state.user_invites ??= {})[id] = invite
-      state.zone_users[userId] = {user_type:invite.default_user_type, state:'pending'}
-      return {ok:true,invite,invite_url:new URL(`/users/invite/${id}`,location.origin).href}
+      state.zone_users[userId] = {user_type:invite.default_user_type, state:'pending', ...(password ? {is_local:true} : {})}
+      const url = new URL(`/users/invite/${id}`, location.origin)
+      if (secret) url.hash = `s=${secret}`
+      return {ok:true,invite:publicUserInvite(invite),invite_url:url.href}
+    }
+    case 'user.invite.accept_password': {
+      const invite = state.user_invites?.[stringParam(params, 'invite_id')]
+      if (!invite?.link_secret || optionalStringParam(params, 'secret') !== invite.link_secret) {
+        throw new MockRpcError('The invitation link is incomplete or does not match')
+      }
+      if ((invite.expires_at != null && invite.expires_at <= nowSecs()) || invite.state !== 'pending') {
+        throw new MockRpcError('Invitation is closed or has expired')
+      }
+      stringParam(params, 'password_hash')
+      const userId = invite.target_user_id!
+      if (state.zone_users[userId]?.state !== 'pending') throw new MockRpcError('Account is unavailable for this invitation')
+      invite.state = 'accepted'
+      invite.accepted_at = nowSecs()
+      invite.accepted_user_id = userId
+      const showName = optionalStringParam(params, 'show_name')
+      state.zone_users[userId] = { user_type: invite.default_user_type, is_local: true, ...(showName ? { show_name: showName } : {}) }
+      if (!state.user_names.includes(userId)) state.user_names.push(userId)
+      return { ok: true, invite: publicUserInvite(invite), user_id: userId, state: 'active' }
     }
     case 'user.invite.get':
     case 'user.invite.accept': {
@@ -1700,7 +1737,11 @@ function handle(state: MockState, method: string, params: Record<string, unknown
       if (!invite) throw new MockRpcError('Invitation not found')
       const expired = invite.expires_at != null && invite.expires_at < nowSecs()
       if (method === 'user.invite.get') {
-        return { invite, expired, zone_did: `did:bns:${state.zone}`, zone_host: zoneHostOf(state) }
+        const credential = invite.link_secret ? 'password' : invite.oauth_email ? 'google' : 'did'
+        const linkValid = invite.link_secret ? optionalStringParam(params, 'secret') === invite.link_secret : null
+        const reserved = invite.target_user_id && !invite.bind_existing && invite.state === 'pending' ? state.zone_users[invite.target_user_id] : undefined
+        const available = !expired && invite.state === 'pending' && (!reserved || reserved.state === 'pending')
+        return { invite: publicUserInvite(invite), expired, available, credential, link_valid: linkValid, zone_did: `did:bns:${state.zone}`, zone_host: zoneHostOf(state) }
       }
       const identity = identityOf(state)
       if (identity.kind === 'anonymous' || identity.auth_method !== 'did_federation') deny('session_kind_not_allowed', method)
