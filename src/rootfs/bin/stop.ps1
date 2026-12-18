@@ -7,6 +7,9 @@ param(
 $ErrorActionPreference = 'Stop'
 
 function Get-InstallerUserSid { return [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
+# Task Scheduler takes a SID or a bare name for the computer itself when the user is named
+# like the computer (LAPTOP\Laptop) and refuses the task, so name the account COMPUTER\user.
+function Get-InstallerTaskUser { param([string]$Sid) return ([Security.Principal.SecurityIdentifier]$Sid).Translate([Security.Principal.NTAccount]).Value }
 
 function Test-InstallerAdministrator {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -130,7 +133,7 @@ function Invoke-WslcDesktopTask {
         $log = [IO.File]::Open($logFile, 'CreateNew', 'ReadWrite', 'ReadWrite')
         $powershell = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
         $taskAction = New-ScheduledTaskAction -Execute $powershell -Argument ('-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $scriptFile + '"')
-        $principal = New-ScheduledTaskPrincipal -UserId $sid -LogonType Interactive -RunLevel Limited
+        $principal = New-ScheduledTaskPrincipal -UserId (Get-InstallerTaskUser $sid) -LogonType Interactive -RunLevel Limited
         $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit $timeout -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
         Register-ScheduledTask -TaskName $task -Action $taskAction -Principal $principal -Settings $settings | Out-Null
         $registered = $true
