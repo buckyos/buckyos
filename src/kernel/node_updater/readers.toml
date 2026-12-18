@@ -130,7 +130,7 @@ rust = "sql::discover"
 owner = "kernel"
 areas = ["kv/services/*/spec", "kv/users/*/apps/*/spec"]
 schema = "1"
-audit = ["kernel/buckyos-api/src/rdb_mgr.rs"]
+audit = ["kernel/buckyos-api/src/rdb_mgr.rs", "kernel/buckyos-api/src/rdb_mgr/app.rs", "kernel/node_daemon/src/app_rdb/sqlite.rs"]
 depends = ["system-config"]
 
 [[reader]]

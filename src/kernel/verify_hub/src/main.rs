@@ -467,14 +467,18 @@ async fn validate_agent_principal(subject: &str) -> Result<()> {
     Ok(())
 }
 
-async fn check_app_principal_target(subject: &str, target: &AuthTarget) -> Result<()> {
+async fn check_app_principal_target(
+    zone: &dyn ZoneDirectory,
+    subject: &str,
+    target: &AuthTarget,
+) -> Result<()> {
     if let AuthTarget::App { app_instance_id } = target {
         if subject != app_instance_id.owner_user_id() {
             return Err(AccessDenial::new(DenyReason::EntryUnavailable)
                 .with_detail("app_subject_owner_mismatch")
                 .into_rpc_error());
         }
-        buckyos_api::check_app_runtime_session(&get_system_config_client().await?, app_instance_id)
+        zone.require_app_runtime(app_instance_id)
             .await
             .map_err(|error| {
                 warn!("App session refused for {}: {}", app_instance_id, error);
@@ -1255,7 +1259,7 @@ impl VerifyHubServer {
             }
             SessionPrincipalKind::Agent => validate_agent_principal(&session.subject).await?,
             SessionPrincipalKind::App => {
-                check_app_principal_target(&session.subject, &session.target).await?
+                check_app_principal_target(self.state.zone.as_ref(), &session.subject, &session.target).await?
             }
             SessionPrincipalKind::System => {}
         }
@@ -1593,7 +1597,9 @@ impl VerifyHubApiHandler for VerifyHubServer {
             target.clone()
         };
         match principal_kind {
-            SessionPrincipalKind::App => check_app_principal_target(&userid, &target).await?,
+            SessionPrincipalKind::App => {
+                check_app_principal_target(self.state.zone.as_ref(), &userid, &target).await?
+            }
             SessionPrincipalKind::Device => self.require_registered_device(&userid).await?,
             _ => {}
         }
@@ -1626,7 +1632,11 @@ impl VerifyHubApiHandler for VerifyHubServer {
         }
 
         // Step 5: Generate new session_id for this login session
-        let session_id: u64 = rand::thread_rng().gen();
+        let session_id = if principal_kind == SessionPrincipalKind::App {
+            app_login_session_id(jwt)
+        } else {
+            rand::thread_rng().gen()
+        };
         let session = SessionSubject {
             subject: userid.clone(),
             principal_kind,

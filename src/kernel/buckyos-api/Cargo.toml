@@ -60,4 +60,7 @@ bucket_store = { workspace = true }
 ndn-toolkit = { workspace = true }
 config_feed = { path = "../config_feed" }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+
 [dev-dependencies]

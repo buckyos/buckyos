@@ -2610,7 +2610,7 @@ fn a_script_app_in_a_container_is_handed_its_inner_port() {
     assert!(run.args.contains(&"BUCKYOS_SERVICE_PORT=3000".to_string()), "{:?}", run.args);
 }
 
-fn build_user_script_doc(owner: &str) -> AppDoc {
+pub(crate) fn build_user_script_doc(owner: &str) -> AppDoc {
     let owner = DID::from_str(owner).unwrap();
     AppDoc::builder(AppType::AppService, "my-tool", "1.0.0", "did:bns:test", &owner)
         .app_did(DID::from_str("did:web:my-tool.example").unwrap())
@@ -2840,4 +2840,82 @@ async fn a_removal_drops_the_container_and_images_no_other_instance_uses() {
         !commands.iter().any(|args| args.first().map(String::as_str) == Some("volume")),
         "retain keeps the instance volume"
     );
+}
+
+#[tokio::test]
+async fn removal_retains_or_deletes_only_the_owners_managed_databases() {
+    let Some(expected) = std::env::var_os("RDB_REMOVAL_TEST_ROOT") else {
+        let root = tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "test_app_loader::removal_retains_or_deletes_only_the_owners_managed_databases",
+                "--nocapture",
+            ])
+            .env("BUCKYOS_ROOT", root.path())
+            .env("RDB_REMOVAL_TEST_ROOT", root.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    };
+    let root = buckyos_kit::get_buckyos_root_dir();
+    assert_eq!(root, Path::new(&expected));
+    let name = format!("rdb-{:016x}.example", rand::random::<u64>());
+    let owner = DID::from_str("did:bns:alice").unwrap();
+    let doc = AppDoc::builder(AppType::AppService, "games", "1.0.0", "did:bns:alice", &owner)
+        .app_did(DID::from_str(&format!("did:web:{name}")).unwrap())
+        .script_pkg(SubPkgDesc::new(&format!("all.script.{name}#1.0.0"))
+            .package_meta_object_id(test_package_object_id(32)))
+        .service_port("www", 3000)
+        .build()
+        .unwrap();
+    let loader = build_native_script_loader(doc.clone(), &root.join("state"));
+    let configs = serde_json::from_value(serde_json::json!({
+        "games": {"backend": "sqlite", "version": 1, "partitions": ["user_data", "cache"]}
+    })).unwrap();
+    let paths = buckyos_api::app_rdb_paths(&root, &name, "alice", &configs).unwrap();
+    assert_eq!(paths.len(), 2);
+    let neighbours = [
+        root.join(format!("data/bob/{name}/games.db")),
+        root.join("data/alice/other.example/games.db"),
+        root.join(format!("data/cache/@rdb/bob/{name}/games.db")),
+    ];
+    for neighbour in &neighbours {
+        fs::create_dir_all(neighbour.parent().unwrap()).unwrap();
+        fs::write(neighbour, "untouched").unwrap();
+    }
+    for (_, _, path) in &paths {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        rusqlite::Connection::open(path).unwrap().execute_batch(
+            "CREATE TABLE claims(request_id TEXT); INSERT INTO claims VALUES ('move-42'); PRAGMA user_version=1;"
+        ).unwrap();
+    }
+    let mut request = buckyos_api::AppRemovalRequest {
+        task_id: "uninstall-1".to_string(),
+        data_disposition: buckyos_api::AppDataDisposition::Retain,
+        requested_at: 1,
+    };
+    let report = loader.remove_instance(&request, "ood1", &NodePackageUse::default()).await;
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let reinstalled = build_native_script_loader(doc, &root.join("state"));
+    for (_, _, path) in buckyos_api::app_rdb_paths(&root, &name, "alice", &configs).unwrap() {
+        let db = rusqlite::Connection::open(path).unwrap();
+        let id: String = db.query_row("SELECT request_id FROM claims", [], |row| row.get(0)).unwrap();
+        assert_eq!(id, "move-42");
+    }
+    request.data_disposition = buckyos_api::AppDataDisposition::Delete;
+    let report = reinstalled.remove_instance(&request, "ood1", &NodePackageUse::default()).await;
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    for (_, _, path) in &paths {
+        assert!(!path.parent().unwrap().exists(), "{:?}", report.deleted_paths);
+    }
+    for neighbour in neighbours {
+        assert_eq!(fs::read_to_string(neighbour).unwrap(), "untouched");
+    }
 }

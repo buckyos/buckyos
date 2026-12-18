@@ -55,11 +55,11 @@ app.json 声明 → PIKG build 的 AppDoc → Inspect + InstallParams
 | 字段 | 当前解析形状 |
 | --- | --- |
 | `data_mount_points` / `local_cache_mount_points` / `external_mount_points` | map；key 是容器里的 Linux 绝对路径（不随节点的操作系统变化，不带 `.`、`..`、`\`、`:`）；每项为 null 或 `{mount_point_name, access, reason}`，reason 为语言字符串 map |
-| `rdb_instances` | map；每项为 `{backend, version?, schema?, connection?}`，backend 为 sqlite/postgres，schema 为对应 backend 的字符串 map |
+| `rdb_instances` | 按名声明 `{backend, version?, partitions?, schema?, connection?}`。脚本应用用 `sqlite`，分区为 `user_data` 或 `cache`，首次建表用 `schema.sqlite` |
 | `instance_volume` | `{mode?, quota_mib?, ephemeral_contents?}`；mode 为 required/optional/disabled，contents 为相对内容说明数组 |
 | `bash_envs` | map；每项 `{required, description?}`，description 为语言字符串 map |
 | `runtime_caps` | 字符串 map |
-| `container_param` / `start_param` | 可选字符串 |
+| `container_param` / `start_param` | 可选字符串。脚本 Worker 的 `container_param` 仅接受资源限制参数，见下文 |
 | 其他 tips 键 | 自定义配置，可参与内容 identity；不会因此自动得到新的 runtime 能力 |
 
 嵌套的 endpoint/mount/database/env/volume 对象拒绝各自 schema 之外的字段。Mount access 的常用值为 `read_only/read_write/read_write_append`；它是声明字符串，append-only enforcement 不能仅凭 schema 通过推断。`instance_volume.quota_mib` 在当前 Rust 类型中仍为未强制执行的软配额。
@@ -82,7 +82,9 @@ node-daemon 把 `cyfs:///<path>` 解析到 `$BUCKYOS_ROOT/data/<path>`，并跟�
 
 应用自身持久数据应使用运行环境给出的 `BUCKYOS_DATA_DIR`，其宿主机位置按 owner/AppId 隔离，跨应用版本保持稳定；完整目录与容器映射见 [path_usage](../path_usage.md)。不要把缓存、instance volume 和用户持久数据混为一个生命周期。
 
-`rdb_instances` 可被 schema 接受不表示任意 Node 服务或第三方镜像都能调用 Rust RDB API、取得连接信息或访问数据库落点。`bash_envs/runtime_caps/start_param/container_param` 同样需要核对目标 AppLoader 的实际消费和权限；旧配置稿中的未落地能力已移出当前指南。
+原生 Deno 和容器 Worker 在 AppService 登录后通过 `buckyos.openRdb(name)` 使用受管 SQLite。安装时校验分区、路径和后端，节点按实例授权，不向脚本分发连接串。用法见 [脚本应用](../../sdk/zh_CN/app-script-host.md#按名打开受管数据库)。
+
+脚本 Worker 允许在 `container_param` 中传 `--cpus`、`--cpu-shares`、`--memory`、`--memory-swap`、`--pids-limit`、`--shm-size`，例如 `--memory 512m --cpus=1.5`。不能借此覆盖身份、改变网络、提权或添加任意挂载。文件夹挂载走安装授权，受管数据库目录不能映射给脚本。
 
 ## 6. 参考实现与验证
 

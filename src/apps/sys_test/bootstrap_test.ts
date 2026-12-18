@@ -31,7 +31,7 @@ async function startApp(gatewayPort: number) {
     `${sdkRoot}/dist/node.mjs`,
     `
 import * as sdk from ${JSON.stringify(sdkUrl.href)};
-export const { VerifyHubClient, RuntimeType, parseSessionTokenClaims } = sdk;
+export const { VerifyHubClient, RuntimeType, parseSessionTokenClaims, RdbError } = sdk;
 export const buckyos = {
   kRPCClient: class extends sdk.buckyos.kRPCClient {
     constructor() { super("http://127.0.0.1:${gatewayPort}/kapi/verify-hub"); }
@@ -42,6 +42,7 @@ export const buckyos = {
     }
   },
   async login() {},
+  async openRdb() { throw new Error("credential /private/database.db"); },
   getZoneHostName: () => "bootstrap.test",
 };
 `,
@@ -85,6 +86,14 @@ export const buckyos = {
       } catch {
         return null;
       }
+    },
+    async rdb() {
+      const response = await fetch(
+        `http://127.0.0.1:${port}/sdk/appservice/selftest/rdb`,
+        { method: "POST" },
+      );
+      assert.equal(response.status, 500);
+      return await response.json();
     },
     async failure() {
       const response = await fetch(
@@ -140,6 +149,10 @@ Deno.test("AppService recovers after Deno connection refusal and gateway 503", a
       return state?.ok ? state : null;
     });
     assert.equal(requests, 2);
+    const failure = await app.rdb();
+    assert.equal(failure.group, "rdb");
+    assert.equal(failure.results[0].error, "rdb_selftest_failed");
+    assert.doesNotMatch(JSON.stringify(failure), /credential|private/);
   } finally {
     logs = await app.close();
     await gateway?.shutdown();

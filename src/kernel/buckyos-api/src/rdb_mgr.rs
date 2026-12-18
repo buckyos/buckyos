@@ -15,6 +15,9 @@ use serde::{Deserialize, Serialize};
 use crate::get_buckyos_api_runtime;
 use crate::system_config::{SystemConfigClient, SystemConfigError};
 
+mod app;
+pub use app::*;
+
 pub const RDB_ERR_PARTITION_NOT_DECLARED: &str = "partition_not_declared";
 pub const RDB_ERR_PARTITION_AMBIGUOUS: &str = "partition_ambiguous";
 pub const RDB_ERR_PARTITION_NOT_ALLOWED_FOR_APP: &str = "partition_not_allowed_for_app";
@@ -93,7 +96,7 @@ struct SpecInstallView {
 
 #[derive(Debug, Deserialize)]
 struct InstallConfigView {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_stored_rdb_instances")]
     rdb_instances: HashMap<String, RdbInstanceConfig>,
 }
 
@@ -158,6 +161,16 @@ pub fn offline_rdb_paths(
             cfg.backend
         )));
     }
+    resolve_sqlite_paths(root, appid, owner, id, cfg)
+}
+
+fn resolve_sqlite_paths(
+    root: &Path,
+    appid: &str,
+    owner: Option<&str>,
+    id: &str,
+    cfg: &RdbInstanceConfig,
+) -> Result<Vec<(RdbPartition, PathBuf)>> {
     cfg.partitions
         .iter()
         .map(|&part| {
@@ -278,35 +291,44 @@ pub fn validate_rdb_instance_config(
     instance_id: &str,
     is_app: bool,
 ) -> Result<()> {
+    validate_declaration(cfg, is_app).map_err(|(code, partition, detail)| {
+        rdb_error(code, appid, instance_id, partition, "<unresolved>", detail)
+    })?;
+    if is_app {
+        app::validate_app_config(instance_id, cfg).map_err(|code| {
+            rdb_error(
+                code,
+                appid,
+                instance_id,
+                None,
+                "<unresolved>",
+                "invalid AppService RDB declaration",
+            )
+        })?;
+    }
+    Ok(())
+}
+
+fn validate_declaration(
+    cfg: &RdbInstanceConfig,
+    is_app: bool,
+) -> std::result::Result<(), (&'static str, Option<RdbPartition>, &'static str)> {
     if cfg.partitions.is_empty() {
-        return Err(rdb_error(
-            "invalid_partitions",
-            appid,
-            instance_id,
-            None,
-            "<unresolved>",
-            "partitions must not be empty",
-        ));
+        return Err(("invalid_partitions", None, "partitions must not be empty"));
     }
     let mut seen = HashSet::with_capacity(cfg.partitions.len());
     for partition in &cfg.partitions {
         if !seen.insert(*partition) {
-            return Err(rdb_error(
+            return Err((
                 "invalid_partitions",
-                appid,
-                instance_id,
                 Some(*partition),
-                "<unresolved>",
                 "partitions must not contain duplicates",
             ));
         }
         if is_app && matches!(partition, RdbPartition::Local | RdbPartition::Storage) {
-            return Err(rdb_error(
+            return Err((
                 RDB_ERR_PARTITION_NOT_ALLOWED_FOR_APP,
-                appid,
-                instance_id,
                 Some(*partition),
-                "<unresolved>",
                 "AppService instances may only use user_data or cache",
             ));
         }
@@ -339,31 +361,41 @@ async fn load_install_rdb_configs(
 }
 
 /// Unlike an AppDoc, a spec the system wrote names every instance's `version` and `partitions`.
-pub fn parse_spec_rdb_instances(key: &str, raw: &str) -> Result<HashMap<String, RdbInstanceConfig>> {
-    let spec: serde_json::Value = serde_json::from_str(raw)
+pub fn parse_spec_rdb_instances(
+    key: &str,
+    raw: &str,
+) -> Result<HashMap<String, RdbInstanceConfig>> {
+    let view: SpecInstallView = serde_json::from_str(raw)
         .map_err(|err| RPCErrors::ReasonError(format!("parse spec at {} failed: {}", key, err)))?;
-    if let Some(instances) = spec
-        .pointer("/spec_config/rdb_instances")
-        .and_then(serde_json::Value::as_object)
-    {
-        for (id, instance) in instances {
+    Ok(view.spec_config.rdb_instances)
+}
+
+pub(crate) fn deserialize_stored_rdb_instances<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<HashMap<String, RdbInstanceConfig>, D::Error> {
+    use serde::de::Error;
+    let instances = HashMap::<String, serde_json::Value>::deserialize(deserializer)?;
+    instances
+        .into_iter()
+        .map(|(id, instance)| {
             if let Some(field) = ["version", "partitions"]
                 .into_iter()
                 .find(|field| instance.get(*field).is_none())
             {
-                return Err(RPCErrors::ReasonError(
+                return Err(D::Error::custom(
                     crate::completed_install::pre_release_data(
-                        format!("{key} rdb instance {id}"),
+                        format!("rdb instance {id}"),
                         format!("no `{field}`"),
                         format!("`{field}` set"),
                     ),
                 ));
             }
-        }
-    }
-    let view: SpecInstallView = serde_json::from_value(spec)
-        .map_err(|err| RPCErrors::ReasonError(format!("parse spec at {} failed: {}", key, err)))?;
-    Ok(view.spec_config.rdb_instances)
+            Ok((
+                id,
+                serde_json::from_value(instance).map_err(D::Error::custom)?,
+            ))
+        })
+        .collect()
 }
 
 fn get_config<'a>(
@@ -462,7 +494,6 @@ fn build_connection_string(
     let instance_id = context.instance_id;
     let partition = context.partition;
     let base_dir = context.base_dir;
-    let ensure_dir = context.ensure_dir;
     // A verbatim Windows drive prefix contains a question mark, which SQLite
     // URLs interpret as the start of their query. Keep the native path for all
     // filesystem access and use its ordinary drive spelling only in the URI.
@@ -537,8 +568,11 @@ fn build_connection_string(
         cfg.connection.clone()
     };
 
-    let appdata =
-        resolve_partition_base_dir(buckyos_root, appid, owner_user_id, RdbPartition::UserData)?;
+    let appdata = if template.contains("$appdata") {
+        resolve_partition_base_dir(buckyos_root, appid, owner_user_id, RdbPartition::UserData)?
+    } else {
+        PathBuf::new()
+    };
     let resolved = template
         .replace("$partdata", &partdata)
         .replace(
@@ -557,14 +591,7 @@ fn build_connection_string(
         return Ok((resolved, None));
     }
     let resolved = normalize_sqlite_url(&resolved);
-    let path = validate_sqlite_partition_path(
-        &resolved,
-        base_dir,
-        appid,
-        instance_id,
-        partition,
-        ensure_dir,
-    )?;
+    let path = validate_sqlite_partition_path(&resolved, context)?;
     Ok((resolved, Some(path)))
 }
 
@@ -578,31 +605,18 @@ fn resolve_partition_base_dir(
     if let Some(user) = owner_user_id {
         validate_path_component("owner_user_id", user)?;
     }
-    let (partition_root, base_dir) = match partition {
-        RdbPartition::UserData => {
-            let root = buckyos_root.join("data");
-            let base = match owner_user_id {
-                Some(user) => root.join(user).join(appid),
-                None => root.join(appid),
-            };
-            (root, base)
-        }
-        RdbPartition::Local => {
-            let root = buckyos_root.join("local");
-            (root.clone(), root.join(appid))
-        }
-        RdbPartition::Cache => {
-            let root = buckyos_root.join("data").join("cache");
-            let base = match owner_user_id {
-                Some(user) => root.join(user).join(appid),
-                None => root.join(appid),
-            };
-            (root, base)
-        }
-        RdbPartition::Storage => {
-            let root = buckyos_root.join("storage");
-            (root.clone(), root.join(appid))
-        }
+    let partition_root = match partition {
+        RdbPartition::UserData => buckyos_root.join("data"),
+        RdbPartition::Cache => buckyos_root.join("data").join("cache"),
+        RdbPartition::Local => buckyos_root.join("local"),
+        RdbPartition::Storage => buckyos_root.join("storage"),
+    };
+    let base_dir = match owner_user_id {
+        Some(user) => buckyos_root.join(
+            app_rdb_directory(user, appid, partition)
+                .ok_or_else(|| RPCErrors::ReasonError(RDB_ERR_PARTITION_PATH_ESCAPE.into()))?,
+        ),
+        None => partition_root.join(appid),
     };
     let normalized_root = normalize_lexical_path(&partition_root).ok_or_else(|| {
         RPCErrors::ReasonError(format!(
@@ -647,12 +661,12 @@ fn normalize_sqlite_url(connection: &str) -> String {
 
 fn validate_sqlite_partition_path(
     connection: &str,
-    base_dir: &Path,
-    appid: &str,
-    instance_id: &str,
-    partition: RdbPartition,
-    ensure_dir: bool,
+    context: &ConnectionResolveContext<'_>,
 ) -> Result<PathBuf> {
+    let base_dir = context.base_dir;
+    let appid = context.appid;
+    let instance_id = context.instance_id;
+    let partition = context.partition;
     let path_str = connection
         .strip_prefix("sqlite:")
         .and_then(|body| body.split('?').next())
@@ -684,8 +698,16 @@ fn validate_sqlite_partition_path(
             .strip_prefix(&normalized_base)
             .expect("checked above"),
     );
-    validate_existing_ancestor(&native_path, base_dir, appid, instance_id, partition)?;
-    if !ensure_dir {
+    let check = || {
+        if context.owner_user_id.is_some() {
+            app::validate_file(context.buckyos_root, base_dir, &native_path)
+                .map_err(|_| RPCErrors::ReasonError(RDB_ERR_PARTITION_PATH_ESCAPE.into()))
+        } else {
+            validate_existing_ancestor(&native_path, base_dir, appid, instance_id, partition)
+        }
+    };
+    check()?;
+    if !context.ensure_dir {
         return Ok(native_path);
     }
     std::fs::create_dir_all(base_dir).map_err(|error| {
@@ -712,7 +734,7 @@ fn validate_sqlite_partition_path(
             error
         ))
     })?;
-    validate_existing_ancestor(&native_path, base_dir, appid, instance_id, partition)?;
+    check()?;
     Ok(native_path)
 }
 
@@ -876,7 +898,8 @@ mod tests {
     #[test]
     fn a_spec_instance_must_name_version_and_partitions() {
         let spec = |instance: serde_json::Value| {
-            serde_json::json!({ "spec_config": { "rdb_instances": { "main": instance } } }).to_string()
+            serde_json::json!({ "spec_config": { "rdb_instances": { "main": instance } } })
+                .to_string()
         };
         let full = serde_json::to_value(sqlite_config(vec![RdbPartition::UserData], "")).unwrap();
         let configs = parse_spec_rdb_instances("services/demo/spec", &spec(full.clone())).unwrap();
@@ -884,10 +907,17 @@ mod tests {
         for field in ["version", "partitions"] {
             let mut old = full.clone();
             old.as_object_mut().unwrap().remove(field);
+            assert!(serde_json::from_value::<crate::ServiceSpecConfig>(
+                serde_json::json!({ "rdb_instances": { "main": old.clone() } })
+            )
+            .is_err());
             let error = parse_spec_rdb_instances("services/demo/spec", &spec(old))
                 .unwrap_err()
                 .to_string();
-            assert!(error.contains(crate::completed_install::PRE_RELEASE_DATA_HINT), "{error}");
+            assert!(
+                error.contains(crate::completed_install::PRE_RELEASE_DATA_HINT),
+                "{error}"
+            );
             assert!(error.contains(field), "{error}");
         }
     }
@@ -967,7 +997,7 @@ mod tests {
         );
         assert_eq!(
             resolve_partition_base_dir(root, "demo", Some("alice"), RdbPartition::Cache).unwrap(),
-            root.join("data/cache/alice/demo")
+            root.join("data/cache/@rdb/alice/demo")
         );
     }
 
@@ -1179,6 +1209,176 @@ mod tests {
             normalize_sqlite_url("sqlite:/opt/buckyos/data/main.db"),
             "sqlite:/opt/buckyos/data/main.db"
         );
+    }
+
+    #[test]
+    fn app_layout_uses_only_the_owner_spec_and_never_opens_a_database() {
+        use RdbPartition::*;
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let mut cfg = sqlite_config(vec![UserData], "");
+        cfg.schema
+            .insert(RdbBackend::Postgres, "other dialect".into());
+        let configs = HashMap::from([("games".into(), cfg)]);
+        let resolve = |app, user, id, part| resolve_app_rdb(&root, app, user, &configs, id, part);
+        let app = "gomoku.alice.bns.did";
+        let one = resolve(app, "alice", "games", None).unwrap();
+        assert_eq!(one.path, root.join(format!("data/alice/{app}/games.db")));
+        assert_eq!(one.backend, RdbBackend::Sqlite);
+        assert_eq!(one.version, 3);
+        assert_eq!(one.schema, Some("CREATE TABLE t(id INTEGER);".into()));
+        assert_ne!(resolve(app, "bob", "games", None).unwrap().path, one.path);
+        assert_ne!(
+            resolve("notes", "alice", "games", None).unwrap().path,
+            one.path
+        );
+        assert_eq!(
+            resolve(app, "alice", "other", None).unwrap_err(),
+            "instance_not_declared"
+        );
+        for name in [
+            "",
+            " ",
+            "../games",
+            "games.db?mode=rwc",
+            "games:stream",
+            "$instance",
+        ] {
+            assert_eq!(
+                resolve(app, "alice", name, None).unwrap_err(),
+                "invalid_instance_name"
+            );
+        }
+        for (app, owner) in [
+            (app, ".."),
+            ("../app", "alice"),
+            (app, "cache"),
+            (app, "home"),
+            (app, ".fsdb"),
+            (app, "alice-shm"),
+            ("demo-shm", "alice"),
+        ] {
+            assert_eq!(
+                resolve(app, owner, "games", None).unwrap_err(),
+                RDB_ERR_PARTITION_PATH_ESCAPE
+            );
+        }
+        assert_eq!(
+            resolve(app, "alice", "games", Some(Cache)).unwrap_err(),
+            RDB_ERR_PARTITION_NOT_DECLARED
+        );
+        assert_eq!(
+            resolve(app, "alice", "games", Some(Local)).unwrap_err(),
+            RDB_ERR_PARTITION_NOT_ALLOWED_FOR_APP
+        );
+        let config = sqlite_config(
+            vec![Cache, UserData],
+            "sqlite:$partdata/$instance.db?mode=rwc",
+        );
+        let configs = HashMap::from([("games".into(), config)]);
+        let open = |part| resolve_app_rdb(&root, app, "alice", &configs, "games", part);
+        assert_eq!(open(None).unwrap_err(), RDB_ERR_PARTITION_AMBIGUOUS);
+        assert_eq!(open(Some(UserData)).unwrap(), one);
+        let cache = open(Some(Cache)).unwrap();
+        assert_eq!(
+            cache.path,
+            root.join(format!("data/cache/@rdb/alice/{app}/games.db"))
+        );
+        assert!(!cache
+            .path
+            .starts_with(root.join(format!("data/cache/alice/{app}"))));
+        let offline =
+            offline_rdb_paths(&root, app, Some("alice"), "games", &configs["games"]).unwrap();
+        assert_eq!(offline, vec![(Cache, cache.path), (UserData, one.path)]);
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn app_layout_rejects_invalid_versions_backends_aliases_and_sidecars() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let invalid = |other| {
+            let main = sqlite_config(default_partitions(), "");
+            let configs = HashMap::from([("main".into(), main), ("other".into(), other)]);
+            resolve_app_rdb(&root, "demo", "alice", &configs, "main", None).unwrap_err()
+        };
+        let mut cfg = sqlite_config(default_partitions(), "");
+        cfg.backend = RdbBackend::Postgres;
+        assert_eq!(invalid(cfg.clone()), "unsupported_backend");
+        cfg.backend = RdbBackend::Sqlite;
+        for version in [0, i32::MAX as u64 + 1] {
+            cfg.version = version;
+            assert_eq!(invalid(cfg.clone()), "invalid_version");
+        }
+        for connection in [
+            "sqlite:$partdata/main.db",
+            "sqlite://$appdata/MAIN.db?mode=rwc",
+            "sqlite:$partdata/main.db/sub.db",
+        ] {
+            assert_eq!(
+                invalid(sqlite_config(default_partitions(), connection)),
+                "instance_path_conflict"
+            );
+        }
+        for connection in [
+            "sqlite:$partdata/../adjacent.db",
+            "sqlite:$partdata/.node-updater-hidden.db",
+            "sqlite:$partdata/main.db-wal",
+            "sqlite:$partdata/a.db-shm/also.db",
+            "sqlite:$partdata/main.db-journal",
+            "sqlite:$partdata/main.db?immutable=1",
+            "sqlite://$partdata/%2e%2e/name",
+            "sqlite:/host/path",
+        ] {
+            assert_eq!(
+                invalid(sqlite_config(default_partitions(), connection)),
+                RDB_ERR_PARTITION_PATH_ESCAPE
+            );
+        }
+        assert_eq!(
+            invalid(sqlite_config(
+                vec![RdbPartition::Cache],
+                "sqlite:$appdata/other.db"
+            )),
+            RDB_ERR_PARTITION_PLACEHOLDER_CONFLICT
+        );
+        assert!(!root.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn app_layout_rejects_links_at_every_level_including_sqlite_sidecars() {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let outside = root.join("other-user");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("record"), b"intact").unwrap();
+        let cfg = sqlite_config(default_partitions(), "sqlite:$partdata/nested/games.db");
+        let configs = HashMap::from([("games".into(), cfg)]);
+        let open = || resolve_app_rdb(&root, "demo", "alice", &configs, "games", None);
+        let mut dir = root.clone();
+        for component in ["data", "alice", "demo", "nested"] {
+            dir.push(component);
+            symlink(&outside, &dir).unwrap();
+            assert_eq!(open().unwrap_err(), RDB_ERR_PARTITION_PATH_ESCAPE);
+            assert!(validate_app_owned_path(&root, "data/alice/demo/nested").is_err());
+            fs::remove_file(&dir).unwrap();
+            fs::create_dir(&dir).unwrap();
+        }
+        assert!(validate_app_owned_path(&root, "data/alice/demo").is_ok());
+        assert!(validate_app_owned_path(&root, "data/alice/../bob").is_err());
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let path = dir.join(format!("games.db{suffix}"));
+            symlink(outside.join("missing"), &path).unwrap();
+            assert_eq!(open().unwrap_err(), RDB_ERR_PARTITION_PATH_ESCAPE);
+            fs::remove_file(&path).unwrap();
+            fs::hard_link(outside.join("record"), &path).unwrap();
+            assert_eq!(open().unwrap_err(), RDB_ERR_PARTITION_PATH_ESCAPE);
+            fs::remove_file(&path).unwrap();
+        }
+        assert!(open().is_ok());
+        assert_eq!(fs::read(outside.join("record")).unwrap(), b"intact");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

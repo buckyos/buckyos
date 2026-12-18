@@ -55,6 +55,7 @@ pub(super) fn discover(ctx: &mut Context) -> Result<(), Failure> {
         ),
     ];
     let mut claimed = BTreeSet::new();
+    let mut app_databases = Vec::new();
     for (k, v) in &ctx.snapshot {
         let Ok(name) = std::str::from_utf8(k) else {
             continue;
@@ -66,16 +67,23 @@ pub(super) fn discover(ctx: &mut Context) -> Result<(), Failure> {
             _ => continue,
         };
         let raw = std::str::from_utf8(v).map_err(|e| ctx.unsupported(name, e))?;
-        let instances: BTreeMap<String, RdbInstanceConfig> = parse_spec_rdb_instances(name, raw)
-            .map_err(|e| ctx.unsupported(name, e))?
-            .into_iter()
-            .collect();
+        let configs = parse_spec_rdb_instances(name, raw).map_err(|e| ctx.unsupported(name, e))?;
+        if let Some(user) = owner {
+            let paths = app_rdb_paths(ctx.root, app, user, &configs)
+                .map_err(|e| ctx.unsupported(name, e))?;
+            for (_, _, path) in paths {
+                claim(ctx, &mut claimed, &path)?;
+                app_databases.push(path);
+            }
+            continue;
+        }
+        let instances: BTreeMap<_, _> = configs.into_iter().collect();
         for (id, cfg) in &instances {
-            let paths = offline_rdb_paths(ctx.root, app, owner, id, cfg)
+            let paths = offline_rdb_paths(ctx.root, app, None, id, cfg)
                 .map_err(|e| ctx.unsupported(format!("{name}/{id}"), e))?;
-            let known = defaults.iter().find(|(service, instance, _)| {
-                owner.is_none() && *service == app && *instance == id
-            });
+            let known = defaults
+                .iter()
+                .find(|(service, instance, _)| *service == app && *instance == id);
             if let Some((_, _, expected)) = known {
                 // These owners open named partitions with get_rdb_instance_in.
                 // Others use get_rdb_instance, which accepts any single partition.
@@ -99,9 +107,7 @@ pub(super) fn discover(ctx: &mut Context) -> Result<(), Failure> {
                 }
             }
             for (_, path) in paths {
-                if !claimed.insert(path.clone()) {
-                    return Err(ctx.unsupported(path.display(), "overlapping instance paths"));
-                }
+                claim(ctx, &mut claimed, &path)?;
                 if known.is_some() {
                     ctx.rdb.entry(key(app, id)).or_default().push(path);
                 } else if ctx.exists(&path)? {
@@ -120,8 +126,14 @@ pub(super) fn discover(ctx: &mut Context) -> Result<(), Failure> {
         // An interrupted install can leave the owned DB with missing binary/spec.
         let paths =
             offline_rdb_paths(ctx.root, service, None, id, &cfg).map_err(|e| ctx.error(id, e))?;
+        for (_, path) in &paths {
+            claim(ctx, &mut claimed, path)?;
+        }
         ctx.rdb
             .insert(k, paths.into_iter().map(|(_, p)| p).collect());
+    }
+    for path in app_databases {
+        Database::check_app_catalog(ctx, &path)?;
     }
     Ok(())
 }
@@ -138,20 +150,61 @@ fn suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+fn claim(ctx: &Context, claimed: &mut BTreeSet<PathBuf>, path: &Path) -> Result<(), Failure> {
+    for ext in ["", "-journal", "-wal", "-shm"] {
+        if !claimed.insert(suffix(path, ext)) {
+            return Err(ctx.unsupported(path.display(), "overlapping instance paths"));
+        }
+    }
+    Ok(())
+}
+
 impl Database {
     fn copy(ctx: &mut Context, src: &Path) -> Result<Option<Self>, Failure> {
+        let db = Self::recover(ctx, src, false)?;
+        if let Some(db) = &db {
+            db.verify(ctx)?;
+        }
+        Ok(db)
+    }
+
+    fn check_app_catalog(ctx: &mut Context, src: &Path) -> Result<(), Failure> {
+        if let Some(db) = Self::recover(ctx, src, true)? {
+            let result: String = db
+                .conn
+                .query_row("PRAGMA main.integrity_check('sqlite_schema')", [], |r| {
+                    r.get(0)
+                })
+                .map_err(|_| {
+                    ctx.error(src.display(), "cannot recover application SQLite catalog")
+                })?;
+            if result != "ok" {
+                return Err(ctx.error(src.display(), "invalid application SQLite catalog"));
+            }
+        }
+        Ok(())
+    }
+
+    fn recover(ctx: &mut Context, src: &Path, allow_empty: bool) -> Result<Option<Self>, Failure> {
         ctx.own(src)?;
         let exists = ctx.exists(src)?;
         let staged = ctx.copy_path();
+        let mut has_recovery_data = false;
         for ext in ["-journal", "-wal", "-shm"] {
             let p = suffix(src, ext);
+            ctx.own(&p)?;
             if ctx.exists(&p)? {
                 if !exists {
                     return Err(
                         ctx.error(p.display(), "SQLite sidecar exists without main database")
                     );
                 }
+                let meta = fs::metadata(&p).map_err(|e| ctx.error(p.display(), e))?;
+                if !meta.is_file() {
+                    return Err(ctx.error(p.display(), "invalid SQLite sidecar"));
+                }
                 if ext != "-shm" {
+                    has_recovery_data |= meta.len() > 0;
                     copy_tree(&p, &suffix(&staged, ext)).map_err(|e| ctx.error(p.display(), e))?;
                 }
             }
@@ -166,6 +219,9 @@ impl Database {
             return Ok(None);
         }
         let meta = fs::metadata(src).map_err(|e| ctx.error(src.display(), e))?;
+        if allow_empty && meta.is_file() && meta.len() == 0 && !has_recovery_data {
+            return Ok(None);
+        }
         if !meta.is_file() || meta.len() < 100 {
             return Err(
                 ctx.unsupported(src.display(), "existing file has no complete SQLite header")
@@ -176,13 +232,11 @@ impl Database {
             .map_err(|e| ctx.error(src.display(), e))?;
         conn.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON")
             .map_err(|e| ctx.error(src.display(), e))?;
-        let db = Self {
+        Ok(Some(Self {
             src: src.to_owned(),
             staged,
             conn,
-        };
-        db.verify(ctx)?;
-        Ok(Some(db))
+        }))
     }
 
     fn stage(self, ctx: &mut Context) -> Result<(), Failure> {

@@ -678,6 +678,96 @@ fn login_sources_and_account_bindings_are_verified_without_reporting_them() {
 }
 
 #[test]
+fn app_rdb_prepare_leaves_creation_and_business_schema_to_the_app() {
+    let root = tempdir().unwrap();
+    let root = root.path();
+    let key = "users/alice/apps/rdblab.alice.bns.did/spec";
+    let rel = "data/alice/rdblab.alice.bns.did/games.db";
+    let probe = || run(root, tempdir().unwrap().path());
+    let private = root.join("data/home/alice/.local/share/rdblab.alice.bns.did/games.db");
+    fs::create_dir_all(private.parent().unwrap()).unwrap();
+    fs::write(&private, b"opaque app-private file").unwrap();
+    set_config(root, key, br#"{"spec_config":{}}"#);
+    assert!(probe().unwrap().is_empty());
+
+    let spec = serde_json::json!({"spec_config":{"rdb_instances":{"games":{
+        "backend":"sqlite", "version":1, "partitions":["user_data"],
+        "schema":{"sqlite":"not executable SQL"}
+    }}}});
+    set_config(root, key, spec.to_string().as_bytes());
+    assert!(probe().unwrap().is_empty());
+    let path = root.join(rel);
+    assert!(!path.parent().unwrap().exists());
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, []).unwrap();
+    assert!(probe().unwrap().is_empty());
+    assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+
+    drop(database(
+        root,
+        rel,
+        "CREATE TABLE games(id INTEGER CHECK (id > 0));
+         PRAGMA ignore_check_constraints=ON;
+         INSERT INTO games VALUES(0)",
+    ));
+    let before = fs::read(&path).unwrap();
+    assert!(probe().unwrap().is_empty());
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(fs::read(private).unwrap(), b"opaque app-private file");
+
+    let damaged = [0x53; 4096];
+    fs::write(&path, damaged).unwrap();
+    let err = probe().unwrap_err();
+    assert_eq!(err.module, "rdb");
+    assert_eq!(fs::read(&path).unwrap(), damaged);
+}
+
+#[test]
+fn app_rdb_rejects_overlaps_orphan_sidecars_and_unknown_system_readers() {
+    let root = tempdir().unwrap();
+    let root = root.path();
+    let probe = || run(root, tempdir().unwrap().path()).unwrap_err();
+    let key = "users/alice/apps/rdblab.alice.bns.did/spec";
+    let mut spec = serde_json::json!({"spec_config":{"rdb_instances":{
+        "games":{"backend":"sqlite","version":1,"partitions":["user_data"]},
+        "alias":{"backend":"sqlite","version":1,"partitions":["user_data"],
+                 "connection":"sqlite:$partdata/games.db?mode=rwc"}
+    }}});
+    set_config(root, key, spec.to_string().as_bytes());
+    let err = probe();
+    assert!(err.unsupported && err.reason.contains("instance_path_conflict"), "{err}");
+    spec["spec_config"]["rdb_instances"].as_object_mut().unwrap().remove("alias");
+    spec["spec_config"]["rdb_instances"]["games"]["backend"] = "postgres".into();
+    set_config(root, key, spec.to_string().as_bytes());
+    let err = probe();
+    assert!(err.unsupported && err.reason.contains("unsupported_backend"), "{err}");
+    assert!(!root.join("data").exists());
+
+    spec["spec_config"]["rdb_instances"]["games"]["backend"] = "sqlite".into();
+    set_config(root, key, spec.to_string().as_bytes());
+    let wal = root.join("data/alice/rdblab.alice.bns.did/games.db-wal");
+    fs::create_dir_all(wal.parent().unwrap()).unwrap();
+    fs::write(&wal, b"orphan").unwrap();
+    let err = probe();
+    assert!(err.module == "rdb" && err.reason.contains("sidecar"), "{err}");
+    assert_eq!(fs::read(&wal).unwrap(), b"orphan");
+    fs::remove_file(wal).unwrap();
+
+    let mut service = spec.clone();
+    service["spec_config"]["rdb_instances"]["games"]["connection"] =
+        "sqlite:$partdata/rdblab.alice.bns.did/games.db-wal".into();
+    set_config(root, "services/alice/spec", service.to_string().as_bytes());
+    let err = probe();
+    assert!(err.unsupported && err.reason.contains("overlapping"), "{err}");
+    set_config(root, "services/alice/spec", br#"{"spec_config":{}}"#);
+
+    set_config(root, "services/example/spec", spec.to_string().as_bytes());
+    drop(database(root, "data/example/games.db", "CREATE TABLE games(id)"));
+    let err = probe();
+    assert!(err.unsupported && err.reason.contains("no data reader"), "{err}");
+}
+
+#[test]
 fn non_sqlite_declaration_fails_even_if_instance_was_never_created() {
     let root = tempdir().unwrap();
     let work = tempdir().unwrap();

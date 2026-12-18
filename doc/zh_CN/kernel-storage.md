@@ -7,7 +7,7 @@ BuckyOS 要能备份、恢复、在设备之间迁移，前提是系统知道每
 | 数据 | 用什么存 | 怎样访问 | 落在哪里 |
 | --- | --- | --- | --- |
 | Zone 配置：用户、设备、服务、权限、调度结果 | system-config（Zone 的 KV 真相源） | kRPC | OOD 的 `local/system_config/` |
-| 结构化业务记录 | RDB 实例 | `buckyos-api` 的 `rdb_mgr` 取连接串 | 按分区，见下文 |
+| 结构化业务记录 | RDB 实例 | 脚本服务用 `buckyos.openRdb`，Rust 服务用 `rdb_mgr` | 按分区，见下文 |
 | 不可变的对象和文件内容 | NamedStore | 对象 ID | `storage/named_store*/` |
 | “这些对象我要留着” | 应用对象桶 | nfs-server 的 `bucket.*` 和 `/bucket/v1` | 索引在 `data/nfs-server/bucket-index.db`，内容在 NamedStore |
 | 需要文件夹语义的数据：用户文件、Agent 工作目录、兼容旧应用 | nfs-server 提供的文件系统 | `cyfs:///`、`/nfs/v1` | `data/` |
@@ -24,7 +24,7 @@ BuckyOS 要能备份、恢复、在设备之间迁移，前提是系统知道每
 
 ## RDB：系统管理的数据库实例
 
-服务和应用不自己决定 SQLite 文件放在哪里。它们在服务规格或应用清单里声明 `rdb_instances`，运行时用 `rdb_mgr::get_rdb_instance` 按实例名取连接串。系统服务的声明写在调度器的 `system_config_builder.rs` 里，存进 system-config 的 `services/<name>/spec`；应用的在 `users/<user>/apps/<appid>/spec`。
+服务和应用不自己决定 SQLite 文件放在哪里。它们在服务规格或应用清单里声明 `rdb_instances`，Rust 服务用 `rdb_mgr::get_rdb_instance` 按实例名取连接串。原生 Deno 和容器 Worker 调用 [`buckyos.openRdb`](../../sdk/zh_CN/app-script-host.md#按名打开受管数据库) 获取受限句柄，数据库路径只在节点端解析。系统服务的声明写在调度器的 `system_config_builder.rs` 里，存进 system-config 的 `services/<name>/spec`；应用的在 `users/<user>/apps/<appid>/spec`。
 
 一个实例的配置包括：
 
@@ -33,16 +33,18 @@ BuckyOS 要能备份、恢复、在设备之间迁移，前提是系统知道每
 - `connection`：连接串，可以不填；
 - `partitions`：用哪些分区。
 
-不填 `connection` 时，SQLite 库是 `<分区目录>/<实例名>.db`。自己写连接串时，路径必须从占位符 `$partdata`（或 `$appdata`）展开，不能用绝对路径，也不能用 `../` 跳出分区目录。Postgres 后端必须显式配置连接串。
+不填 `connection` 时，SQLite 库是 `<分区目录>/<实例名>.db`。自己写连接串时，路径必须从占位符 `$partdata`（或 `$appdata`）展开，不能用绝对路径，也不能用 `../` 跳出分区目录。系统服务选择 Postgres 时必须显式配置连接串。当前脚本应用仅支持 SQLite，不得在清单里写数据库凭据。
 
 分区决定库文件的目录，也决定它的生命周期：
 
 | 分区 | 系统服务 | 应用 | 含义 |
 | --- | --- | --- | --- |
 | `user_data`（默认） | `data/<appid>/` | `data/<user>/<appid>/` | 用户或 Zone 的数据 |
-| `cache` | `data/cache/<appid>/` | `data/cache/<user>/<appid>/` | 可以重建的派生数据 |
+| `cache` | `data/cache/<appid>/` | `data/cache/@rdb/<user>/<appid>/` | 可以重建的派生数据 |
 | `local` | `local/<appid>/` | 不允许 | 本机运行状态，丢了从空库重建 |
 | `storage` | `storage/<appid>/` | 不允许 | 内核基础设施的持久数据 |
+
+应用的受管缓存和 Deno 的可写缓存目录相互独立。应用负责建表和版本迁移。Node Updater 按安装规格发现用户应用的数据库，在私有副本上恢复 SQLite 日志并检查目录表，不运行应用 SQL。卸载时选择保留会留下该实例的目录，选择删除才清理。
 
 在开发 Zone 上能看到这样的文件：
 
@@ -163,7 +165,8 @@ nfs-server 把 `$BUCKYOS_ROOT/data/` 下每个可见的一级目录作为一个�
 
 ## 对应实现
 
-- `src/kernel/buckyos-api/src/rdb_mgr.rs`：RDB 实例配置、分区目录、连接串展开与路径检查
+- `src/kernel/buckyos-api/src/rdb_mgr.rs`、`src/kernel/buckyos-api/src/rdb_mgr/app.rs`：RDB 实例配置、分区目录、连接串展开与路径检查
+- `src/kernel/node_daemon/src/app_rdb/`、`src/kernel/node_updater/src/readers/sql.rs`：脚本应用的数据库访问和升级检查
 - `src/kernel/buckyos-api/src/task_mgr.rs`、`task_dispatcher.rs`、`msg_center_client.rs`：系统服务的默认 RDB 实例声明
 - `src/kernel/scheduler/src/system_config_builder.rs`：系统服务的 `rdb_instances` 与 `buckets` 声明
 - `src/kernel/buckyos-api/src/app_doc.rs`：应用清单里的 `service_config_tips`（`rdb_instances`、`buckets`、`storage_quota_mib`）

@@ -196,7 +196,7 @@ pub async fn build_install_plan(
         })?;
     let namespace = validate_app_package_namespace(app_doc, snapshot, InstallStage::Inspect)?;
     let (service_spec_config, mut config_issues) =
-        build_install_config(app_doc, &input.install_params);
+        build_install_config(app_doc, &input.owner_user_id, &input.install_params);
     config_issues.extend(validate_permission_selection(
         app_doc,
         &input.install_params,

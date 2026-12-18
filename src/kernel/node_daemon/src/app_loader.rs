@@ -588,7 +588,7 @@ impl AppLoader {
             self.app_id, self.owner_user_id, runtime
         );
 
-        match runtime {
+        let result = match runtime {
             RuntimeType::Docker => self.start_docker().await,
             RuntimeType::HostScript => self.start_host_script().await,
             RuntimeType::Agent => self.start_agent().await,
@@ -603,10 +603,15 @@ impl AppLoader {
             RuntimeType::Vm => Err(ControlRuntItemErrors::NotSupport(
                 "vm runtime is reserved but not implemented".to_string(),
             )),
+        };
+        if result.is_err() {
+            self.revoke_rdb().await;
         }
+        result
     }
 
     pub async fn stop(&self) -> Result<()> {
+        self.revoke_rdb().await;
         let runtime = self.resolve_runtime()?;
         info!(
             "app_loader stop app={} user={} runtime={:?}",
@@ -641,6 +646,26 @@ impl AppLoader {
     }
 
     pub(crate) async fn observe_deployment(&self) -> Result<AppDeploymentObservation> {
+        let mut observation = self.observe_process().await?;
+        if let LoaderConfig::Service(config) = &self.config {
+            if observation.state != ServiceInstanceState::Started {
+                self.revoke_rdb().await;
+            } else if config.target_state == ServiceInstanceState::Started
+                && !self.install_config().rdb_instances.is_empty()
+                && matches!(
+                    self.resolve_runtime()?,
+                    RuntimeType::HostScript | RuntimeType::NativeScript
+                )
+                && !crate::app_rdb::registered(config).await
+            {
+                observation.state = ServiceInstanceState::Stopped;
+                observation.health = DeploymentHealth::Unknown;
+            }
+        }
+        Ok(observation)
+    }
+
+    async fn observe_process(&self) -> Result<AppDeploymentObservation> {
         let runtime = match self.resolve_runtime() {
             Ok(runtime) => runtime,
             // Nothing of a runtime this node cannot run exists here: a stopped
@@ -1511,6 +1536,7 @@ impl AppLoader {
     }
 
     async fn stop_host_script(&self) -> Result<()> {
+        self.revoke_rdb().await;
         self.remove_current_docker_container().await
     }
 
@@ -1755,6 +1781,7 @@ impl AppLoader {
     ) -> std::result::Result<HashMap<String, String>, (&'static str, String)> {
         let data_dir = self.app_data_dir();
         for dir in [data_dir.clone(), self.worker_log_dir(), self.worker_storage_dir()] {
+            validate_app_private_mount(&dir).map_err(|error| (ERR_SPAWN, error.to_string()))?;
             ensure_directory(&dir, false).map_err(|error| (ERR_SPAWN, error.to_string()))?;
         }
         let mut env = self.build_runtime_env(role).await.map_err(|error| match error {
@@ -1892,7 +1919,7 @@ impl AppLoader {
     /// its package to read and its data, cache and log directories to read
     /// and write. Nothing else of the node (other users, the named stores,
     /// keys) and no subprocesses.
-    fn own_script_permissions(&self, package_root: &Path) -> Vec<String> {
+    pub(crate) fn own_script_permissions(&self, package_root: &Path) -> Vec<String> {
         // A directory reached through a symlink is granted as both paths.
         let join = |dirs: &[PathBuf]| {
             let mut paths: Vec<String> = Vec::new();
@@ -1995,6 +2022,7 @@ impl AppLoader {
         }
         // An older process of this app (an update) holds its ports: it stops first.
         let process = self.native_process();
+        self.revoke_rdb().await;
         process.stop().await.map_err(|error| (ERR_SPAWN, error.to_string()))?;
         self.check_native_ports(&ports)?;
 
@@ -2005,6 +2033,7 @@ impl AppLoader {
             env.insert("BUCKYOS_SERVICE_PORT".to_string(), port.to_string());
         }
         let deno_dir = self.app_cache_dir().join("deno");
+        validate_app_private_mount(&deno_dir).map_err(|error| (ERR_SPAWN, error.to_string()))?;
         ensure_directory(&deno_dir, false).map_err(|error| (ERR_SPAWN, error.to_string()))?;
         env.insert("DENO_DIR".to_string(), deno_dir.to_string_lossy().to_string());
         env.insert("DENO_NO_UPDATE_CHECK".to_string(), "1".to_string());
@@ -2023,6 +2052,9 @@ impl AppLoader {
             NativeScript::Own => self.own_script_permissions(&package_root),
         };
         let args = native_script_args(&permissions, &entry);
+        self.inject_rdb(&mut env)
+            .await
+            .map_err(|error| (ERR_SPAWN, error.to_string()))?;
         let log = self.worker_log_dir().join("native.log");
         process
             .spawn(&deno, &args, &env, &package_root, &log, &self.deployment_key(), ports)
@@ -2056,7 +2088,7 @@ impl AppLoader {
         let image_name = image.reference;
         let container_name = self.container_name();
         let instance_volume = self.instance_volume_name();
-        let env_vars = self
+        let mut env_vars = self
             .build_worker_runtime_env(
                 role,
                 app_type_label,
@@ -2065,6 +2097,9 @@ impl AppLoader {
             )
             .await?;
         let mounts = self.build_worker_volume_mounts(pkg_source_root, role, agent_skills_root)?;
+        if role == PackageRole::HostApp {
+            self.inject_rdb(&mut env_vars).await?;
+        }
 
         info!(
             "starting worker app_type={} id={} image={} pkg_source={} instance_volume={} safe_mode={}",
@@ -2158,7 +2193,12 @@ impl AppLoader {
         }
 
         if let Some(container_param) = &self.install_config().container_param {
-            args.extend(split_shell_words(container_param.as_str())?);
+            if role == PackageRole::HostApp && matches!(self.config, LoaderConfig::Service(_)) {
+                args.extend(buckyos_api::script_worker_options(container_param)
+                    .map_err(ControlRuntItemErrors::ParserConfigError)?);
+            } else {
+                args.extend(split_shell_words(container_param.as_str())?);
+            }
         }
 
         args.push(image_name.clone());
@@ -2187,6 +2227,25 @@ impl AppLoader {
         }
 
         Ok(None)
+    }
+
+    async fn revoke_rdb(&self) {
+        if let LoaderConfig::Service(config) = &self.config {
+            crate::app_rdb::revoke(&config.node_execution_spec.app_instance_id).await;
+        }
+    }
+
+    async fn inject_rdb(&self, env: &mut HashMap<String, String>) -> Result<()> {
+        if let LoaderConfig::Service(config) = &self.config {
+            if !self.install_config().rdb_instances.is_empty() {
+                let family = buckyos_api::app_login_session_id(&env[BUCKYOS_APP_TOKEN_ENV]);
+                let endpoint = crate::app_rdb::register(config, &env["BUCKYOS_HOST_GATEWAY"], family)
+                    .await
+                    .map_err(|code| ControlRuntItemErrors::ExecuteError("app_rdb".into(), code.into()))?;
+                env.insert(crate::app_rdb::ENV.into(), endpoint);
+            }
+        }
+        Ok(())
     }
 
     async fn build_runtime_env(&self, role: PackageRole) -> Result<HashMap<String, String>> {
@@ -2748,8 +2807,9 @@ impl AppLoader {
         let mut result = Vec::new();
         for (container_path, (host_path, permission)) in mounts {
             let resolved_host_path = if zone_mounts.get(&container_path) == Some(&host_path) {
-                prepare_zone_mount(&host_path, permission == "rw")?
+                prepare_zone_mount(&host_path, permission == "rw", &self.owner_user_id)?
             } else {
+                check_mount_source(&host_path, &self.owner_user_id)?;
                 ensure_directory(&host_path, permission == "rw")?;
                 canonicalize_mount_path(host_path.as_path())
             };
@@ -2896,10 +2956,8 @@ impl AppLoader {
         let data_root = self.app_data_dir();
         let log_root = self.worker_log_dir();
         let storage_root = self.worker_storage_dir();
-        if role == PackageRole::AgentPkg {
-            for private_root in [&data_root, &log_root, &storage_root] {
-                validate_agent_private_mount(private_root)?;
-            }
+        for private_root in [&data_root, &log_root, &storage_root] {
+            validate_app_private_mount(private_root)?;
         }
         ensure_directory(&data_root, true)?;
         ensure_directory(&log_root, true)?;
@@ -2951,7 +3009,7 @@ impl AppLoader {
                 .join("data/home")
                 .join(&self.owner_user_id);
             if let Some(access) = self.agent_home_access() {
-                validate_agent_private_mount(&home_root)?;
+                validate_app_private_mount(&home_root)?;
                 mounts.insert(
                     format!("/opt/buckyos/data/home/{}", self.owner_user_id),
                     (home_root.clone(), access),
@@ -2990,6 +3048,7 @@ impl AppLoader {
         let mut result = Vec::new();
         for (container_path, (host_path, permission)) in mounts {
             if role == PackageRole::AgentPkg {
+                check_mount_source(&host_path, &self.owner_user_id)?;
                 let resolved = resolve_mount_boundary_path(&host_path)?;
                 if !resolved.is_file() {
                     ensure_directory(&resolved, false)?;
@@ -3002,10 +3061,11 @@ impl AppLoader {
             } else if zone_mounts.get(&container_path) == Some(&host_path) {
                 result.push((
                     trim_trailing_slash(&container_path).to_string(),
-                    prepare_zone_mount(&host_path, permission == "rw")?,
+                    prepare_zone_mount(&host_path, permission == "rw", &self.owner_user_id)?,
                     permission,
                 ));
             } else {
+                check_mount_source(&host_path, &self.owner_user_id)?;
                 if !host_path.is_file() {
                     ensure_directory(&host_path, permission == "rw")?;
                 }
@@ -3859,6 +3919,9 @@ impl AppLoader {
             LoaderConfig::Service(_) => {
                 keys.push("app_instance_config".to_string());
                 keys.push(BUCKYOS_APP_TOKEN_ENV.to_string());
+                if role == PackageRole::HostApp && !self.install_config().rdb_instances.is_empty() {
+                    keys.push(crate::app_rdb::ENV.to_string());
+                }
             }
             LoaderConfig::Local(_) => {
                 keys.push("local_app_instance_config".to_string());
@@ -4046,6 +4109,7 @@ impl AppLoader {
             unreachable!("only scheduled App instances are removed");
         };
         let app_instance_id = config.node_execution_spec.app_instance_id.clone();
+        self.revoke_rdb().await;
         let mut report = buckyos_api::AppNodeRemovalReport {
             app_instance_id: app_instance_id.clone(),
             node_id: node_id.to_string(),
@@ -4106,7 +4170,9 @@ impl AppLoader {
         owned.push(format!("storage/apps/{}", self.runtime_key()));
         if request.data_disposition == buckyos_api::AppDataDisposition::Delete {
             for relative in owned {
-                match remove_path(&root.join(&relative)) {
+                match buckyos_api::validate_app_owned_path(&root, &relative)
+                    .and_then(|()| remove_path(&root.join(&relative)))
+                {
                     Ok(true) => report.deleted_paths.push(relative),
                     Ok(false) => {}
                     Err(error) => report.errors.push(format!("remove {relative}: {error}")),
@@ -4514,7 +4580,7 @@ fn default_mount_permission(
     "ro"
 }
 
-fn prepare_zone_mount(host_path: &Path, writable: bool) -> Result<PathBuf> {
+fn prepare_zone_mount(host_path: &Path, writable: bool, owner: &str) -> Result<PathBuf> {
     let data_root = get_buckyos_root_dir().join("data");
     let unavailable = |reason: String| {
         ControlRuntItemErrors::ExecuteError(
@@ -4535,6 +4601,9 @@ fn prepare_zone_mount(host_path: &Path, writable: bool) -> Result<PathBuf> {
         if host_path.exists() {
             return Err(unavailable("it is not a folder".to_string()));
         }
+    }
+    check_mount_source(host_path, owner)?;
+    if !host_path.is_dir() {
         ensure_directory(host_path, writable)?;
     }
     fs::canonicalize(host_path).map_err(|error| unavailable(error.to_string()))
@@ -4684,19 +4753,31 @@ fn resolve_mount_boundary_path(path: &Path) -> Result<PathBuf> {
     Ok(resolved)
 }
 
-fn validate_agent_private_mount(path: &Path) -> Result<()> {
+fn check_mount_source(path: &Path, owner: &str) -> Result<()> {
+    let data = resolve_mount_boundary_path(&get_buckyos_root_dir().join("data"))?;
+    let source = resolve_mount_boundary_path(path)?;
+    if source.starts_with(data.join(owner)) && !matches!(owner, "home" | "srv" | "var" | "cache" | ".fsdb") {
+        return Err(ControlRuntItemErrors::ParserConfigError(
+            "mount target overlaps managed application databases".to_string(),
+        ));
+    }
+    buckyos_api::check_app_rdb_mount(&data, &source)
+        .map_err(ControlRuntItemErrors::ParserConfigError)
+}
+
+fn validate_app_private_mount(path: &Path) -> Result<()> {
     let root = get_buckyos_root_dir();
     let expected = resolve_mount_boundary_path(&root)?.join(path.strip_prefix(&root).map_err(
         |_| {
             ControlRuntItemErrors::ParserConfigError(format!(
-                "agent private mount escapes BUCKYOS_ROOT: {}",
+                "app private mount escapes BUCKYOS_ROOT: {}",
                 path.display()
             ))
         },
     )?);
     if resolve_mount_boundary_path(path)? != expected {
         return Err(ControlRuntItemErrors::ParserConfigError(format!(
-            "agent private mount must not be redirected through a symlink: {}",
+            "app private mount must not be redirected through a symlink: {}",
             path.display()
         )));
     }
@@ -4863,7 +4944,14 @@ pub(crate) async fn run_docker_with(
 
 fn render_command_for_log(program: &str, args: &[String]) -> String {
     std::iter::once(program.to_string())
-        .chain(args.iter().map(|arg| shell_quote(arg)))
+        .chain(args.iter().map(|arg| {
+            if let Some((key, _)) = arg.split_once('=') {
+                if matches!(key, BUCKYOS_APP_TOKEN_ENV | crate::app_rdb::ENV | "app_instance_config") {
+                    return format!("{key}=<redacted>");
+                }
+            }
+            shell_quote(arg)
+        }))
         .collect::<Vec<_>>()
         .join(" ")
 }

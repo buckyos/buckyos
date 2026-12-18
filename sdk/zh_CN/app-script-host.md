@@ -213,7 +213,9 @@ printf '%s' 'hello-script.alice.bns.did@alice' | sha256sum
 
 ## 按名打开受管数据库
 
-> **规划（部分实现）：** WebSDK 已在 `buckyos/node` 提供 `openRdb` 客户端。当前节点尚未提供私有 `rdb.*` 服务，也不会注入 `BUCKYOS_RDB_ENDPOINT`。此时原生脚本和容器 Worker 调用下例都会得到 `rdb_unavailable`。SDK 不会在 `BUCKYOS_DATA_DIR` 另建 SQLite 库。
+声明了受管数据库的脚本应用登录后，可从 `buckyos/node` 调用 `buckyos.openRdb`。原生 Deno 和容器 Worker 都使用加载器注入的私有入口 `BUCKYOS_RDB_ENDPOINT`。节点根据本次启动的设备断言和 Verify Hub 会话识别调用方，每次操作复查授权与已安装规格。重启、撤权或更换部署后要重新登录、打开实例。旧节点或没有声明实例的启动环境缺少入口时，SDK 报 `rdb_unavailable`，不会在 `BUCKYOS_DATA_DIR` 另建库。
+
+部署时请一并更新 Verify Hub 和 node-daemon。旧版 Verify Hub 签发的应用会话缺少启动代次绑定，节点会拒绝访问。原生入口只监听本机回环地址。Linux 上的容器入口只监听 Docker 默认网桥 `docker0` 的私有地址，网桥不可用时不会回退到公网监听。
 
 在 `dapp_meta/app.json` 的 `service_config_tips.rdb_instances` 中按名声明实例。下面的 `games` 库保存请求号，按棋局和版本去重。
 
@@ -258,7 +260,17 @@ async function claim(gameId: string, revision: bigint, requestId: string) {
 
 每次传一条 SQL，值用 `$1`、`$2` 等占位符绑定。事务内只用回调收到的 `tx`，不要嵌套事务或在回调结束后复用 `tx`。回调或语句失败时 SDK 请求回滚。只有事务提交成功且 `acquired` 为真时才发送消息。遇到 `outcome_unknown` 时用新句柄按棋局和版本查证请求号，不要直接重放写入。
 
-> **规划：** 节点将按已安装的规格选择后端并校验版本。首版只支持 SQLite。新库在首次创建时执行 `schema.sqlite`，清单未提供时可在 `openRdb` 选项中传 `create: { sqlite: 建表语句 }`。同版本重开不重复建表，版本不符时保留原库并返回 `schema_mismatch`。业务表迁移和失败回滚由应用负责，系统负责底层备份和恢复。
+### 建库、升级与备份
+
+- 应用提供建表 SQL 和从 1 开始的业务版本号。当前支持 SQLite，安装检查和打开实例时均拒绝 PostgreSQL（`unsupported_backend`）。全新空库在写锁内执行 `schema.sqlite`，和 `user_version` 一起提交。清单未提供 DDL 时可以传 `create: { sqlite: ddl }`。两者都缺时报 `schema_required`。已有库同版本重开不重建，版本未知或不匹配时报 `schema_mismatch`，原库保留。
+- 只升级程序时保持原来的实例名、分区和数据库版本。改变表结构时，应用要随包提供显式迁移。例如过渡包保留 `games` 并声明 `games_v2`，暂停旧库写入，读出旧记录，在新库事务内转换、写入并校验记录数和请求号。失败则回滚新库，旧包仍可读取 `games`。核验并提交后才能切换写入。已有私有 SQLite 库也要显式导入。仅调高 `version` 不会执行迁移。
+- 系统升级在副本上处理 SQLite 日志，不执行应用提供的 SQL。整机备份和恢复包含 `user_data`，不包含 `cache`。卸载选择保留时，同一用户重装同一应用可再次打开原库。选择删除会清理该应用实例的受管数据和缓存。
+
+### 调用限制与验证
+
+节点拒绝未声明的实例、多分区省略分区名、跨库访问、加载扩展、手写事务控制和 `PRAGMA`。使用有符号 64 位 `bigint` 保存大整数，SQLite 整数列读回为 `bigint`，BLOB 读回为 `Uint8Array`。每个应用实例最多同时持有 8 个句柄。节点最多同时持有 64 个物理连接。空闲 5 分钟后释放连接，下次使用句柄时重连。句柄数达上限时，新请求会淘汰最久未使用的空闲句柄，原调用方收到 `handle_closed` 后需重新打开。事务时限 30 秒，单次 SQL 最长 64 KiB，结果最多 4096 行、1 MiB。大查询请分页，网络请求放在提交后。
+
+安装新版系统功能检测应用，调用 `POST /sdk/appservice/selftest/rdb`。每轮 `acquired` 应为 1。记录第一次的 `requestId`，重启或升级后再运行，检查 `created` 为 `false` 且请求号不变。
 
 ## 生命周期
 
@@ -376,6 +388,8 @@ buckyos app status hello-script.alice.bns.did
 - `test/app_installer_test/pikg_samples/script-host/`：最小的 Python 脚本应用样例
 - `../buckyos-websdk/src/runtime.ts`：SDK 的 AppService 运行时（身份环境变量、服务地址、令牌校验）
 - `../buckyos-websdk/src/node.ts`、`../buckyos-websdk/src/rdb_client.ts`：服务端的受管数据库客户端
+- `src/kernel/node_daemon/src/app_rdb/`、`src/kernel/verify_hub/src/main.rs`：私有入口、会话校验与 SQLite 驱动
+- `src/apps/sys_test/rdb_selftest.ts`：事务与重启读回示例
 - `../buckyos-websdk/src/pikg/appdoc.ts`、`src/kernel/buckyos-api/src/rdb_mgr.rs`：应用清单和数据库分区校验
 - `../buckyos-websdk/cli/modules/pikg.ts`：`buckyos pikg` 命令（`--kind script`）
 - `../buckyos-websdk/cli/modules/app.ts`：`buckyos app` 命令（fetch、install、status、restart、rollback、uninstall 等）

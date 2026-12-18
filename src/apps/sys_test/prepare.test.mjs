@@ -28,7 +28,7 @@ function fixture(t) {
     join(root, "prepare.mjs"),
   );
   for (
-    const name of ["static_web.ts", "xllm_selftest.ts", "support_group.ts","resource_share.ts"]
+    const name of ["static_web.ts", "xllm_selftest.ts", "support_group.ts", "resource_share.ts", "rdb_selftest.ts"]
   ) {
     write(name, "export {};\n");
   }
@@ -89,6 +89,7 @@ test("package keeps static and lazy SDK dependencies and excludes development ar
   const { root, prepare } = fixture(t);
   prepare();
   const dist = join(root, "dist");
+  assert.equal(existsSync(join(dist, "rdb_selftest.ts")), true);
   assert.equal(existsSync(join(dist, "web/assets/app.js")), true);
   assert.equal(existsSync(join(dist, "web/assets/app.js.map")), false);
   assert.deepEqual(

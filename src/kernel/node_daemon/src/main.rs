@@ -1,6 +1,7 @@
 
 mod active_server;
 mod app_loader;
+mod app_rdb;
 mod app_mgr; // support manager app service (run in docker,run for one user)
 mod app_sessions;
 mod background_call;
@@ -43,6 +44,9 @@ use log::*;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some(app_rdb::worker::ARG) {
+        std::process::exit(if app_rdb::worker::run().is_ok() { 0 } else { 1 });
+    }
     if args.first().map(String::as_str) == Some(node_executor::worker::WORKER_ARG) {
         node_executor::worker::worker_main();
     }

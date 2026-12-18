@@ -165,6 +165,8 @@ impl AppState {
     /// Resolves and walks a share source (Read access required), without
     /// touching the named store.
     pub fn share_plan_source(&self, actor: &Actor, source: &Locator) -> NfsResult<SourcePlan> {
+        let delegated = actor.app_id().is_some();
+        let actor = &actor.file_actor();
         let node = self.resolve_for(actor, source, Level::Read, "read").map_err(|e| {
             if e.code == ErrorCode::PermissionDenied {
                 e.with("reason", json!("source_not_readable"))
@@ -183,6 +185,12 @@ impl AppState {
         }
         let cfg = self.config.root(root).ok_or_else(|| stale("root gone"))?;
         let disk = join_root(&cfg.path, rel);
+        if delegated && matches!(self.config.auth, crate::config::AuthMode::Runtime) {
+            let denied = || reason(ErrorCode::PermissionDenied, "source_not_readable", "source is private");
+            let data = self.config.data_dir.parent().ok_or_else(denied)?.canonicalize()?;
+            let resolved = disk.canonicalize().map_err(|_| denied())?;
+            buckyos_api::check_app_rdb_mount(&data, &resolved).map_err(|_| denied())?;
+        }
         let name = node.display_name();
         let source_path = canonical_path(root, rel);
         let mut walk = Walk { state: self, actor, root, total: 0, items: 0, max_mtime: 0, excluded: Vec::new() };
@@ -228,6 +236,39 @@ impl AppState {
             fingerprint,
         })
     }
+}
+
+#[tokio::test]
+async fn delegated_shares_cannot_snapshot_managed_databases() {
+    use crate::config::{config_from_data_root, AuthMode};
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path();
+    let file = "alice/game.alice.bns.did/games.db";
+    for rel in [file, "cache/@rdb/alice/game.alice.bns.did/games.db", "home/alice/public.txt"] {
+        let path = data.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"example").unwrap();
+    }
+    let mut config = config_from_data_root(data).unwrap();
+    config.auth = AuthMode::Runtime;
+    let state = AppState::new(config).unwrap();
+    let owner = Actor::Admin(Some("alice".into()));
+    let app = Actor::Delegated { user: "alice".into(), app: "app:other.alice.bns.did@alice".into(), admin: true };
+    let plan = |rel: &str, actor: &Actor| {
+        state.share_plan_source(actor, &Locator { path: Some(format!("/{rel}")), ..Default::default() })
+    };
+    for rel in [file, "alice", "cache", "cache/@rdb/alice/game.alice.bns.did"] {
+        let args = json!({"source": {"path": format!("/{rel}")}});
+        let error = super::rpc::dispatch(&state, &app, "share.plan", &args, None).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::PermissionDenied);
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(data.join(file), data.join("home/alice/alias")).unwrap();
+        assert_eq!(plan("home/alice/alias", &app).unwrap_err().code, ErrorCode::PermissionDenied);
+    }
+    assert!(plan("home/alice/public.txt", &app).is_ok());
+    assert!(plan(file, &owner).is_ok());
 }
 
 fn ndn_err(e: impl std::fmt::Display) -> NfsError {

@@ -70,7 +70,7 @@ pub fn runtime_build() -> &'static str {
     version
 }
 
-fn is_link(meta: &Metadata) -> bool {
+pub(crate) fn is_link(meta: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

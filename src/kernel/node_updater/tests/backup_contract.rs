@@ -18,6 +18,18 @@ fn installed(root: &Path) {
     write(&root.join("etc/product.json"), r#"{"schema_version":1,"edition":"lite"}"#);
 }
 
+fn activated(source: &Path) {
+    installed(source);
+    let (_, jwk) = name_lib::generate_ed25519_key_pair();
+    write(
+        &source.join("etc/node_identity.json"),
+        serde_json::to_vec(&json!({"schema": "buckyos.node_identity.v2", "zone_did": "did:web:zone.example.org",
+            "owner_did": "did:bns:alice", "owner_public_key": jwk, "device_name": "ood1",
+            "device_did": "did:web:ood1.zone.example.org", "zone_iat": 1})).unwrap(),
+    );
+    write(&source.join("security/start_config.json"), r#"{"schema":"buckyos.start_config.v1"}"#);
+}
+
 /// Run a subcommand; returns (exit ok, result, stdout lines).
 fn run(args: &[&str], result: &Path, stdin: Option<&str>) -> (bool, Value, Vec<Value>) {
     let _ = fs::remove_file(result);
@@ -49,17 +61,9 @@ fn status_export_inspect_import_and_reset_through_the_command_line() {
     let base = dir.path();
     let (source, target, dest) = (base.join("source"), base.join("target"), base.join("dest"));
     let result = base.join("result.json");
-    installed(&source);
+    activated(&source);
     installed(&target);
     fs::create_dir_all(&dest).unwrap();
-    let (_, jwk) = name_lib::generate_ed25519_key_pair();
-    write(
-        &source.join("etc/node_identity.json"),
-        serde_json::to_vec(&json!({"schema": "buckyos.node_identity.v2", "zone_did": "did:web:zone.example.org",
-            "owner_did": "did:bns:alice", "owner_public_key": jwk, "device_name": "ood1",
-            "device_did": "did:web:ood1.zone.example.org", "zone_iat": 1})).unwrap(),
-    );
-    write(&source.join("security/start_config.json"), r#"{"schema":"buckyos.start_config.v1"}"#);
     write(&source.join("data/home/alice/notes.txt"), "notes");
     let s = |p: &PathBuf| p.to_str().unwrap().to_string();
 
@@ -112,6 +116,113 @@ fn status_export_inspect_import_and_reset_through_the_command_line() {
     assert!(r["identity_backup"].as_str().unwrap().contains("BuckyOS-Identity-zone.example.org-"));
     let (_, r, _) = run(&["status", "--root", &s(&target)], &result, None);
     assert_eq!(r["node"]["state"], "empty");
+}
+
+#[test]
+fn managed_app_rdb_survives_migration_and_restore_with_an_uncheckpointed_wal() {
+    use buckyos_api::{completed_install::target_build, AppServiceSpec, BuckyOSInfo, BUCKYOS_INFO_KEY};
+    use rusqlite::Connection;
+
+    let base = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let source = base.path().join("source");
+    let target = base.path().join("target");
+    let dest = base.path().join("dest");
+    let result = base.path().join("result.json");
+    activated(&source);
+    installed(&target);
+    fs::create_dir_all(&dest).unwrap();
+
+    let key = "users/alice/apps/notes.alice.bns.did/spec";
+    let mut fixture: Value =
+        serde_json::from_str(include_str!("../../scheduler/src/testdata/no_model_rounds.golden.json")).unwrap();
+    let mut spec: AppServiceSpec = serde_json::from_value(fixture[0]["written"][key].take()).unwrap();
+    spec.spec_config.rdb_instances = serde_json::from_value(json!({
+        "games":{"backend":"sqlite","version":1,"partitions":["user_data"]},
+        "preview":{"backend":"sqlite","version":1,"partitions":["cache"]}
+    }))
+    .unwrap();
+    {
+        let config = source.join("local/system_config");
+        drop(system_config::sled_provider::SledStore::open(&config).unwrap());
+        let store = sled::open(config).unwrap();
+        let info = BuckyOSInfo::from_runtime("0.7.0+build261207", "beta", "amd64-linux", 1);
+        store.insert(BUCKYOS_INFO_KEY, serde_json::to_vec(&info).unwrap()).unwrap();
+        store.insert(key, serde_json::to_vec(&spec).unwrap()).unwrap();
+        store.flush().unwrap();
+    }
+    let rel = |id: &str| {
+        buckyos_api::resolve_app_rdb(
+            &source,
+            spec.app_id().as_str(),
+            &spec.owner_user_id,
+            &spec.spec_config.rdb_instances,
+            id,
+            None,
+        )
+        .unwrap().path.strip_prefix(&source).unwrap().to_owned()
+    };
+    let games = rel("games");
+    let preview = rel("preview");
+    let path = base.path().join("fixture.db");
+    let writer = Connection::open(&path).unwrap();
+    writer
+        .execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA user_version=1;
+             CREATE TABLE claims(request_id TEXT UNIQUE); INSERT INTO claims VALUES ('move-42')",
+        )
+        .unwrap();
+    let main = fs::read(&path).unwrap();
+    let wal = fs::read(path.with_extension("db-wal")).unwrap();
+    drop(writer);
+    write(&source.join(&games), &main);
+    write(&source.join(&games).with_extension("db-wal"), &wal);
+    write(&source.join(&preview), fs::read(&path).unwrap());
+
+    let messages = source.join("data/msg-center/msg-center-main.db");
+    fs::create_dir_all(messages.parent().unwrap()).unwrap();
+    let db = Connection::open(&messages).unwrap();
+    for sql in [
+        buckyos_api::MSG_CENTER_RDB_SCHEMA_SQLITE,
+        include_str!("../../../frame/msg_center/src/groups.sql"),
+        include_str!("../../../frame/msg_center/src/notify.sql"),
+        "PRAGMA user_version=13",
+    ] {
+        db.execute_batch(sql).unwrap();
+    }
+    drop(db);
+    let previous = fs::read(&messages).unwrap();
+    let migrate = || run(&[
+        "migrate", "--root", source.to_str().unwrap(),
+        "--security-root", source.join("security").to_str().unwrap(),
+        "--target-build", target_build(), "--profile", "lite", "--mode", "silent",
+    ], &result, None);
+    let broken = source.join("data/srv/workflow/workflow.db");
+    write(&broken, b"interrupted service upgrade");
+    let (ok, report, _) = migrate();
+    assert!(!ok && report["recovery"] == "unchanged" && report["module"] == "workflow", "{report}");
+    assert_eq!(fs::read(&messages).unwrap(), previous);
+    fs::remove_file(&broken).unwrap();
+    let (ok, report, _) = migrate();
+    assert!(ok && report["changed_areas"] == 1, "{report}");
+    assert_ne!(fs::read(&messages).unwrap(), previous);
+
+    let (ok, report, _) =
+        run(&["export", "--root", source.to_str().unwrap(), "--dest", dest.to_str().unwrap()], &result, None);
+    assert!(ok, "{report}");
+    let backup = report["backup"]["path"].as_str().unwrap();
+    let (ok, report, _) = run(
+        &["import", "--root", target.to_str().unwrap(), "--backup", backup, "--skip-owner-check", "--mode", "silent"],
+        &result,
+        None,
+    );
+    assert!(ok, "{report}");
+    assert_eq!(fs::read(source.join(&games)).unwrap(), main);
+    assert_eq!(fs::read(source.join(&games).with_extension("db-wal")).unwrap(), wal);
+    assert!(!source.join(&games).with_extension("db-shm").exists());
+    assert!(!target.join(&preview).exists());
+    let restored = Connection::open(target.join(&games)).unwrap();
+    assert_eq!(restored.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+    assert_eq!(restored.query_row("SELECT request_id FROM claims", [], |r| r.get::<_, String>(0)).unwrap(), "move-42");
 }
 
 #[test]

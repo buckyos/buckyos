@@ -51,6 +51,8 @@ rand = { workspace = true }
 bytes = { workspace = true }
 http = { workspace = true }
 http-body-util = { workspace = true }
+axum = { workspace = true }
+rusqlite = { workspace = true, features = ["hooks", "limits"] }
 kevent = { path = "../kevent" }
 node_executor = { path = "../node_executor" }
 computer_driver = { path = "../computer_driver" }

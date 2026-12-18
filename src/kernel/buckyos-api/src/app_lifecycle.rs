@@ -402,7 +402,11 @@ pub fn app_owned_data_paths(owner_user_id: &str, app_id: &str, app_type: AppType
     } else {
         format!("data/home/{owner_user_id}/.local/share/{app_id}")
     };
-    vec![data, format!("data/cache/{owner_user_id}/{app_id}")]
+    let mut paths = vec![data, format!("data/cache/{owner_user_id}/{app_id}")];
+    for part in [crate::RdbPartition::UserData, crate::RdbPartition::Cache] {
+        paths.extend(crate::app_rdb_directory(owner_user_id, app_id, part));
+    }
+    paths
 }
 
 /// The per-instance Docker volume (`/opt/buckyos/instance` in a worker container).
@@ -762,7 +766,9 @@ mod tests {
             app_owned_data_paths("alice", "notes.alice.bns.did", AppType::AppService),
             vec![
                 "data/home/alice/.local/share/notes.alice.bns.did".to_string(),
-                "data/cache/alice/notes.alice.bns.did".to_string()
+                "data/cache/alice/notes.alice.bns.did".to_string(),
+                "data/alice/notes.alice.bns.did".to_string(),
+                "data/cache/@rdb/alice/notes.alice.bns.did".to_string(),
             ]
         );
         assert_eq!(

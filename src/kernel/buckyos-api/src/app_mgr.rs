@@ -294,7 +294,7 @@ pub fn zone_mount_data_path(
         }
         _ => None,
     };
-    host_path
+    let host_path = host_path
         .filter(|host_path| {
             host_path.strip_prefix(data_root).is_ok_and(|relative| {
                 !relative.as_os_str().is_empty()
@@ -305,7 +305,56 @@ pub fn zone_mount_data_path(
             format!(
                 "mount target `{target}` must be a folder of this Zone written as `cyfs:///<path>`, without `:` in its names"
             )
-        })
+        })?;
+    check_app_rdb_mount(data_root, &host_path)?;
+    Ok(host_path)
+}
+
+pub fn script_worker_options(params: &str) -> std::result::Result<Vec<String>, String> {
+    let invalid = || "script Worker container_param only supports resource limits".to_owned();
+    let mut words = params.split_ascii_whitespace();
+    let mut options = Vec::new();
+    while let Some(word) = words.next() {
+        let (key, value) = match word.split_once('=') {
+            Some(pair) => pair,
+            None => (word, words.next().ok_or_else(invalid)?),
+        };
+        if !matches!(key, "--cpus" | "--cpu-shares" | "--memory" | "--memory-swap" | "--pids-limit" | "--shm-size")
+            || value.is_empty()
+            || !value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.')
+        {
+            return Err(invalid());
+        }
+        options.push(format!("{key}={value}"));
+    }
+    Ok(options)
+}
+
+pub fn check_app_rdb_mount(data_root: &Path, path: &Path) -> std::result::Result<(), String> {
+    let denied = || "mount target overlaps managed application databases".to_string();
+    if data_root.starts_with(path) {
+        return Err(denied());
+    }
+    let Ok(relative) = path.strip_prefix(data_root) else {
+        return Ok(());
+    };
+    let mut parts = relative.iter();
+    let first = parts
+        .next()
+        .ok_or_else(denied)?
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    if first == "cache" {
+        if parts.next().is_none_or(|s| s.to_string_lossy().eq_ignore_ascii_case("@rdb")) {
+            return Err(denied());
+        }
+    } else if !data_root.as_os_str().is_empty()
+        && !matches!(first.as_str(), "home" | "srv" | "var" | ".fsdb")
+        && data_root.join("home").join(first).try_exists().map_err(|_| denied())?
+    {
+        return Err(denied());
+    }
+    Ok(())
 }
 
 pub fn check_local_cache_mount_target(target: &str) -> std::result::Result<(), String> {
@@ -348,7 +397,7 @@ pub struct ServiceSpecConfig {
     #[serde(default)]
     pub instance_volume: InstanceVolumeConfig,
 
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::rdb_mgr::deserialize_stored_rdb_instances")]
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub rdb_instances: HashMap<String, RdbInstanceConfig>,
     /// Declared object buckets; nfs-server creates them lazily from this spec.
@@ -677,6 +726,48 @@ impl FrameServiceInstanceConfig {
 mod tests {
     use super::*;
     use crate::RdbBackend;
+
+    #[test]
+    fn worker_limits_cannot_grant_mounts_or_change_identity() {
+        assert_eq!(
+            script_worker_options("--memory 512m --cpus=1.5").unwrap(),
+            ["--memory=512m", "--cpus=1.5"]
+        );
+        for options in [
+            "-v /:/mnt", "--mount=type=bind", "--network host", "--privileged",
+            "-e BUCKYOS_APP_TOKEN=x", "--cpus=1 --env-file=/etc/passwd", "--memory --privileged",
+        ] {
+            assert!(script_worker_options(options).is_err());
+        }
+    }
+
+    #[test]
+    fn zone_mounts_exclude_managed_databases_and_parents() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let data = root.join("data");
+        for sub in ["home/alice", "home/bob", "home/charlie", "cache/@rdb", "photos/summer"] {
+            std::fs::create_dir_all(data.join(sub)).unwrap();
+        }
+        for target in [
+            "cyfs:///cache",
+            "cyfs:///cache/%40rdb/bob/app",
+            "cyfs:///alice",
+            "cyfs:///alice/notes",
+            "cyfs:///bob",
+            "cyfs:///bob/notes.bob.bns.did/subdir",
+            "cyfs:///charlie/notes.example.org",
+        ] {
+            assert!(zone_mount_data_path(target, &data).is_err(), "{target}");
+        }
+        for target in ["cyfs:///home/alice", "cyfs:///srv/library", "cyfs:///cache/alice/app", "cyfs:///photos/summer"] {
+            assert!(zone_mount_data_path(target, &data).is_ok(), "{target}");
+        }
+        assert!(check_app_rdb_mount(&data, &root).is_err());
+        assert!(check_app_rdb_mount(&data, &data).is_err());
+        assert!(check_app_rdb_mount(&data, &root.join("external")).is_ok());
+        assert!(zone_mount_data_path("cyfs:///cache/@rdb", Path::new("")).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn mount_paths_are_linux_inside_and_zone_folders_outside() {

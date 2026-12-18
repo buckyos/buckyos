@@ -22,6 +22,12 @@ pub const REFRESH_TOKEN_EXPIRE_SECONDS: u64 = 7 * 24 * 3600;
 /// How long a runtime asks again for the answer to a refresh it lost; Verify Hub keeps answering longer.
 pub const REFRESH_RECOVERY_SECONDS: u64 = 30;
 
+pub fn app_login_session_id(signed_assertion: &str) -> u64 {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(signed_assertion.as_bytes());
+    u64::from_be_bytes(digest[..8].try_into().unwrap())
+}
+
 pub fn generate_service_login_assertion(
     subject_id: &str,
     appid: &str,

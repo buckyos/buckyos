@@ -323,16 +323,14 @@ const NODE_REMOVAL_WAIT_SECS: u64 = 90;
 /// data and cache directories relative to the node's `BUCKYOS_ROOT` (the node also removes its
 /// logs and, for container runtimes, the instance volume). Mounts chosen at install time are kept.
 pub(crate) fn app_deletion_manifest(spec: &AppServiceSpec) -> AppDeletionManifest {
-    let mut paths = buckyos_api::app_owned_data_paths(
+    let (data_paths, cache_paths) = buckyos_api::app_owned_data_paths(
         &spec.owner_user_id,
         spec.app_id().as_str(),
         spec.app_doc.get_app_type(),
-    );
-    let cache_paths = paths.split_off(1);
-    AppDeletionManifest {
-        data_paths: paths,
-        cache_paths,
-    }
+    )
+    .into_iter()
+    .partition(|path| !path.starts_with("data/cache/"));
+    AppDeletionManifest { data_paths, cache_paths }
 }
 
 /// M4: the uninstall's removal request, written before the spec is marked deleted so the
@@ -438,6 +436,7 @@ pub(crate) fn removal_outcome(
 
 pub(crate) fn build_install_config(
     app_doc: &AppDoc,
+    owner_user_id: &str,
     install_params: &InstallParams,
 ) -> (ServiceSpecConfig, Vec<String>) {
     let tips = &app_doc.service_config_tips;
@@ -473,7 +472,21 @@ pub(crate) fn build_install_config(
     let appid = buckyos_api::AppId::from_app_did(app_doc.app_did())
         .map(|value| value.to_string())
         .unwrap_or_else(|_| app_doc.app_did().to_string());
-    validate_app_rdb_instances(&appid, &config.rdb_instances, &mut issues);
+    if app_doc.pkg_list.script.is_some() {
+        if let Some(options) = &config.container_param {
+            if let Err(error) = buckyos_api::script_worker_options(options) {
+                issues.push(error);
+            }
+        }
+    }
+    if let Err(error) = buckyos_api::app_rdb_paths(
+        &buckyos_kit::get_buckyos_root_dir(),
+        &appid,
+        owner_user_id,
+        &config.rdb_instances,
+    ) {
+        issues.push(error.to_string());
+    }
     issues.extend(buckyos_api::validate_app_buckets(&config.buckets, config.storage_quota_mib));
     for (name, endpoint) in &tips.service_endpoints {
         let setting = install_params.service_settings.services.get(name);
@@ -570,20 +583,6 @@ pub(crate) fn build_install_config(
     (config, issues)
 }
 
-fn validate_app_rdb_instances(
-    appid: &str,
-    instances: &HashMap<String, buckyos_api::RdbInstanceConfig>,
-    issues: &mut Vec<String>,
-) {
-    for (instance_id, instance) in instances {
-        if let Err(error) =
-            buckyos_api::validate_rdb_instance_config(instance, appid, instance_id, true)
-        {
-            issues.push(error.to_string());
-        }
-    }
-}
-
 fn apply_selected_mounts(
     declared: &HashMap<String, Option<buckyos_api::MountPointInfo>>,
     selected: &HashMap<String, MountPointConfig>,
@@ -619,7 +618,7 @@ mod tests {
                     access: "read_only".into(),
                 },
             );
-            build_install_config(&plan.app_doc, &params)
+            build_install_config(&plan.app_doc, "alice", &params)
         };
 
         let (config, issues) = select("cyfs:///home/alice/photos");
@@ -640,22 +639,42 @@ mod tests {
 
     #[test]
     fn app_rdb_config_rejects_host_partitions() {
-        let instances = HashMap::from([(
-            "main".to_string(),
-            RdbInstanceConfig {
-                backend: RdbBackend::Sqlite,
-                version: 1,
-                schema: HashMap::new(),
-                connection: String::new(),
-                partitions: vec![RdbPartition::Local],
-            },
-        )]);
-        let mut issues = Vec::new();
-        validate_app_rdb_instances("demo.buckyos.did", &instances, &mut issues);
-        assert_eq!(issues.len(), 1);
-        assert!(issues[0].contains("partition_not_allowed_for_app"));
-        assert!(issues[0].contains("appid=demo.buckyos.did"));
-        assert!(issues[0].contains("instance_id=main"));
+        let mut plan = plan_fixture::plan();
+        let mut instance = RdbInstanceConfig {
+            backend: RdbBackend::Sqlite,
+            version: 1,
+            schema: HashMap::new(),
+            connection: String::new(),
+            partitions: vec![RdbPartition::UserData],
+        };
+        for (partitions, code) in [
+            (vec![RdbPartition::UserData], None),
+            (vec![RdbPartition::Cache], None),
+            (vec![RdbPartition::Local], Some("partition_not_allowed_for_app")),
+            (vec![RdbPartition::Storage], Some("partition_not_allowed_for_app")),
+            (vec![], Some("invalid_partitions")),
+            (vec![RdbPartition::Cache; 2], Some("invalid_partitions")),
+        ] {
+            instance.partitions = partitions;
+            plan.app_doc.service_config_tips.rdb_instances.insert("main".into(), instance.clone());
+            let (config, issues) = build_install_config(&plan.app_doc, "alice", &InstallParams::default());
+            if let Some(code) = code {
+                assert_eq!(issues.len(), 1);
+                assert!(issues[0].contains(code));
+                assert!(issues[0].contains("appid="));
+                assert!(issues[0].contains("instance_id=main"));
+            } else {
+                assert!(issues.is_empty(), "{issues:?}");
+                assert_eq!(config.rdb_instances["main"], instance);
+            }
+        }
+        instance.partitions = vec![RdbPartition::UserData];
+        instance.backend = RdbBackend::Postgres;
+        instance.connection = "postgres://private".into();
+        plan.app_doc.service_config_tips.rdb_instances.insert("main".into(), instance);
+        let (_, issues) = build_install_config(&plan.app_doc, "alice", &InstallParams::default());
+        assert!(issues[0].contains("unsupported_backend"));
+        assert!(!issues[0].contains("private"));
     }
 
     #[test]
@@ -733,9 +752,18 @@ mod tests {
         let manifest = app_deletion_manifest(&spec);
         assert_eq!(
             manifest.data_paths,
-            vec![format!("data/home/alice/.local/share/{}", spec.app_id())]
+            vec![
+                format!("data/home/alice/.local/share/{}", spec.app_id()),
+                format!("data/alice/{}", spec.app_id()),
+            ]
         );
-        assert_eq!(manifest.cache_paths, vec![format!("data/cache/alice/{}", spec.app_id())]);
+        assert_eq!(
+            manifest.cache_paths,
+            vec![
+                format!("data/cache/alice/{}", spec.app_id()),
+                format!("data/cache/@rdb/alice/{}", spec.app_id()),
+            ]
+        );
     }
 }
 

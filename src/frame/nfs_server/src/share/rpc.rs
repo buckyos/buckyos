@@ -93,7 +93,7 @@ async fn principal(state: &SharedState, actor: &Actor, args: &Value) -> NfsResul
             app: Some(app.clone()),
             source: if hint == "gui" { "agent" } else { hint },
             admin: false,
-            file_actor: actor.file_actor(),
+            file_actor: actor.clone(),
         }),
     }
 }
@@ -798,7 +798,14 @@ async fn execute(state: &SharedState, mut op: OperationRow, plan: Option<SourceP
     let plan = match plan {
         Some(p) => p,
         None => {
-            let actor = owner_actor(state, &op.owner_user_id).await;
+            let mut actor = owner_actor(state, &op.owner_user_id).await;
+            if let Some(app) = &op.actor_app_id {
+                actor = Actor::Delegated {
+                    user: op.owner_user_id.clone(),
+                    app: app.clone(),
+                    admin: actor.is_admin(),
+                };
+            }
             match state.share_plan_source(&actor, &input.source) {
                 Ok(p) => p,
                 Err(e) => return fail(state, op, e),

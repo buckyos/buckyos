@@ -170,6 +170,14 @@ impl ZoneDirectory for MemoryDirectory {
         Ok(self.data().sso.clone())
     }
 
+    async fn require_app_runtime(&self, id: &AppInstanceId) -> Result<()> {
+        let key = (id.owner_user_id().to_string(), id.to_string());
+        if !self.data().apps.contains(&key) {
+            return Err(AccessDenial::new(DenyReason::EntryUnavailable).into_rpc_error());
+        }
+        Ok(())
+    }
+
     async fn app_availability(
         &self,
         user_id: &str,
@@ -480,6 +488,31 @@ async fn service_login_preserves_owner_subject() {
     );
     assert_eq!(token_auth_method(&session_token), None);
     assert!(!ceiling_of(&token_pair.session_token).restricted);
+}
+
+#[tokio::test]
+async fn app_session_tracks_one_launch_across_refresh_and_rechecks_authorization() {
+    let key = setup_test_environment().await;
+    let (hub, zone) = test_hub();
+    let target = app_target("games.example@alice");
+    let launch = || generate_service_login_assertion("alice", "games.example", "ood1", &key).unwrap().0;
+    zone.allow_app("alice", "games.example@alice");
+    let assertion = launch();
+    let first = hub.handle_login_by_jwt(&assertion, &target).await.unwrap();
+    let renewed = hub.handle_refresh_token(&first.refresh_token).await.unwrap();
+    assert_ne!(first.session_token, renewed.session_token);
+    for pair in [first, renewed] {
+        let token = decoded(&pair.session_token);
+        let claims = validate_verify_hub_token_claims(&token, TokenUse::Session).unwrap();
+        assert_eq!(claims.principal_kind, SessionPrincipalKind::App);
+        assert_eq!(claims.target, target);
+        assert_eq!(get_token_session_id(&token).unwrap(), app_login_session_id(&assertion));
+    }
+    let second = hub.handle_login_by_jwt(&launch(), &target).await.unwrap();
+    assert_ne!(get_token_session_id(&decoded(&second.session_token)).unwrap(), app_login_session_id(&assertion));
+    zone.data().apps.clear();
+    assert!(hub.handle_refresh_token(&second.refresh_token).await.is_err());
+    assert!(hub.handle_login_by_jwt(&launch(), &target).await.is_err());
 }
 
 #[tokio::test]
@@ -1118,7 +1151,7 @@ async fn app_service_subject_must_match_target_owner() {
             Some("app_subject_owner_mismatch".into())
         ))
     );
-    let error = check_app_principal_target("bob", &target)
+    let error = check_app_principal_target(test_server().state.zone.as_ref(), "bob", &target)
         .await
         .unwrap_err();
     assert_eq!(

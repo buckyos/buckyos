@@ -429,6 +429,13 @@ export const TEST_GROUPS: TestGroup[] = [
     ],
   },
   {
+    id: 'rdb',
+    title: 'Managed SQLite transactions (#880)',
+    titleKey: 'tests.rdb.title',
+    backendOnly: true,
+    cases: [],
+  },
+  {
     id: 'bucket',
     title: 'App object bucket smoke test',
     titleKey: 'tests.bucket.title',

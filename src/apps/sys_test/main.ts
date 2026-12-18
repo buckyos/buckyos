@@ -19,6 +19,7 @@
  * AppService runtime from a Deno process.
  */
 import { fromFileUrl, join, toFileUrl } from "jsr:@std/path@^1";
+import { runRdbSelftest } from "./rdb_selftest.ts";
 import { runXllmIdentitySelftest } from "./xllm_selftest.ts";
 import { handleResourceShare } from "./resource_share.ts";
 import { handleSupportRoute, type SupportContext } from "./support_group.ts";
@@ -48,6 +49,7 @@ type GroupId =
   | "kevent"
   | "service_clients"
   | "sdk_utilities"
+  | "rdb"
   | "bucket"
   | "ndm_proxy";
 
@@ -874,6 +876,12 @@ function buildGroupRunners(
     kevent: keventGroup,
     service_clients: serviceClientsGroup,
     sdk_utilities: sdkUtilitiesGroup,
+    rdb: async () => [
+      await runSelftestCase(
+        "Managed SQLite concurrent claims, rollback and reopen (#880)",
+        () => runRdbSelftest(sdk),
+      ),
+    ],
     bucket: bucketGroup,
     ndm_proxy: ndmProxyGroup,
   };
@@ -1021,6 +1029,7 @@ Deno.serve({
     console.log(`  POST ${sdkRoutePrefix}/selftest/kevent`);
     console.log(`  POST ${sdkRoutePrefix}/selftest/service_clients`);
     console.log(`  POST ${sdkRoutePrefix}/selftest/sdk_utilities`);
+    console.log(`  POST ${sdkRoutePrefix}/selftest/rdb`);
     console.log(`  POST ${sdkRoutePrefix}/selftest/bucket`);
     console.log(`  POST ${sdkRoutePrefix}/selftest/ndm_proxy`);
     console.log(`  GET  /support/panel                           (customer-service example panel)`);

@@ -15,6 +15,30 @@
 - NDM Proxy 后台同时验证随机对象查询返回 `not_exist` 和受限 `outboxCount` 返回明确的 403；页面验证 Browser runtime 不允许访问 Proxy。网络错误、协议错误和非预期权限错误仍算失败。
 - TaskManager 生命周期以归档结束，不调用已经过时的删除接口。
 
+## 受管 SQLite 事务（#880）
+
+用安装了此版本的应用打开“受管 SQLite 事务”卡片，点击“在后台服务中运行检测”，或请求 `POST /sdk/appservice/selftest/rdb`。后台只运行 [rdb_selftest.ts](rdb_selftest.ts) 中的固定用例，页面不能提交 SQL。实例 `games` 的 `schema.sqlite`、版本 1 和 `user_data` 分区见 [app.json](dapp_meta/app.json)。
+
+- 先确认节点拒绝未声明的实例，再用两个独立的 `buckyos.openRdb("games")` 句柄并发领取同一局的同一版本。两方应读到相同请求号，且只有一次写入成功。
+- 关闭两个句柄并重新打开，尝试删除刚写入的记录并主动回滚。确认能读回原请求号后清理本轮记录，首次运行会保留一条 `systest` 对局作为重启和升级的对照。
+- 成功响应为 HTTP 200 且 `ok: true`。检查 `results[0].details` 中的 `acquired` 每次都等于 1。重启应用进程或升级应用后再次运行，`created` 应为 `false`，`requestId` 应与首次一致。分别在普通原生脚本和容器 Worker 上验证。Lite 的预装应用权限较宽，单测它无法验证普通脚本的隔离。
+
+### 隔离环境复测
+
+从 `src/` 执行下列命令。先用 `buckyos pikg build` 和 `buckyos pikg pack` 生成当前版本的包，确保 `deno` 在 PATH 中。容器测试使用已在本地的 paios 工作镜像，省略 `BUCKYOS_RDB_TEST_WORKER` 时只跑原生脚本。
+
+```bash
+pkg=$(mktemp -d)
+tar -xzf apps/sys_test/dapp_dist/script.tar.gz -C "$pkg"
+BUCKYOS_RDB_TEST_PACKAGE="$pkg" \
+BUCKYOS_RDB_TEST_WORKER=local/aios-test:latest-amd64 \
+cargo test -p node_daemon app_rdb::tests::packaged_sdk -- --ignored --exact --nocapture --test-threads=1
+```
+
+0.5.4 在 Linux amd64、Deno 2.9.8 和本地 Worker 镜像上通过此测试。测试取包内 SDK 和 `rdb_selftest.ts`，用临时签名密钥、安装规格和数据库目录启动节点私有入口，按 `NativeScript::Own` 权限跑两轮，再在 Worker 中跑一轮。三轮都只有一次领取成功，第二、三轮读回首次的请求号。每轮都在未提交的删除事务中退出，节点关闭连接后原记录仍在。模拟提交响应丢失时，SDK 返回 `outcome_unknown`，提交只发一次。
+
+该测试没有调用真实 OOD 的安装流程或登录服务。Verify Hub 的登录、刷新和撤权另由 `app_session_tracks_one_launch_across_refresh_and_rechecks_authorization` 测试覆盖。
+
 ## xllm 身份回归（#640）
 
 在页面的 **xllm 子进程身份（#640）** 卡片点击“在后台服务中运行检测”，或向应用发送：

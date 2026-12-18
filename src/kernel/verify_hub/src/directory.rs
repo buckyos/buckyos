@@ -57,6 +57,7 @@ pub trait ZoneDirectory: Send + Sync {
     ) -> Result<bool> {
         Ok(false)
     }
+    async fn require_app_runtime(&self, app_instance_id: &AppInstanceId) -> Result<()>;
     async fn app_availability(
         &self,
         user_id: &str,
@@ -227,6 +228,11 @@ impl ZoneDirectory for SystemConfigDirectory {
         Ok(read_json(SSO_SETTINGS_KEY).await?.unwrap_or_default())
     }
 
+    async fn require_app_runtime(&self, app_instance_id: &AppInstanceId) -> Result<()> {
+        let client = crate::get_system_config_client().await?;
+        check_app_runtime_session(&client, app_instance_id).await.map(|_| ())
+    }
+
     async fn app_availability(
         &self,
         user_id: &str,
@@ -251,8 +257,7 @@ impl ZoneDirectory for SystemConfigDirectory {
                 AccessDenial::new(DenyReason::SourceRevoked).with_detail("app_login_disabled")
             ));
         }
-        let client = crate::get_system_config_client().await?;
-        match check_app_runtime_session(&client, app_instance_id).await {
+        match self.require_app_runtime(app_instance_id).await {
             Ok(_) => Ok(Ok(())),
             Err(error) => match AccessDenial::from_rpc_error(&error) {
                 Some(denial) => Ok(Err(AccessDenial::new(DenyReason::SourceRevoked)
