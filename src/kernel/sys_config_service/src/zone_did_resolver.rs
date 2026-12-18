@@ -1386,7 +1386,7 @@ impl ZoneDidResolver {
     fn answer_to_response(name: &str, answer: ZoneAnswer) -> (StatusCode, &'static str, String) {
         match answer {
             ZoneAnswer::Published(published) => {
-                info!(
+                debug!(
                     "ZoneDidResolver resolve {}#{} => {}",
                     name,
                     published.doc_type.as_str(),
@@ -1465,7 +1465,7 @@ impl ZoneDidResolver {
     ) -> (StatusCode, &'static str, String) {
         match answer {
             ZoneAnswer::Published(published) => {
-                info!(
+                debug!(
                     "ZoneDidResolver well-known {}#{} => {}",
                     name,
                     published.doc_type.as_str(),

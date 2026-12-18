@@ -1,5 +1,5 @@
 use crate::AppInstanceId;
-use log::info;
+use log::debug;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -36,12 +36,12 @@ impl ZoneGatewaySettings {
     }
 
     pub fn get_shortcut(&self, app_instance_id: &AppInstanceId) -> Vec<String> {
-        info!("get_shortcut: {}", app_instance_id);
+        debug!("get_shortcut: {}", app_instance_id);
         let mut shortcut_hosts = Vec::new();
         for (shortcut_id, shortcut_target) in self.shortcuts.iter() {
             if matches!(shortcut_target, ShortcutTarget::App { app_instance_id: target } if target == app_instance_id)
             {
-                info!("get_shortcut: {} -> {}", app_instance_id, shortcut_id);
+                debug!("get_shortcut: {} -> {}", app_instance_id, shortcut_id);
                 shortcut_hosts.push(shortcut_id.clone());
             }
         }

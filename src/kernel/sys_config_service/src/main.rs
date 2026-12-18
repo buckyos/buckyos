@@ -508,7 +508,8 @@ async fn handle_get(params: Value, session_token: &RPCSessionToken) -> Result<Va
     let (userid, appid) = require_session_identity(session_token)?;
 
     let (full_res_path, real_key_path) = get_full_res_path(key)?;
-    info!(
+    // Reads are most of the traffic (tens a second): writes are logged at info, reads at debug.
+    debug!(
         "GET: full_res_path:{},real_key_path:{:?},appid:{},userid:{}",
         full_res_path, real_key_path, appid, userid
     );
@@ -1075,8 +1076,8 @@ async fn handle_list(params: Value, session_token: &RPCSessionToken) -> Result<V
     //check access control
     let (userid, appid) = require_session_identity(session_token)?;
     let (full_res_path, real_key_path) = get_full_res_path(key)?;
-    info!(
-        "full_res_path: {},userid: {},appid: {}",
+    debug!(
+        "LIST: full_res_path:{},userid:{},appid:{}",
         full_res_path, userid, appid
     );
     if !enforce(

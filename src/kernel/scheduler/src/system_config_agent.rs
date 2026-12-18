@@ -317,18 +317,19 @@ pub fn create_scheduler_by_system_config(
             })?;
             for (app_instance_id, app_config) in node_config.apps.iter() {
                 let is_model = app_config.node_execution_spec.app_type == AppType::Model;
+                // Read every round (5 s): the full entry goes to debug only.
                 if is_model {
                     // The entry carries the engine key.
-                    info!(
+                    debug!(
                         "add model app instance:{} @ {} target={:?}",
                         app_instance_id, node_id, app_config.target_state
                     );
                 } else {
-                    let app_config_str = app_config.to_string();
-                    info!(
-                        "add app instance:{},{}",
-                        format!("{} @ {}", app_instance_id, node_id),
-                        app_config_str.as_str()
+                    debug!(
+                        "add app instance:{} @ {},{}",
+                        app_instance_id,
+                        node_id,
+                        app_config.to_string()
                     );
                 }
 
@@ -388,7 +389,7 @@ pub fn create_scheduler_by_system_config(
         // services/$server_name/instances/$node_id
         let key_parts = key.split('/').collect::<Vec<&str>>();
         if key_parts.len() > 3 && key_parts[0] == "services" && key_parts[2] == "instances" {
-            info!("add serviceinstance:{}", key);
+            debug!("add serviceinstance:{}", key);
             let service_name = key_parts[1];
             let instance_node_id = key_parts[3];
             let instance_info: ServiceInstanceReportInfo = serde_json::from_str(value.as_str())
@@ -454,7 +455,7 @@ pub fn create_scheduler_by_system_config(
         }
     }
 
-    info!(
+    debug!(
         "scheduler config snapshot loaded: keys={} nodes={} users={} specs={} reported_instances={}",
         input_config.len(),
         scheduler_ctx.nodes.len(),
@@ -627,7 +628,7 @@ pub(crate) fn schedule_action_to_tx_actions(
             }
             let update_action =
                 update_service_info(spec_id.as_str(), service_info, device_list)?;
-            info!("will update service info: {}", spec_id);
+            debug!("will update service info: {}", spec_id);
             result.extend(update_action);
         }
     }
@@ -844,7 +845,7 @@ pub fn get_web_app_list(
                         ServiceState::Deleted | ServiceState::Stopped | ServiceState::Stopping
                     );
                 if is_web_app && is_gateway_visible {
-                    info!("found web app: {}", app_instance_id);
+                    debug!("found web app: {}", app_instance_id);
                     web_app_list.push(app_config);
                 }
             }
@@ -1520,11 +1521,35 @@ pub(crate) async fn update_node_gateway_info(
 
     let key = format!("nodes/{}/gateway_info", node_id);
     let value = serde_json::to_string_pretty(&node_gateway_info)?;
-    info!("will update node {} gateway info: {}", node_id, value);
+    log_gateway_doc_write(input_system_config, node_id, &key, &value);
 
     let mut result = HashMap::new();
     result.insert(key, KVAction::Update(value));
     Ok(result)
+}
+
+/// Gateway documents are rebuilt whenever a node changes, which is most rounds, and their
+/// maps serialize in a different order each time. Only a change in content is worth info.
+fn log_gateway_doc_write(
+    input_system_config: &HashMap<String, String>,
+    node_id: &str,
+    key: &str,
+    value: &str,
+) {
+    let unchanged = input_system_config.get(key).is_some_and(|current| {
+        match (
+            serde_json::from_str::<serde_json::Value>(current),
+            serde_json::from_str::<serde_json::Value>(value),
+        ) {
+            (Ok(current), Ok(new)) => current == new,
+            _ => false,
+        }
+    });
+    if unchanged {
+        debug!("rewrite {} for node {}, content unchanged", key, node_id);
+    } else {
+        info!("will update {} for node {}: {}", key, node_id, value);
+    }
 }
 
 pub(crate) async fn update_node_gateway_infos(
@@ -1728,11 +1753,8 @@ pub(crate) async fn update_node_gateway_config(
         }
 
         let node_gateway_config_str = serde_json::to_string_pretty(&node_gateway_json)?;
-        info!(
-            "will update node {} gateway config: {}",
-            node_id, node_gateway_config_str
-        );
         let key = format!("nodes/{}/gateway_config", node_id);
+        log_gateway_doc_write(input_system_config, node_id, &key, &node_gateway_config_str);
         result.insert(key, KVAction::Update(node_gateway_config_str));
     }
 
@@ -1789,17 +1811,17 @@ async fn update_rbac(
         }
         match user_item.user_type {
             ApiUserType::Admin => {
-                info!("add admin rbac policy for user {}", user_id);
+                debug!("add admin rbac policy for user {}", user_id);
                 push_policy_line(&mut rbac_policy, format!("g, {}, admin", user_id));
                 push_policy_line(&mut rbac_policy, format!("g, su_{}, su_admin", user_id));
             }
             ApiUserType::User => {
-                info!("add users rbac policy for user {}", user_id);
+                debug!("add users rbac policy for user {}", user_id);
                 push_policy_line(&mut rbac_policy, format!("g, {}, users", user_id));
                 push_policy_line(&mut rbac_policy, format!("g, su_{}, su_users", user_id));
             }
             ApiUserType::Limited => {
-                info!("add limited rbac policy for user {}", user_id);
+                debug!("add limited rbac policy for user {}", user_id);
                 push_policy_line(&mut rbac_policy, format!("g, {}, limited", user_id));
             }
             ApiUserType::Root => {
@@ -2758,20 +2780,36 @@ fn update_managed_sn_ai_provider(
         ))
     })();
 
+    // Runs every round (5 s), and a Zone without an SN fails the same way each time:
+    // warn once per reason, until the endpoint is valid again.
+    static LAST_SN_ENDPOINT_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    let mut last_sn_endpoint_error = LAST_SN_ENDPOINT_ERROR
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let reconciled = match &endpoints {
-        Ok((endpoints, user_name)) => reconcile_managed_sn_ai_provider(
-            &current_settings,
-            Ok(endpoints),
-            Some(user_name.as_str()),
-        )?,
+        Ok((endpoints, user_name)) => {
+            *last_sn_endpoint_error = None;
+            reconcile_managed_sn_ai_provider(
+                &current_settings,
+                Ok(endpoints),
+                Some(user_name.as_str()),
+            )?
+        }
         Err(err) => {
-            warn!(
-                "keep managed SN AI provider unchanged because Zone SN endpoint is invalid: {}",
-                err
-            );
+            let reason = err.to_string();
+            if last_sn_endpoint_error.as_deref() == Some(reason.as_str()) {
+                debug!("keep managed SN AI provider unchanged: {}", reason);
+            } else {
+                warn!(
+                    "keep managed SN AI provider unchanged because Zone SN endpoint is invalid: {}",
+                    reason
+                );
+                *last_sn_endpoint_error = Some(reason);
+            }
             reconcile_managed_sn_ai_provider(&current_settings, Err(err), None)?
         }
     };
+    drop(last_sn_endpoint_error);
     let Some(reconciled) = reconciled else {
         return Ok(HashMap::new());
     };
@@ -2942,7 +2980,7 @@ pub(crate) async fn build_schedule_plan(
 ) -> Result<SchedulePlan> {
     let (mut scheduler_ctx, device_list) = create_scheduler_by_system_config(input_system_config)?;
     let last_schedule_snapshot = load_schedule_snapshot(input_system_config);
-    info!(
+    debug!(
         "build_schedule_plan: is_boot={} nodes={} specs={} instances={} last_snapshot_present={}",
         is_boot,
         scheduler_ctx.nodes.len(),
@@ -2960,7 +2998,7 @@ pub(crate) async fn build_schedule_plan(
         return Err(anyhow::anyhow!("scheduler.schedule failed"));
     }
     let action_list = action_list.unwrap();
-    info!("scheduler.schedule produced {} actions", action_list.len());
+    debug!("scheduler.schedule produced {} actions", action_list.len());
 
     let mut tx_actions = HashMap::new();
     if !is_boot {
@@ -3055,7 +3093,7 @@ pub(crate) async fn build_schedule_plan(
     let need_persist_snapshot =
         scheduler_ctx.needs_snapshot_persist(last_schedule_snapshot.as_ref());
 
-    info!(
+    debug!(
         "build_schedule_plan result: tx_actions={} need_update_rbac={} gateway_nodes={} need_persist_snapshot={}",
         tx_actions.len(),
         need_update_rbac,
@@ -3083,7 +3121,7 @@ pub async fn schedule_loop(is_boot: bool, run_once: bool) -> Result<()> {
         tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
         let _round = SCHEDULE_ROUND.lock().await;
         loop_step += 1;
-        info!("schedule loop step:{}.", loop_step);
+        debug!("schedule loop step:{}.", loop_step);
         let buckyos_api_runtime = get_buckyos_api_runtime().unwrap();
         let system_config_client = buckyos_api_runtime
             .get_system_config_client()
@@ -3101,7 +3139,7 @@ pub async fn schedule_loop(is_boot: bool, run_once: bool) -> Result<()> {
             continue;
         }
         let input_system_config = input_system_config.unwrap();
-        info!(
+        debug!(
             "schedule loop step:{} loaded {} config entries",
             loop_step,
             input_system_config.len()
@@ -3120,7 +3158,7 @@ pub async fn schedule_loop(is_boot: bool, run_once: bool) -> Result<()> {
         let tx_action_count = schedule_plan.tx_actions.len();
         let tx_action_keys = collect_tx_action_keys(&schedule_plan.tx_actions);
         if tx_action_count == 0 {
-            info!("schedule loop step:{} no tx actions generated", loop_step);
+            debug!("schedule loop step:{} no tx actions generated", loop_step);
         }
 
         //执行调度动作
@@ -3136,10 +3174,13 @@ pub async fn schedule_loop(is_boot: bool, run_once: bool) -> Result<()> {
             );
             continue;
         }
-        info!(
-            "schedule loop step:{} exec_tx applied {} actions",
-            loop_step, tx_action_count
-        );
+        // The one info line of a round, and only when it wrote something.
+        if tx_action_count > 0 {
+            info!(
+                "schedule loop step:{} exec_tx applied {} actions, keys={:?}",
+                loop_step, tx_action_count, tx_action_keys
+            );
+        }
         //save schedule snapshot to system_config
         if schedule_plan.need_persist_snapshot {
             let schedule_snapshot_str = serde_json::to_string(&schedule_plan.schedule_snapshot)?;
@@ -3153,7 +3194,7 @@ pub async fn schedule_loop(is_boot: bool, run_once: bool) -> Result<()> {
                     );
                     err
                 })?;
-            info!(
+            debug!(
                 "schedule loop step:{} snapshot saved with nodes={} specs={} instances={}",
                 loop_step,
                 schedule_plan.schedule_snapshot.nodes.len(),
@@ -3161,7 +3202,7 @@ pub async fn schedule_loop(is_boot: bool, run_once: bool) -> Result<()> {
                 schedule_plan.schedule_snapshot.replica_instances.len()
             );
         } else {
-            info!(
+            debug!(
                 "schedule loop step:{} snapshot unchanged, skip persisting",
                 loop_step
             );

@@ -701,13 +701,14 @@ impl NodeScheduler {
         last_snapshot: Option<&NodeScheduler>,
     ) -> Result<Vec<SchedulerAction>> {
         let mut actions = Vec::new();
-        info!("-------------NODE--------------");
+        // Runs every round (5 s): the full input goes to debug only.
+        debug!("-------------NODE--------------");
         for (node_id, node) in self.nodes.iter() {
-            info!("- {}:{:?}", node_id, node);
+            debug!("- {}:{:?}", node_id, node);
         }
-        info!("-------------SERVICE_SPEC--------------");
+        debug!("-------------SERVICE_SPEC--------------");
         for (spec_id, spec) in self.specs.iter() {
-            info!("- {}:{:?}", spec_id, spec);
+            debug!("- {}:{:?}", spec_id, spec);
         }
 
         if self.nodes.is_empty() {
@@ -736,9 +737,10 @@ impl NodeScheduler {
         // Step4. 计算service_info
         let service_spec_actions = self.calc_service_infos(last_snapshot)?;
         actions.extend(service_spec_actions);
-        info!("-------------RESULT ACTIONS--------------");
+        // The written keys are logged at info by schedule_loop.
+        debug!("-------------RESULT ACTIONS--------------");
         for action in actions.iter() {
-            info!("- {:?}", action);
+            debug!("- {:?}", action);
         }
         Ok(actions)
     }
@@ -818,7 +820,7 @@ impl NodeScheduler {
                     && old_refresh_time <= now
                     && now - old_refresh_time < SERVICE_INFO_REFRESH_INTERVAL
                 {
-                    info!(
+                    debug!(
                         "spec_id:{} skip service_info refresh, last_refresh={} now={} interval={}",
                         spec_id, old_refresh_time, now, SERVICE_INFO_REFRESH_INTERVAL
                     );
@@ -833,7 +835,7 @@ impl NodeScheduler {
                     spec_id.clone(),
                     new_info.clone(),
                 ));
-                info!("spec_id:{} calc new service info: {:?}", spec_id, new_info);
+                debug!("spec_id:{} calc new service info: {:?}", spec_id, new_info);
                 self.service_info_refresh_times.insert(spec_id.clone(), now);
             } else {
                 self.service_info_refresh_times
