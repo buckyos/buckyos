@@ -57,6 +57,7 @@ export class SessionChannel {
   lastSeq = 0
   /** The demonstration time at `anchor` (performance.now()), from the last heartbeat's answer. */
   private clock: { tRel: number; anchor: number; rtt: number } | null = null
+  private following = true
   failure: string | null = null
 
   constructor(api: SessionApi, purpose: Purpose, terminalId: string, name?: string) {
@@ -82,6 +83,14 @@ export class SessionChannel {
   tRel(): number {
     if (!this.clock) return this.welcome?.t_rel_ms ?? 0
     return Math.round(this.clock.tRel + (performance.now() - this.clock.anchor))
+  }
+
+  /** The clock of a room that was prepared runs from its start, not from this terminal's arrival. */
+  private started(e: SessionEvent) {
+    if (e.type !== 'session.start' || this.welcome?.session.state !== 'prepared') return
+    this.welcome = { ...this.welcome, session: { ...this.welcome.session, state: 'live', started_at: e.received_at ?? null } }
+    this.clock = { tRel: e.t_rel_ms, anchor: performance.now(), rtt: 0 }
+    this.ping()
   }
 
   private setStatus(status: ChannelStatus) {
@@ -127,6 +136,7 @@ export class SessionChannel {
           this.clock = { tRel: w.t_rel_ms, anchor: performance.now(), rtt: 0 }
           this.setStatus('open')
           for (const waiter of this.welcomeWaiters.splice(0)) waiter.resolve(w)
+          if (!this.following) this.follow(false)
           this.startPing()
           // joined: the link is no longer needed for calls
           if (w.role === 'audience') this.api.link = null
@@ -135,6 +145,7 @@ export class SessionChannel {
         case 'event': {
           const e = m.event as SessionEvent
           if (e.seq > this.lastSeq) this.lastSeq = e.seq
+          this.started(e)
           for (const l of [...this.listeners]) l(e)
           break
         }
@@ -189,9 +200,12 @@ export class SessionChannel {
 
   private startPing() {
     window.clearInterval(this.pingTimer)
-    const ping = () => { if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ type: 'ping', c: performance.now() })) }
-    ping()
-    this.pingTimer = window.setInterval(ping, PING_MS)
+    this.ping()
+    this.pingTimer = window.setInterval(() => this.ping(), PING_MS)
+  }
+
+  private ping() {
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ type: 'ping', c: performance.now() }))
   }
 
   private lost() {
@@ -227,6 +241,7 @@ export class SessionChannel {
         for (const e of page.events) {
           if (e.seq <= this.lastSeq) continue
           this.lastSeq = e.seq
+          this.started(e)
           for (const l of [...this.listeners]) l(e)
         }
       } catch {
@@ -250,6 +265,7 @@ export class SessionChannel {
 
   /** Following the presenter or browsing on one's own (the stage feed counts the followers). */
   follow(on: boolean) {
+    this.following = on
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ type: 'follow', on }))
   }
 

@@ -444,7 +444,7 @@ export function RenderHost(props: RenderHostProps) {
 
   // ---- stats for the render probe (dev override only)
   useEffect(() => {
-    const hooks = testHooks()
+    const hooks = mode === 'print' ? null : testHooks()
     if (!hooks) return
     let mounted = 0, hidden = 0, placeholders = 0
     const zoom = camera.settledZoom

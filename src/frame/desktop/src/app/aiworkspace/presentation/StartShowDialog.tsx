@@ -49,7 +49,7 @@ export function StartShowDialog({ initialPathId, initialStepId, onClose, onStart
     }
     setBusy(live && writer && !offline ? t('aiworkspace.presentation.start.preparingClone') : t('aiworkspace.presentation.start.starting'))
     try {
-      await onStart(pathId, stepId || null)
+      await onStart(pathId, steps.some((s) => s.step.id === stepId) ? stepId : null)
     } catch (e) {
       setError(describeError(e))
       setBusy(null)
@@ -59,10 +59,11 @@ export function StartShowDialog({ initialPathId, initialStepId, onClose, onStart
     <div className="aiws-modal-backdrop" onPointerDown={(event) => { if (event.target === event.currentTarget && !busy) onClose() }}>
       <div className="aiws-dialog" role="dialog" aria-modal="true" aria-label={t('aiworkspace.presentation.show.start')} data-testid="aiws-start-show" onKeyDown={(event) => { if (event.key === 'Escape' && !busy) onClose() }}>
         <div className="aiws-dialog-head"><b>{t('aiworkspace.presentation.show.start')}</b></div>
-        {transport && store.session.status().kind === 'live' && paths.length > 0 && (
+        {transport && paths.length > 0 && (
           <div className="aiws-segmented" role="tablist" data-testid="aiws-start-kind">
-            <button type="button" role="tab" aria-selected={kind === 'local'} className={kind === 'local' ? 'is-on' : ''} onClick={() => setKind('local')}>{t('aiworkspace.session.create.local')}</button>
-            <button type="button" role="tab" aria-selected={kind === 'session'} className={kind === 'session' ? 'is-on' : ''} data-testid="aiws-start-kind-session" onClick={() => setKind('session')}>{t('aiworkspace.session.create.public')}</button>
+            <button type="button" role="tab" aria-selected={kind === 'local'} className={kind === 'local' ? 'is-on' : ''} disabled={busy !== null} onClick={() => setKind('local')}>{t('aiworkspace.session.create.local')}</button>
+            <button type="button" role="tab" aria-selected={kind === 'session'} className={kind === 'session' ? 'is-on' : ''} data-testid="aiws-start-kind-session" disabled={offline || busy !== null}
+              title={offline ? t('aiworkspace.session.create.offline') : undefined} onClick={() => setKind('session')}>{t('aiworkspace.session.create.public')}</button>
           </div>
         )}
         {paths.length === 0 ? (
@@ -74,12 +75,14 @@ export function StartShowDialog({ initialPathId, initialStepId, onClose, onStart
                 {paths.map((p) => <option key={p.entity_id} value={p.entity_id}>{p.title ?? p.name ?? p.entity_id}</option>)}
               </select>
             </label>
-            <label className="aiws-inline-form">{t('aiworkspace.presentation.start.fromStep')}
-              <select aria-label={t('aiworkspace.presentation.start.firstStepLabel')} data-testid="aiws-start-step" value={stepId} disabled={busy !== null} onChange={(event) => setStepId(event.target.value)}>
-                <option value="">{t('aiworkspace.presentation.start.firstStep')}</option>
-                {steps.map((s, i) => <option key={s.step.id} value={s.step.id}>{i + 1}. {s.title}</option>)}
-              </select>
-            </label>
+            {kind === 'local' && (
+              <label className="aiws-inline-form">{t('aiworkspace.presentation.start.fromStep')}
+                <select aria-label={t('aiworkspace.presentation.start.firstStepLabel')} data-testid="aiws-start-step" value={steps.some((s) => s.step.id === stepId) ? stepId : ''} disabled={busy !== null} onChange={(event) => setStepId(event.target.value)}>
+                  <option value="">{t('aiworkspace.presentation.start.firstStep')}</option>
+                  {steps.map((s, i) => <option key={s.step.id} value={s.step.id}>{i + 1}. {s.title}</option>)}
+                </select>
+              </label>
+            )}
             {path && (
               <div className="aiws-muted" data-testid="aiws-start-summary">
                 {t('aiworkspace.presentation.start.summary', { clauses: clauses([
@@ -89,7 +92,8 @@ export function StartShowDialog({ initialPathId, initialStepId, onClose, onStart
                 ]) })}
               </div>
             )}
-            {offline ? (
+            {path && steps.length === 0 && <div className="aiws-warning" role="status" data-testid="aiws-start-empty">{t('aiworkspace.presentation.start.noSteps')}</div>}
+            {kind === 'session' ? null : offline ? (
               <div className="aiws-warning">{t('aiworkspace.presentation.start.offline')}</div>
             ) : writer ? (
               <div className="aiws-muted">{live ? t('aiworkspace.presentation.start.writerLive') : t('aiworkspace.presentation.start.writer')}</div>
@@ -108,7 +112,7 @@ export function StartShowDialog({ initialPathId, initialStepId, onClose, onStart
           </>
         )}
         {kind === 'session' && transport && pathId && (
-          <StartSessionPanel store={store} transport={transport} pathId={pathId} title={paths.find((p) => p.entity_id === pathId)?.title ?? store.session.info().title} firstSurfaceId={steps[0]?.surfaceId ?? null} disabled={steps.length === 0} onStarted={onClose} />
+          <StartSessionPanel store={store} transport={transport} pathId={pathId} title={paths.find((p) => p.entity_id === pathId)?.title ?? store.session.info().title} firstSurfaceId={steps[0]?.surfaceId ?? null} disabled={steps.length === 0 || offline} onStarted={onClose} onCancel={onClose} />
         )}
         {error && <div className="aiws-error" role="alert">{t('aiworkspace.presentation.start.failed', { detail: error })}</div>}
         {kind === 'local' && <div className="aiws-dialog-actions">

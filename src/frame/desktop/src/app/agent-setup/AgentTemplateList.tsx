@@ -103,7 +103,7 @@ function TemplateRow({ template, onChanged }: { template: AgentTemplate; onChang
         <StatusPill tone={installed ? 'accent' : 'muted'}>
           {t(installed ? 'agentSetup.template.sourceInstalled' : 'agentSetup.template.sourceBundled')}
         </StatusPill>
-        <StatusPill tone="muted">{t('agentTemplates.version', undefined, { version: template.version })}</StatusPill>
+        {template.version ? <StatusPill tone="muted">{t('agentTemplates.version', undefined, { version: template.version })}</StatusPill> : null}
         {level ? <StatusPill tone={level === 'unsigned' || level === 'stranger' ? 'warning' : 'muted'}>{t(`agentTemplates.level.${level}`)}</StatusPill> : null}
       </div>
       <p className="break-all text-[12px] leading-5 text-[color:var(--cp-muted)]">

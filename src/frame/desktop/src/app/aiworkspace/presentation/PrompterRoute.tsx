@@ -20,13 +20,15 @@ import { WorkspaceStore } from '../state/store'
 import { BlockHost } from '../ui/blocks/BlockHost'
 import { registerDefaultBlocks } from '../ui/blocks/registerAll'
 import { useAiwsText } from '../useAiwsText'
+import { clockText } from './clock'
 import { command } from './controller'
 import { playable, resolveSteps, fitStage } from './model'
+import { PrompterPanel, type PrompterAction } from './PrompterPanel'
 import { StageCanvas } from './StageCanvas'
 import './presentation.css'
+import './live.css'
 
 const WATCH_MS = 25_000
-const FONT_KEY = 'aiworkspace.prompter-font'
 /** A screen at least this wide (CSS px) may show the picture behind the panel. */
 const LARGE_SCREEN = 1100
 
@@ -45,23 +47,13 @@ function ended(error: unknown): boolean {
   return error instanceof ServiceFailure && error.code === 'NOT_FOUND'
 }
 
-function clock(since: string, now: number): string {
-  const start = Date.parse(since)
-  if (!Number.isFinite(start)) return ''
-  const s = Math.max(0, Math.floor((now - start) / 1000))
-  const h = Math.floor(s / 3600)
-  const m = Math.floor((s % 3600) / 60)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return h ? `${h}:${pad(m)}:${pad(s % 60)}` : `${pad(m)}:${pad(s % 60)}`
-}
-
 export function PrompterRoute() {
   const { workspaceId = '', showId = '' } = useParams()
   const { t } = useAiwsText()
   const [token] = useState(() => tokenOf(window.location.hash))
   if (!token) {
     return (
-      <div className="aiws-root aiws-prompter" data-testid="aiws-prompter">
+      <div className="aiws-root aiws-prompter aiws-live-theme cp-theme-dark" data-testid="aiws-prompter">
         <div className="aiws-prompter-ended" data-testid="aiws-prompter-invalid"><b>{t('aiworkspace.presentation.prompter.invalidTitle')}</b><span className="aiws-muted">{t('aiworkspace.presentation.prompter.invalidDetail')}</span></div>
       </div>
     )
@@ -77,8 +69,6 @@ function Prompter({ workspaceId, showId, token }: { workspaceId: string; showId:
   const [over, setOver] = useState(false)
   const [trouble, setTrouble] = useState<string | null>(null)
   const [now, setNow] = useState(() => Date.now())
-  const [font, setFont] = useState(() => { try { return Number(window.localStorage.getItem(FONT_KEY)) || 24 } catch { return 24 } })
-  const [list, setList] = useState(false)
   const seq = useRef(0)
 
   useEffect(() => {
@@ -113,27 +103,18 @@ function Prompter({ workspaceId, showId, token }: { workspaceId: string; showId:
   }, [params, token])
 
   useEffect(() => { const t = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(t) }, [])
-  useEffect(() => { try { window.localStorage.setItem(FONT_KEY, String(font)) } catch { /* per device only */ } }, [font])
 
   const send = useCallback((cmd: ShowCommand) => {
     void call<{ cursor: number }>('show.command', { ...params, command: cmd }, token).catch((error: unknown) => { if (ended(error)) setOver(true); else setTrouble(t('aiworkspace.presentation.prompter.commandFailed')) })
   }, [params, token, t])
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if ((event.target instanceof Element ? event.target : null)?.closest('input, textarea, select')) return
-      if (['ArrowRight', 'ArrowDown', 'PageDown', ' '].includes(event.key)) { event.preventDefault(); send(command('next')) }
-      else if (['ArrowLeft', 'ArrowUp', 'PageUp'].includes(event.key)) { event.preventDefault(); send(command('prev')) }
-      else if (event.key === 'b' || event.key === 'B' || event.key === '.') send(command('black'))
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [send])
+  const act = useCallback((action: PrompterAction) => send(command(action)), [send])
+  const goto = useCallback((stepId: string) => send(command('goto', { step_id: stepId })), [send])
 
   const large = typeof window !== 'undefined' && Math.min(window.innerWidth, window.screen?.width ?? window.innerWidth) >= LARGE_SCREEN
   if (over) {
     return (
-      <div className="aiws-root aiws-prompter" data-testid="aiws-prompter">
+      <div className="aiws-root aiws-prompter aiws-live-theme cp-theme-dark" data-testid="aiws-prompter">
         <div className="aiws-prompter-ended" data-testid="aiws-prompter-ended"><b>{t('aiworkspace.presentation.prompter.endedTitle')}</b><span className="aiws-muted">{t('aiworkspace.presentation.prompter.endedDetail')}</span></div>
       </div>
     )
@@ -143,37 +124,16 @@ function Prompter({ workspaceId, showId, token }: { workspaceId: string; showId:
   const current = notes?.steps.find((s) => s.id === currentId) ?? null
   const position = state ? state.index : -1
   const next = position >= 0 ? steps[position + 1] ?? null : null
+  const started = state ? Date.parse(state.started_at) : NaN
   return (
-    <div className={`aiws-root aiws-prompter${large ? ' has-stage' : ''}`} data-testid="aiws-prompter" data-step={currentId ?? undefined} data-index={position}>
+    <div className={`aiws-root aiws-prompter aiws-live-theme cp-theme-dark${large ? ' has-stage' : ''}`} data-testid="aiws-prompter" data-step={currentId ?? undefined} data-index={position}>
       {large && state && <PrompterStage workspaceId={workspaceId} state={state} />}
-      <div className="aiws-prompter-panel">
-        <div className="aiws-prompter-head">
-          <span className="aiws-prompter-title" data-testid="aiws-prompter-title">{current?.title ?? (state ? '' : t('aiworkspace.presentation.prompter.waiting'))}</span>
-          <span className="aiws-muted" data-testid="aiws-prompter-count">{state ? `${state.index + 1} / ${state.count}` : ''}</span>
-          <span className="aiws-prompter-clock" data-testid="aiws-prompter-clock">{state ? clock(state.started_at, now) : ''}</span>
-        </div>
-        {state?.black && <div className="aiws-warning">{t('aiworkspace.presentation.prompter.black')}</div>}
-        {state?.free && <div className="aiws-warning">{t('aiworkspace.presentation.prompter.free')}</div>}
-        {trouble && <div className="aiws-warning" role="status">{trouble}</div>}
-        <div className="aiws-prompter-notes" data-testid="aiws-prompter-notes" style={{ fontSize: font }}>{current?.notes || <span className="aiws-muted">{t('aiworkspace.presentation.show.noNotes')}</span>}</div>
-        <div className="aiws-prompter-next" data-testid="aiws-prompter-next">{next ? t('aiworkspace.presentation.show.nextStep', { title: next.title ?? '' }) : state ? t('aiworkspace.presentation.prompter.lastStep') : ''}</div>
-        <div className="aiws-prompter-controls">
-          <button type="button" data-testid="aiws-prompter-prev" disabled={!state || state.index === 0} onClick={() => send(command('prev'))}>{t('aiworkspace.presentation.show.prev')}</button>
-          <button type="button" className="is-primary" data-testid="aiws-prompter-next-button" disabled={!state || state.index >= state.count - 1} onClick={() => send(command('next'))}>{t('aiworkspace.presentation.show.next')}</button>
-        </div>
-        <div className="aiws-prompter-row">
-          <button type="button" data-testid="aiws-prompter-black" aria-pressed={state?.black ?? false} onClick={() => send(command('black'))}>{state?.black ? t('aiworkspace.presentation.prompter.unblack') : t('aiworkspace.presentation.show.black')}</button>
-          <button type="button" data-testid="aiws-prompter-back" disabled={!state?.free} onClick={() => send(command('back'))}>{t('aiworkspace.presentation.show.backToStep')}</button>
-          <button type="button" data-testid="aiws-prompter-list" aria-pressed={list} onClick={() => setList(!list)}>{t('aiworkspace.presentation.prompter.list')}</button>
-          <button type="button" aria-label={t('aiworkspace.presentation.prompter.smaller')} onClick={() => setFont(Math.max(14, font - 2))}>A−</button>
-          <button type="button" aria-label={t('aiworkspace.presentation.prompter.larger')} onClick={() => setFont(Math.min(64, font + 2))}>A+</button>
-        </div>
-        {list && (
-          <div className="aiws-prompter-steps" data-testid="aiws-prompter-steps">
-            {steps.map((s, i) => <button key={s.id} type="button" className={s.id === currentId ? 'is-current' : ''} onClick={() => { send(command('goto', { step_id: s.id })); setList(false) }}>{i + 1}. {s.title ?? ''}</button>)}
-          </div>
-        )}
-      </div>
+      <PrompterPanel onAction={act} onGoto={goto} view={{
+        stepId: currentId, title: current?.title ?? (state ? '' : t('aiworkspace.presentation.prompter.waiting')), index: position, count: state?.count ?? 0,
+        clock: Number.isFinite(started) ? clockText(now - started) : '', notes: notes ? current?.notes ?? null : undefined,
+        next: next ? t('aiworkspace.presentation.show.nextStep', { title: next.title ?? '' }) : state ? t('aiworkspace.presentation.prompter.lastStep') : '',
+        black: state?.black ?? false, free: state?.free ?? false, idle: !state, notices: trouble ? [trouble] : [], steps: steps.map((s) => ({ id: s.id, title: s.title ?? '' })),
+      }} />
     </div>
   )
 }

@@ -40,7 +40,7 @@ test('P3-18 offline: the guide and a local read-only show work; the prompter lin
   await expect(page.getByTestId('aiws-start-show')).toContainText('后台当前不可达')
   await page.getByTestId('aiws-start-show-go').click()
   await expect(page.getByTestId('aiws-show')).toBeVisible({ timeout: 30_000 })
-  await expect(page.getByTestId('aiws-show-status')).toHaveText('本地放映')
+  await expect(page.getByTestId('aiws-show-status')).toHaveText('本机放映 · 离线')
   await expect(page.getByTestId('aiws-show-link')).toBeDisabled()
   await expect(page.getByTestId('aiws-show')).not.toHaveAttribute('data-live', 'true')
   await page.keyboard.press('ArrowRight')

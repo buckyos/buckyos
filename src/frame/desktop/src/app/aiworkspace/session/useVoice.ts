@@ -10,6 +10,7 @@ import type { SessionChannel, Welcome } from './channel'
 import type { RoomSnapshot } from './room'
 import type { SpeakMode } from './types'
 import { VoiceClient, VoiceUnreachable, type VoiceSnapshot } from './voice'
+import { VOICE_MODE_KEY } from './labels'
 
 const KEPT = 'aiworkspace.session-voice.'
 /** Hold to talk (manual mode): not one of the stage's keys. */
@@ -77,7 +78,7 @@ export function useVoice({ channel, welcome, snap, auto }: { channel: SessionCha
   const [crowded, setCrowded] = useState(false)
   const [dismissed, setDismissed] = useState<string | null>(null)
   const connected = v.state === 'connected'
-  const modeName = useCallback((m: SpeakMode) => t(`aiworkspace.session.voice.mode.${m}`), [t])
+  const modeName = useCallback((m: SpeakMode) => t(VOICE_MODE_KEY[m]), [t])
 
   const report = useCallback((mode: SpeakMode) => {
     keep(sid, { mode })

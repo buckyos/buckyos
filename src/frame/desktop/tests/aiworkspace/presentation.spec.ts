@@ -7,7 +7,7 @@
 import type { Locator, Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { mainMenu, openCanvas, openWorkspacePage, setCanvasMode, test, expect, type Api } from './fixtures'
+import { mainMenu, openCanvas, openPhoneMenu, openWorkspacePage, setCanvasMode, test, expect, type Api } from './fixtures'
 
 const ALICE = 'tok-alice'
 const BOB = 'tok-bob'
@@ -646,6 +646,97 @@ test('P3-16 keys: PageDown / PageUp / B / Home / End drive the stage', async ({ 
   await onStep(page, 's1')
 })
 
+test('P3-20 the local show (演示 UI 改版 G2, B5, I1): the console with notes, the next step and the filmstrip; the step list; the menu; Esc gives way one layer at a time; small windows', async ({ page, api, browser }) => {
+  const ws = await showWorkspace(api, `p3-20 ${Date.now()}`)
+  await setKey(api, ws, 'note-live', 'presentation', null)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await openCanvas(page, ALICE, ws.workspace_id)
+  await startShow(page)
+  await onStep(page, 's1')
+  await expect(page.getByTestId('aiws-show')).toHaveAttribute('data-chrome', 'over')
+  await shot(page, 'p3-20-over-1440')
+  // Enter and Backspace: the local show's own keys
+  await page.keyboard.press('Enter')
+  await onStep(page, 's2')
+  await page.keyboard.press('Backspace')
+  await onStep(page, 's1')
+  // the console: the notes of the step, the next one, the filmstrip
+  await page.getByTestId('aiws-show-console').click()
+  await expect(page.getByTestId('aiws-show')).toHaveAttribute('data-chrome', 'full')
+  await expect(page.getByTestId('aiws-show-notes-body')).toContainText('开场：介绍我们是谁')
+  await expect(page.getByTestId('aiws-show-next-step')).toHaveAttribute('data-step', 's2')
+  await expect(page.getByTestId('aiws-show-film')).toBeVisible()
+  await shot(page, 'p3-20-console-1440')
+  await page.getByTestId('aiws-show-film-s3').click()
+  await onStep(page, 's3')
+  await expect(page.getByTestId('aiws-show-film-s3')).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByTestId('aiws-show-notes-body')).toContainText('演示参数区')
+  // the counter lists every step; Esc closes the list and nothing else
+  await page.getByTestId('aiws-show-counter').click()
+  await expect(page.getByTestId('aiws-show-steps-dialog')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('aiws-show-steps-dialog')).toHaveCount(0)
+  await expect(page.getByTestId('aiws-show')).toBeVisible()
+  await page.getByTestId('aiws-show-counter').click()
+  await page.getByTestId('aiws-show-step-s5').click()
+  await onStep(page, 's5')
+  await expect(page.getByTestId('aiws-show-next')).toBeDisabled()
+  await expect(page.getByTestId('aiws-show-notes-panel')).toContainText('这是最后一步。')
+  // the menu: back to the first step
+  await page.getByTestId('aiws-show-more').click()
+  await page.getByTestId('aiws-show-first').click()
+  await onStep(page, 's1')
+  // black: a way back on the stage itself
+  await page.keyboard.press('b')
+  await expect(page.getByTestId('aiws-stage-black')).toBeVisible()
+  await shot(page, 'p3-20-black')
+  await page.getByTestId('aiws-show-unblack').click()
+  await expect(page.getByTestId('aiws-stage-black')).toHaveCount(0)
+  // Esc: the tool first, then free browsing, then the show
+  await page.getByTestId('aiws-show-pen').click()
+  await expect(page.getByTestId('aiws-show-pen')).toHaveAttribute('aria-pressed', 'true')
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('aiws-show-pen')).toHaveAttribute('aria-pressed', 'false')
+  await expect(page.getByTestId('aiws-show')).toBeVisible()
+  // smaller windows keep every control within reach
+  for (const [width, height, name] of [[1280, 720, '1280'], [844, 390, 'phone-landscape']] as const) {
+    await page.setViewportSize({ width, height })
+    await expect(page.getByTestId('aiws-show-next')).toBeVisible()
+    await expect(page.getByTestId('aiws-show-exit')).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+    await shot(page, `p3-20-${name}`)
+  }
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.mouse.move(700, 300)
+  await page.mouse.wheel(0, 300)
+  await expect(page.getByTestId('aiws-show')).toHaveAttribute('data-free', 'true')
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('aiws-show')).not.toHaveAttribute('data-free', 'true')
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('aiws-show')).toHaveCount(0)
+
+  // on a phone: started from the phone's menu, the controls fit in portrait and at 320px
+  const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+  const small = await phone.newPage()
+  await openWorkspacePage(small, ALICE, ws.workspace_id)
+  await expect(small.getByTestId('aiws-canvas')).toBeVisible()
+  await openPhoneMenu(small, ['aiws-menu-collab', 'aiws-top-play'])
+  await small.getByTestId('aiws-start-show-go').tap()
+  await expect(small.getByTestId('aiws-show')).toBeVisible({ timeout: 30_000 })
+  for (const [width, height, name] of [[390, 844, 'phone-390'], [320, 640, '320']] as const) {
+    await small.setViewportSize({ width, height })
+    await expect(small.getByTestId('aiws-show-next')).toBeVisible()
+    await expect(small.getByTestId('aiws-show-exit')).toBeVisible()
+    expect(await small.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+    await small.screenshot({ path: `${SHOTS}/p3-20-${name}.png` })
+  }
+  await small.getByTestId('aiws-show-next').tap()
+  await expect(small.getByTestId('aiws-show')).toHaveAttribute('data-step', 's2')
+  await small.getByTestId('aiws-show-exit').tap()
+  await expect(small.getByTestId('aiws-show')).toHaveCount(0)
+  await phone.close()
+})
+
 test('P3-17 with reduced motion a flight becomes a fade', async ({ page, api }) => {
   const ws = await showWorkspace(api, `p3-17 ${Date.now()}`)
   await setKey(api, ws, 'note-live', 'presentation', null)
@@ -686,6 +777,8 @@ test('P3 dark theme: the path editor, the start dialog, the stage controls, the 
   await expect(prompter.getByTestId('aiws-prompter-title')).toHaveText('封面')
   await prompter.screenshot({ path: `${SHOTS}/dark-prompter.png` })
   await phone.close()
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('aiws-show-link-panel')).toHaveCount(0)
   await page.getByTestId('aiws-show-exit').click()
   await setCanvasMode(page, 'view')
   await page.getByTestId('aiws-collab-play').click()
@@ -708,6 +801,6 @@ test('P3 stage theme: on a dark page the stage draws its content in the dark the
   // a Viewport step sits on the path's dark background
   await expect(page.getByTestId('aiws-stage-canvas')).toHaveAttribute('data-stage-theme', 'dark')
   expect(await inkLuminance(page.getByTestId('aiws-stage-canvas'))).toBeGreaterThan(0.7)
-  expect(await inkLuminance(page.getByTestId('aiws-show-bar'))).toBeLessThan(0.3)
+  expect(await inkLuminance(page.getByTestId('aiws-show-bar'))).toBeGreaterThan(0.7)
   await shot(page, 'p3-theme-dark-page')
 })

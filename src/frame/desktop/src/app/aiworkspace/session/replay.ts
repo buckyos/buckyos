@@ -13,7 +13,7 @@ import { MemoryTables } from '../offline/memoryTables'
 import type { AiwsClient } from '../api/client'
 import { unwrap } from '../api/client'
 import type { SessionApi } from './api'
-import { applyVoice, type FlyingReaction, type RoomSnapshot } from './room'
+import { applyVoice, EMPTY_ROOM, type FlyingReaction, type RoomSnapshot } from './room'
 import type { MediaState, ReplayBundle, SessionEvent, SessionStage } from './types'
 
 type Replica = InstanceType<AiwsCore['Replica']>
@@ -163,7 +163,7 @@ export class ReplayEngine {
       else if (e.type === 'voice.stop') voice = 'off'
     }
     if (!stage.free) camera = null
-    return { state, stage, pointer, camera, reactions, presence: {}, controller: null, voice, ...voices, lastCommitSeq: this.seq }
+    return { state, stage, pointer, camera, reactions, ...EMPTY_ROOM, presence: {}, controller: null, voice, ...voices, lastCommitSeq: this.seq }
   }
 
   mediaAt(t: number, entityId: string): MediaState | undefined {

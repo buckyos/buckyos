@@ -10,7 +10,7 @@ import type { Transport } from '../api/transport'
 import { useStore } from '../state/hooks'
 import { useAiwsText } from '../useAiwsText'
 import { streamUrl } from './api'
-import { useSession, type SessionUi } from './context'
+import { useControls, useSession, type SessionUi } from './context'
 import type { MediaState } from './types'
 
 const HARD_MS = 400
@@ -49,21 +49,24 @@ export function SessionMediaPlayer({ entityId, objectId, kind, name }: { entityI
   const { t } = useAiwsText()
   const url = useStreamUrl(session.channel.api.transport, store.session.workspaceId, objectId)
   const ref = useRef<HTMLVideoElement & HTMLAudioElement>(null)
-  const presenter = session.role === 'presenter' && !session.replay
+  const presenter = useControls(session)
   const [blocked, setBlocked] = useState(false)
+  const [unsent, setUnsent] = useState(false)
 
-  // the presenter's player: every action is a command, and an anchor while it plays
+  // the controlling terminal's player: every action is a command, and an anchor while it plays
   useEffect(() => {
     const el = ref.current
     if (!el || !presenter) return
     const send = (action: MediaState['action']) => {
       void session.channel.call('session.command', { command: { command_id: `m${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, kind: action === 'sync' ? 'sync' : 'media',
-        args: { entity_id: entityId, action, media_pos_ms: Math.round(el.currentTime * 1000), rate: el.playbackRate } } }).catch(() => undefined)
+        args: { entity_id: entityId, action, media_pos_ms: Math.round(el.currentTime * 1000), rate: el.playbackRate } } }).then(() => setUnsent(false), () => setUnsent(true))
     }
+    const last = session.media.get(entityId)
+    if (last) el.playbackRate = last.rate
     const on: [string, MediaState['action']][] = [['play', 'play'], ['pause', 'pause'], ['seeked', 'seek'], ['ratechange', 'rate'], ['ended', 'ended']]
     const handlers = on.map(([name, action]) => { const h = () => send(action); el.addEventListener(name, h); return [name, h] as const })
     const anchor = window.setInterval(() => { if (!el.paused) send('sync') }, SYNC_EVERY_MS)
-    return () => { for (const [name, h] of handlers) el.removeEventListener(name, h); window.clearInterval(anchor) }
+    return () => { for (const [name, h] of handlers) el.removeEventListener(name, h); window.clearInterval(anchor); setUnsent(false) }
   }, [presenter, session, entityId, url])
 
   // a follower keeps to the presenter
@@ -83,6 +86,7 @@ export function SessionMediaPlayer({ entityId, objectId, kind, name }: { entityI
   return (
     <div className={`aiws-media-player aiws-session-media is-${kind}`} data-role="editor">
       {kind === 'video' ? <video {...common} playsInline /> : <audio {...common} />}
+      {unsent && <span className="aiws-session-unsent" role="status" data-testid="aiws-session-media-unsent">{t('aiworkspace.session.media.unsent')}</span>}
       {blocked && <button type="button" className="aiws-session-unmute" data-testid="aiws-session-media-unblock" onClick={() => { setBlocked(false); void ref.current?.play().catch(() => setBlocked(true)) }}>{t('aiworkspace.session.media.tapToPlay')}</button>}
     </div>
   )

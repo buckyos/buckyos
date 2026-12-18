@@ -34,7 +34,7 @@ export function sessionPageUrl(store: WorkspaceStore, sessionId: string): string
 }
 
 /** `firstSurfaceId`: the canvas of the path's first playable step — the default permission object (Q19). */
-export function StartSessionPanel({ store, transport, pathId, title, firstSurfaceId, disabled, onStarted }: { store: WorkspaceStore; transport: Transport; pathId: string; title: string; firstSurfaceId: string | null; disabled: boolean; onStarted: () => void }) {
+export function StartSessionPanel({ store, transport, pathId, title, firstSurfaceId, disabled, onStarted, onCancel }: { store: WorkspaceStore; transport: Transport; pathId: string; title: string; firstSurfaceId: string | null; disabled: boolean; onStarted: () => void; onCancel: () => void }) {
   const { t } = useAiwsText()
   // a choice holds for the path it was made on; another path starts from its own first canvas
   const [picked, setPicked] = useState<{ pathId: string; entityId: string } | null>(null)
@@ -100,6 +100,7 @@ export function StartSessionPanel({ store, transport, pathId, title, firstSurfac
       {error && <div className="aiws-error" role="alert">{t('aiworkspace.session.create.failed', { detail: error })}</div>}
       <div className="aiws-dialog-actions">
         <button type="button" className="is-primary" data-testid="aiws-session-create-go" disabled={disabled || busy} onClick={() => { void go() }}>{busy ? t('aiworkspace.session.create.creating') : t('aiworkspace.session.create.go')}</button>
+        <button type="button" disabled={busy} onClick={onCancel}>{t('aiworkspace.common.cancel')}</button>
       </div>
       <SessionHistory store={store} transport={transport} />
     </div>

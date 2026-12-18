@@ -70,8 +70,8 @@ test('[session] a room on the workspace host: wss channel through the gateway, v
   expect(segments.length).toBeGreaterThan(0)
   expect(segments[0].data.media_type).toBe('audio/ogg')
   // the end and the save; the room is the replay now
-  owner.page.once('dialog', (d) => { void d.accept() })
   await owner.page.getByTestId('aiws-session-end').click()
+  await owner.page.getByTestId('aiws-session-end-confirm-ok').click()
   await expect(owner.page.getByTestId('aiws-session-replay')).toBeVisible({ timeout: 30_000 })
   await owner.page.getByTestId('aiws-session-save').click()
   await expect(owner.page.getByTestId('aiws-session-replay-state')).toHaveText(/已保存|Saved/, { timeout: 30_000 })

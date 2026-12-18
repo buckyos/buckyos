@@ -34,7 +34,7 @@ import { FullscreenInsets, useFullscreen } from '../canvas/fullscreen'
 import { onRecordFocus } from '../controls/data/focus'
 import { HtmlRuntime } from './htmlRuntime'
 import { onForwardedAction } from './actions'
-import { PrintFragmentContext } from '../../print/renderer/context'
+import { PrintFragmentContext, StillPictureContext } from '../../print/renderer/context'
 import { holdPrint } from '../../print/renderer/ready'
 
 /** How long a printed page waits for an HTML Block to say it is ready, and then for its document to stop changing. */
@@ -155,7 +155,8 @@ function HtmlPrint(context: RenderContext) {
 
 function HtmlStaticOrPrint(context: RenderContext) {
   const allowed = context.documentDefinition?.html?.api_version !== 8 || context.documentDefinition.trusted
-  return context.mode === 'print' && allowed ? <HtmlPrint {...context} /> : <HtmlStatic {...context} />
+  const still = useContext(StillPictureContext)
+  return context.mode === 'print' && allowed && !still ? <HtmlPrint {...context} /> : <HtmlStatic {...context} />
 }
 
 /** View mode: running while the canvas runs, as long as a slot of the `html` budget is free — not tied to what is

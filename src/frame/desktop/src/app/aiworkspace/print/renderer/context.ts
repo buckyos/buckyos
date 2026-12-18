@@ -13,3 +13,6 @@ export interface PrintFragment {
 }
 
 export const PrintFragmentContext = createContext<PrintFragment | null>(null)
+
+/** A still picture of a page (a step's thumbnail): HTML Blocks keep their snapshot, nothing runs for it. */
+export const StillPictureContext = createContext(false)

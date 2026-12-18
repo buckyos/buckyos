@@ -674,6 +674,23 @@ fn used_by(users: &[TemplateUser], template_id: &str, current: Option<&ObjId>) -
         .collect()
 }
 
+/// The list entry of a template whose package cannot be opened. It has no `loader`, so it is never offered for a
+/// new Agent.
+fn broken_template(source: AgentTemplateSource, app_id: &AppId, version: &str, error: &RPCErrors) -> Value {
+    json!({
+        "template_id": template_id_of(source, app_id),
+        "source": source,
+        "app_id": app_id,
+        "app_did": app_id.app_did().to_string(),
+        "name": app_id.as_str().split('.').next().unwrap_or_default(),
+        "show_name": "",
+        "description": "",
+        "version": version,
+        "is_default": false,
+        "error": error.to_string(),
+    })
+}
+
 pub(crate) async fn list_agent_templates(
     kv: &dyn AgentKv,
     templates: &InstalledTemplates,
@@ -690,15 +707,23 @@ pub(crate) async fn list_agent_templates(
     let mut summaries = Vec::new();
     for (raw_app_id, config) in bundled {
         let app_id = AppId::parse(&raw_app_id).map_err(template_error)?;
-        let reader = open_bundled_template(root, &config).await?;
-        validate_template(&reader, &app_id)?;
-        let template = AgentTemplate {
-            source: AgentTemplateSource::Bundled,
-            app_id,
-            reader,
+        let template_id = template_id_of(AgentTemplateSource::Bundled, &app_id);
+        let opened = match open_bundled_template(root, &config).await {
+            Ok(reader) => validate_template(&reader, &app_id).map(|_| reader),
+            Err(error) => Err(error),
         };
-        let mut summary = template.summary();
-        summary["used_by"] = json!(used_by(&users, &template.template_id(), Some(template.object_id())));
+        let (mut summary, current) = match opened {
+            Ok(reader) => {
+                let template = AgentTemplate {
+                    source: AgentTemplateSource::Bundled,
+                    app_id,
+                    reader,
+                };
+                (template.summary(), Some(template.object_id().clone()))
+            }
+            Err(error) => (broken_template(AgentTemplateSource::Bundled, &app_id, "", &error), None),
+        };
+        summary["used_by"] = json!(used_by(&users, &template_id, current.as_ref()));
         summary["deletable"] = json!(false);
         summaries.push(summary);
     }
@@ -723,19 +748,8 @@ pub(crate) async fn list_agent_templates(
                 reader,
             }
             .summary(),
-            // Listed so that it can be deleted; never offered for a new Agent.
-            Err(error) => json!({
-                "template_id": template_id,
-                "source": AgentTemplateSource::Installed,
-                "app_id": app_id,
-                "app_did": record.app_did.to_string(),
-                "name": app_id.as_str().split('.').next().unwrap_or_default(),
-                "show_name": "",
-                "description": "",
-                "version": record.version,
-                "is_default": false,
-                "error": error.to_string(),
-            }),
+            // Listed so that it can be deleted.
+            Err(error) => broken_template(AgentTemplateSource::Installed, &app_id, &record.version, &error),
         };
         let users_of = used_by(&users, &template_id, Some(&record.app_doc_object_id));
         summary["deletable"] = json!(users_of.is_empty());
@@ -3101,10 +3115,16 @@ impl ControlPanelServer {
                 let current = match parse_template_id(&record.template_id) {
                     Ok((AgentTemplateSource::Bundled, app_id)) => {
                         match bundled.get(app_id.as_str()) {
-                            Some(config) => open_bundled_template(&root, config)
-                                .await
-                                .ok()
-                                .map(|reader| reader.inspection().app_doc_object_id.clone()),
+                            Some(config) => match open_bundled_template(&root, config).await {
+                                Ok(reader) => Some(reader.inspection().app_doc_object_id.clone()),
+                                Err(error) => {
+                                    warn!(
+                                        "Agents built from {} are not updated: its package {} cannot be opened: {error}",
+                                        record.template_id, config.pikg_path
+                                    );
+                                    None
+                                }
+                            },
                             None => None,
                         }
                     }
@@ -5469,6 +5489,32 @@ pub(crate) mod tests {
         assert!(!kv.has(&agent_template_record_key(OWNER, &app_id)));
         assert!(bucket.get(&record.bucket_key, None).await.unwrap().is_none());
         assert!(list_agent_templates(&kv, &templates, &root, OWNER).await.unwrap().is_empty());
+
+        // A bundled template whose package is gone is listed with the reason; the others still are.
+        let cache = root.join("data/cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::copy(template_pikg(&root, "0.7.1").await, cache.join("jarvis.buckyos.bns.did.pikg")).unwrap();
+        let bundled = |id: &str| {
+            let config = AgentTemplateConfig { schema_version: 1, pikg_path: format!("data/cache/{id}.pikg") };
+            (id.to_string(), config)
+        };
+        kv.put(
+            INSTALL_SETTINGS_KEY,
+            &SystemInstallSettings {
+                pre_install_apps: HashMap::new(),
+                agent_templates: HashMap::from([bundled("gone.buckyos.bns.did"), bundled("jarvis.buckyos.bns.did")]),
+            },
+        );
+        let listed = list_agent_templates(&kv, &templates, &root, OWNER).await.unwrap();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0]["template_id"], json!("bundled:gone.buckyos.bns.did"));
+        assert!(listed[0]["error"].as_str().unwrap().contains("gone.buckyos.bns.did.pikg"), "{}", listed[0]);
+        assert_eq!(
+            (&listed[0]["loader"], &listed[0]["deletable"], &listed[0]["is_default"]),
+            (&json!(null), &json!(false), &json!(false))
+        );
+        assert_eq!((&listed[1]["version"], &listed[1]["error"]), (&json!("0.7.1"), &json!(null)));
+
         let missing = delete_agent_template(&kv, &templates, OWNER, &app_id).await.unwrap_err().to_string();
         assert!(missing.contains("template_not_found"), "{missing}");
         drop(templates);

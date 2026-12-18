@@ -6,7 +6,7 @@ import { createContext, useCallback, useContext, useEffect, useState, useSyncExt
 import type { EntityEnvelope } from '../api/types'
 import type { WorkspaceStore } from '../state/store'
 import type { ChannelStatus, SessionChannel } from './channel'
-import type { RoomModel } from './room'
+import type { RoomModel, RoomSnapshot } from './room'
 import type { MediaState, SessionInfo, SessionRole } from './types'
 
 export interface SessionUi {
@@ -36,6 +36,20 @@ export const SessionContext = createContext<SessionUi | null>(null)
 
 export function useSession(): SessionUi | null {
   return useContext(SessionContext)
+}
+
+/** Whether `snap` says that the presenter's terminal `channel` drives the room (Q05: one terminal at a time). */
+export function controlsRoom(role: SessionRole, snap: RoomSnapshot, channel: SessionChannel): boolean {
+  return role === 'presenter' && (snap.controller === null || snap.controller === channel.terminalId)
+}
+
+const idle = () => () => undefined
+
+/** Whether this terminal drives the room now: what plays or is asked here is for everyone (never in a replay). */
+export function useControls(session: SessionUi | null): boolean {
+  const room = session && !session.replay ? session.room : null
+  const snap = useSyncExternalStore(room ? room.subscribe : idle, () => room?.snapshot() ?? null)
+  return !!session && !!snap && controlsRoom(session.role, snap, session.channel)
 }
 
 /** The feed entity a Block binding names, as this caller reads it in a session: a participant's own `my_responses`

@@ -49,6 +49,8 @@ export interface StageCanvasProps {
   overMask?: ReactNode
   /** The prompter's background picture: cuts only, no gestures, no editing. */
   passive?: boolean
+  /** Nobody moves this picture by hand (a public display). */
+  still?: boolean
   /** A session's audience following the presenter's free camera (第四期规划 §5.1): show this world rect of the Surface on
    * stage; a new `nonce` moves the camera there. */
   follow?: { surfaceId: string; rect: Rect; nonce: number } | null
@@ -111,20 +113,22 @@ function same(a: View, b: View): boolean {
 }
 
 export function StageCanvas(props: StageCanvasProps) {
-  const { stage, current, next, transition, nonce, free, black, passive = false } = props
+  const { stage, current, next, transition, nonce, free, black, passive = false, still = false } = props
   const rootRef = useRef<HTMLDivElement>(null)
   const veilRef = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState({ w: 0, h: 0 })
   const [displayed, setDisplayed] = useState<string | null>(null)
   const [mask, setMask] = useState<Mask>({ hole: null, opacity: 1 })
   // what callbacks need of the latest render
-  const live = useRef({ current, free, onFree: props.onFree, onCamera: props.onCamera, stage, displayed: null as string | null })
-  useLayoutEffect(() => { Object.assign(live.current, { current, free, onFree: props.onFree, onCamera: props.onCamera, stage }) })
+  const live = useRef({ current, free, follow: props.follow, onFree: props.onFree, onCamera: props.onCamera, stage, displayed: null as string | null })
+  useLayoutEffect(() => { Object.assign(live.current, { current, free, follow: props.follow, onFree: props.onFree, onCamera: props.onCamera, stage }) })
   const token = useRef(0)
   const timer = useRef(0)
   const raf = useRef(0)
   const running = useRef<(() => void) | null>(null)
   const driving = useRef(false)
+  /** The stage's box the camera was last fitted into. */
+  const fitted = useRef<Rect | null>(null)
   const lastViews = useRef(new Map<string, View>())
   const [cameras] = useState(() => new Map<string, Camera>())
   const cameraFor = (surfaceId: string): Camera => {
@@ -153,12 +157,31 @@ export function StageCanvas(props: StageCanvasProps) {
 
   /** Put `step` on stage at once. */
   const jump = (step: ResolvedStep) => {
-    const { view, hole } = stageView(step.rect!, stageRect())
+    const s = stageRect()
+    fitted.current = s
+    const { view, hole } = stageView(step.rect!, s)
     const camera = drive(step.surfaceId!, view)
     live.current.displayed = step.surfaceId
     setDisplayed(step.surfaceId)
     setMask({ hole, opacity: 1 })
     live.current.onCamera?.(camera, step.surfaceId!)
+  }
+
+  /** The presenter browses by hand and the audience follows: the camera goes where the presenter's went. */
+  const applyFollow = (): boolean => {
+    const follow = live.current.follow
+    if (!follow || follow.surfaceId !== live.current.displayed) return false
+    drive(follow.surfaceId, stageView(follow.rect, stageRect()).view)
+    return true
+  }
+
+  /** The end of a transition: the window may have another size by now, the presenter may have gone on browsing. */
+  const settle = (step: ResolvedStep) => {
+    running.current = null
+    const s = stageRect()
+    const last = fitted.current
+    if (!last || last.w !== s.w || last.h !== s.h || last.x !== s.x || last.y !== s.y) jump(step)
+    applyFollow()
   }
 
   const setVeil = (opacity: number, ms: number) => {
@@ -209,7 +232,7 @@ export function StageCanvas(props: StageCanvasProps) {
         jump(step)
         void whenReady(step.surfaceId!, run).then(() => {
           if (token.current !== run) return
-          running.current = null
+          settle(step)
           arrived()
           setVeil(0, FADE_MS)
         })
@@ -218,6 +241,7 @@ export function StageCanvas(props: StageCanvasProps) {
     }
     // fly: from where the camera is now (a flight interrupted, free browsing) to the step
     const s = stageRect()
+    fitted.current = s
     const { view, hole } = stageView(step.rect, s)
     const camera = cameraFor(step.surfaceId)
     const path = flyPath(eyeOf(camera.viewport, s), eyeOf(view, s))
@@ -235,7 +259,7 @@ export function StageCanvas(props: StageCanvasProps) {
       if (phase === 'flying' && now - t0 >= path.duration - FADE_MS) { phase = 'revealed'; setMask({ hole, opacity: 1 }) }
       if (t < 1) { raf.current = requestAnimationFrame(frame); return }
       drive(step.surfaceId!, view)
-      running.current = null
+      settle(step)
       arrived()
       live.current.onCamera?.(camera, step.surfaceId!)
     }
@@ -243,14 +267,12 @@ export function StageCanvas(props: StageCanvasProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- one transition per navigation number
   }, [nonce])
 
-  // the presenter browses by hand and the audience follows: the camera goes where the presenter's went
-  const follow = props.follow
+  // one move per sample; during a transition the last one waits for its end
+  const followed = props.follow?.nonce
   useLayoutEffect(() => {
-    if (!follow || follow.surfaceId !== live.current.displayed || running.current) return
-    const { view } = stageView(follow.rect, stageRect())
-    drive(follow.surfaceId, view)
+    if (!running.current) applyFollow()
     // eslint-disable-next-line react-hooks/exhaustive-deps -- one move per sample
-  }, [follow?.nonce])
+  }, [followed])
 
   // a new window size: the same content, re-fitted at once (§9.5)
   useEffect(() => {
@@ -259,7 +281,14 @@ export function StageCanvas(props: StageCanvasProps) {
     const observer = new ResizeObserver(() => {
       setSize({ w: el.clientWidth, h: el.clientHeight })
       const step = live.current.current
-      if (step?.rect && !running.current && !live.current.free && live.current.displayed) jump(step)
+      const shown = live.current.displayed
+      if (!step?.rect || running.current || !shown) return
+      if (!live.current.free) { jump(step); return }
+      const before = fitted.current
+      const now = stageRect()
+      fitted.current = now
+      if (applyFollow() || !before?.w || !before.h || !now.w || !now.h) return
+      live.current.onCamera?.(drive(shown, viewOfEye(eyeOf(cameraFor(shown).viewport, before), now)), shown)
     })
     observer.observe(el)
     return () => observer.disconnect()
@@ -286,7 +315,7 @@ export function StageCanvas(props: StageCanvasProps) {
   // the content is drawn for the page it sits on, not for the Desktop theme: the presented picture is the same on every screen
   const theme = stageTheme(page)
   return (
-    <div ref={rootRef} className={`aiws-stage-canvas cp-theme-${theme}${passive ? ' is-passive' : ''}`} data-testid="aiws-stage-canvas" data-step={current?.step.id} data-surface={displayed ?? undefined} data-free={free ? 'true' : undefined} data-stage-theme={theme}
+    <div ref={rootRef} className={`aiws-stage-canvas cp-theme-${theme}${passive ? ' is-passive' : ''}${still ? ' is-still' : ''}`} data-testid="aiws-stage-canvas" data-step={current?.step.id} data-surface={displayed ?? undefined} data-free={free ? 'true' : undefined} data-stage-theme={theme}
       style={{ ['--aiws-stage-bg' as string]: page, ['--aiws-stage-letterbox' as string]: background }}>
       {layers.map((surfaceId) => {
         const focus = [current, next].flatMap((s) => (s?.surfaceId === surfaceId && s.rect ? [s.rect] : []))

@@ -237,7 +237,7 @@ export function StandalonePage() {
   // a session of this workspace (第四期规划 §1: its rooms live on the workspace's own host)
   const sessionId = new URLSearchParams(window.location.search).get('session')
   if (sessionId) {
-    return <main className="h-dvh w-full overflow-hidden bg-[color:var(--cp-bg)]" data-testid="aiws-session-main"><SessionPage sessionId={sessionId} /></main>
+    return <main className="h-dvh w-full overflow-hidden bg-[color:var(--cp-bg)]" data-testid="aiws-session-main"><PageFormFactor.Provider value={formFactor}><SessionPage sessionId={sessionId} /></PageFormFactor.Provider></main>
   }
 
   return (

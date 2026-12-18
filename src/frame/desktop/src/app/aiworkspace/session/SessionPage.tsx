@@ -5,28 +5,33 @@
  * the run Workspace and the session channel, then shows the room for the role — or, once the session has ended, its
  * replay and what people say about it. */
 
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { LogIn, LogOut } from 'lucide-react'
 import '../aiworkspace.css'
 import '../presentation/presentation.css'
+import '../presentation/live.css'
+import '../ui/permissions/permissions.css'
 import './session.css'
 import { AiwsClient } from '../api/client'
 import { describeError, OnlineWorkspaceSession } from '../api/session'
 import { LinkTransport, resolveTransport, type Transport } from '../api/transport'
 import type { KeyedContent, ShowPathPayload } from '../api/types'
 import { loadCore } from '../api/wasm'
-import { loginUrl } from '../links'
+import { loginUrl, WORKSPACE_ROUTE, zoneOrigin } from '../links'
 import { randomId } from '../api/ids'
 import { StoreContext, useOutlineVersion, WorkspaceUiContext, type WorkspaceUi } from '../state/hooks'
 import { WorkspaceStore } from '../state/store'
 import { BlockHost } from '../ui/blocks/BlockHost'
 import { registerDefaultBlocks } from '../ui/blocks/registerAll'
 import { registerClassroomBlocks } from '../ui/classroom/register'
+import { LiveBrand } from '../presentation/shell'
+import { WorkspaceRoot } from '../ui/window'
 import { useAiwsText } from '../useAiwsText'
 import { linkOfHash, SessionApi } from './api'
 import { SessionChannel, type Purpose, type Welcome } from './channel'
 import { SessionContext, type SessionUi } from './context'
 import { RoomModel } from './room'
-import { AudienceRoom, PresenterRoom, PrompterRoom } from './Rooms'
+import { AudienceRoom, PresenterRoom, PrompterRoom, type RoomProps } from './Rooms'
 import { ReplayRoom } from './ReplayRoom'
 import type { SessionInfo } from './types'
 
@@ -56,6 +61,8 @@ type Phase =
   | { kind: 'joining' }
   | { kind: 'ready'; welcome: Welcome; store: WorkspaceStore; path: ShowPathPayload }
   | { kind: 'failed'; detail: string }
+  /** This terminal left the room; the class goes on without it. */
+  | { kind: 'left'; title: string; guest: boolean }
 
 export function SessionPage({ sessionId }: { sessionId: string }) {
   const { t } = useAiwsText()
@@ -65,9 +72,19 @@ export function SessionPage({ sessionId }: { sessionId: string }) {
     const a = resolveTransport()
     return a.ok ? a.transport : null
   }, [link])
-  const api = useMemo(() => (transport ? new SessionApi(transport, sessionId, link) : null), [transport, sessionId, link])
+  // a fresh one when this terminal comes back: joining spends the audience link of the last one
+  const [api, setApi] = useState(() => (transport ? new SessionApi(transport, sessionId, link) : null))
   const [phase, setPhase] = useState<Phase>(() => !api ? { kind: 'failed', detail: t('aiworkspace.session.page.noTransport') } : link?.startsWith('dt_') || link?.startsWith('pt_') ? { kind: 'joining' } : { kind: 'starting' })
   const [channel, setChannel] = useState<SessionChannel | null>(null)
+  const [root, setRoot] = useState<HTMLDivElement | null>(null)
+  const leave = useCallback((welcome: Welcome) => {
+    setChannel(null)
+    setPhase({ kind: 'left', title: welcome.session.title, guest: welcome.level === 'guest' })
+  }, [])
+  const rejoin = () => {
+    if (transport) setApi(new SessionApi(transport, sessionId, link))
+    setPhase(link?.startsWith('dt_') || link?.startsWith('pt_') ? { kind: 'joining' } : { kind: 'starting' })
+  }
 
   // who is this: a known member answers session.get; a link visitor passes the gate first (the gesture unlocks sound)
   useEffect(() => {
@@ -121,15 +138,42 @@ export function SessionPage({ sessionId }: { sessionId: string }) {
   useEffect(() => () => { if (phase.kind === 'ready') void phase.store.dispose() }, [phase])
 
   return (
-    <div className="aiws-root aiws-session-page" data-testid="aiws-session-page" data-phase={phase.kind}>
+    <div ref={setRoot} className="aiws-root aiws-session-page aiws-live-theme cp-theme-dark" data-testid="aiws-session-page" data-phase={phase.kind}>
+      <WorkspaceRoot.Provider value={root}>
       {phase.kind === 'starting' && <div className="aiws-session-center aiws-muted">{t('aiworkspace.session.page.opening')}</div>}
       {phase.kind === 'joining' && <div className="aiws-session-center aiws-muted">{t('aiworkspace.session.page.joining')}</div>}
-      {phase.kind === 'failed' && <div className="aiws-session-center"><div className="aiws-error" role="alert" data-testid="aiws-session-failed">{phase.detail}</div></div>}
+      {phase.kind === 'failed' && (
+        <div className="aiws-session-center">
+          <div className="aiws-session-gate aiws-live-float" role="alert" data-testid="aiws-session-failed">
+            <LiveBrand />
+            <b className="aiws-session-gate-title">{t('aiworkspace.session.page.failedTitle')}</b>
+            <span>{phase.detail}</span>
+            <div className="aiws-session-gate-actions">
+              {api && <button type="button" onClick={rejoin}>{t('aiworkspace.common.retry')}</button>}
+              <a href={`${zoneOrigin()}${WORKSPACE_ROUTE}`}>{t('aiworkspace.session.leave.workspaces')}</a>
+            </div>
+          </div>
+        </div>
+      )}
+      {phase.kind === 'left' && (
+        <div className="aiws-session-center">
+          <div className="aiws-session-gate aiws-live-float" data-testid="aiws-session-left">
+            <LiveBrand />
+            <b className="aiws-session-gate-title">{phase.title}</b>
+            <span className="aiws-muted">{t('aiworkspace.session.leave.done')}</span>
+            <div className="aiws-session-gate-actions">
+              <button type="button" className="is-primary" data-testid="aiws-session-rejoin" onClick={rejoin}><LogIn size={16} aria-hidden="true" />{t('aiworkspace.session.leave.rejoin')}</button>
+              {!phase.guest && <a href={`${zoneOrigin()}${WORKSPACE_ROUTE}`} data-testid="aiws-session-workspaces"><LogOut size={16} aria-hidden="true" />{t('aiworkspace.session.leave.workspaces')}</a>}
+            </div>
+          </div>
+        </div>
+      )}
       {phase.kind === 'gate' && transport && <JoinGate info={phase.info} transport={transport} onJoin={(name) => {
         try { if (name) window.localStorage.setItem(NAME_KEY, name) } catch { /* not kept */ }
         setPhase({ kind: 'joining' })
       }} />}
-      {phase.kind === 'ready' && channel && <Room welcome={phase.welcome} store={phase.store} path={phase.path} channel={channel} />}
+      {phase.kind === 'ready' && channel && <Room welcome={phase.welcome} store={phase.store} path={phase.path} channel={channel} onLeave={() => leave(phase.welcome)} />}
+      </WorkspaceRoot.Provider>
     </div>
   )
 }
@@ -152,16 +196,17 @@ function JoinGate({ info, transport, onJoin }: { info: SessionInfo | null; trans
   }, [transport])
   return (
     <div className="aiws-session-center">
-      <form className="aiws-panel aiws-session-gate" data-testid="aiws-session-gate" onSubmit={(event) => {
+      <form className="aiws-session-gate aiws-live-float" data-testid="aiws-session-gate" onSubmit={(event) => {
         event.preventDefault()
         // a room where everyone speaks asks for the microphone with this click (多人发言 §4.8); a refusal is mute mode
         if (info?.voice && info.speak === 'all' && info.my_speak) void navigator.mediaDevices?.getUserMedia({ audio: true }).then((s) => s.getTracks().forEach((track) => track.stop()), () => undefined)
         onJoin(name.trim())
       }}>
+        <LiveBrand />
         <b className="aiws-session-gate-title">{info?.title ?? t('aiworkspace.session.page.publicClass')}</b>
         {info?.state === 'prepared' && <span className="aiws-muted">{t('aiworkspace.session.page.notStarted')}</span>}
-        <label className="aiws-inline-form">{t('aiworkspace.session.page.yourName')}
-          <input data-testid="aiws-session-name" value={name} maxLength={64} onChange={(event) => setName(event.target.value)} placeholder={t('aiworkspace.session.page.namePlaceholder')} />
+        <label className="aiws-session-field">{t('aiworkspace.session.page.yourName')}
+          <input autoComplete="nickname"  data-testid="aiws-session-name" value={name} maxLength={64} onChange={(event) => setName(event.target.value)} placeholder={t('aiworkspace.session.page.namePlaceholder')} />
         </label>
         <button type="submit" className="is-primary" data-testid="aiws-session-join">{t('aiworkspace.session.page.join')}</button>
         {guest && (
@@ -175,11 +220,13 @@ function JoinGate({ info, transport, onJoin }: { info: SessionInfo | null; trans
   )
 }
 
-function Room({ welcome, store, path, channel }: { welcome: Welcome; store: WorkspaceStore; path: ShowPathPayload; channel: SessionChannel }) {
+function Room({ welcome, store, path, channel, onLeave }: { welcome: Welcome; store: WorkspaceStore; path: ShowPathPayload; channel: SessionChannel; onLeave: () => void }) {
   const [model] = useState(() => new RoomModel(welcome.session, welcome.controller))
   useEffect(() => model.attach(channel), [model, channel])
   const snap = useSyncExternalStore(model.subscribe, model.snapshot)
-  const [following, setFollowing] = useState(true)
+  const [following, setFollowingState] = useState(true)
+  const watcher = welcome.role === 'audience' || welcome.role === 'display'
+  const setFollowing = useCallback((on: boolean) => { setFollowingState(on); if (watcher) channel.follow(on) }, [channel, watcher])
   const ui = useMemo<SessionUi>(() => ({
     sessionId: welcome.session.session_id,
     role: welcome.role,
@@ -196,17 +243,34 @@ function Room({ welcome, store, path, channel }: { welcome: Welcome; store: Work
     media: { get: (id) => model.media(id), subscribe: model.subscribe },
   }), [welcome, channel, model, following])
   const ended = snap.state === 'ended' || snap.state === 'archived' || welcome.session.state === 'expired'
+  const props: RoomProps = { store, path, channel, welcome, model, snap, following, setFollowing, onLeave }
   return (
     <SessionContext.Provider value={ui}>
       <StoreContext.Provider value={store}>
         <StageUi store={store}>
-          {ended ? <ReplayRoom store={store} path={path} channel={channel} welcome={welcome} roomState={welcome.session.state === 'expired' ? 'expired' : snap.state} />
-            : welcome.role === 'presenter' || welcome.role === 'owner' ? <PresenterRoom store={store} path={path} channel={channel} welcome={welcome} model={model} snap={snap} />
-            : welcome.role === 'prompter' ? <PrompterRoom store={store} path={path} channel={channel} welcome={welcome} snap={snap} />
-            : <AudienceRoom store={store} path={path} channel={channel} welcome={welcome} snap={snap} following={following} setFollowing={(on) => { setFollowing(on); channel.follow(on) }} />}
+          {ended ? (welcome.role === 'display' || welcome.role === 'prompter'
+            ? <ClassOver welcome={welcome} />
+            : <ReplayRoom store={store} path={path} channel={channel} welcome={welcome} roomState={welcome.session.state === 'expired' ? 'expired' : snap.state} onLeave={onLeave} />)
+            : welcome.role === 'presenter' || welcome.role === 'owner' ? <PresenterRoom {...props} />
+            : welcome.role === 'prompter' ? <PrompterRoom {...props} />
+            : <AudienceRoom {...props} />}
         </StageUi>
       </StoreContext.Provider>
     </SessionContext.Provider>
+  )
+}
+
+/** A display or a prompter after the class: nothing to show or to drive any more. */
+function ClassOver({ welcome }: { welcome: Welcome }) {
+  const { t } = useAiwsText()
+  return (
+    <div className="aiws-session-center">
+      <div className="aiws-session-gate aiws-live-float" data-testid="aiws-session-over" role="status">
+        <LiveBrand />
+        <b className="aiws-session-gate-title">{welcome.session.title}</b>
+        <span className="aiws-muted">{t('aiworkspace.session.page.over')}</span>
+      </div>
+    </div>
   )
 }
 

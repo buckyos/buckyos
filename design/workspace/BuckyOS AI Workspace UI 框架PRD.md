@@ -319,7 +319,7 @@
 | 协作 | 处于一场放映或公开课中 | 主讲：上一步、下一步、激光笔、笔、结束。观众：跟随 / 返回主讲视角、反应、弹幕输入 |
 | 文本格式 | 手机上有文本编辑器获得焦点 | 编辑器的格式工具，贴在软键盘上方 |
 
-- 手绘条和舞台、房间的控制条现在各有实现（`aiws-ink-bar`、`aiws-show-bar`、`aiws-session-bar`），位置已经都在底部居中。本文要求它们使用同一个工具区的位置、尺寸和避让规则，内容不变。
+- 手绘条和舞台、房间的控制条现在各有实现（`aiws-ink-bar`、`aiws-show-bar`、`aiws-session-bar`），位置已经都在底部居中。放映、公开课和回放占满窗口，控制条是演示外壳自己的底栏（演示 UI 改版，`notepads/aiws-presentation-ui-todo.md` B2），软键盘避让在外壳里做，不再放进工作区的情境工具区；画布上的手绘条仍按本节的位置、尺寸和避让规则。
 - 文本格式条是补充：流式页在手机上可以编辑，但现在没有键盘上方的格式工具。编辑器已经通过 `setEditorToolbar` 把格式工具交给宿主，手机上把它们放到这里即可。
 - 两个情境同时成立时（放映中使用笔），手绘工具作为协作条里的一组出现，不叠两条。
 - 以后的协作工具（跟随某位成员的视角、语音等）注册为这里的工具条或其中的工具项，不占用协作区的常驻位置。
@@ -1581,7 +1581,7 @@ owner 2026-11-14 答复了 16.3.1 的全部各项（Q19–Q33），下表已按�
 | 标题区 | `ui/shell/MainToolbar.tsx`（含 `SurfaceSwitcher`）、`ui/shell/MainMenu.tsx` |
 | 协作区 | `ui/shell/ViewToolbar.tsx` |
 | 工具选择区 | `ui/canvas/ObjectToolbar.tsx` |
-| 情境工具区 | `ink/InkBar.tsx`、`presentation/StageView.tsx`（放映控制条）、`session/Rooms.tsx`（房间控制条） |
+| 情境工具区 | `ink/InkBar.tsx`；放映和公开课的控制条是演示外壳 `presentation/shell.tsx`（`LiveShell`）的底栏，内容在 `presentation/StageView.tsx`（本机放映）、`session/Rooms.tsx`（房间）、`session/ReplayRoom.tsx`（回放时间线） |
 | 状态栏 | `ui/shell/StatusSummary.tsx`、`ui/shell/panels.tsx` |
 | 侧边抽屉 | `ui/shell/SidePanel.tsx` |
 | Block 工具栏、右键菜单、属性 | `ui/canvas/tools.tsx`（`NearToolbar`、`ContextMenu`、`BlockInspector`）；拼装在 `ui/canvas/CanvasView.tsx` |

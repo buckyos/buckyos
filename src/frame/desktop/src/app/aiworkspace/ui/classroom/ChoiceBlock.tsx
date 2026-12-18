@@ -15,7 +15,7 @@ import { describeError } from '../../api/session'
 import type { Json, KeyedContent, QueryRow, TableSourceContent } from '../../api/types'
 import { randomId } from '../../api/ids'
 import { useLoad, useStore } from '../../state/hooks'
-import { useSession } from '../../session/context'
+import { useControls, useSession } from '../../session/context'
 import { useAiwsText } from '../../useAiwsText'
 import type { BlockDefinition, RenderContext } from '../blocks/registry'
 import { cellOp } from '../blocks/ops'
@@ -43,6 +43,23 @@ function configOf(context: RenderContext): ChoiceConfig {
 
 function letter(i: number): string { return String.fromCharCode(65 + i) }
 
+/** What a published result openly carries: the answer and, when the presenter published it, how the room answered. */
+function sharedOf(row: QueryRow | undefined): { distribution: number[]; answered: number } | null {
+  const v = json(row, 'content')
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null
+  const d = (v as Record<string, Json>).distribution
+  if (!Array.isArray(d)) return null
+  const distribution = d.map((x) => (typeof x === 'number' ? x : 0))
+  const answered = (v as Record<string, Json>).answered
+  return { distribution, answered: typeof answered === 'number' ? answered : distribution.reduce((a, b) => a + b, 0) }
+}
+
+function Share({ shared, i }: { shared: { distribution: number[]; answered: number } | null; i: number }) {
+  if (!shared) return null
+  const n = shared.distribution[i] ?? 0
+  return <span className="aiws-classroom-share" data-testid={`aiws-choice-share-${i}`}><span className="aiws-classroom-bar" style={{ width: `${shared.answered ? Math.round((n / shared.answered) * 100) : 0}%` }} /><b>{n}</b></span>
+}
+
 function answerOf(row: QueryRow | undefined): number[] {
   const v = json(row, 'content')
   if (v && typeof v === 'object' && !Array.isArray(v) && Array.isArray((v as Record<string, Json>).choice)) return ((v as Record<string, Json>).choice as Json[]).filter((x): x is number => typeof x === 'number')
@@ -64,21 +81,24 @@ function ChoiceStatic(context: RenderContext) {
   const task = blockTasks.at(-1)
   const taskId = task ? text(task, 'task_id') : null
   const result = (results ?? []).filter((r) => text(r, 'task_id') === taskId).at(-1)
-  const presenting = session && !session.replay && (session.role === 'presenter' || session.role === 'prompter')
+  // the terminal that drives the room asks; another terminal of the presenter, the owner and the prompter only watch
+  const presenting = useControls(session)
   const reviewer = session && (session.role === 'presenter' || session.role === 'owner' || session.role === 'prompter')
   const answers = (responses ?? []).filter((r) => text(r, 'task_id') === taskId && text(r, 'state') === 'submitted')
   const counts = config.options.map((_, i) => answers.filter((r) => answerOf(r).includes(i)).length)
+  const shared = reviewer ? null : sharedOf(result)
   return (
     <div className="aiws-classroom aiws-classroom-choice" data-testid={`aiws-choice-${context.cell.entity_id}`} data-task={taskId ?? undefined} data-state={task ? text(task, 'state') : 'none'}>
       <div className="aiws-classroom-question">{config.question || <span className="aiws-muted">{t('aiworkspace.session.choice.noQuestion')}</span>}</div>
       {session && session.role === 'audience' && !session.replay
-        ? <Answer context={context} config={config} task={task} mine={mine} />
+        ? <Answer context={context} config={config} task={task} mine={mine} shared={shared} />
         : (
           <ol className="aiws-classroom-options">
             {config.options.map((o, i) => (
               <li key={i} className={result && answerOf(result).includes(i) ? 'is-correct' : ''}>
                 <span className="aiws-classroom-letter">{letter(i)}</span><span className="aiws-grow">{o}</span>
                 {reviewer && taskId && <span className="aiws-classroom-count" data-testid={`aiws-choice-count-${i}`}>{counts[i]}</span>}
+                <Share shared={shared} i={i} />
               </li>
             ))}
           </ol>
@@ -92,7 +112,7 @@ function ChoiceStatic(context: RenderContext) {
 }
 
 /** The participant's side: claim, answer, the confirmation; nothing when the question is not theirs. */
-function Answer({ context, config, task, mine }: { context: RenderContext; config: ChoiceConfig; task: QueryRow | undefined; mine: QueryRow[] | null }) {
+function Answer({ context, config, task, mine, shared }: { context: RenderContext; config: ChoiceConfig; task: QueryRow | undefined; mine: QueryRow[] | null; shared: { distribution: number[]; answered: number } | null }) {
   const session = useSession()!
   const { t } = useAiwsText()
   const [picked, setPicked] = useState<number[]>([])
@@ -117,7 +137,7 @@ function Answer({ context, config, task, mine }: { context: RenderContext; confi
           <li key={i}>
             <button type="button" className={picked.includes(i) || answerOf(own).includes(i) ? 'is-on' : ''} disabled={!mayAnswer || busy} data-testid={`aiws-choice-option-${i}`}
               onPointerDown={(e) => e.stopPropagation()} onClick={() => toggle(i)}>
-              <span className="aiws-classroom-letter">{letter(i)}</span>{o}
+              <span className="aiws-classroom-letter">{letter(i)}</span><span className="aiws-grow">{o}</span><Share shared={shared} i={i} />
             </button>
           </li>
         ))}
@@ -139,6 +159,7 @@ function Controls({ context, config, task, answers, responses, blockTasks, count
   const store = useStore()
   const { t } = useAiwsText()
   const [problem, setProblem] = useState<string | null>(null)
+  const [correct, setCorrect] = useState<number[] | null>(null)
   const participants = useRows(store, boundId(context, store, session, 'participants'))
   const rosterId = typeof context.payload.config?.roster === 'string' ? context.payload.config.roster as string : undefined
   const roster = useRows(store, rosterId)
@@ -147,8 +168,8 @@ function Controls({ context, config, task, answers, responses, blockTasks, count
   const taskId = task ? text(task, 'task_id') : null
   const open = task && text(task, 'state') === 'open'
   const question = { workspace_id: session.info.source_workspace_id, entity_id: context.cell.entity_id, content_rev: context.cell.content_rev }
-  const call = async (method: string, params: Record<string, unknown>) => {
-    try { await session.channel.call(method, params); setProblem(null) } catch (e) { setProblem(describeError(e)) }
+  const call = async (method: string, params: Record<string, unknown>): Promise<boolean> => {
+    try { await session.channel.call(method, params); setProblem(null); return true } catch (e) { setProblem(describeError(e)); return false }
   }
   const create = (mode: 'open' | 'assigned' | 'claim', extra: Record<string, unknown> = {}) => call('session.task', { op: 'create', command_id: randomId('task'), task: { title: config.question.slice(0, 200) || t('aiworkspace.session.choice.untitled'), mode, block_id: context.cell.entity_id, question, ...(mode === 'claim' ? { slots: Math.max(1, config.slots) } : {}), ...extra }, ...(extra.principals ? { principals: extra.principals } : {}) })
   // the pool: online verified participants, in the roster when one is bound, not yet picked or answered in this Block
@@ -166,13 +187,10 @@ function Controls({ context, config, task, answers, responses, blockTasks, count
     void create('assigned', { principals: [chosen], pick: { seed, pool, picked: [chosen], roster: rosterId ?? null } })
   }
   const assigned = responses.filter((r) => text(r, 'task_id') === taskId && text(r, 'state') !== 'invalid' && text(r, 'state') !== 'submitted')
-  const publish = () => {
-    const best = counts.length ? counts.indexOf(Math.max(...counts)) : 0
-    const raw = window.prompt(t('aiworkspace.session.choice.publishPrompt'), letter(best))
-    if (raw === null) return
-    const choice = raw.toUpperCase().split(/[\s,，]+/).filter(Boolean).map((c) => c.charCodeAt(0) - 65).filter((i) => i >= 0 && i < config.options.length)
-    void call('session.publish', { task_id: taskId, title: config.question.slice(0, 200), content: { choice, distribution: counts, answered: answers.length }, command_id: randomId('pub') })
+  const publish = (choice: number[]) => {
+    void call('session.publish', { task_id: taskId, title: config.question.slice(0, 200), content: { choice, distribution: counts, answered: answers.length }, command_id: randomId('pub') }).then((ok) => { if (ok) setCorrect(null) })
   }
+  const mark = (i: number) => setCorrect((now) => (config.multiple ? (now?.includes(i) ? now.filter((x) => x !== i) : [...(now ?? []), i].sort()) : [i]))
   return (
     <div className="aiws-classroom-controls" data-testid="aiws-choice-controls" onPointerDown={(e) => e.stopPropagation()}>
       {!open && <>
@@ -184,7 +202,15 @@ function Controls({ context, config, task, answers, responses, blockTasks, count
         {assigned.map((r) => <button key={text(r, 'participant')} type="button" data-testid="aiws-choice-revoke" onClick={() => { void call('session.task', { op: 'revoke', task_id: taskId, principals: [text(r, 'participant')], command_id: randomId('task') }) }}>{t('aiworkspace.session.choice.revoke', { name: text(r, 'name') })}</button>)}
         <button type="button" data-testid="aiws-choice-close" onClick={() => { void call('session.task', { op: 'close', task_id: taskId, command_id: randomId('task') }) }}>{t('aiworkspace.session.choice.close')}</button>
       </>}
-      {task && !open && answers.length > 0 && <button type="button" className="is-primary" data-testid="aiws-choice-publish" onClick={publish}>{t('aiworkspace.session.choice.publish')}</button>}
+      {task && !open && answers.length > 0 && correct === null && <button type="button" className="is-primary" data-testid="aiws-choice-publish" onClick={() => setCorrect(counts.length ? [counts.indexOf(Math.max(...counts))] : [])}>{t('aiworkspace.session.choice.publish')}</button>}
+      {task && !open && correct !== null && (
+        <div className="aiws-classroom-publish" role="group" aria-label={t('aiworkspace.session.choice.publishPrompt')} data-testid="aiws-choice-publish-form">
+          <span>{t('aiworkspace.session.choice.publishPrompt')}</span>
+          {config.options.map((_, i) => <button key={i} type="button" className={`aiws-classroom-letter-button${correct.includes(i) ? ' is-on' : ''}`} aria-pressed={correct.includes(i)} data-testid={`aiws-choice-correct-${i}`} onClick={() => mark(i)}>{letter(i)}</button>)}
+          <button type="button" className="is-primary" data-testid="aiws-choice-publish-confirm" onClick={() => publish(correct)}>{t('aiworkspace.session.choice.publish')}</button>
+          <button type="button" data-testid="aiws-choice-publish-cancel" onClick={() => setCorrect(null)}>{t('aiworkspace.common.cancel')}</button>
+        </div>
+      )}
       {problem && <span className="aiws-warning" role="status" data-testid="aiws-choice-problem">{problem}</span>}
     </div>
   )

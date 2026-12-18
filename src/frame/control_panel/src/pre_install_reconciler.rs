@@ -1,5 +1,6 @@
 use crate::app_installer::InternalInstall;
 use crate::ControlPanelServer;
+use buckyos_api::pikg_trust::{decide_version, PikgVersionRejection, PikgVersionRuleOptions};
 use buckyos_api::{
     get_buckyos_api_runtime, AppId, AppInstanceId, AppType, InstallPlanExecutionKey,
     PreInstallAppConfig, SystemConfigClient, SystemInstallSettings,
@@ -22,6 +23,19 @@ fn next_sweep_interval(stable_interval: Duration, needs_follow_up: bool) -> Dura
     } else {
         stable_interval
     }
+}
+
+/// Rule 4 for the packages that come with the release: they upgrade what is installed, and two builds of one
+/// version replace each other, but a higher version the user installed stays.
+fn keeps_installed(installed: (&str, &str), bundled: (&str, &str)) -> bool {
+    let options = PikgVersionRuleOptions {
+        allow_dev_overwrite: true,
+        ..Default::default()
+    };
+    matches!(
+        decide_version(Some(installed), bundled.0, bundled.1, options),
+        Err(PikgVersionRejection::Downgrade { .. })
+    )
 }
 
 #[derive(Debug)]
@@ -221,7 +235,7 @@ impl PreInstallReconciler {
             .validate()
             .map_err(|error| PreInstallError::new("INVALID_CONFIG", false, error))?;
         let spec_key = format!("users/{owner_user_id}/apps/{app_id}/spec");
-        match system_config.get(&spec_key).await {
+        let installed = match system_config.get(&spec_key).await {
             Ok(value) => {
                 let spec: buckyos_api::AppServiceSpec = serde_json::from_str(&value.value)
                     .map_err(|error| {
@@ -242,8 +256,9 @@ impl PreInstallReconciler {
                     .map_err(|error| PreInstallError::new("STATE_WRITE_FAILED", true, error))?;
                     return Ok(false);
                 }
+                Some(spec)
             }
-            Err(buckyos_api::SystemConfigError::KeyNotFound(_)) => {}
+            Err(buckyos_api::SystemConfigError::KeyNotFound(_)) => None,
             Err(error) => {
                 return Err(PreInstallError::new(
                     "SPEC_READ_FAILED",
@@ -251,7 +266,7 @@ impl PreInstallReconciler {
                     error.to_string(),
                 ))
             }
-        }
+        };
         let root = get_buckyos_root_dir();
         let source_path =
             canonical_pikg_path(&root, config.pikg_path.as_str(), PREINSTALL_PIKG_DIR).await?;
@@ -306,6 +321,28 @@ impl PreInstallReconciler {
                 false,
                 "Agent PIKGs are templates; list them in agent_templates instead of pre_install_apps",
             ));
+        }
+        if let Some(spec) = installed.filter(|spec| {
+            keeps_installed(
+                (&spec.app_doc.version, &spec.deployment.app_doc_object_id.to_string()),
+                (&inspection.app_doc.version, &inspection.app_doc_object_id.to_string()),
+            )
+        }) {
+            Self::write_state(
+                system_config,
+                app_id,
+                json!({
+                    "schema_version": 1, "app_id": app_id,
+                    "app_instance_id": spec.app_instance_id,
+                    "pikg_path": config.pikg_path, "action": "newer_installed",
+                    "installed_version": spec.app_doc.version,
+                    "bundled_version": inspection.app_doc.version,
+                    "updated_at": buckyos_get_unix_timestamp(), "error": null,
+                }),
+            )
+            .await
+            .map_err(|error| PreInstallError::new("STATE_WRITE_FAILED", true, error))?;
+            return Ok(false);
         }
 
         let outcome = self
@@ -428,7 +465,7 @@ pub(crate) async fn canonical_pikg_path(
     let canonical = tokio::fs::canonicalize(&candidate).await.map_err(|error| {
         PreInstallError::new(
             "PIKG_UNAVAILABLE",
-            true,
+            false,
             format!("canonicalize {} failed: {error}", candidate.display()),
         )
     })?;
@@ -442,7 +479,7 @@ pub(crate) async fn canonical_pikg_path(
     let metadata = tokio::fs::metadata(&canonical).await.map_err(|error| {
         PreInstallError::new(
             "PIKG_UNAVAILABLE",
-            true,
+            false,
             format!("stat {} failed: {error}", canonical.display()),
         )
     })?;
@@ -481,6 +518,14 @@ mod tests {
         assert_eq!(next_sweep_interval(stable_interval, false), stable_interval);
     }
 
+    #[test]
+    fn a_bundled_app_never_replaces_a_higher_installed_version() {
+        assert!(keeps_installed(("0.2.0", "appdoc:a"), ("0.1.1", "appdoc:b")));
+        assert!(!keeps_installed(("0.1.0", "appdoc:a"), ("0.1.1", "appdoc:b")));
+        assert!(!keeps_installed(("0.1.1", "appdoc:a"), ("0.1.1", "appdoc:a")));
+        assert!(!keeps_installed(("0.1.1", "appdoc:a"), ("0.1.1", "appdoc:b")));
+    }
+
     #[tokio::test]
     async fn canonical_path_accepts_cache_file_and_rejects_escape() {
         let root = std::env::temp_dir().join(format!(
@@ -498,6 +543,10 @@ mod tests {
                 .unwrap(),
             cache.join("demo.pikg").canonicalize().unwrap()
         );
+        let missing = canonical_pikg_path(&root, "data/cache/gone.pikg", PREINSTALL_PIKG_DIR)
+            .await
+            .unwrap_err();
+        assert_eq!((missing.code, missing.retryable), ("PIKG_UNAVAILABLE", false), "left to the next sweep");
         assert!(
             canonical_pikg_path(&root, "data/cache/../demo.pikg", PREINSTALL_PIKG_DIR)
                 .await

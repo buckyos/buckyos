@@ -1,7 +1,7 @@
 /* Text keys of the session's enumerations (keys are written out, never assembled: tests/datamodel/aiworkspace-i18n). */
 
 import type { ChannelStatus } from './channel'
-import type { LinkKind, MySession, SessionState } from './types'
+import type { LinkKind, MySession, SessionState, SpeakMode } from './types'
 
 export const STATE_KEY: Readonly<Record<SessionState, string>> = {
   prepared: 'aiworkspace.session.state.prepared', live: 'aiworkspace.session.state.live', ended: 'aiworkspace.session.state.ended',
@@ -27,4 +27,12 @@ export const TASK_STATE_KEY: Readonly<Record<string, string>> = {
 
 export const MY_ROLE_KEY: Readonly<Record<MySession['my_role'], string>> = {
   presenter: 'aiworkspace.session.mine.role.presenter', owner: 'aiworkspace.session.mine.role.owner', audience: 'aiworkspace.session.mine.role.audience',
+}
+
+export const VOICE_MODE_KEY: Readonly<Record<SpeakMode, string>> = {
+  auto: 'aiworkspace.session.voice.mode.auto', manual: 'aiworkspace.session.voice.mode.manual', mute: 'aiworkspace.session.voice.mode.mute',
+}
+
+export const VOICE_MODE_TITLE_KEY: Readonly<Record<SpeakMode, string>> = {
+  auto: 'aiworkspace.session.voice.modeTitle.auto', manual: 'aiworkspace.session.voice.modeTitle.manual', mute: 'aiworkspace.session.voice.modeTitle.mute',
 }

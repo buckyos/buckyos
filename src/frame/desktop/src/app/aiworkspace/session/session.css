@@ -1,24 +1,183 @@
-/* Presentation sessions (第四期规划): the room page, the replay and the classroom controls. Colours follow the Desktop
- * theme (--cp-*) like the rest of the workspace; the stage is the presented picture (presentation.css). */
+/* Presentation sessions (第四期规划; 演示 UI 改版): the room page, the rooms, the replay and the classroom controls. The
+ * rooms are dark whatever the Desktop theme (live.css); the classroom controls on the stage keep the stage's theme. */
 
-.aiws-session-page { position: fixed; inset: 0; overflow: hidden; background: #111; color: var(--cp-text); }
-.aiws-session-center { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 16px; box-sizing: border-box; color: #ddd; }
-.aiws-session-gate { display: flex; flex-direction: column; gap: 10px; padding: 18px 20px; width: min(380px, 100%); box-sizing: border-box; color: var(--cp-text); }
-.aiws-session-gate-title { font-size: 18px; }
-.aiws-session-gate-signin { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 8px; border-top: 1px solid var(--cp-border); font-size: 13px; }
+.aiws-session-page { position: fixed; inset: 0; overflow: hidden; background: var(--cp-bg); color: var(--cp-text); font-size: 14px; }
+.aiws-session-center { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 16px; box-sizing: border-box; }
+.aiws-session-gate { display: flex; flex-direction: column; gap: 12px; padding: 24px; width: min(400px, 100%); max-height: 100%; overflow: auto; box-sizing: border-box; border: 1px solid var(--cp-border); border-radius: 12px; background: var(--cp-surface); color: var(--cp-text); }
+.aiws-session-gate-title { font-size: 18px; overflow-wrap: anywhere; }
+.aiws-session-gate-signin { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding-top: 10px; border-top: 1px solid var(--cp-border); font-size: 13px; }
+.aiws-session-gate-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.aiws-root .aiws-session-gate button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 40px; padding: 0 16px; border-radius: 8px; }
+.aiws-session-field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--cp-muted); }
+.aiws-root .aiws-session-field > input { min-height: 40px; font-size: 16px; color: var(--cp-text); }
 
 .aiws-session-room { position: absolute; inset: 0; overflow: hidden; }
 .aiws-session-stage { position: absolute; inset: 0; }
-.aiws-session-room.is-replay { display: flex; flex-direction: column; background: var(--cp-bg); }
-.aiws-session-replay-stage { position: relative; flex: 1 1 auto; min-height: 200px; background: #111; }
 .aiws-session-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #ccc; }
-.aiws-session-overlay { position: absolute; inset: 0; z-index: 25; display: flex; align-items: center; justify-content: center; background: rgb(0 0 0 / 0.35); padding: 16px; box-sizing: border-box; }
-.aiws-session-overlay.is-passive { pointer-events: none; }
-.aiws-session-start { display: flex; flex-direction: column; align-items: stretch; gap: 10px; padding: 16px 20px; width: min(440px, 100%); box-sizing: border-box; }
-.aiws-root .aiws-session-start > button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
-.aiws-session-bar { max-width: calc(100% - 24px); }
-.aiws-session-danmaku-form { display: inline-flex; align-items: center; gap: 2px; }
-.aiws-session-danmaku-form > input { width: min(220px, 40vw); }
+.aiws-session-room.is-display { background: #000; }
+
+/* ---- the top bar */
+.aiws-session-title { min-width: 0; }
+.aiws-root .aiws-session-title > .aiws-tool { max-width: 100%; font-size: 16px; font-weight: 600; }
+.aiws-session-title-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; }
+.aiws-session-about { width: min(320px, calc(100vw - 24px)); display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; box-sizing: border-box; }
+.aiws-session-about-title { font-size: 15px; overflow-wrap: anywhere; }
+.aiws-session-about dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; margin: 0; font-size: 13px; }
+.aiws-session-about dt { color: var(--cp-muted); }
+.aiws-session-about dd { margin: 0; overflow-wrap: anywhere; }
+.aiws-session-about-actions { display: flex; flex-direction: column; gap: 6px; }
+.aiws-root .aiws-session-about button { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; justify-content: flex-start; }
+.aiws-session-state { display: inline-flex; align-items: center; gap: 6px; flex: none; height: 28px; padding: 0 10px; border-radius: 14px; background: var(--cp-surface-2); color: var(--cp-muted); font-size: 13px; white-space: nowrap; }
+.aiws-session-state.is-live { color: var(--cp-text); background: color-mix(in srgb, var(--cp-danger) 16%, var(--cp-surface)); }
+.aiws-session-state.is-warning { color: var(--cp-warning); background: color-mix(in srgb, var(--cp-warning) 14%, var(--cp-surface)); }
+.aiws-session-rec { width: 8px; height: 8px; border-radius: 50%; background: var(--cp-danger); flex: none; }
+.aiws-session-state .aiws-session-clock { color: var(--cp-text); font-size: 13px; }
+.aiws-session-clock { font-variant-numeric: tabular-nums; font-size: 13px; white-space: nowrap; }
+.aiws-session-conn { flex: none; padding: 2px 10px; border-radius: 14px; font-size: 13px; color: var(--cp-warning); background: color-mix(in srgb, var(--cp-warning) 14%, var(--cp-surface)); white-space: nowrap; }
+.aiws-session-conn.is-failed, .aiws-session-conn.is-closed { color: var(--cp-danger); background: color-mix(in srgb, var(--cp-danger) 14%, var(--cp-surface)); }
+.aiws-root .aiws-session-online { gap: 8px; }
+.aiws-avatar-stack { display: inline-flex; }
+.aiws-avatar-stack > .aiws-live-person { margin-inline-start: -8px; box-shadow: 0 0 0 2px var(--cp-surface); }
+.aiws-avatar-stack > .aiws-live-person:first-child { margin-inline-start: 0; }
+.aiws-root button.aiws-session-end { flex: none; min-height: 36px; padding: 0 16px; border: 1px solid color-mix(in srgb, var(--cp-danger) 55%, transparent); border-radius: 8px; background: transparent; color: var(--cp-danger); font-weight: 600; }
+.aiws-root button.aiws-session-end:hover { background: color-mix(in srgb, var(--cp-danger) 14%, transparent); }
+.aiws-root .aiws-session-takeover { color: var(--cp-warning); }
+.aiws-session-me { display: inline-flex; align-items: center; gap: 8px; min-width: 0; max-width: 160px; color: var(--cp-muted); }
+.aiws-session-me > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aiws-session-expiry { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cp-warning); font-size: 13px; }
+
+/* ---- the bottom bar */
+.aiws-live-group.is-center { justify-content: center; }
+.aiws-root .aiws-live .aiws-live-counter { min-width: 72px; justify-content: center; font-size: 15px; }
+.aiws-root .aiws-live .aiws-session-zoom { min-width: 56px; justify-content: center; font-variant-numeric: tabular-nums; font-size: 13px; }
+.aiws-root .aiws-live button.aiws-tool:disabled { opacity: 0.4; }
+.aiws-session-colors { position: absolute; bottom: calc(100% + 8px); inset-inline-start: 50%; transform: translateX(-50%); z-index: 30; display: flex; gap: 8px; padding: 8px 10px; border: 1px solid #3b3c46; border-radius: 10px; }
+[dir='rtl'] .aiws-session-colors { transform: translateX(50%); }
+.aiws-session-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 5px; box-sizing: border-box; border-radius: 9px; background: var(--cp-accent-soft); color: #fff; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.aiws-session-alert-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--cp-warning); flex: none; }
+.aiws-session-presenter-chip { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.aiws-session-chip-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
+.aiws-session-chip-text > b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aiws-session-chip-text > small { font-size: 12px; }
+.aiws-session-following { display: inline-flex; align-items: center; gap: 6px; color: var(--cp-success); font-size: 13px; white-space: nowrap; }
+.aiws-session-following::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.aiws-session-presenter-row { flex: none; display: flex; align-items: center; min-height: 48px; padding: 0 4px; }
+.aiws-session-composer { display: flex; align-items: center; gap: 4px; flex: 1 1 260px; min-width: 0; max-width: 420px; height: 40px; padding: 0 4px 0 14px; box-sizing: border-box; border: 1px solid var(--cp-border); border-radius: 20px; background: var(--cp-bg); }
+.aiws-session-composer:focus-within { border-color: var(--cp-accent); }
+.aiws-root .aiws-session-composer > input { flex: 1 1 auto; min-width: 0; height: 100%; padding: 0; border: none; background: transparent; color: var(--cp-text); font-size: 16px; box-shadow: none; outline: none; }
+.aiws-root .aiws-session-composer > input[aria-invalid] { color: var(--cp-warning); }
+.aiws-root .aiws-session-composer > .aiws-tool { border-radius: 50%; color: var(--cp-accent); }
+.aiws-live-row.is-compose > .aiws-session-composer { max-width: none; }
+.aiws-session-symbols { display: inline-flex; gap: 2px; }
+.aiws-root .aiws-session-symbols > .aiws-tool { font-size: 18px; min-width: 40px; justify-content: center; }
+.aiws-session-watch-only { font-size: 13px; }
+.aiws-root .aiws-session-voice-ask.is-on { color: var(--cp-warning); background: color-mix(in srgb, var(--cp-warning) 14%, transparent); }
+
+/* ---- over the stage */
+.aiws-session-overlay { position: absolute; inset: 0; z-index: 25; display: flex; align-items: center; justify-content: center; background: rgb(0 0 0 / 0.45); padding: 16px; box-sizing: border-box; }
+.aiws-live-over > .aiws-session-overlay { border-radius: 12px; }
+.aiws-session-start { display: flex; flex-direction: column; align-items: stretch; gap: 10px; padding: 20px 24px; width: min(440px, 100%); max-height: 100%; overflow: auto; box-sizing: border-box; border: 1px solid #3b3c46; border-radius: 12px; }
+.aiws-session-start > b { font-size: 18px; overflow-wrap: anywhere; }
+.aiws-session-start-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.aiws-root .aiws-session-start-actions > button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: 1 1 auto; min-height: 44px; border-radius: 8px; font-size: 15px; }
+.aiws-root button.aiws-session-back { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 16px; border: 1px solid #3b3c46; border-radius: 20px; }
+.aiws-session-black-note, .aiws-session-hint, .aiws-session-problem, .aiws-session-board-problem { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; max-width: min(560px, 100%); padding: 8px 12px; box-sizing: border-box; border: 1px solid #3b3c46; border-radius: 10px; font-size: 14px; }
+.aiws-root .aiws-session-black-note button, .aiws-root .aiws-session-hint button, .aiws-root .aiws-session-board-problem button { min-height: 36px; padding: 0 14px; border-radius: 8px; }
+.aiws-session-problem, .aiws-session-board-problem { color: var(--cp-text); border-color: color-mix(in srgb, var(--cp-danger) 55%, #3b3c46); }
+.aiws-session-board-problem { position: absolute; z-index: 13; inset-inline-start: 12px; top: 12px; }
+.aiws-session-display-note { position: absolute; z-index: 13; inset-inline-start: 16px; top: 16px; padding: 4px 12px; border-radius: 14px; background: rgb(0 0 0 / 0.6); color: #fff; font-size: 14px; }
+.aiws-root button.aiws-session-display-sound { position: absolute; z-index: 13; inset-inline-end: 16px; bottom: 16px; min-height: 44px; padding: 0 18px; border-radius: 22px; }
+
+/* ---- the side */
+.aiws-session-tabs { display: flex; flex: none; gap: 4px; padding: 12px 16px 0; border-bottom: 1px solid var(--cp-border); }
+.aiws-root .aiws-session-tabs > button { position: relative; display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 12px; border: none; border-radius: 8px 8px 0 0; background: none; color: var(--cp-muted); font-size: 14px; }
+.aiws-root .aiws-session-tabs > button[aria-selected='true'] { color: var(--cp-text); box-shadow: inset 0 -2px 0 var(--cp-accent); }
+.aiws-session-tabpanels { position: relative; flex: 1 1 auto; min-height: 0; }
+.aiws-session-tabpanel { position: absolute; inset: 0; display: flex; flex-direction: column; min-height: 0; visibility: hidden; }
+.aiws-session-tabpanel.is-on { visibility: visible; }
+.aiws-session-section { font-size: 13px; color: var(--cp-muted); font-weight: 600; }
+.aiws-session-nothing { margin: 0; padding: 16px; font-size: 13px; }
+
+.aiws-session-said { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+.aiws-session-counts { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; flex: none; padding: 10px 16px; border-bottom: 1px solid var(--cp-border); font-size: 13px; }
+.aiws-session-log { list-style: none; margin: 0; padding: 8px 8px 12px; flex: 1 1 auto; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 2px; outline: none; }
+.aiws-session-log > li { display: flex; align-items: flex-start; gap: 10px; padding: 6px 8px; border-radius: 8px; }
+.aiws-session-said-body { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+.aiws-session-said-body > .aiws-muted { display: flex; gap: 8px; font-size: 12px; }
+.aiws-session-live-side { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; padding-top: 12px; }
+.aiws-session-live-side > .aiws-session-section { padding: 0 16px 8px; }
+
+.aiws-session-people { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: auto; padding: 10px 12px 16px; gap: 8px; }
+.aiws-session-people-head { display: flex; align-items: center; gap: 8px; color: var(--cp-muted); font-size: 13px; }
+.aiws-root .aiws-session-people-head > button { display: inline-flex; align-items: center; gap: 6px; }
+.aiws-session-who { position: relative; flex: none; }
+.aiws-session-who > .aiws-session-dot { position: absolute; inset-inline-end: -1px; bottom: -1px; box-shadow: 0 0 0 2px var(--cp-surface); }
+.aiws-session-person-name { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; line-height: 1.3; }
+.aiws-session-person-name > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aiws-session-person-name > small { font-size: 12px; }
+.aiws-session-tag.is-asking { display: inline-flex; align-items: center; gap: 4px; color: var(--cp-warning); background: color-mix(in srgb, var(--cp-warning) 14%, transparent); }
+
+.aiws-session-hands { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-top: 1px solid var(--cp-border); background: color-mix(in srgb, var(--cp-warning) 8%, var(--cp-surface)); }
+.aiws-live-over > .aiws-session-hands { width: min(420px, 100%); border: 1px solid color-mix(in srgb, var(--cp-warning) 45%, #3b3c46); border-radius: 12px; background: var(--aiws-live-float); box-shadow: var(--cp-panel-shadow); }
+.aiws-session-hands > ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.aiws-session-hands li { display: flex; align-items: center; gap: 8px; }
+.aiws-session-hand-icon { color: var(--cp-warning); flex: none; }
+.aiws-session-hand-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aiws-session-hand-name > span { color: var(--cp-muted); }
+.aiws-root .aiws-session-hands li > button { flex: none; min-height: 36px; padding: 0 12px; border-radius: 8px; }
+.aiws-root button.aiws-session-hands-more { display: inline-flex; align-items: center; gap: 4px; align-self: flex-start; padding: 2px 6px; border: none; background: none; color: var(--cp-muted); font-size: 13px; }
+
+/* the steps dialog and the invitations */
+.aiws-session-steps { max-height: min(60vh, 520px); overflow: auto; }
+.aiws-session-kinds { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
+.aiws-root .aiws-session-kinds > button { display: flex; align-items: flex-start; gap: 10px; min-height: 56px; padding: 10px 12px; border: 1px solid var(--cp-border); border-radius: 10px; background: var(--cp-surface-2); text-align: start; }
+.aiws-root .aiws-session-kinds > button:hover:not(:disabled) { border-color: var(--cp-accent); }
+.aiws-session-kinds > button > span:last-child { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.aiws-session-kinds small { font-size: 12px; line-height: 1.4; }
+.aiws-session-kind-icon { flex: none; color: var(--cp-accent); padding-top: 2px; }
+.aiws-session-invites { gap: 6px; }
+.aiws-session-invites > li { flex-wrap: wrap; padding: 8px 10px; border: 1px solid var(--cp-border); border-radius: 10px; }
+.aiws-session-invites > li > .aiws-grow { min-width: 0; overflow-wrap: anywhere; }
+.aiws-session-copied { color: var(--cp-success); font-size: 13px; }
+.aiws-session-trust { flex: 1 0 100%; color: var(--cp-warning); font-size: 12px; }
+.aiws-session-manual { display: flex; flex-direction: column; gap: 4px; flex: 1 0 100%; font-size: 12px; color: var(--cp-muted); }
+.aiws-root .aiws-session-manual > input { font-family: ui-monospace, monospace; font-size: 13px; color: var(--cp-text); }
+
+/* ---- the replay */
+.aiws-session-replay-side { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+.aiws-session-replay-side > .aiws-session-expiry { flex: none; padding: 8px 16px; white-space: normal; }
+.aiws-session-chapters { flex: 0 1 auto; max-height: 42%; display: flex; flex-direction: column; min-height: 0; padding: 12px 8px 8px; border-bottom: 1px solid var(--cp-border); }
+.aiws-session-chapters > .aiws-session-section { padding: 0 8px 6px; }
+.aiws-session-chapters > ol { list-style: none; margin: 0; padding: 0; overflow: auto; min-height: 0; }
+.aiws-root .aiws-session-chapters button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 4px 8px; border: none; border-radius: 8px; background: none; text-align: start; }
+.aiws-root .aiws-session-chapters button.is-on { background: var(--aiws-selected-bg); box-shadow: inset 0 0 0 1px var(--aiws-selected-border); }
+.aiws-root .aiws-session-chapters button:hover:not(.is-on) { background: var(--cp-surface-2); }
+.aiws-session-chapter-n { flex: none; min-width: 22px; color: var(--cp-muted); font-variant-numeric: tabular-nums; font-size: 12px; }
+.aiws-session-chapter-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aiws-session-chapters time { flex: none; color: var(--cp-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.aiws-session-posts { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 120px; gap: 8px; padding: 12px 16px; }
+.aiws-session-posts-head { display: flex; align-items: center; gap: 8px; }
+.aiws-session-post-list { list-style: none; margin: 0; padding: 0; flex: 1 1 auto; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 4px; outline: none; }
+.aiws-session-post-list > li { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; padding: 6px 8px; border-radius: 8px; }
+.aiws-session-post-meta { display: flex; gap: 8px; align-items: baseline; flex: 1 1 100%; min-width: 0; font-size: 13px; }
+.aiws-session-post-meta > time { font-size: 12px; }
+.aiws-session-post-body { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.aiws-session-stars { flex: 1 1 auto; color: var(--cp-warning); }
+.aiws-session-post-form { display: flex; align-items: center; gap: 6px 8px; flex-wrap: wrap; flex: none; }
+.aiws-root .aiws-session-post-form > input { flex: 1 1 160px; min-width: 0; min-height: 40px; font-size: 16px; }
+.aiws-root .aiws-session-post-form > button[type='submit'] { min-height: 40px; padding: 0 14px; border-radius: 8px; }
+.aiws-session-rating { display: inline-flex; }
+.aiws-live.is-replay > .aiws-live-bottom { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; padding-block: 8px; }
+.aiws-session-scrub { position: relative; flex: 1 1 240px; min-width: 120px; padding-top: 8px; }
+.aiws-session-scrub > input { width: 100%; accent-color: var(--cp-accent); }
+.aiws-session-marks { position: absolute; inset-inline: 0; top: 0; height: 8px; pointer-events: none; }
+.aiws-session-mark { position: absolute; top: 0; width: 3px; height: 8px; border-radius: 1px; background: var(--cp-accent); transform: translateX(-50%); }
+.aiws-session-span { position: absolute; top: 2px; height: 4px; border-radius: 2px; background: var(--cp-success); opacity: 0.75; }
+.aiws-root .aiws-live.is-replay select { min-height: 36px; }
+.aiws-session-novoice { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
+.aiws-live[data-phone].is-replay > .aiws-live-bottom .aiws-session-scrub { order: -1; flex-basis: 100%; }
+.aiws-live[data-phone].is-replay .aiws-session-novoice { display: none; }
+
 .aiws-root .aiws-tool.is-on { background: var(--aiws-pressed-bg); }
 
 /* the presenter's marks on a follower's stage, reactions */
@@ -30,7 +189,7 @@
 .aiws-session-danmaku > b { margin-right: 6px; font-weight: 600; opacity: 0.8; }
 @keyframes aiws-danmaku { from { transform: translateX(100%); } to { transform: translateX(-100vw); } }
 .aiws-session-feedback { position: absolute; transform: translate(-50%, -50%); font-size: 26px; animation: aiws-feedback 6s ease-out forwards; }
-.aiws-session-feedback.is-corner { right: 16px; bottom: 90px; transform: none; font-size: 18px; color: #fff; text-shadow: 0 1px 3px rgb(0 0 0 / 0.8); }
+.aiws-session-feedback.is-corner { right: 16px; bottom: 16px; transform: none; font-size: 18px; color: #fff; text-shadow: 0 1px 3px rgb(0 0 0 / 0.8); }
 @keyframes aiws-feedback { 0% { opacity: 0; } 8% { opacity: 1; } 80% { opacity: 1; } 100% { opacity: 0; } }
 
 /* panels */
@@ -38,28 +197,15 @@
 .aiws-session-list > li { display: flex; align-items: center; gap: 6px; padding: 4px; border-radius: 6px; }
 .aiws-session-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--cp-border); flex: none; }
 .aiws-session-dot.is-on { background: var(--cp-success); }
-.aiws-session-links .aiws-dialog-actions { flex-wrap: wrap; }
-/* opened from the prepared room's overlay too: above its dimming, or nothing in it could be clicked */
-.aiws-show-panel.aiws-session-links { z-index: 26; }
 
 /* media */
 .aiws-session-media { position: relative; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; background: #000; }
 .aiws-session-media > video { width: 100%; height: 100%; object-fit: contain; }
 .aiws-session-media > audio { width: 100%; }
 .aiws-root button.aiws-session-unmute { position: absolute; z-index: 2; }
+.aiws-session-unsent { position: absolute; inset-block-start: 8px; inset-inline-start: 8px; z-index: 2; padding: 4px 10px; border-radius: 8px; background: rgb(0 0 0 / 0.72); color: #f0b45a; border: 1px solid #f0b45a; font-size: 13px; }
 
-/* the replay */
-.aiws-session-replay-head { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: 0; flex-wrap: wrap; }
-.aiws-session-timeline { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 0; flex-wrap: wrap; }
-.aiws-session-clock { font-variant-numeric: tabular-nums; font-size: 12px; white-space: nowrap; }
-.aiws-session-scrub { position: relative; flex: 1 1 200px; min-width: 120px; }
-.aiws-session-scrub > input { width: 100%; }
-.aiws-session-marks { position: absolute; left: 0; right: 0; top: -6px; height: 6px; }
-.aiws-root button.aiws-session-mark { position: absolute; width: 4px; height: 8px; min-width: 0; padding: 0; border: none; border-radius: 1px; background: var(--cp-accent); transform: translateX(-50%); }
-.aiws-session-posts { max-height: 32vh; overflow: auto; padding: 8px 12px; border-radius: 0; display: flex; flex-direction: column; gap: 6px; }
-.aiws-session-post-form { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.aiws-session-post-form > input { flex: 1 1 200px; min-width: 0; }
-.aiws-session-rating { display: inline-flex; }
+.aiws-root .aiws-check { display: inline-flex; align-items: center; gap: 6px; }
 
 /* creating a session */
 .aiws-session-create { display: flex; flex-direction: column; gap: 8px; }
@@ -70,7 +216,6 @@
 .aiws-session-readers-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .aiws-session-readers-line > b { min-width: 0; overflow-wrap: anywhere; }
 .aiws-session-readers-help { font-size: 12px; }
-.aiws-session-replay-access { padding: 4px 12px; border-radius: 0; }
 
 /* the classroom controls */
 .aiws-classroom { display: flex; flex-direction: column; gap: 8px; width: 100%; height: 100%; box-sizing: border-box; padding: 10px 12px; overflow: auto; background: var(--cp-surface); border: 1px solid var(--cp-border); border-radius: 10px; color: var(--cp-text); }
@@ -87,6 +232,12 @@
 .aiws-classroom-answer { display: flex; flex-direction: column; gap: 6px; }
 .aiws-classroom-called { font-weight: 600; color: var(--cp-accent); }
 .aiws-classroom-controls { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.aiws-classroom-share { position: relative; display: inline-flex; align-items: center; justify-content: flex-end; flex: none; width: 72px; height: 18px; border-radius: 4px; overflow: hidden; background: color-mix(in srgb, var(--cp-accent) 10%, transparent); font-variant-numeric: tabular-nums; font-size: 12px; }
+.aiws-classroom-bar { position: absolute; inset-block: 0; inset-inline-start: 0; background: color-mix(in srgb, var(--cp-accent) 35%, transparent); }
+.aiws-classroom-share > b { position: relative; padding-inline-end: 6px; }
+.aiws-classroom-publish { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; flex: 1 0 100%; }
+.aiws-root .aiws-classroom-publish > .aiws-classroom-letter-button { min-width: 32px; padding: 0 6px; }
+.aiws-root .aiws-classroom-publish > .aiws-classroom-letter-button.is-on { background: var(--aiws-selected-bg); box-shadow: inset 0 0 0 1px var(--aiws-selected-border); }
 .aiws-classroom-groups { display: flex; flex-direction: column; gap: 6px; }
 .aiws-classroom-group { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
 
@@ -102,13 +253,12 @@
 .aiws-session-voice-level.is-sending > span { background: var(--cp-success); }
 .aiws-root .aiws-session-voice-talk { touch-action: none; user-select: none; -webkit-user-select: none; }
 .aiws-session-voice.is-folded { position: relative; }
-.aiws-session-voice-pop { position: fixed; left: 12px; right: 12px; bottom: 76px; z-index: 30; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px; box-sizing: border-box; }
-.aiws-session-voice-note { position: absolute; left: 50%; bottom: 112px; transform: translateX(-50%); z-index: 20; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; max-width: min(560px, calc(100% - 32px)); padding: 6px 12px; box-sizing: border-box; font-size: 13px; }
+.aiws-session-voice-pop { position: fixed; left: 12px; right: 12px; bottom: calc(76px + var(--aiws-inset-bottom, 0px)); z-index: 30; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px; box-sizing: border-box; }
+.aiws-session-voice-note { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; max-width: min(560px, 100%); padding: 8px 12px; box-sizing: border-box; border: 1px solid #3b3c46; border-radius: 10px; font-size: 13px; }
 .aiws-session-speaking { position: absolute; top: 12px; left: 12px; z-index: 9; display: inline-flex; align-items: center; gap: 6px; max-width: calc(100% - 24px); padding: 4px 10px; border-radius: 999px; background: rgb(0 0 0 / 0.55); color: #fff; font-size: 13px; pointer-events: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .aiws-session-speaking-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--cp-success); flex: none; animation: aiws-speaking 1.2s ease-in-out infinite; }
 @keyframes aiws-speaking { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 .aiws-session-people-voice { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 4px 0; }
 .aiws-session-tag { font-size: 11px; padding: 0 6px; border-radius: 8px; background: var(--cp-accent-soft, var(--cp-border)); white-space: nowrap; }
-.aiws-session-span { position: absolute; top: 10px; height: 4px; border-radius: 2px; background: var(--cp-success); opacity: 0.75; }
 .aiws-session-create-speak { display: flex; flex-direction: column; gap: 6px; }
 .aiws-session-create-speak > summary { cursor: pointer; }

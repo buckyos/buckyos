@@ -734,14 +734,12 @@
       backdrop-filter: var(--aiws-toolbar-filter);
     }
 
-    .aiws-chrome-top [role='toolbar'],
-    .aiws-context-zone > .aiws-session-bar {
+    .aiws-chrome-top [role='toolbar'] {
       -webkit-backdrop-filter: none;
       backdrop-filter: none;
     }
     .aiws-chrome-top [role='toolbar'] { position: relative; }
-    .aiws-chrome-top [role='toolbar']::before,
-    .aiws-context-zone:has(> .aiws-session-bar)::before {
+    .aiws-chrome-top [role='toolbar']::before {
       content: '';
       position: absolute;
       inset: 0;
