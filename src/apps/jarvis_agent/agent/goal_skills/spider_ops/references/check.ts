@@ -3,7 +3,10 @@
 //
 // The host runs it every 5 minutes, before any model call. It wakes the goal only for
 // - a source whose job failed PROGRAM_FAILURES times in a row with kind `program` (the original site changed or
-//   the package is broken): once per installed version of the job, so a repair that does not work wakes it again;
+//   the package is broken): at once for each installed version of the job, so a repair that does not work wakes it
+//   again; while the same version keeps failing, the job is on and no work session of the goal runs, again after
+//   PROGRAM_AGAIN_MS (an activation that ran out of budget before it repaired or handed the repair on), then never
+//   until another version is installed or the source syncs: the hard guarantee looks after it;
 // - a source without a successful sync for STALE_PERIODS of its periods for any other reason (unreachable, timing
 //   out, not run at all): once, until it syncs again;
 // - a source that is `active` in spider.json (the Spider library in the owner's HomeStation bucket) but has no job
@@ -38,6 +41,7 @@ const TEXT = { // in the owner's language, short enough for a lock screen
 };
 
 const PROGRAM_FAILURES = 2;
+const PROGRAM_AGAIN_MS = [6 * 3600 * 1000, 24 * 3600 * 1000]; // after the first wake, after the second
 const STALE_PERIODS = 3;
 const OTHER_FAILURES = 3;
 const MIN_OPENS = 5;
@@ -51,8 +55,9 @@ const HS_SOURCES_URL = "/homestation";
 
 type Run = { status: string; kind?: string; summary?: string; metrics?: Record<string, unknown> | null; ended_at_ms: number };
 type Job = { job_id: string; version: number; enabled: boolean; failures: number; last_run?: Run | null };
-type Ctx = { goal_id: string; agent_root?: string | null; slot_ms: number; jobs?: Job[] };
-type Source = { seen_at: number; ok_at?: number; told?: string };
+type Ctx = { goal_id: string; agent_root?: string | null; slot_ms: number; jobs?: Job[]; active_works?: string[] };
+/** `program`: the version failing as `program`, when the goal was first and last woken for it, and how often. */
+type Source = { seen_at: number; ok_at?: number; told?: string; program?: { v: number; first: number; at: number; n: number } };
 type Failing = { id: string; title: string; kind: string; since: number; error: string };
 /** A source of spider.json as the check last saw it: its package version, and its job's version then. */
 type Library = { v: string | null; job: number | null; told?: string };
@@ -160,11 +165,17 @@ export default async function check(ctx: Ctx, state: State | null) {
       continue;
     }
     const before = state?.sources?.[id];
-    const source: Source = { seen_at: before?.seen_at ?? slot, ok_at: before?.ok_at, told: before?.told };
+    const source: Source = { seen_at: before?.seen_at ?? slot, ok_at: before?.ok_at, told: before?.told, program: before?.program };
+    // A state of the check before PROGRAM_AGAIN_MS: woken once for that version, now.
+    if (source.told?.startsWith("program:")) {
+      source.program = { v: Number(source.told.slice("program:".length)), first: slot, at: slot, n: 1 };
+      source.told = undefined;
+    }
     next.sources![id] = source;
     if (last?.status === "ok") {
       source.ok_at = last.ended_at_ms;
       source.told = undefined;
+      source.program = undefined;
       if (last.metrics?.pending_reason === "translate_config") noModel = true;
       if (Number(last.metrics?.published) > 0) published = true;
       continue;
@@ -185,12 +196,18 @@ export default async function check(ctx: Ctx, state: State | null) {
       }
       continue;
     }
-    const program = `program:${job.version}`;
     if (last?.kind === "program" && job.failures >= PROGRAM_FAILURES) {
-      if (source.told !== program) {
+      const woken = source.program?.v === job.version ? source.program : undefined;
+      const wait = woken ? PROGRAM_AGAIN_MS[woken.n - 1] : 0;
+      if (!woken) {
         wake.push({
           reason: `source ${id}: job ${job.job_id} v${job.version} failed ${job.failures} times in a row (program): ${cut(last.summary)}`,
-          mark: () => source.told = program,
+          mark: () => source.program = { v: job.version, first: slot, at: slot, n: 1 },
+        });
+      } else if (wait !== undefined && slot - woken.at >= wait && !ctx.active_works?.length) {
+        wake.push({
+          reason: `source ${id}: job ${job.job_id} v${job.version} still fails (program, ${job.failures} times in a row) since you were first woken for it at ${new Date(woken.first).toISOString()}; woken ${woken.n} time(s) for this version, no work session of yours runs, the job is still on: repair it, hand the repair to a work session, or ask for an upgrade: ${cut(last.summary)}`,
+          mark: () => source.program = { ...woken, at: slot, n: woken.n + 1 },
         });
       }
       continue;

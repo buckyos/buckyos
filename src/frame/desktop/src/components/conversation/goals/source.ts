@@ -3,7 +3,7 @@ import { mockGoalSource } from '../mock/goals'
 import { agentServiceClient } from '../worklog/source'
 import type { WorklogEntry, WorklogPage } from '../worklog/model'
 import { parseWorkTree, type WorkTree } from '../worksessions/model'
-import { parseActivations, parseGoal, parseGoals, parseGoalSchedule, parseGoalState, parseOpenActivation, type Goal, type GoalActivation, type GoalSchedule, type GoalState, type OpenActivation } from './model'
+import { parseActivations, parseGoal, parseGoals, parseGoalSchedule, parseGoalSettings, parseGoalState, parseOpenActivation, withActivationTokens, type Goal, type GoalActivation, type GoalSchedule, type GoalSettings, type GoalState, type OpenActivation } from './model'
 
 /** The Goals of one of the viewer's own Agents, on the Agent's OpenDAN service with the viewer's permissions. */
 export interface GoalSource {
@@ -25,6 +25,12 @@ export interface GoalSource {
   opening(agentDid: string, sid: string, turn: number): Promise<WorklogEntry[]>
   /** `goals.post`: becomes a `feedback` Activation; resolves to its input key. */
   post(agentDid: string, goalId: string, text: string): Promise<string>
+  /** `goals.settings`: the activation budget of every Goal without its own. */
+  settings(agentDid: string): Promise<GoalSettings>
+  /** `goals.settings_set` (the owner's): that budget, `null` for the package's. */
+  setActivationBudget(agentDid: string, tokens: number | null): Promise<GoalSettings>
+  /** `goals.revise` of the Goal's own activation budget (`null`: the Agent's); resolves to the revised Goal. */
+  setGoalActivationBudget(agentDid: string, goal: Goal, tokens: number | null): Promise<Goal>
 }
 
 const OPENING_RECORDS = 8
@@ -69,6 +75,13 @@ const apiGoalSource: GoalSource = {
     if (typeof answer?.key !== 'string') throw Error('result_unknown')
     return answer.key
   },
+  settings: async agentDid => parsed(parseGoalSettings(await call(agentDid, 'goals.settings', {})), 'Goal settings'),
+  setActivationBudget: async (agentDid, tokens) =>
+    parsed(parseGoalSettings(await call(agentDid, 'goals.settings_set', { activation: tokens === null ? {} : { max_total_tokens: tokens } })), 'Goal settings'),
+  setGoalActivationBudget: async (agentDid, goal, tokens) => parsed(parseGoal(await call(agentDid, 'goals.revise', {
+    goal_id: goal.goal_id,
+    request: { expected_revision: goal.revision, budget: withActivationTokens(goal, tokens), reason: 'activation budget set by the owner' },
+  })), 'Goal'),
 }
 
 export function getGoalSource(): GoalSource {

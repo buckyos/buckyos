@@ -198,6 +198,7 @@ async fn drive_locked(
         external_stop_applied: AtomicBool::new(false),
         behavior_functions: Default::default(),
         post_lock: Mutex::new(None),
+        usage_exempt: Default::default(),
     });
     if let Some(error) = workspace_error {
         if let Err(e) = super::goal::load(&sh).await {
@@ -2232,6 +2233,9 @@ async fn drive_inner(sh: &Arc<Shared>, until: StopWhen) -> Result<DriveResult> {
         }
         lc.ready = false;
         lc.filled = false;
+        // The Activation this segment runs in is open now (its batch was
+        // committed): whether its Rounds count against the period.
+        sh.sync_usage_exempt().await;
         let monitor = StopMonitor::spawn(sh, cfg.channels.wake_event.clone());
         let outcome = Box::pin(run_compacting(sh, &mut lc)).await;
         if monitor.finish().await {

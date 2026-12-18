@@ -122,6 +122,13 @@ pub struct GoalDefaults {
     pub context: GoalContext,
     pub agent_budget: AgentBudget,
     pub self_improve: SelfImproveDefaults,
+    /// The first this many Activations of a Goal (every epoch counted; `0`:
+    /// none) are the ones most likely to meet a fault: each gets
+    /// `early_multiplier` times its activation budget (tokens and wall
+    /// clock), and its tokens count against neither the period budget nor
+    /// the agent's background total. The Work it creates counts as usual.
+    pub early_activations: u32,
+    pub early_multiplier: u32,
 }
 
 impl Default for GoalDefaults {
@@ -146,6 +153,8 @@ impl Default for GoalDefaults {
             context: GoalContext::default(),
             agent_budget: AgentBudget::default(),
             self_improve: SelfImproveDefaults::default(),
+            early_activations: 3,
+            early_multiplier: 10,
         }
     }
 }
@@ -315,10 +324,16 @@ impl SessionTemplate {
                 t.default_cmd_skills = names;
             }
         }
+        // What the owner set for every Goal (`goals.settings_set`) goes over the package's.
+        if let (Some(g), Some(root)) = (t.goal.as_mut(), agent_root) {
+            let owner = crate::goal::owner_settings(root);
+            g.budget.activation = owner.activation.over(&g.budget.activation);
+        }
         Ok(t)
     }
 
-    fn load_package(class: &str, agent_root: Option<&Path>) -> Result<Self> {
+    /// The template as the package has it: `load` without the owner's settings.
+    pub fn load_package(class: &str, agent_root: Option<&Path>) -> Result<Self> {
         let over = agent_root
             .map(|r| r.join("agent.toml"))
             .filter(|p| p.is_file())
@@ -466,6 +481,18 @@ impl SessionTemplate {
             }
             if g.check_every_secs < CHECK_MIN_EVERY_SECS {
                 return Err(bad("check_every_secs (at least 60)"));
+            }
+            for (key, slot, min) in [
+                ("early_activations", &mut g.early_activations, 0),
+                ("early_multiplier", &mut g.early_multiplier, 1),
+            ] {
+                if let Some(v) = over.get(key) {
+                    *slot = v
+                        .as_integer()
+                        .and_then(|n| u32::try_from(n).ok())
+                        .filter(|n| *n >= min)
+                        .ok_or_else(|| bad(key))?;
+                }
             }
             if let Some(v) = over.get("context") {
                 g.context = v

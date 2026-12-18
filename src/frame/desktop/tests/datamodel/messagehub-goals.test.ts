@@ -1,4 +1,4 @@
-import { activationResult, arrangeGoals, budgetHold, goalMessages, goalRowOf, messageInTurn, parseActivations, parseGoal, parseGoalSchedule, parseGoalState, parseOpenActivation, periodUsage, reasonDetail, unansweredQuestions, type Goal, type GoalTimeline } from '../../src/components/conversation/goals/model.ts'
+import { activationResult, arrangeGoals, budgetHold, goalMessages, goalRowOf, messageInTurn, parseActivations, parseGoal, parseGoalSchedule, parseGoalSettings, parseGoalState, parseOpenActivation, periodUsage, reasonDetail, unansweredQuestions, withActivationTokens, type Goal, type GoalTimeline } from '../../src/components/conversation/goals/model.ts'
 
 function equal(actual: unknown, expected: unknown) {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) throw Error(`Expected ${JSON.stringify(expected)}, received ${JSON.stringify(actual)}`)
@@ -31,10 +31,23 @@ Deno.test('active goals come first, dormant and switched off ones next, the ende
 
 Deno.test('usage counts the goal and its work, and starts over with the period', () => {
   const now = 5 * DAY + 2 * HOUR
-  const state = parseGoalState({ usage: { period_start_ms: 5 * DAY, tokens: 30, work_tokens: 12 } })
-  equal(periodUsage(goalOf({ budget: { period: { max_total_tokens: 100 } } }), state, now), { used: 42, budget: 100 })
-  equal(periodUsage(goalOf(), state, now + DAY), { used: 0 })
-  equal(periodUsage(goalOf(), null, now), { used: 0 })
+  const state = parseGoalState({ usage: { period_start_ms: 5 * DAY, tokens: 30, work_tokens: 12, early_tokens: 900 } })
+  equal(periodUsage(goalOf({ budget: { period: { max_total_tokens: 100 } } }), state, now), { used: 42, early: 900, budget: 100 })
+  equal(periodUsage(goalOf(), state, now + DAY), { used: 0, early: 0 })
+  equal(periodUsage(goalOf(), null, now), { used: 0, early: 0 })
+})
+
+Deno.test('the activation budget: the goal’s own, sent back with the rest of its budget; the agent’s settings', () => {
+  const goal = goalOf({ revision: 7, budget: { activation: { max_runs: 6, max_total_tokens: 500_000 }, period: { window_secs: 3600, max_total_tokens: 900 } } })
+  equal([goal.activation, goal.revision], [{ max_total_tokens: 500_000 }, 7])
+  equal(withActivationTokens(goal, 3_000_000), { activation: { max_runs: 6, max_total_tokens: 3_000_000 }, period: { window_secs: 3600, max_total_tokens: 900 } })
+  equal(withActivationTokens(goal, null), { activation: { max_runs: 6 }, period: { window_secs: 3600, max_total_tokens: 900 } })
+  equal([goalOf().activation, withActivationTokens(goalOf(), 1_000)], [{}, { activation: { max_total_tokens: 1_000 }, period: {} }])
+  equal(parseGoalSettings({ settings: {}, package: { activation: { max_total_tokens: 300_000, max_runs: 6 } }, effective: { activation: { max_total_tokens: 300_000 } }, early_activations: 3, early_multiplier: 10 }),
+    { package: 300_000, effective: 300_000, early_activations: 3, early_multiplier: 10 })
+  equal(parseGoalSettings({ settings: { activation: { max_total_tokens: 1_000_000 } }, package: { activation: {} }, effective: { activation: { max_total_tokens: 1_000_000 } } }),
+    { own: 1_000_000, effective: 1_000_000, early_activations: 0, early_multiplier: 1 })
+  equal(parseGoalSettings(null), null)
 })
 
 Deno.test('an unanswered question is one that is open or was never sent', () => {

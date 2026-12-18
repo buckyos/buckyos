@@ -111,4 +111,9 @@ pub struct UsageRecord {
     pub output_tokens: u64,
     #[serde(default)]
     pub total_tokens: u64,
+    /// A Round of one of a Goal's first Activations (`agent.toml [session.goal]
+    /// early_activations`): it counts against neither the Goal's period budget
+    /// nor the agent's background total.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub budget_exempt: bool,
 }

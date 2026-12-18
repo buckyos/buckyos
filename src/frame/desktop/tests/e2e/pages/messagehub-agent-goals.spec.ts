@@ -170,6 +170,34 @@ test('a short history starts with the goal being set up, and the panel over it t
   await expect(activation(page, '1.1').getByTestId('goal-reason')).toHaveText('The goal was set up')
 })
 
+test('what each wake-up may spend is set for every goal under the list, and for one goal in its panel', async ({ page }) => {
+  await page.setViewportSize({ width: 1500, height: 900 })
+  await openHub(page)
+  await openList(page)
+  const agent = page.getByTestId('agent-activation-budget')
+  await expect(agent).toContainText('The first 3 wake-ups of a goal may spend 10 times as much')
+  const agentSelect = agent.getByTestId('agent-activation-budget-select')
+  await expect(agentSelect.locator('option:checked')).toHaveText('Default (300k)')
+  await agentSelect.selectOption({ label: '1M tokens' })
+  await expect(agent).toHaveAttribute('data-value', '1000000')
+  expect(await calls(page, 'goals.settings_set')).toEqual([{ activation: { max_total_tokens: 1_000_000 } }])
+
+  await openGoal(page, WEEKLY)
+  const panel = view(page).getByTestId('session-panel')
+  await panel.getByTestId('session-panel-toggle').click()
+  const own = panel.getByTestId('goal-activation-budget')
+  await expect(own.getByTestId('goal-activation-budget-select').locator('option:checked')).toHaveText('Same as the agent (1M)')
+  await own.getByTestId('goal-activation-budget-select').selectOption({ label: '3M tokens' })
+  await expect(own).toHaveAttribute('data-value', '3000000')
+  const revised = await calls(page, 'goals.revise')
+  expect(revised).toHaveLength(1)
+  expect(revised[0]).toMatchObject({ goal_id: WEEKLY, request: { expected_revision: 2, budget: { activation: { max_total_tokens: 3_000_000 }, period: { window_secs: 86_400, max_total_tokens: 1_200_000 } } } })
+  // Back to the agent's: the goal's own is dropped, the rest of its budget stays.
+  await own.getByTestId('goal-activation-budget-select').selectOption({ label: 'Same as the agent (1M)' })
+  await expect(own).toHaveAttribute('data-value', '')
+  expect((await calls(page, 'goals.revise'))[1]).toMatchObject({ request: { expected_revision: 3, budget: { activation: {}, period: { max_total_tokens: 1_200_000 } } } })
+})
+
 test('its questions and the notifications it sent are messages, and a question is answered in place', async ({ page }) => {
   await page.setViewportSize({ width: 1500, height: 900 })
   await openHub(page)

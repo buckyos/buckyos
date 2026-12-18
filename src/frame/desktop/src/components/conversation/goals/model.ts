@@ -21,9 +21,31 @@ export interface Goal {
   /** The Goal Session of the current epoch. */
   session: { epoch: number; sid: string }
   period: { window_secs: number; max_total_tokens?: number }
+  /** What one Activation may spend, when the Goal sets it itself (otherwise the Agent's, `goals.settings`). */
+  activation: { max_total_tokens?: number }
+  /** `budget` as the Goal has it, sent back whole when it is revised. */
+  budget: { activation: Record<string, unknown>; period: Record<string, unknown> }
+  /** For `goals.revise` (`expected_revision`). */
+  revision: number
   builtin: boolean
   updated_at_ms: number
 }
+
+/** `goals.settings`: the activation budget of every Goal of the Agent that sets none of its own. */
+export interface GoalSettings {
+  /** The owner's (absent: the package's). */
+  own?: number
+  /** The Agent package's. */
+  package?: number
+  /** What a Goal without its own gets. */
+  effective?: number
+  /** The first this many Activations of a Goal get `early_multiplier` times the budget, outside the period's. */
+  early_activations: number
+  early_multiplier: number
+}
+
+/** The activation budgets offered besides the default. */
+export const ACTIVATION_BUDGET_CHOICES = [300_000, 1_000_000, 3_000_000, 10_000_000] as const
 
 export interface ActivationReason { kind: ActivationReasonKind; key: string; ref?: string; missed?: number; note?: string }
 
@@ -66,7 +88,8 @@ export interface GoalState {
   distance: string
   pending: string[]
   questions: GoalQuestion[]
-  usage: { period_start_ms: number; tokens: number; work_tokens: number }
+  /** `early_tokens`: what its first Activations spent in the period, outside the budget. */
+  usage: { period_start_ms: number; tokens: number; work_tokens: number; early_tokens: number }
   holding?: { reason: HoldReason; since_ms: number; until_ms?: number }
   /** Ids of its Work that has not ended. */
   active_works: string[]
@@ -108,7 +131,9 @@ export function parseGoal(value: unknown): Goal | null {
   const session = record(goal?.session)
   const status = oneOf(GOAL_STATUSES, goal?.status)
   if (!goal || !session || !status || typeof goal.goal_id !== 'string' || !goal.goal_id || typeof session.sid !== 'string') return null
-  const period = record(record(goal.budget)?.period)
+  const budget = record(goal.budget)
+  const period = record(budget?.period)
+  const activation = record(budget?.activation)
   return {
     goal_id: goal.goal_id,
     title: text(goal.title).trim() || goal.goal_id,
@@ -119,6 +144,9 @@ export function parseGoal(value: unknown): Goal | null {
     healthy_state: text(goal.healthy_state),
     session: { epoch: count(session.epoch), sid: session.sid },
     period: { window_secs: count(period?.window_secs) || DEFAULT_WINDOW_SECS, ...optional('max_total_tokens', count(period?.max_total_tokens) || undefined) },
+    activation: optional('max_total_tokens', count(activation?.max_total_tokens) || undefined),
+    budget: { activation: { ...activation }, period: { ...period } },
+    revision: count(goal.revision),
     builtin: !!record(record(goal.extensions)?.opendan)?.builtin,
     updated_at_ms: count(goal.updated_at_ms) || count(goal.created_at_ms),
   }
@@ -179,10 +207,29 @@ export function parseGoalState(value: unknown): GoalState | null {
       ...optional('notify_id', text(item.notify_id)), ...optional('status', oneOf(QUESTION_STATUSES, item.status)), ...optional('answer', text(item.answer).trim()),
       options: records(item.options).filter(option => !!text(option.label).trim()).map(option => ({ id: text(option.id), label: text(option.label) })),
     })),
-    usage: { period_start_ms: count(usage?.period_start_ms), tokens: count(usage?.tokens), work_tokens: count(usage?.work_tokens) },
+    usage: { period_start_ms: count(usage?.period_start_ms), tokens: count(usage?.tokens), work_tokens: count(usage?.work_tokens), early_tokens: count(usage?.early_tokens) },
     ...(holding && reason ? { holding: { reason, since_ms: count(holding.since_ms), ...optional('until_ms', count(holding.until_ms) || undefined) } } : {}),
     active_works: records(state.active_works).map(work => text(work.sid)).filter(Boolean),
   }
+}
+
+export function parseGoalSettings(value: unknown): GoalSettings | null {
+  const view = record(value)
+  if (!view) return null
+  const tokens = (part: unknown) => count(record(record(part)?.activation)?.max_total_tokens) || undefined
+  return {
+    ...optional('own', tokens(view.settings)),
+    ...optional('package', tokens(view.package)),
+    ...optional('effective', tokens(view.effective)),
+    early_activations: count(view.early_activations),
+    early_multiplier: count(view.early_multiplier) || 1,
+  }
+}
+
+/** The Goal's budget with its own activation tokens set (`null`: the Agent's again), for `goals.revise`. */
+export function withActivationTokens(goal: Goal, tokens: number | null): Goal['budget'] {
+  const activation = Object.fromEntries(Object.entries(goal.budget.activation).filter(([key]) => key !== 'max_total_tokens'))
+  return { activation: tokens === null ? activation : { ...activation, max_total_tokens: tokens }, period: { ...goal.budget.period } }
 }
 
 export function parseGoalSchedule(value: unknown): GoalSchedule | null {
@@ -208,12 +255,15 @@ export function arrangeGoals(goals: readonly Goal[], switchedOff: (goal: Goal) =
   }
 }
 
-/** Tokens of the Goal and its Work in the current period; the Goal State keeps those of the period of its last change. */
-export function periodUsage(goal: Goal, state: GoalState | null | undefined, now: number): { used: number; budget?: number } {
+/**
+ * Tokens of the Goal and its Work in the current period; the Goal State keeps those of the period of its last change.
+ * `early`: what its first Activations spent besides, which the budget does not count.
+ */
+export function periodUsage(goal: Goal, state: GoalState | null | undefined, now: number): { used: number; early: number; budget?: number } {
   const window = goal.period.window_secs * 1000
   const current = Math.floor(now / window) * window
-  const used = state && state.usage.period_start_ms >= current ? state.usage.tokens + state.usage.work_tokens : 0
-  return { used, ...optional('budget', goal.period.max_total_tokens) }
+  const usage = state && state.usage.period_start_ms >= current ? state.usage : null
+  return { used: usage ? usage.tokens + usage.work_tokens : 0, early: usage?.early_tokens ?? 0, ...optional('budget', goal.period.max_total_tokens) }
 }
 
 export const unansweredQuestions = (state: GoalState | null | undefined) => state?.questions.filter(question => !question.status || question.status === 'open').length ?? 0

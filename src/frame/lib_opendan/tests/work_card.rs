@@ -102,6 +102,7 @@ fn usage(sd: &SessionDir, lines: &[(&str, u64, u64)]) {
             input_tokens: *input,
             output_tokens: *output,
             total_tokens: input + output,
+            budget_exempt: false,
         };
         writeln!(f, "{}", serde_json::to_string(&r).unwrap()).unwrap();
     }

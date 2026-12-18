@@ -105,7 +105,13 @@ runtime_view = "all"
 # - context: what an activation starts with besides its header: `fresh`
 #   (nothing of the earlier ones) or `carry` (their history);
 # - budget.period: tokens a goal may use in a period, its work included;
-# - agent_budget: the background total of every goal and its work together.
+# - agent_budget: the background total of every goal and its work together;
+# - early_activations / early_multiplier: a goal's first activations (every
+#   epoch counted) meet faults most: each gets this many times the
+#   activation budget (tokens and wall clock), and its tokens count against
+#   neither budget.period nor agent_budget (its work counts as usual);
+# - the owner may set the activation budget of every goal
+#   (`goals.settings_set`, `.meta/goal_settings.json`), and each goal its own.
 [session.goal]
 default_behavior = "goal"
 max_sub_sessions = 4
@@ -113,6 +119,8 @@ min_interval_secs = 900
 guarantee_secs = 259200
 check_every_secs = 300
 context = "fresh"
+early_activations = 3
+early_multiplier = 10
 
 [session.goal.budget.activation]
 max_total_tokens = 300000

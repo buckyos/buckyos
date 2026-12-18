@@ -85,6 +85,9 @@ pub(super) async fn flush_counts(
 pub struct UsageLog {
     pub path: PathBuf,
     pub run_id: String,
+    /// Set while one of a Goal's first Activations runs: its Rounds are
+    /// recorded `budget_exempt` (a run may serve several Activations).
+    pub exempt: Arc<AtomicBool>,
 }
 
 impl UsageLog {
@@ -110,6 +113,7 @@ impl UsageLog {
             input_tokens: input,
             output_tokens: output,
             total_tokens: total,
+            budget_exempt: self.exempt.load(Ordering::SeqCst),
         };
         let result = fsutil::to_json_lines(&[record]).and_then(|l| fsutil::append_batch(&self.path, &l));
         if let Err(e) = result {

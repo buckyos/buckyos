@@ -2410,7 +2410,8 @@ async fn the_hard_guarantee_wakes_a_goal_past_budget_and_check_but_not_a_dormant
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_agent_total_holds_every_goal_but_their_guarantees() {
     let env = Env::new();
-    std::fs::write(env.agent_root.join("agent.toml"), "[session.goal.agent_budget]\nmax_total_tokens = 20\n").unwrap();
+    // The first Activations count against no total (`early_activations`): none here.
+    std::fs::write(env.agent_root.join("agent.toml"), "[session.goal]\nearly_activations = 0\n[session.goal.agent_budget]\nmax_total_tokens = 20\n").unwrap();
     let llm = ScriptedLlm::new(|req, _| if is_goal_req(req) { no_action() } else { text("not a goal") });
     let h = hosted(&env, llm);
     let mut ids = Vec::new();
@@ -2435,6 +2436,83 @@ async fn the_agent_total_holds_every_goal_but_their_guarantees() {
         assert_eq!(h.activations(id)[1].reasons[0].kind, ActivationReasonKind::Guarantee);
     }
     h.shutdown().await;
+}
+
+/// #830: a Goal's first Activations (`early_activations`) get
+/// `early_multiplier` times their budget, and their Rounds count against
+/// neither the period budget nor the agent's total; the next one is the
+/// usual size and counted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_first_activations_get_a_larger_budget_that_no_total_counts() {
+    let env = Env::new();
+    std::fs::write(
+        env.agent_root.join("agent.toml"),
+        "[session.goal]\nearly_activations = 2\nearly_multiplier = 10\n[session.goal.agent_budget]\nmax_total_tokens = 10\n",
+    )
+    .unwrap();
+    let llm = ScriptedLlm::new(|req, _| if is_goal_req(req) { no_action() } else { text("not a goal") });
+    let h = hosted(&env, llm.clone());
+    let mut req = goal_req("watch");
+    req.schedule.every_secs = Some(SLOT);
+    req.schedule.guarantee_secs = Some(3600);
+    req.budget.activation.max_total_tokens = Some(1000);
+    req.budget.activation.max_wall_secs = Some(600);
+    let id = h.agent.goals().create(&req, &owner()).await.unwrap().goal_id;
+    h.tick().await;
+    for n in 1..=3 {
+        h.clock.advance(SLOT * 1000);
+        h.until(&format!("activation {n}"), |h| h.activations(&id).len() == n).await;
+        let header = last_header(&llm);
+        if n <= 2 {
+            assert!(header.contains(r#"activation_max_tokens="10000""#), "{n}: {header}");
+            assert!(header.contains(r#"activation_max_wall_secs="6000""#), "{n}: {header}");
+            assert!(header.contains(r#"activation_early="true""#), "{n}: {header}");
+        } else {
+            assert!(header.contains(r#"activation_max_tokens="1000""#), "{n}: {header}");
+            assert!(!header.contains("activation_early"), "{n}: {header}");
+        }
+    }
+    // The third was counted: the agent's total is used up now.
+    h.clock.advance(SLOT * 1000);
+    h.until("skipped by the total", |h| schedule_of(h, &id).skipped.iter().any(|k| k.reason == "agent_budget")).await;
+    assert_eq!(h.activations(&id).len(), 3);
+    let usage = h.session(&id).usage().unwrap();
+    let exempt: u64 = usage.iter().filter(|r| r.budget_exempt).map(|r| r.total_tokens).sum();
+    let counted: u64 = usage.iter().filter(|r| !r.budget_exempt).map(|r| r.total_tokens).sum();
+    assert!(exempt > 0 && counted > 0, "{usage:?}");
+    let state = h.state(&id).unwrap();
+    assert_eq!((state.usage.early_tokens, state.usage.tokens), (exempt, counted));
+    h.shutdown().await;
+}
+
+/// The owner sets the activation budget of every Goal (`goals.settings_set`):
+/// it goes over `agent.toml`, and a Goal's own over it.
+#[test]
+fn the_owners_activation_budget_goes_over_the_package() {
+    let env = Env::new();
+    std::fs::write(env.agent_root.join("agent.toml"), "[session.goal.budget.activation]\nmax_total_tokens = 300000\nmax_wall_secs = 1800\n").unwrap();
+    let root = env.agent_root.as_path();
+    assert_eq!(libopendan::goal::defaults(Some(root), "goal").budget.activation.max_total_tokens, Some(300_000));
+    let budget = ActivationBudget { max_total_tokens: Some(1_000_000), ..Default::default() };
+    let set = libopendan::goal::set_owner_activation_budget(root, budget, "alice", 7).unwrap();
+    assert_eq!(set.updated_by.as_deref(), Some("alice"));
+    let d = libopendan::goal::defaults(Some(root), "goal");
+    assert_eq!((d.budget.activation.max_total_tokens, d.budget.activation.max_wall_secs), (Some(1_000_000), Some(1800)));
+    assert_eq!((d.early_activations, d.early_multiplier), (3, 10));
+    let view = libopendan::goal::settings_view(Some(root));
+    assert_eq!(view["package"]["activation"]["max_total_tokens"], 300_000);
+    assert_eq!(view["effective"]["activation"]["max_total_tokens"], 1_000_000);
+    assert_eq!(view["settings"]["activation"]["max_total_tokens"], 1_000_000);
+    // A Goal's own budget goes over the owner's.
+    let mut goal_budget = GoalBudget::default();
+    goal_budget.activation.max_total_tokens = Some(50_000);
+    let goal = GoalBudget { activation: goal_budget.activation.clone(), ..Default::default() }.over(&d.budget);
+    assert_eq!(goal.activation.max_total_tokens, Some(50_000));
+    // Back to the package's.
+    libopendan::goal::set_owner_activation_budget(root, ActivationBudget::default(), "alice", 8).unwrap();
+    assert_eq!(libopendan::goal::defaults(Some(root), "goal").budget.activation.max_total_tokens, Some(300_000));
+    assert!(libopendan::goal::set_owner_activation_budget(root, ActivationBudget { max_runs: Some(3), ..Default::default() }, "alice", 9).is_err());
+    assert!(libopendan::goal::set_owner_activation_budget(root, ActivationBudget { max_total_tokens: Some(0), ..Default::default() }, "alice", 9).is_err());
 }
 
 /// H0: a closed Activation lets go of the tasks it started; their ends open

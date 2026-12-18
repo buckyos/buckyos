@@ -3,7 +3,7 @@ import { onZoneRecovered } from '../../../api/zone_link'
 import { loadConversationBackend } from '../backend'
 import type { MessageObject } from '../model/msgobj'
 import type { WorkCard } from '../worksessions/model'
-import { budgetHold, isLiveGoal, type Goal, type GoalActivation, type GoalPost, type GoalSchedule, type GoalState, type OpenActivation } from './model'
+import { budgetHold, isLiveGoal, type Goal, type GoalActivation, type GoalPost, type GoalSchedule, type GoalSettings, type GoalState, type OpenActivation } from './model'
 import { goalPosts, rememberGoalPost, subscribeGoalPosts } from './posts'
 import { getGoalSource } from './source'
 
@@ -194,4 +194,24 @@ export function useGoal(agentDid: string, goalId: string, active: boolean): Goal
     },
     retry: () => { void refresh() },
   }
+}
+
+/**
+ * `goals.settings` of the Agent while `active` (null until read, or when it cannot be); `set` saves the activation
+ * budget of every Goal (the owner's) and keeps what the service answered.
+ */
+export function useGoalSettings(agentDid: string, active: boolean): GoalSettings | null {
+  return useAgentGoalSettings(agentDid, active).settings
+}
+
+export function useAgentGoalSettings(agentDid: string, active: boolean): { settings: GoalSettings | null; set: (tokens: number | null) => Promise<void> } {
+  const [settings, setSettings] = useState<GoalSettings | null>(null)
+  useEffect(() => {
+    if (!active) return
+    let alive = true
+    getGoalSource().settings(agentDid).then(found => { if (alive) setSettings(found) }, () => { if (alive) setSettings(null) })
+    return () => { alive = false }
+  }, [agentDid, active])
+  const set = useCallback(async (tokens: number | null) => setSettings(await getGoalSource().setActivationBudget(agentDid, tokens)), [agentDid])
+  return { settings, set }
 }

@@ -1,5 +1,5 @@
 import type { GoalSource } from '../goals/source'
-import { parseActivations, parseGoal, parseGoals, parseGoalSchedule, parseGoalState, parseOpenActivation, type ActivationReason } from '../goals/model'
+import { parseActivations, parseGoal, parseGoals, parseGoalSchedule, parseGoalSettings, parseGoalState, parseOpenActivation, withActivationTokens, type ActivationReason } from '../goals/model'
 import type { WorklogEntry } from '../worklog/model'
 import type { WorkNode } from '../worksessions/model'
 import { mockWorklogs, mockWorklogSource } from './worklog'
@@ -178,6 +178,8 @@ export const mockGoals = {
   /** How long what is said to a Goal waits before an Activation reads it, and how long that one runs. */
   wakeMs: 1_200,
   workMs: 2_500,
+  /** The owner's activation budget of every Goal (`goals.settings_set`); null: the package's. */
+  activationBudget: null as number | null,
   get: (goalId: string) => store().get(goalId),
   activeCount: () => [...store().values()].filter(item => item.definition.status === 'active').length,
   hold(goalId: string, reason: string | null, until_ms?: number) {
@@ -263,4 +265,39 @@ export const mockGoalSource: GoalSource = {
     }, mockGoals.wakeMs)
     return key
   },
+  async settings(agentDid) {
+    await served('goals.settings', {})
+    if (agentDid !== AGENT) throw Error('not_found: agent')
+    return settingsView()
+  },
+  async setActivationBudget(agentDid, tokens) {
+    await served('goals.settings_set', { activation: tokens === null ? {} : { max_total_tokens: tokens } })
+    if (agentDid !== AGENT) throw Error('not_found: agent')
+    mockGoals.activationBudget = tokens
+    return settingsView()
+  },
+  async setGoalActivationBudget(agentDid, goal, tokens) {
+    const budget = withActivationTokens(goal, tokens)
+    await served('goals.revise', { goal_id: goal.goal_id, request: { expected_revision: goal.revision, budget } })
+    const item = of(agentDid).get(goal.goal_id)
+    if (!item) throw Error(`not_found: goal ${goal.goal_id}`)
+    if (item.definition.revision !== goal.revision) throw Error(`goal_conflict: goal ${goal.goal_id} is at revision ${item.definition.revision}`)
+    item.definition.budget = budget
+    item.definition.revision = (item.definition.revision as number) + 1
+    return parseGoal(structuredClone(item.definition))!
+  },
+}
+
+/** The package's activation budget, as the Jarvis package sets it. */
+const PACKAGE_ACTIVATION_TOKENS = 300_000
+
+function settingsView() {
+  const own = mockGoals.activationBudget
+  return parseGoalSettings({
+    settings: own === null ? {} : { activation: { max_total_tokens: own } },
+    package: { activation: { max_total_tokens: PACKAGE_ACTIVATION_TOKENS } },
+    effective: { activation: { max_total_tokens: own ?? PACKAGE_ACTIVATION_TOKENS } },
+    early_activations: 3,
+    early_multiplier: 10,
+  })!
 }

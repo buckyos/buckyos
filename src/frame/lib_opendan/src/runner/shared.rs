@@ -69,6 +69,10 @@ pub struct Shared {
     /// Held from the last look at the queue to the commit that ends the
     /// session: nothing is posted in between.
     pub post_lock: Mutex<Option<crate::lock::FileLock>>,
+    /// The open Activation is one of the Goal's first: the Rounds recorded
+    /// now count against no budget of the period (set before every run
+    /// segment, [`Shared::sync_usage_exempt`]).
+    pub usage_exempt: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// A Turn closed by a commit of this drive.
@@ -80,6 +84,16 @@ pub struct ClosedTurn {
 }
 
 impl Shared {
+    /// Whether the Rounds that run now are those of one of a Goal's first
+    /// Activations, as the session state has it.
+    pub async fn sync_usage_exempt(&self) {
+        let early = {
+            let s = self.session.lock().await;
+            s.state.goal.as_ref().and_then(|g| g.activation.as_ref()).is_some_and(|a| a.early)
+        };
+        self.usage_exempt.store(early, std::sync::atomic::Ordering::SeqCst);
+    }
+
     pub fn agent(&self) -> &dyn AgentStateClient {
         self.deps.agent.as_ref()
     }
@@ -119,6 +133,7 @@ pub(super) fn counted(
     let usage = UsageLog {
         path: sh.dir.file(crate::protocol::USAGE_FILE),
         run_id: run_id.to_string(),
+        exempt: sh.usage_exempt.clone(),
     };
     (
         Arc::new(CountingLlm::new(llm, counter.clone()).with_usage(usage)),

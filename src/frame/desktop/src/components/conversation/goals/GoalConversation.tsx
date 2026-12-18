@@ -15,8 +15,10 @@ import type { WorklogDestination } from '../worklog/model'
 import { GoalRowsContext, type GoalRowsState } from './context'
 import { GoalRowView } from './GoalRows'
 import { GoalStatusLabel } from './GoalStatusLabel'
-import { ago, budgetHold, clockTime, goalMessages, goalRowOf, isLiveGoal, periodUsage, type Goal, type GoalSchedule, type GoalState } from './model'
-import { useGoal } from './useGoals'
+import { ActivationBudgetSelect } from './ActivationBudget'
+import { ago, budgetHold, clockTime, goalMessages, goalRowOf, isLiveGoal, periodUsage, type Goal, type GoalSchedule, type GoalSettings, type GoalState } from './model'
+import { getGoalSource } from './source'
+import { useGoal, useGoalSettings } from './useGoals'
 
 registerMessageRenderer('notice', (message, context) => goalRowOf(message) ? <GoalRowView message={message} context={context} /> : null)
 
@@ -73,6 +75,7 @@ function Bound({ agentDid, agentName, goalId, title, viewerDid, active, onBack, 
   const key = `goal:${agentDid}:${goalId}`
   const messages = useMemo(() => goal ? goalMessages({ goal, state, schedule, activations, hasOlder, open, posts: [...posts], notices }, { agent: agentDid, self: viewerDid }) : [], [goal, state, schedule, activations, hasOlder, open, posts, notices, agentDid, viewerDid])
   const reader = useMemo(() => readerOf(key, messages), [key, messages])
+  const settings = useGoalSettings(agentDid, active)
   const header = <GoalHeader title={goal?.title ?? title} goal={goal} state={state} schedule={schedule} now={now} onBack={onBack} />
   if (!goal) {
     return (
@@ -91,10 +94,19 @@ function Bound({ agentDid, agentName, goalId, title, viewerDid, active, onBack, 
     toggle: id => setUnfolded(previous => { const next = new Set(previous); if (!next.delete(id)) next.add(id); return next }),
   }
   const usage = periodUsage(goal, state, now)
+  const spent = usage.budget ? t('messagehub.goals.ofBudget', undefined, { used: formatTokens(usage.used), budget: formatTokens(usage.budget) }) : formatTokens(usage.used)
   const panel: SessionPanelInfo = {
     title: t('messagehub.goals.objective'),
     text: goal.objective,
-    fields: !live ? [] : [{ label: t('messagehub.goals.periodUsage'), value: usage.budget ? t('messagehub.goals.ofBudget', undefined, { used: formatTokens(usage.used), budget: formatTokens(usage.budget) }) : formatTokens(usage.used), ...(usage.budget && usage.used >= usage.budget ? { tone: 'warning' as const } : {}) }],
+    fields: !live ? [] : [{
+      label: t('messagehub.goals.periodUsage'),
+      value: usage.early > 0 ? `${spent} · ${t('messagehub.goals.earlyUsage', undefined, { used: formatTokens(usage.early) })}` : spent,
+      ...(usage.budget && usage.used >= usage.budget ? { tone: 'warning' as const } : {}),
+    }],
+  }
+  const saveBudget = async (tokens: number | null) => {
+    await getGoalSource().setGoalActivationBudget(agentDid, goal, tokens)
+    view.retry()
   }
   const source: ConversationSource = {
     sessionId: key,
@@ -125,7 +137,7 @@ function Bound({ agentDid, agentName, goalId, title, viewerDid, active, onBack, 
           header={() => header}
           banner={<GoalBanner goal={goal} schedule={schedule} hold={hold} now={now} locale={locale} />}
           panelIcon={<Target size={15} />}
-          panelDetails={<GoalDetails goal={goal} state={state} />}
+          panelDetails={<GoalDetails goal={goal} state={state} budget={live ? { settings, save: saveBudget } : null} />}
           emptyLabel={t('messagehub.goals.noActivations')}
           placeholder={t('messagehub.goals.placeholder')}
           readOnlyLabel={t(`messagehub.goals.endedNote.${goal.status === 'achieved' ? 'achieved' : 'archived'}`)}
@@ -165,17 +177,28 @@ function GoalBanner({ goal, schedule, hold, now, locale }: { goal: Goal; schedul
   return <p className="shrink-0 border-b border-[color:var(--cp-border)] px-4 py-2 text-[13px] text-[color:var(--cp-text)]" style={{ background: 'warn' in note ? 'color-mix(in srgb, var(--cp-warning) 12%, var(--cp-surface))' : 'var(--cp-surface)' }} role="note" title={'detail' in note ? note.detail : undefined} data-testid="goal-banner" data-note={note.id}>{note.text}</p>
 }
 
-/** The rest of what is known of the Goal, in the unfolded panel over the conversation. */
-function GoalDetails({ goal, state }: { goal: Goal; state: GoalState | null }) {
+/** The rest of what is known of the Goal, in the unfolded panel over the conversation; for a live one, its wake-up budget. */
+function GoalDetails({ goal, state, budget }: { goal: Goal; state: GoalState | null; budget: { settings: GoalSettings | null; save: (tokens: number | null) => Promise<void> } | null }) {
   const { t } = useI18n()
   const until = goal.achieved_when || goal.healthy_state
-  if (!until && !state?.distance && !state?.pending.length) return null
+  if (!until && !state?.distance && !state?.pending.length && !budget) return null
   const section = (label: string, body: React.ReactNode) => <section><h4 className="text-[12px] font-medium text-[color:var(--cp-muted)]">{label}</h4>{body}</section>
+  const early = budget?.settings && budget.settings.early_activations > 0 ? budget.settings : null
   return (
     <div className="space-y-2 border-t border-[color:var(--cp-border)] pt-2" data-testid="goal-details">
       {until ? section(t(goal.achieved_when ? 'messagehub.goals.achievedWhen' : 'messagehub.goals.healthyState'), <p className="whitespace-pre-wrap break-words">{until}</p>) : null}
       {state?.distance ? section(t('messagehub.goals.distance'), <p className="whitespace-pre-wrap break-words">{state.distance}</p>) : null}
       {state?.pending.length ? section(t('messagehub.goals.pending'), <ul className="list-disc space-y-0.5 pl-4">{state.pending.map(item => <li key={item} className="break-words">{item}</li>)}</ul>) : null}
+      {budget ? <ActivationBudgetSelect
+        label={t('messagehub.goals.budget.title')}
+        value={goal.activation.max_total_tokens}
+        fallback={budget.settings?.effective}
+        fallbackLabel={tokens => t('messagehub.goals.budget.followAgent', undefined, { tokens })}
+        hint={early ? t('messagehub.goals.budget.goalHint', undefined, { n: String(early.early_activations), times: String(early.early_multiplier) }) : undefined}
+        onSave={budget.save}
+        testId="goal-activation-budget"
+        layout="section"
+      /> : null}
     </div>
   )
 }

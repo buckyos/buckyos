@@ -53,6 +53,91 @@ pub fn effective_budget(goal: &GoalDefinition, d: &GoalDefaults) -> GoalBudget {
     goal.budget.over(&d.budget)
 }
 
+/// Where the owner's settings for every Goal are on the AgentRoot.
+pub const GOAL_SETTINGS_FILE: &str = ".meta/goal_settings.json";
+
+/// The owner's settings for every Goal (none: the package's); a file that
+/// cannot be read is left out, with a warning.
+pub fn owner_settings(agent_root: &Path) -> GoalSettings {
+    let path = agent_root.join(GOAL_SETTINGS_FILE);
+    match crate::fsutil::read_json_opt::<GoalSettings>(&path) {
+        Ok(s) => s.unwrap_or_default(),
+        Err(e) => {
+            log::warn!("goal settings left out: {e}");
+            GoalSettings::default()
+        }
+    }
+}
+
+/// The owner sets the activation budget of every Goal that has none of its
+/// own (`None`: the package's again). Only tokens and wall clock are the
+/// owner's here; the runs stay the package's.
+pub fn set_owner_activation_budget(agent_root: &Path, activation: ActivationBudget, who: &str, now_ms: u64) -> Result<GoalSettings> {
+    if activation.max_runs.is_some() {
+        return Err(OpenDanError::InvalidArgument("activation.max_runs is not an owner setting".into()));
+    }
+    if activation.max_total_tokens == Some(0) || activation.max_wall_secs == Some(0) {
+        return Err(OpenDanError::InvalidArgument("an activation budget is at least 1 (leave it out for the package's)".into()));
+    }
+    let mut settings = owner_settings(agent_root);
+    settings.activation = activation;
+    settings.updated_by = Some(who.to_string());
+    settings.updated_at_ms = now_ms;
+    crate::fsutil::atomic_replace_json(&agent_root.join(GOAL_SETTINGS_FILE), &settings)?;
+    Ok(settings)
+}
+
+/// What `goals.settings` answers: the owner's settings, the package's
+/// activation budget, the one every Goal without its own gets, and how the
+/// first Activations are treated.
+pub fn settings_view(agent_root: Option<&Path>) -> serde_json::Value {
+    let package = SessionTemplate::load_package(GOAL_CLASS, agent_root)
+        .ok()
+        .and_then(|t| t.goal)
+        .unwrap_or_default();
+    let d = defaults(agent_root, GOAL_CLASS);
+    serde_json::json!({
+        "settings": agent_root.map(owner_settings).unwrap_or_default(),
+        "package": { "activation": package.budget.activation },
+        "effective": { "activation": d.budget.activation },
+        "early_activations": d.early_activations,
+        "early_multiplier": d.early_multiplier,
+    })
+}
+
+/// Whether Activation `seq` of `epoch` is one of the Goal's first
+/// `d.early_activations` (those of the earlier epochs count too).
+pub async fn is_early(agent: &dyn AgentStateClient, goal_id: &str, epoch: u64, seq: u64, d: &GoalDefaults) -> Result<bool> {
+    let n = u64::from(d.early_activations);
+    if seq == 0 || seq > n {
+        return Ok(false);
+    }
+    let before = if epoch <= 1 {
+        0
+    } else {
+        agent
+            .goals()
+            .activations(goal_id, &crate::state::ActivationQuery::default())
+            .await?
+            .iter()
+            .filter(|a| a.epoch < epoch)
+            .count() as u64
+    };
+    Ok(before + seq <= n)
+}
+
+/// The budget of an Activation: the effective one, times
+/// `early_multiplier` (tokens and wall clock) for one of the first.
+pub fn activation_budget(b: &GoalBudget, d: &GoalDefaults, early: bool) -> ActivationBudget {
+    let mut a = b.activation.clone();
+    if early {
+        let m = u64::from(d.early_multiplier.max(1));
+        a.max_total_tokens = a.max_total_tokens.map(|n| n.saturating_mul(m));
+        a.max_wall_secs = a.max_wall_secs.map(|n| n.saturating_mul(m));
+    }
+    a
+}
+
 pub fn window_secs(b: &GoalBudget) -> u64 {
     b.period.window_secs.filter(|w| *w > 0).unwrap_or(86_400)
 }
@@ -138,6 +223,9 @@ pub struct GoalTokens {
     pub own: u64,
     pub works: u64,
     pub jobs: u64,
+    /// Its first Activations': spent, and counted in none of the budgets
+    /// (`total` leaves them out).
+    pub early: u64,
 }
 
 impl GoalTokens {
@@ -146,11 +234,14 @@ impl GoalTokens {
     }
 }
 
-/// Tokens a Goal used since `since_ms`: its own, its Work's, its jobs'.
+/// Tokens a Goal used since `since_ms`: its own, its Work's, its jobs'; its
+/// first Activations' apart.
 pub async fn goal_tokens_since(agent: &dyn AgentStateClient, goal_id: &str, since_ms: u64) -> Result<GoalTokens> {
     let mut t = GoalTokens::default();
     for (mine, r) in goal_usage(agent.sessions(), goal_id, since_ms).await? {
-        if mine {
+        if mine && r.budget_exempt {
+            t.early += r.total_tokens;
+        } else if mine {
             t.own += r.total_tokens;
         } else {
             t.works += r.total_tokens;
@@ -174,6 +265,7 @@ pub async fn period_usage(
     u.tokens = t.own;
     u.work_tokens = t.works;
     u.job_tokens = t.jobs;
+    u.early_tokens = t.early;
     Ok(u)
 }
 

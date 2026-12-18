@@ -112,6 +112,34 @@ Deno.test("a broken source wakes the goal once per version, a stale one once unt
   assertEquals([other.run, other.reason], [true, "job site-reading v1 failed 3 times in a row: program bad"]);
 });
 
+Deno.test("a version that keeps failing wakes the goal again after 6 and 24 hours while no work session runs, then not", async () => {
+  await library([]);
+  const failing = (failures: number) => [job("src-news", { status: "failed", kind: "program", failures, summary: "no articles in the list" })];
+  // The activation it opened ran out of budget before it repaired anything or created a work session.
+  const first = await run(T0, failing(2), null);
+  assertEquals(first.run, true);
+  assertEquals((await run(T0 + 6 * HOUR - MIN, failing(9), first.state)).run, false, "not before 6 hours");
+  const busy = await check({ goal_id: GOAL, agent_root: agentRoot, slot_ms: T0 + 6 * HOUR, jobs: failing(9), active_works: ["w-repair"] } as never, first.state) as Result;
+  assertEquals(busy.run, false, "a work session of the goal runs: its end wakes the goal");
+  const second = await run(T0 + 6 * HOUR, failing(9), first.state);
+  assertEquals([second.run, second.reason?.startsWith("source news: job src-news v1 still fails (program, 9 times in a row) since you were first woken for it at 2026-11-29T08:00:00.000Z; woken 1 time(s)")], [true, true], second.reason);
+  assertEquals((await run(T0 + 6 * HOUR + 23 * HOUR, failing(30), second.state)).run, false, "24 hours after the second");
+  const third = await run(T0 + 30 * HOUR, failing(31), second.state);
+  assertEquals([third.run, third.reason?.includes("woken 2 time(s)")], [true, true], third.reason);
+  assertEquals((await run(T0 + 30 * DAY, failing(99), third.state)).run, false, "then the hard guarantee");
+  // A new version wakes it at once; a sync that passed ends the episode.
+  assertEquals((await run(T0 + 30 * DAY, [job("src-news", { version: 2, status: "failed", kind: "program", failures: 2 })], third.state)).run, true);
+  const ok = await run(T0 + 31 * DAY, [job("src-news", { at: T0 + 31 * DAY })], third.state);
+  assertEquals((await run(T0 + 32 * DAY, failing(2), ok.state)).run, true, "a new episode");
+  // The disabled job (an upgrade was asked for) is left alone.
+  assertEquals((await run(T0 + 6 * HOUR, [job("src-news", { enabled: false, status: "failed", kind: "program", failures: 9 })], first.state)).run, false);
+  // The state of the check before: woken once for v1, counted from now.
+  const old = { sources: { news: { seen_at: T0, told: "program:1" } } };
+  const upgraded = await run(T0 + DAY, failing(40), old);
+  assertEquals([upgraded.run, upgraded.state.sources.news.told, upgraded.state.sources.news.program?.n], [false, undefined, 1]);
+  assertEquals((await run(T0 + DAY + 6 * HOUR, failing(41), upgraded.state)).run, true);
+});
+
 Deno.test("HomeStation's sources: one notification per source per outage, the goal woken after 3 days", async () => {
   await library([]);
   const hs = (failing: { id: string; since: number; error?: string }[], extra: Record<string, unknown> = {}) =>

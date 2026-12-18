@@ -650,6 +650,15 @@ impl StateService {
                 let trigger = if who == AIWORKSPACE_CALLER { "aiworkspace" } else { "manual" };
                 libopendan::sync::call(sync, m, params, trigger).await
             }
+            "goals.settings" => Ok(libopendan::goal::settings_view(self.agent.agent_root())),
+            "goals.settings_set" => {
+                let root = crate::home::agent_root_of(self.agent.as_ref())
+                    .ok_or_else(|| OpenDanError::InvalidArgument("this host has no AgentRoot".into()))?;
+                let activation = param::<Option<ActivationBudget>>(params, "activation")?.unwrap_or_default();
+                libopendan::goal::set_owner_activation_budget(&root, activation.clone(), who, libopendan::now_ms())?;
+                log::info!("goals: activation budget of every goal set to {} by {who}", serde_json::to_string(&activation).unwrap_or_default());
+                Ok(libopendan::goal::settings_view(Some(&root)))
+            }
             "goals.activate" => {
                 let id: String = param(params, "goal_id")?;
                 let reason = param::<Option<String>>(params, "reason")?
@@ -770,6 +779,8 @@ fn authorize_agent_method(
             format!("{method} is the owner's: an Agent never handles the credentials of a sync task (the owner enters them in the data source's properties)")
         } else if method == "goals.delete" {
             format!("{method} is the owner's: an Agent archives a Goal, the owner deletes it (the Agent's home page)")
+        } else if method == "goals.settings_set" {
+            format!("{method} is the owner's: how many tokens the Agent's goals may spend is the owner's to give")
         } else if method.starts_with("agent.msg_tunnel") {
             format!("{method} is the owner's: an Agent does not bind or unbind its message channel (Edit profile on the Agent's home page)")
         } else {
@@ -818,6 +829,7 @@ fn is_owner_only(method: &str) -> bool {
             | "skills.self_improve_set"
             | "memory.forget"
             | "goals.delete"
+            | "goals.settings_set"
             | "browser.take_over"
             | "browser.hand_back"
             | "browser.hand_to_agent"
@@ -898,6 +910,7 @@ fn is_read(method: &str) -> bool {
             | "goals.job_runs"
             | "goals.job_log"
             | "goals.check_script"
+            | "goals.settings"
             | "memory.status"
             | "notify.state"
             | "notify.list"
@@ -955,6 +968,7 @@ fn is_operation(method: &str) -> bool {
             | "skills.import"
             | "skills.draft_discard"
             | "skills.self_improve_set"
+            | "goals.settings_set"
             | "goals.activate"
             | "goals.post"
             | "memory.forget"
@@ -1141,7 +1155,7 @@ mod permission_tests {
             "behaviors.identity", "behaviors.get", "behaviors.list", "behaviors.revision",
             "behaviors.cmd_skill", "skills.list", "skills.install_plan", "skills.state", "skills.ui_get", "skills.drafts", "skills.draft_file", "skills.status", "runtimes.ext_tools", "goals.list", "goals.get", "goals.revision",
             "goals.changes", "goals.state", "goals.epoch_state", "goals.activations",
-            "goals.schedule", "goals.stats", "goals.jobs", "goals.job_runs", "goals.job_log", "goals.check_script", "memory.status", "notify.state", "notify.list", "session.read", "session.worklog", "session.work_cards",
+            "goals.schedule", "goals.stats", "goals.jobs", "goals.job_runs", "goals.job_log", "goals.check_script", "goals.settings", "memory.status", "notify.state", "notify.list", "session.read", "session.worklog", "session.work_cards",
             "session.work_tree", "ui.conversation",
             "home.summary", "memory.overview", "memory.list", "memory.read", "deliveries.recent",
             "agent.profile", "agent.msg_tunnel", "usage.models", "ui.bindings", "home.workspaces", "loader.status", "runtimes.settings", "runtimes.impact",
@@ -1236,6 +1250,8 @@ mod permission_tests {
         for method in [
             "skills.set_enabled", "skills.ui_set", "skills.import",
             "skills.draft_discard", "skills.self_improve_set", "memory.forget", "goals.delete",
+            // How much the Agent's goals may spend is the owner's to give.
+            "goals.settings_set",
             // The user's side of the browser: an Agent neither takes its browser over nor hands it to itself.
             "browser.take_over", "browser.hand_back", "browser.hand_to_agent", "browser.bind_default", "browser.upload",
             "browser.download_export", "browser.clear_profile", "browser.screen",

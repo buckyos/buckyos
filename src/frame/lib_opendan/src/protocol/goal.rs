@@ -235,6 +235,21 @@ pub struct ActivationBudget {
     pub max_wall_secs: Option<u64>,
 }
 
+impl ActivationBudget {
+    pub fn is_empty(&self) -> bool {
+        self == &ActivationBudget::default()
+    }
+
+    /// `self` over `base`, field by field.
+    pub fn over(&self, base: &ActivationBudget) -> ActivationBudget {
+        ActivationBudget {
+            max_total_tokens: self.max_total_tokens.or(base.max_total_tokens),
+            max_runs: self.max_runs.or(base.max_runs),
+            max_wall_secs: self.max_wall_secs.or(base.max_wall_secs),
+        }
+    }
+}
+
 /// Limits of one statistics period (fixed windows of `window_secs`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -268,14 +283,7 @@ impl GoalBudget {
     /// `self` over `base`, field by field.
     pub fn over(&self, base: &GoalBudget) -> GoalBudget {
         GoalBudget {
-            activation: ActivationBudget {
-                max_total_tokens: self
-                    .activation
-                    .max_total_tokens
-                    .or(base.activation.max_total_tokens),
-                max_runs: self.activation.max_runs.or(base.activation.max_runs),
-                max_wall_secs: self.activation.max_wall_secs.or(base.activation.max_wall_secs),
-            },
+            activation: self.activation.over(&base.activation),
             period: PeriodBudget {
                 window_secs: self.period.window_secs.or(base.period.window_secs),
                 max_total_tokens: self
@@ -287,6 +295,20 @@ impl GoalBudget {
             },
         }
     }
+}
+
+/// `.meta/goal_settings.json` of the AgentRoot: what the owner set for every
+/// Goal of the agent (`goals.settings_set`), over `agent.toml
+/// [session.goal]`. A Goal's own budget goes over it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GoalSettings {
+    /// The activation budget of a Goal that sets none of its own.
+    #[serde(default, skip_serializing_if = "ActivationBudget::is_empty")]
+    pub activation: ActivationBudget,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_by: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub updated_at_ms: u64,
 }
 
 /// Shortest check timetable (`every_secs`) anyone may set.
@@ -757,6 +779,10 @@ pub struct QuestionOption {
     pub label: String,
 }
 
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
+}
+
 fn is_false(b: &bool) -> bool {
     !*b
 }
@@ -827,6 +853,10 @@ pub struct GoalUsage {
     /// Model tokens of its jobs in the period.
     #[serde(default)]
     pub job_tokens: u64,
+    /// Tokens of the Goal's first Activations in the period: spent, and
+    /// counted in none of the above (`early_activations`).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub early_tokens: u64,
 }
 
 impl GoalUsage {
@@ -1642,6 +1672,12 @@ pub struct OpenActivation {
     /// those of the `usage.jsonl` records after `usage_offset`.
     #[serde(default)]
     pub budget: ActivationBudget,
+    /// One of the Goal's first Activations (`agent.toml [session.goal]
+    /// early_activations`, every epoch counted): its budget is
+    /// `early_multiplier` times the usual one, and its Rounds count against
+    /// neither the period budget nor the agent's total.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub early: bool,
     /// Work whose end it consumed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub absorbed: Vec<String>,

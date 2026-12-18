@@ -19,7 +19,7 @@ It was installed from `$OPENDAN_AGENT_ROOT/goal_skills/spider_ops/references/che
 
 | What it sees | What it does |
 | --- | --- |
-| `src-<source>` failed twice in a row, kind `program` | wakes you, once per installed version of the job: a repair that does not work wakes you again |
+| `src-<source>` failed twice in a row, kind `program` | wakes you at once for each installed version of the job: a repair that does not work wakes you again. While the same version keeps failing, the job is on and no work session of yours runs, again after 6 hours and after 24 more; then not until another version or a sync that passes |
 | `src-<source>` without an `ok` run for 3 of its periods, for any other reason (unreachable, timing out, not run) | wakes you once, until it syncs again |
 | `src-<source>` failed with kind `auth` | no activation: one notification per episode that the source needs the owner's sign-in, opening its `home_url` in Agent Browser |
 | a sync that passed with `metrics.pending_reason` `translate_config` (articles fetched, no model to translate them) | no activation: one notification that the Zone has no model for translation, until a sync publishes again |
@@ -37,13 +37,15 @@ The thresholds are constants at its top, the notification texts in `TEXT`. To ch
 ## A source woke you
 
 1. Look: `site status` (state, last check, last error, waiting), `agent-session goal job show src-<source>`, `agent-session goal job log src-<source>`. A `program` failure names what was expected and is not there; the source's `NOTES.md` ("What goes wrong") says what that usually means.
-2. A work session of the owner's in this workspace (`agent-session sessions --active`): touch nothing, keep the matter in `pending`.
+2. A work session of the owner's in this workspace (`agent-session sessions --active`): touch nothing, keep the matter in `pending`. Woken again for the same version ("still fails"): an earlier activation of yours did not finish it; read `pending` and your notes for where it stopped and go on from there, not from the start.
 3. Reproduce it in the workspace, against the live site: `site try sources/<source> --no-translate --limit 2 --out "$OPENDAN_SESSION_DIR/try"`. It still passes against its old pages (`--fixtures`) and fails live: the site changed. Compare a live page with the fixture to see what moved.
 4. Decide: operation or upgrade (below). Operation:
    - repair `extract.ts` in the workspace; `site try sources/<source> --no-translate --record` until it passes and two articles read right; put what changed and the date into `NOTES.md`;
    - install: `site source put sources/<source>`, then `agent-session goal job put src-<source> --dir sources/<source> --command "site sync <source> --dir {dir}" --every <the job's every_secs> --timeout 600`, then `agent-session goal job run src-<source> --wait` and `site status`. Report it repaired only after that run was `ok`.
    - Never edit the installed copies (a job's `versions/`, the library's `_src/`): the next install overwrites them. `agent-session goal job rollback src-<source>` when the new version is worse.
 5. The same repair failed twice: stop, ask for an upgrade.
+
+A repair that will not fit in this activation (`activation_max_tokens` in `<budget>`: many tries against the live site, a page to study at length) goes to a work session as soon as you see it, before long notes: `agent-session create-worksession --behavior work_simple` with what you found, the source's directory and the repair of step 4 as its task (`site try` until it passes and two articles read right, `NOTES.md`; it installs nothing), and a line `src-<source>: repair in <session id>` in `pending`. Its end wakes you: install and check as step 4 says. Meanwhile the check does not wake you again for that source. An activation that runs out of budget can only report: put where you stopped into `pending` so the next one goes on.
 
 By kind of failure:
 

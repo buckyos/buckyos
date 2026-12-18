@@ -270,7 +270,7 @@ Desktop 系统页从 `msg.get_app_request` 确认所属应用和受理结果后�
 
 ### Goals
 
-Agent State 门面的 `goals.*`（读：`goals.list / get / revision / changes / state / epoch_state / activations / schedule / check_script / stats / jobs / job_runs / job_log`；写：`goals.create / revise / set_status / reopen / restart / set_check / job_put / job_run / job_set_enabled / job_rollback / job_delete`，参数与权限见 Agent State Protocol §9.5–§9.6，`session` 参数是调用方自报的所在 Session）。写成功后服务端让 Supervisor 立即 reconcile 该 Goal（建 Session、迁移 epoch）。驱动者 / 宿主写（`goals.write_state`、`goals.append_activations`、`goals.prepare_epoch`、`goals.end_epoch`、`goals.write_schedule`）一律拒绝。宿主另提供：
+Agent State 门面的 `goals.*`（读：`goals.list / get / revision / changes / state / epoch_state / activations / schedule / check_script / stats / jobs / job_runs / job_log / settings`；写：`goals.create / revise / set_status / reopen / restart / set_check / job_put / job_run / job_set_enabled / job_rollback / job_delete / settings_set`（`settings_set` 只 owner：所有 Goal 的单次 Activation 预算），参数与权限见 Agent State Protocol §9.5–§9.6，`session` 参数是调用方自报的所在 Session）。写成功后服务端让 Supervisor 立即 reconcile 该 Goal（建 Session、迁移 epoch）。驱动者 / 宿主写（`goals.write_state`、`goals.append_activations`、`goals.prepare_epoch`、`goals.end_epoch`、`goals.write_schedule`）一律拒绝。宿主另提供：
 
 | method | params | 说明 |
 |---|---|---|

@@ -4,7 +4,8 @@ import { useI18n } from '../../../i18n/provider'
 import { hubButtonClass } from '../../../components/conversation/DialogFocus'
 import { GoalStatusLabel } from '../../../components/conversation/goals/GoalStatusLabel'
 import { activationResult, ago, arrangeGoals, budgetHold, clockTime, periodUsage, unansweredQuestions, type Goal, type GoalState } from '../../../components/conversation/goals/model'
-import { useGoalList } from '../../../components/conversation/goals/useGoals'
+import { ActivationBudgetSelect } from '../../../components/conversation/goals/ActivationBudget'
+import { useAgentGoalSettings, useGoalList } from '../../../components/conversation/goals/useGoals'
 import { formatTokens } from '../../../components/conversation/worksessions/model'
 import { useMessageHubClock } from '../store'
 import { usePanelAction } from './hooks'
@@ -25,6 +26,7 @@ export function GoalList({ agentDid, active, onBack, onOpen, onNew }: GoalListPr
   const now = useMessageHubClock()
   const [showEnded, setShowEnded] = useState(false)
   const { status, goals, states, switchedOff, refresh } = useGoalList(agentDid, active, showEnded)
+  const budget = useAgentGoalSettings(agentDid, active)
   const action = usePanelAction()
   const { live, ended } = arrangeGoals(goals, goal => switchedOff[goal.goal_id] === true)
   const row = (goal: Goal) => <GoalListRow key={goal.goal_id} goal={goal} state={states[goal.goal_id]} switchedOff={switchedOff[goal.goal_id] === true} now={now} onOpen={() => onOpen(goal)} />
@@ -45,6 +47,19 @@ export function GoalList({ agentDid, active, onBack, onOpen, onNew }: GoalListPr
               <button type="button" className="mt-2 flex min-h-11 w-full items-center gap-1.5 rounded-lg px-2 text-left text-[13px] font-medium text-[color:var(--cp-muted)] hover:bg-[color:color-mix(in_srgb,var(--cp-text)_5%,transparent)]" aria-expanded={showEnded} onClick={() => setShowEnded(!showEnded)} data-testid="goals-ended-toggle">{showEnded ? <ChevronDown size={15} aria-hidden /> : <ChevronRight size={15} aria-hidden />}{t('messagehub.goals.ended', undefined, { count: ended.length })}</button>
               {showEnded ? <ul data-testid="goals-ended">{ended.map(row)}</ul> : null}
             </> : null}
+            {budget.settings ? <div className="mt-3 border-t border-[color:var(--cp-border)] px-2 pt-3">
+              <ActivationBudgetSelect
+                label={t('messagehub.goals.budget.title')}
+                value={budget.settings.own}
+                fallback={budget.settings.package}
+                fallbackLabel={tokens => t('messagehub.goals.budget.agentDefault', undefined, { tokens })}
+                hint={budget.settings.early_activations > 0
+                  ? t('messagehub.goals.budget.agentHint', undefined, { n: String(budget.settings.early_activations), times: String(budget.settings.early_multiplier) })
+                  : t('messagehub.goals.budget.agentHintPlain')}
+                onSave={budget.set}
+                testId="agent-activation-budget"
+              />
+            </div> : null}
           </>}
       </div>
     </section>

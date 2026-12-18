@@ -386,11 +386,13 @@ pub(super) async fn run_token_cap(sh: &Shared) -> Option<u64> {
         }
         None => {
             let goal = sh.agent().goals().get(&b.goal_id).await.ok().flatten()?;
-            let class = sh.session.lock().await.config.session.class.clone();
+            let (class, seq) = {
+                let s = sh.session.lock().await;
+                (s.config.session.class.clone(), s.state.turn_seq + 1)
+            };
             let d = crate::goal::defaults(sh.agent_root.as_deref(), &class);
-            crate::goal::effective_budget(&goal, &d)
-                .activation
-                .max_total_tokens
+            let early = crate::goal::is_early(sh.agent(), &b.goal_id, b.epoch, seq, &d).await.unwrap_or(false);
+            crate::goal::activation_budget(&crate::goal::effective_budget(&goal, &d), &d, early).max_total_tokens
         }
     }
 }
@@ -830,6 +832,11 @@ fn render_builtin(
     if let Some(n) = open.budget.max_total_tokens {
         b.push_str(&format!(" activation_max_tokens=\"{n}\""));
     }
+    if open.early {
+        // One of the goal's first activations: a larger budget, outside the
+        // period's.
+        b.push_str(" activation_early=\"true\"");
+    }
     if let Some(n) = open.budget.max_runs {
         b.push_str(&format!(" activation_max_runs=\"{n}\""));
     }
@@ -970,9 +977,10 @@ pub(super) async fn opening(
         }
     }
     let works = works_of(sh, goal, &st).await?;
-    let mut activation_budget = budget.activation.clone();
+    let early = crate::goal::is_early(sh.agent(), &goal.goal_id, st.epoch, seq, &d).await?;
+    let mut activation_budget = crate::goal::activation_budget(&budget, &d, early);
     let caps = super::consolidation::caps(sh);
-    if caps.consolidation {
+    if caps.consolidation && !early {
         // Every model entry of the consolidation Goal (scheduled, created,
         // manual, answer) stays inside what the period has left.
         if let (Some(max), Some(period)) = (activation_budget.max_total_tokens, budget.period.max_total_tokens) {
@@ -994,6 +1002,7 @@ pub(super) async fn opening(
         context,
         worklog_offset,
         budget: activation_budget,
+        early,
         absorbed: Vec::new(),
     };
     let jobs = sh.agent().goals().jobs(&goal.goal_id).await?;
@@ -1231,6 +1240,7 @@ pub(super) async fn close_activation(sh: &Shared, s: &mut Session, end: TurnEnd<
     st.usage.activations += 1;
     st.usage.work_tokens = used.works;
     st.usage.job_tokens = used.jobs;
+    st.usage.early_tokens = used.early;
     st.consecutive_no_action = if decision == ActivationDecision::NoAction {
         st.consecutive_no_action.saturating_add(1)
     } else {
