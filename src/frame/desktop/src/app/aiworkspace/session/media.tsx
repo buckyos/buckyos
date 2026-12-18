@@ -97,12 +97,13 @@ function follow(session: SessionUi, el: HTMLMediaElement, entityId: string, bloc
   const state = session.media.get(entityId)
   if (!state) return
   const target = targetPosition(state, session.tRel())
-  if (!state.playing) {
+  const speed = session.media.speed()
+  if (!state.playing || speed === 0) {
     if (!el.paused) el.pause()
     if (Math.abs(el.currentTime * 1000 - target) > SOFT_MS) el.currentTime = target / 1000
     return
   }
-  const c = correction(el.currentTime * 1000, target, state.rate)
+  const c = correction(el.currentTime * 1000, target, state.rate * speed)
   if (c.seek !== undefined) el.currentTime = c.seek / 1000
   if (Math.abs(el.playbackRate - c.playbackRate) > 1e-3) el.playbackRate = c.playbackRate
   if (el.paused) el.play().then(() => blocked(false), () => blocked(true))

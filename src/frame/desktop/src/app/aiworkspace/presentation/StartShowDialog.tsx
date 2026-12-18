@@ -26,7 +26,7 @@ export function StartShowDialog({ initialPathId, initialStepId, onClose, onStart
   const [stepId, setStepId] = useState(initialStepId ?? '')
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [leaving, setLeaving] = useState<{ unsaved: number; attention: number; memoryOnly: number } | null>(null)
+  const [leaving, setLeaving] = useState<{ memoryOnly: number; items: number } | null>(null)
   const [kind, setKind] = useState<'local' | 'session'>('local')
   const version = useVersion(`e:${pathId}`)
   const load = useCallback(() => (pathId ? store.session.read<KeyedContent<ShowPathPayload>>(pathId).then((r) => r.content.payload) : Promise.resolve(null)), [store, pathId])
@@ -45,7 +45,7 @@ export function StartShowDialog({ initialPathId, initialStepId, onClose, onStart
       setBusy(t('aiworkspace.presentation.start.savingEdits'))
       const left = await store.prepareLeave()
       setBusy(null)
-      if (left.unsaved + left.attention + left.memoryOnly > 0) { setLeaving(left); return }
+      if (left.items > 0) { setLeaving(left); return }
     }
     setBusy(live && writer && !offline ? t('aiworkspace.presentation.start.preparingClone') : t('aiworkspace.presentation.start.starting'))
     try {
@@ -102,7 +102,8 @@ export function StartShowDialog({ initialPathId, initialStepId, onClose, onStart
             )}
             {leaving && (
               <div className="aiws-warning" data-testid="aiws-start-pending">
-                {t('aiworkspace.presentation.start.pending', { count: leaving.unsaved + leaving.attention + leaving.memoryOnly })}
+                {t('aiworkspace.presentation.start.pending', { count: leaving.items })}
+                {leaving.memoryOnly > 0 && <div>{t('aiworkspace.shell.leave.memoryOnly', { count: leaving.memoryOnly })}</div>}
                 <div className="aiws-dialog-actions">
                   <button type="button" onClick={() => { setLeaving(null); void go(true) }}>{t('aiworkspace.presentation.start.anyway')}</button>
                   <button type="button" onClick={onClose}>{t('aiworkspace.common.cancel')}</button>

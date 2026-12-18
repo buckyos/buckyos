@@ -326,7 +326,7 @@ export function StepList({ pictures, steps, index, stage, disabled, onPick, item
               style={{ top: item.start }} onClick={() => onPick(step)}>
               <span className="aiws-show-step-n">{item.index + 1}</span>
               <StepPicture pictures={pictures} step={step} stage={stage} />
-              <span className="aiws-show-step-title">{step.title}<small className="aiws-muted">{kind(step)}</small></span>
+              <span className="aiws-show-step-title"><bdi>{step.title}</bdi><small className="aiws-muted">{kind(step)}</small></span>
             </button>
           )
         })}

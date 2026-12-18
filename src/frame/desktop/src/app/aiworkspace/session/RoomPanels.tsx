@@ -73,7 +73,7 @@ export function SaidPanel({ log, counts, named, testId }: { log: RoomReaction[];
               <Person name={named && r.name ? r.name : '·'} small />
               <span className="aiws-session-said-body">
                 <span className="aiws-muted">{r.own ? t('aiworkspace.session.side.you') : named && r.name ? r.name : t('aiworkspace.session.side.someone')}<time>{clockText(r.t)}</time></span>
-                <span>{r.symbol ? `${r.symbol}${r.text ? ` ${r.text}` : ''}` : r.text}</span>
+                <span dir="auto">{r.symbol ? `${r.symbol}${r.text ? ` ${r.text}` : ''}` : r.text}</span>
               </span>
             </li>
           ))}

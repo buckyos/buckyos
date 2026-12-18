@@ -129,6 +129,7 @@ export function PointerLayer({ active, onMove }: { active: boolean; onMove: (p: 
   const raf = useRef(0)
   useEffect(() => {
     if (!active) return
+    const layer = canvasRef.current
     const paint = () => {
       const canvas = canvasRef.current
       if (!canvas) return
@@ -161,7 +162,11 @@ export function PointerLayer({ active, onMove }: { active: boolean; onMove: (p: 
       raf.current = requestAnimationFrame(paint)
     }
     raf.current = requestAnimationFrame(paint)
-    return () => cancelAnimationFrame(raf.current)
+    return () => {
+      cancelAnimationFrame(raf.current)
+      trail.current = []
+      layer?.getContext('2d')?.clearRect(0, 0, layer.width, layer.height)
+    }
   }, [active])
   return (
     <canvas

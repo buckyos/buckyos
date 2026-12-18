@@ -7,7 +7,7 @@
 import { useWorkspaceEvent } from '../ui/window'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
-  ChevronLeft, ChevronRight, Copy, Eraser, ExternalLink, LayoutPanelLeft, Link2, LogOut, MoreHorizontal, MousePointer2, NotebookText, Pencil, RotateCcw, Square, Trash2, Undo2,
+  ChevronLeft, ChevronRight, Copy, Eraser, ExternalLink, LayoutPanelLeft, Link2, LogOut, MoreHorizontal, MousePointer2, NotebookText, Pencil, RotateCcw, Square, Trash2, Undo2, X,
 } from 'lucide-react'
 import type { AiwsClient } from '../api/client'
 import { describeError } from '../api/session'
@@ -24,7 +24,7 @@ import { fitStage, playable, resolveSteps } from './model'
 import { NotesPanel } from './NotesPanel'
 import { InkLayer, PointerLayer, type InkStroke, type MarkTool } from './overlays'
 import { clearActiveShow, prompterLink, saveActiveShow, ShowRelay } from './relay'
-import { FullscreenMenu, LiveBrand, LiveDialog, LiveShell, Tool, useLiveLayout, type LiveChrome } from './shell'
+import { FullscreenMenu, leaveFullscreen, LiveBrand, LiveDialog, LiveShell, Tool, useLiveLayout, type LiveChrome } from './shell'
 import { StageCanvas } from './StageCanvas'
 import { Darkroom, Filmstrip, StepList, StepPictures } from './thumbs'
 import { useTarget } from './useTarget'
@@ -133,6 +133,7 @@ function StageRunning({ session, client, onExit, controller, path }: { session: 
   const [filmChoice, setFilmChoice] = useState(true)
   const [problem, setProblem] = useState<string | null>(null)
   const [copied, setCopied] = useState<'yes' | 'failed' | null>(null)
+  const [screenProblem, setScreenProblem] = useState<string | null>(null)
   const [pictures] = useState(() => new StepPictures())
   const relayRef = useRef<ShowRelay | null>(null)
   const startedAt = session.start?.started_at ?? ''
@@ -183,7 +184,8 @@ function StageRunning({ session, client, onExit, controller, path }: { session: 
       if (!key) return
       event.preventDefault()
       if (key !== 'escape') { run(key); return }
-      if (side && !console) setSideChoice(false)
+      if (document.fullscreenElement) void leaveFullscreen()
+      else if (side && !console) setSideChoice(false)
       else if (tool !== 'none') setTool('none')
       else if (controller.snapshot().free) run('back')
       else exit()
@@ -224,9 +226,11 @@ function StageRunning({ session, client, onExit, controller, path }: { session: 
       const details = await (window as unknown as { getScreenDetails: () => Promise<{ screens: { isPrimary: boolean }[]; currentScreen: unknown }> }).getScreenDetails()
       const other = details.screens.find((s) => !s.isPrimary) ?? details.currentScreen
       await rootRef.current?.requestFullscreen({ screen: other } as FullscreenOptions)
+      setSideChoice(false)
       setChrome('over')
+      setScreenProblem(null)
     } catch (error) {
-      store.notify('error', t('aiworkspace.presentation.show.otherScreenFailed', { detail: describeError(error) }))
+      setScreenProblem(t('aiworkspace.presentation.show.otherScreenFailed', { detail: describeError(error) }))
     }
   }
 
@@ -260,7 +264,7 @@ function StageRunning({ session, client, onExit, controller, path }: { session: 
   const top = (
     <>
       <LiveBrand />
-      <b className="aiws-live-title" title={path.title ?? undefined}>{path.title || t('aiworkspace.presentation.show.title')}</b>
+      <b className="aiws-live-title" dir="auto" title={path.title ?? undefined}>{path.title || t('aiworkspace.presentation.show.title')}</b>
       <span className="aiws-grow" />
       {problem && <span className="aiws-live-chip is-warning" role="status">{t('aiworkspace.presentation.show.prompterTroubleShort')}</span>}
       {console && !layout.phone && status}
@@ -294,9 +298,9 @@ function StageRunning({ session, client, onExit, controller, path }: { session: 
       </div>
       <div className="aiws-live-group is-end">
         {!tiny && <Tool label={t('aiworkspace.presentation.show.notes')} title={t('aiworkspace.presentation.show.notesTitle')} on={side} icon={<NotebookText size={18} />} testId="aiws-show-notes" onClick={() => setSideChoice(!side)} />}
-        {!narrow && <Tool label={t('aiworkspace.presentation.show.console')} on={console} icon={<LayoutPanelLeft size={18} />} testId="aiws-show-console" onClick={() => setChrome(console ? 'over' : 'full')} />}
+        {!narrow && <Tool label={t('aiworkspace.presentation.show.console')} on={console} icon={<LayoutPanelLeft size={18} />} testId="aiws-show-console" onClick={() => { if (!console) setSideChoice(null); setChrome(console ? 'over' : 'full') }} />}
         {!narrow && <Tool label={t('aiworkspace.presentation.show.copyLink')} title={linkTitle} icon={<Link2 size={18} />} testId="aiws-show-link" disabled={!link} onClick={() => { copyLink(); setDialog('link') }} />}
-        {!layout.phone && <FullscreenMenu chrome={chrome} setChrome={setChrome} root={() => rootRef.current} console prefix="aiws-show" rest={chrome} consoleChrome="full" pictureChrome="over" />}
+        {!layout.phone && <FullscreenMenu chrome={chrome} setChrome={setChrome} root={() => rootRef.current} console prefix="aiws-show" rest={chrome} consoleChrome="full" pictureChrome="over" onPicture={() => setSideChoice(false)} />}
         {!console && !layout.phone && <><span className="aiws-live-sep" />{status}</>}
         <button type="button" className="aiws-tool aiws-tool-text aiws-show-exit" aria-label={layout.phone ? t('aiworkspace.presentation.show.exit') : undefined} title={t('aiworkspace.presentation.show.exitTitle')} data-testid="aiws-show-exit" onClick={exit}>
           <LogOut size={17} aria-hidden="true" className="aiws-live-flip" />{!layout.phone && <span>{t('aiworkspace.presentation.show.exit')}</span>}
@@ -315,6 +319,12 @@ function StageRunning({ session, client, onExit, controller, path }: { session: 
         </div>
       )}
       {problem && !console && <div className="aiws-show-trouble aiws-live-float is-quiet" role="alert" data-testid="aiws-show-trouble">{t('aiworkspace.presentation.show.prompterTrouble', { detail: problem })}</div>}
+      {screenProblem && (
+        <div className="aiws-show-trouble aiws-live-float" role="alert" data-testid="aiws-show-screen-problem">
+          <span>{screenProblem}</span>
+          <button type="button" className="aiws-tool aiws-tool-small" aria-label={t('aiworkspace.common.close')} onClick={() => setScreenProblem(null)}><X size={16} aria-hidden="true" /></button>
+        </div>
+      )}
     </>
   )
   return (

@@ -6,7 +6,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { Page } from '@playwright/test'
-import { core, expect, mainMenu, openCanvas, openStatus, test, wishStep, zoomIn, type Api } from './fixtures'
+import { core, expect, mainMenu, openCanvas, openStatus, test, wishStep, workspaceWindow, zoomIn, type Api } from './fixtures'
 
 const ALICE = 'tok-alice'
 const BOB = 'tok-bob'
@@ -82,7 +82,8 @@ test('§15-1 an action registered for the collaboration zone shows there and in 
 test('§15-2 the main menu: groups only on its first level (at most nine, no scrolling in a 480px-high window), at most twelve entries below', async ({ page, api }) => {
   const ws = await api.demo(ALICE, 'quarterly', `f02 ${Date.now()}`)
   await openCanvas(page, ALICE, ws.workspace_id)
-  await page.getByTestId('aiws-root').evaluate((root) => { root.style.height = '480px'; root.style.flex = 'none' })
+  const aiwsRoot = workspaceWindow(page, ws.workspace_id).getByTestId('aiws-root')
+  await aiwsRoot.evaluate((root) => { root.style.height = '480px'; root.style.flex = 'none' })
   await page.waitForTimeout(300)
   await page.getByTestId('aiws-main-menu').click()
   const list = page.getByTestId('aiws-main-menu-list')
@@ -90,7 +91,7 @@ test('§15-2 the main menu: groups only on its first level (at most nine, no scr
   const ids = await rows.evaluateAll((els) => els.map((el) => el.getAttribute('data-testid')))
   expect(ids).toEqual(['aiws-menu-workspace', 'aiws-menu-surface', 'aiws-menu-insert', 'aiws-menu-edit', 'aiws-menu-view', 'aiws-menu-collab', 'aiws-menu-data-mode', 'aiws-menu-help'])
   expect(ids.length).toBeLessThanOrEqual(9)
-  const root = (await page.getByTestId('aiws-root').boundingBox())!
+  const root = (await aiwsRoot.boundingBox())!
   const box = (await list.boundingBox())!
   expect(box.y + box.height).toBeLessThanOrEqual(root.y + root.height)
   expect(await list.evaluate((el) => el.scrollHeight <= el.clientHeight + 1)).toBe(true)
@@ -112,14 +113,15 @@ test('§15-2 the main menu: groups only on its first level (at most nine, no scr
 test('§4.1.2 in a narrow window the third level of the menu stays reachable (to the left, or moved in over the menus above)', async ({ page, api }) => {
   const ws = await api.demo(ALICE, 'quarterly', `f02n ${Date.now()}`)
   await openCanvas(page, ALICE, ws.workspace_id)
+  const aiwsRoot = workspaceWindow(page, ws.workspace_id).getByTestId('aiws-root')
   for (const width of [768, 390]) {
-    await page.getByTestId('aiws-root').evaluate((root, w) => { root.style.width = `${w}px`; root.style.flex = 'none' }, width)
+    await aiwsRoot.evaluate((root, w) => { root.style.width = `${w}px`; root.style.flex = 'none' }, width)
     await page.waitForTimeout(400)
     await mainMenu(page, 'aiws-menu-view', 'aiws-menu-panels', 'aiws-menu-side-annotations')
     await expect(page.locator('[data-testid="aiws-side-panel"][data-tab="annotations"]')).toBeVisible()
     await page.getByTestId('aiws-side-close').click()
     await mainMenu(page, 'aiws-menu-insert', 'aiws-menu-import-file')
-    const root = (await page.getByTestId('aiws-root').boundingBox())!
+    const root = (await aiwsRoot.boundingBox())!
     const pdf = (await page.getByTestId('aiws-menu-import-pdf').boundingBox())!
     expect(pdf.x).toBeGreaterThanOrEqual(root.x)
     expect(pdf.x + pdf.width).toBeLessThanOrEqual(root.x + root.width)
@@ -134,12 +136,13 @@ test('§4.3 the tool selection zone: design / run in the pointer group (on a flo
   const pointerGroup = bar.locator(':scope > .aiws-tool-group').first()
   await expect(pointerGroup.getByTestId('aiws-run-toggle')).toBeVisible()
   await expect(page.getByTestId('aiws-view-toolbar').getByTestId('aiws-run-toggle')).toHaveCount(0)
-  await page.getByTestId('aiws-root').evaluate((root) => { root.style.height = '480px'; root.style.flex = 'none' })
+  const aiwsRoot = workspaceWindow(page, ws.workspace_id).getByTestId('aiws-root')
+  await aiwsRoot.evaluate((root) => { root.style.height = '480px'; root.style.flex = 'none' })
   await expect(bar).toHaveAttribute('data-hidden', /^[1-9]/)
   expect(await bar.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(0)
   for (const id of ['aiws-tool-pointer', 'aiws-run-toggle', 'aiws-tool-pen', 'aiws-tool-catalog', 'aiws-undo', 'aiws-redo']) await expect(bar.getByTestId(id)).toBeVisible()
   await expect(bar.getByTestId('aiws-tool-insert-note')).toHaveCount(0)
-  await page.getByTestId('aiws-root').evaluate((root) => { root.style.height = '' })
+  await aiwsRoot.evaluate((root) => { root.style.height = '' })
   await expect(bar.getByTestId('aiws-tool-insert-note')).toBeVisible()
   await expect(bar).not.toHaveAttribute('data-hidden')
 })

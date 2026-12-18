@@ -60,6 +60,7 @@ export function LiveStage(props: LiveStageProps) {
   // read ahead: the next step's page has its colour the moment it is on stage
   useTarget(store, next)
   const lastPointer = useRef(0)
+  const lastWait = useRef(0)
   const lastCamera = useRef(0)
   const stageFree = snap.stage.free === true
   const drives = useRef(presenter)
@@ -86,11 +87,9 @@ export function LiveStage(props: LiveStageProps) {
     return () => { offChange(); offSettle() }
   }, [presenter, stageFree, onStage, channel, path.stage])
 
-  const onPointer = (p: { x: number; y: number } | null) => {
+  const sendPointer = (p: { x: number; y: number } | null) => {
     if (!channel) return
-    const now = performance.now()
-    if (p && now - lastPointer.current < POINTER_MS) return
-    lastPointer.current = now
+    lastPointer.current = performance.now()
     const el = rootRef.current
     let data: { x: number; y: number } | null = null
     if (p && el) {
@@ -99,11 +98,21 @@ export function LiveStage(props: LiveStageProps) {
     }
     void channel.call('session.sample', { kind: 'pointer', data, t_rel_ms: channel.tRel() }).catch(() => undefined)
   }
+  const onPointer = (p: { x: number; y: number } | null) => {
+    if (!channel) return
+    window.clearTimeout(lastWait.current)
+    const wait = lastPointer.current + POINTER_MS - performance.now()
+    if (p && wait > 0) { lastWait.current = window.setTimeout(() => sendPointer(p), wait); return }
+    sendPointer(p)
+  }
   // the pointer leaves everyone's stage with the tool; a terminal that lost the control sends nothing any more
   const pointing = presenter && tool === 'pointer'
   useEffect(() => {
     if (!pointing || !channel) return
-    return () => { if (drives.current) void channel.call('session.sample', { kind: 'pointer', data: null }).catch(() => undefined) }
+    return () => {
+      window.clearTimeout(lastWait.current)
+      if (drives.current) void channel.call('session.sample', { kind: 'pointer', data: null }).catch(() => undefined)
+    }
   }, [pointing, channel])
 
   const board = useBoard(store)
@@ -248,7 +257,7 @@ function Flying({ r, named, at }: { r: FlyingReaction; named: boolean; at: { x: 
   // it has been in the air since it was given, not since it is shown here
   const [delay] = useState(() => `${-Math.max(0, Math.round(performance.now() - r.at))}ms`)
   if (r.kind === 'danmaku') {
-    return <div className="aiws-session-danmaku" data-testid="aiws-session-danmaku" style={{ top: `${6 + (r.id % 6) * 7}%`, animationDelay: delay }}>{named && r.name ? <b>{r.name}</b> : null}{r.text}</div>
+    return <div className="aiws-session-danmaku" data-testid="aiws-session-danmaku" style={{ top: `${6 + (r.id % 6) * 7}%`, animationDelay: delay }}>{named && r.name ? <b>{r.name}</b> : null}<bdi>{r.text}</bdi></div>
   }
   if (at) return <div className="aiws-session-feedback" data-testid="aiws-session-feedback" style={{ left: at.x, top: at.y, animationDelay: delay }}>{r.symbol ?? '●'}</div>
   return <div className="aiws-session-feedback is-corner" data-testid="aiws-session-feedback" style={{ animationDelay: delay }}>{r.symbol ?? '●'}{r.text ? ` ${r.text}` : ''}</div>

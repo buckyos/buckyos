@@ -11,6 +11,7 @@
  * Outside a session (the courseware) it shows the question and binds the feeds it will read. */
 
 import { useEffect, useMemo, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { describeError } from '../../api/session'
 import type { Json, KeyedContent, QueryRow, TableSourceContent } from '../../api/types'
 import { randomId } from '../../api/ids'
@@ -87,22 +88,27 @@ function ChoiceStatic(context: RenderContext) {
   const answers = (responses ?? []).filter((r) => text(r, 'task_id') === taskId && text(r, 'state') === 'submitted')
   const counts = config.options.map((_, i) => answers.filter((r) => answerOf(r).includes(i)).length)
   const shared = reviewer ? null : sharedOf(result)
+  const own = (mine ?? []).some((r) => text(r, 'task_id') === taskId)
+  const sheet = session && task && text(task, 'state') === 'open' && session.mayInteract && (text(task, 'mode') !== 'assigned' || own) ? session.answerSheet : null
+  const options = (
+    <ol className="aiws-classroom-options">
+      {config.options.map((o, i) => (
+        <li key={i} className={result && answerOf(result).includes(i) ? 'is-correct' : ''}>
+          <span className="aiws-classroom-letter">{letter(i)}</span><span className="aiws-grow">{o}</span>
+          {reviewer && taskId && <span className="aiws-classroom-count" data-testid={`aiws-choice-count-${i}`}>{counts[i]}</span>}
+          <Share shared={shared} i={i} />
+        </li>
+      ))}
+    </ol>
+  )
   return (
     <div className="aiws-classroom aiws-classroom-choice" data-testid={`aiws-choice-${context.cell.entity_id}`} data-task={taskId ?? undefined} data-state={task ? text(task, 'state') : 'none'}>
       <div className="aiws-classroom-question">{config.question || <span className="aiws-muted">{t('aiworkspace.session.choice.noQuestion')}</span>}</div>
       {session && session.role === 'audience' && !session.replay
-        ? <Answer context={context} config={config} task={task} mine={mine} shared={shared} />
-        : (
-          <ol className="aiws-classroom-options">
-            {config.options.map((o, i) => (
-              <li key={i} className={result && answerOf(result).includes(i) ? 'is-correct' : ''}>
-                <span className="aiws-classroom-letter">{letter(i)}</span><span className="aiws-grow">{o}</span>
-                {reviewer && taskId && <span className="aiws-classroom-count" data-testid={`aiws-choice-count-${i}`}>{counts[i]}</span>}
-                <Share shared={shared} i={i} />
-              </li>
-            ))}
-          </ol>
-        )}
+        ? sheet
+          ? <>{options}{createPortal(<div className="aiws-classroom aiws-classroom-choice aiws-classroom-sheet"><div className="aiws-classroom-question">{config.question}</div><Answer context={context} config={config} task={task} mine={mine} shared={shared} /></div>, sheet)}</>
+          : <Answer context={context} config={config} task={task} mine={mine} shared={shared} />
+        : options}
       {result && <div className="aiws-classroom-result" data-testid="aiws-choice-result">{t('aiworkspace.session.choice.published', { answer: answerOf(result).map(letter).join(', ') || text(result, 'content') })}</div>}
       {task && <div className="aiws-muted aiws-classroom-meta" data-testid="aiws-choice-meta">{t(TASK_MODE_KEY[text(task, 'mode')] ?? TASK_MODE_KEY.open)} · {t(TASK_STATE_KEY[text(task, 'state')] ?? TASK_STATE_KEY.open)}{text(task, 'picked') ? ` · ${t('aiworkspace.session.choice.picked', { names: text(task, 'picked') })}` : ''} · {t('aiworkspace.session.choice.answered', { count: Number(task.values.answered ?? 0) })}</div>}
       {presenting && <Controls context={context} config={config} task={task} answers={answers} responses={responses ?? []} blockTasks={blockTasks} counts={counts} />}

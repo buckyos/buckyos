@@ -420,7 +420,7 @@ function NoteStatic(context: RenderContext) {
 function NoteEditorView(context: RenderContext) {
   const onCanvas = useOnFreeCanvas()
   if (!context.source) return null
-  return <NoteEditor entityId={context.source.entity_id} entity={context.source} readOnly={context.readOnlyReason !== null} startEditing={onCanvas} free={onCanvas} rotated={!!context.cell.placement?.rotation} intentKey={context.view === 'canvas' ? context.cell.entity_id : undefined} />
+  return <NoteEditor entityId={context.source.entity_id} entity={context.source} readOnly={context.readOnlyReason !== null} startEditing={onCanvas || context.mode === 'show'} free={onCanvas} rotated={!!context.cell.placement?.rotation} intentKey={context.view === 'canvas' ? context.cell.entity_id : undefined} />
 }
 
 /** A guest signs its notes with the name it chose, as its annotations (the principal stays `author`). */

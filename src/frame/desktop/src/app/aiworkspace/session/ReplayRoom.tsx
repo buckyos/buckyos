@@ -66,13 +66,23 @@ export function ReplayRoom({ path, channel, welcome, roomState, onLeave }: { sto
   const [saving, setSaving] = useState(false)
   // what the room knows now (the welcome may be from before the end)
   const [saved, setSaved] = useState(false)
-  const state: SessionInfo['state'] = saved ? 'archived' : roomState === 'live' || roomState === 'prepared' ? 'ended' : roomState
   const [fresh, setFresh] = useState<SessionInfo | null>(null)
+  const [look, setLook] = useState(0)
+  const known = fresh && fresh.state !== 'live' && fresh.state !== 'prepared' ? fresh.state : null
+  const state: SessionInfo['state'] = saved ? 'archived' : known ?? (roomState === 'live' || roomState === 'prepared' ? 'ended' : roomState)
   useEffect(() => {
     let alive = true
     channel.api.get().then((info) => { if (alive) setFresh(info) }, () => undefined)
     return () => { alive = false }
-  }, [channel, state])
+  }, [channel, saved, look])
+  useEffect(() => {
+    if (state !== 'ended') return
+    const again = () => { if (document.visibilityState === 'visible') setLook((n) => n + 1) }
+    const timer = window.setInterval(again, 15_000)
+    window.addEventListener('focus', again)
+    document.addEventListener('visibilitychange', again)
+    return () => { window.clearInterval(timer); window.removeEventListener('focus', again); document.removeEventListener('visibilitychange', again) }
+  }, [state])
   const info = fresh ?? welcome.session
   useEffect(() => {
     let alive = true
@@ -123,7 +133,7 @@ export function ReplayRoom({ path, channel, welcome, roomState, onLeave }: { sto
   const top = (
     <>
       <LiveBrand />
-      <b className="aiws-session-title-text" title={welcome.session.title}>{welcome.session.title}</b>
+      <b className="aiws-session-title-text" dir="auto" title={welcome.session.title}>{welcome.session.title}</b>
       <span className={`aiws-session-state is-${state}`} data-testid="aiws-session-replay-state">{t(STATE_KEY[state])}</span>
       {info.archive && !info.archive.complete && <span className="aiws-session-state is-warning" data-testid="aiws-session-incomplete">{t('aiworkspace.session.replay.incomplete')}</span>}
       {!layout.phone && expiry}
@@ -205,7 +215,7 @@ function ReplayStage({ loaded, path, snap, live }: { loaded: Loaded; path: ShowP
   })
   const ui = useMemo<SessionUi>(() => ({
     ...live, replay: true, mayInteract: false, room: null, following: () => true, tRel: () => head.now(),
-    media: { get: (id) => engine.mediaAt(head.now(), id), subscribe: head.subscribe },
+    media: { get: (id) => engine.mediaAt(head.now(), id), subscribe: head.subscribe, speed: () => (head.playing ? head.speed : 0) },
   }), [live, engine, head])
   return (
     <SessionContext.Provider value={ui}>

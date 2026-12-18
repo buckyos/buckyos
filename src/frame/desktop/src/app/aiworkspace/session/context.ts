@@ -29,7 +29,8 @@ export interface SessionUi {
   /** The demonstration time now (replay: the playhead). */
   tRel: () => number
   /** The presenter's playback of each media Block (§7.3.2): live from the room, in a replay from the time line. */
-  media: { get(entityId: string): MediaState | undefined; subscribe(listener: () => void): () => void }
+  media: { get(entityId: string): MediaState | undefined; subscribe(listener: () => void): () => void; speed(): number }
+  answerSheet: HTMLElement | null
 }
 
 export const SessionContext = createContext<SessionUi | null>(null)

@@ -10,7 +10,7 @@
 .aiws-root .aiws-show-empty > button { align-self: flex-start; min-height: 40px; padding: 0 16px; border-radius: 8px; }
 .aiws-stage-canvas { position: absolute; inset: 0; overflow: hidden; background: var(--aiws-stage-letterbox, #fff); }
 .aiws-stage-layer { position: absolute; inset: 0; visibility: hidden; }
-.aiws-stage-layer.is-active { visibility: visible; }
+.aiws-stage-layer.is-active { visibility: inherit; }
 .aiws-stage-canvas .aiws-canvas { background: var(--aiws-stage-bg, #fff); background-image: none; cursor: default; transition: background-color 150ms ease; }
 .aiws-stage-canvas.is-passive .aiws-canvas, .aiws-stage-canvas.is-still .aiws-canvas { pointer-events: none; }
 .aiws-stage-canvas.is-still .aiws-session-unmute { pointer-events: auto; }

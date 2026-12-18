@@ -34,7 +34,7 @@ function touchScreen(): boolean {
 /** The media addresses a browser elsewhere would use (the loopback one is for the host itself). */
 export function mediaHosts(welcome: Welcome): string {
   const service = welcome.session.voice_service
-  return (service?.hosts ?? []).filter((h) => !h.startsWith('127.') && !h.startsWith('[::1]')).join(', ') || `UDP ${service?.port ?? ''}`
+  return (service?.hosts ?? []).filter((h) => !h.startsWith('127.') && !h.startsWith('[::1]')).join(', ') || String(service?.port ?? '')
 }
 
 export interface VoiceUi {
@@ -48,6 +48,7 @@ export interface VoiceUi {
   requested: boolean
   /** Speaking now, but not heard: K others are (Q2). */
   crowded: boolean
+  maxSpeakers: number
   problem: string | null
   notice: string | null
   listenMuted: boolean
@@ -172,7 +173,7 @@ export function useVoice({ channel, welcome, snap, auto }: { channel: SessionCha
   const shown = problem ?? (state && state !== dismissed ? t(state) : null)
 
   return {
-    available, v, connected, allowed, requested: !allowed && mine?.request === true, crowded, problem: shown, notice, listenMuted,
+    available, v, connected, allowed, requested: !allowed && mine?.request === true, crowded, maxSpeakers: max, problem: shown, notice, listenMuted,
     connect,
     disconnect: async () => { await client.stop() },
     setMode: (mode) => { setProblem(null); void client.setMode(mode).then(() => report(client.snapshot().mode)) },

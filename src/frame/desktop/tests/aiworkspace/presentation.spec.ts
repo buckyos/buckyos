@@ -7,7 +7,7 @@
 import type { Locator, Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { mainMenu, openCanvas, openPhoneMenu, openWorkspacePage, setCanvasMode, test, expect, type Api } from './fixtures'
+import { desktopLabel, mainMenu, openCanvas, openPhoneMenu, openWorkspacePage, setCanvasMode, test, expect, workspaceOrigin, workspaceWindow, type Api } from './fixtures'
 
 const ALICE = 'tok-alice'
 const BOB = 'tok-bob'
@@ -119,7 +119,7 @@ async function activeShow(page: Page, workspaceId: string): Promise<{ start: { s
   return page.evaluate((id) => JSON.parse(window.sessionStorage.getItem(`aiworkspace.active-show:${id}`) ?? 'null'), workspaceId)
 }
 
-async function pathOf(api: Api, workspaceId: string, pathId = 'path-intro'): Promise<{ steps: { id: string; target: { kind: string; entity_id: string }; transition?: string; enabled?: boolean }[]; stage: { w: number; h: number } }> {
+async function pathOf(api: Api, workspaceId: string, pathId = 'path-intro'): Promise<{ title?: string; steps: { id: string; target: { kind: string; entity_id: string }; transition?: string; enabled?: boolean }[]; stage: { w: number; h: number } }> {
   return (await api.read(ALICE, workspaceId, pathId)).content.payload
 }
 
@@ -176,14 +176,28 @@ test('P3-01b the editor builds a path from the UI: new path, Frames, the current
   await expect(page.getByTestId('aiws-path-steps').getByRole('option')).toHaveCount(3)
 })
 
-test('P3-02 changing the stage aspect brings the Frames of the path to it in one undoable commit', async ({ page, api }) => {
+test('P3-02 changing the stage aspect brings the Frames of the path to it in one undoable commit; the question lists them once and names the other paths that show them (演示 UI 改版 C3); deleting a path asks in the page', async ({ page, api }) => {
   const ws = await showWorkspace(api, `p3-02 ${Date.now()}`)
   await openCanvas(page, ALICE, ws.workspace_id)
   await setCanvasMode(page, 'presentation_edit')
+  await expect(page.getByTestId('aiws-path-select')).toHaveValue('path-intro')
+  // 问题 a second time in the path: still one Frame to reshape
+  await page.getByTestId('aiws-path-add-frame').selectOption('frame2')
+  await expect(page.getByTestId('aiws-path-steps').getByRole('option')).toHaveCount(6)
   const head = await api.headSeq(ALICE, ws.workspace_id)
   await page.getByTestId('aiws-path-stage').selectOption('4:3')
-  await expect(page.getByTestId('aiws-path-stage-confirm')).toBeVisible()
-  await page.getByTestId('aiws-path-stage-apply').click()
+  const ask = page.getByTestId('aiws-path-stage-confirm')
+  await expect(ask).toContainText('3 个 Frame')
+  await expect(ask.locator('li')).toHaveText(['封面（也用在：首次使用）', '问题', '总结'])
+  await expect(ask).toContainText('也用在其他路径的 Frame，在那些路径里会一起改变')
+  await shot(page, 'p3-02-stage-question')
+  // cancelled: nothing written, the size shown is the old one
+  await page.getByTestId('aiws-path-stage-confirm-cancel').click()
+  await expect(ask).toHaveCount(0)
+  await expect(page.getByTestId('aiws-path-stage')).toHaveValue('16:9')
+  expect(await api.headSeq(ALICE, ws.workspace_id)).toBe(head)
+  await page.getByTestId('aiws-path-stage').selectOption('4:3')
+  await page.getByTestId('aiws-path-stage-confirm-ok').click()
   await expect.poll(async () => (await pathOf(api, ws.workspace_id)).stage).toEqual({ w: 1440, h: 1080 })
   expect(await api.headSeq(ALICE, ws.workspace_id)).toBe(head + 1)
   for (const id of ['frame1', 'frame2', 'frame3']) {
@@ -199,6 +213,18 @@ test('P3-02 changing the stage aspect brings the Frames of the path to it in one
   await page.keyboard.press('Control+z')
   await expect.poll(async () => (await pathOf(api, ws.workspace_id)).stage).toEqual({ w: 1920, h: 1080 })
   expect((await api.read(ALICE, ws.workspace_id, 'frame2')).placement.h).toBe(900)
+
+  // deleting the path asks in the page: cancelled it stays; confirmed it goes, its Frames stay
+  await page.getByTestId('aiws-path-delete').click()
+  const sure = page.getByTestId('aiws-path-delete-confirm')
+  await expect(sure).toContainText('五分钟介绍')
+  await page.getByTestId('aiws-path-delete-confirm-cancel').click()
+  await expect(sure).toHaveCount(0)
+  await expect(page.getByTestId('aiws-path-select')).toHaveValue('path-intro')
+  await page.getByTestId('aiws-path-delete').click()
+  await page.getByTestId('aiws-path-delete-confirm-ok').click()
+  await expect(page.getByTestId('aiws-path-select')).not.toHaveValue('path-intro')
+  expect((await api.read(ALICE, ws.workspace_id, 'frame2')).placement.w).toBe(1600)
 })
 
 test('P3-03 a saved view shows the same content in any window size, only the letterbox differs', async ({ page, api }) => {
@@ -803,4 +829,315 @@ test('P3 stage theme: on a dark page the stage draws its content in the dark the
   expect(await inkLuminance(page.getByTestId('aiws-stage-canvas'))).toBeGreaterThan(0.7)
   expect(await inkLuminance(page.getByTestId('aiws-show-bar'))).toBeGreaterThan(0.7)
   await shot(page, 'p3-theme-dark-page')
+})
+
+/** A browser with two screens (the second one labelled "projector"); `grant` lets the page place windows on them. */
+async function twoScreens(playwright: import('@playwright/test').PlaywrightWorkerArgs['playwright'], grant: boolean) {
+  const browser = await playwright.chromium.launch({ channel: 'chromium', args: ["--screen-info={0,0 1600x900 label='laptop'}{1600,0 1280x720 label='projector'}"] })
+  const context = await browser.newContext({ viewport: { width: 1440, height: 860 } })
+  // which screen the page asked to go fullscreen on
+  await context.addInitScript(() => {
+    const original = Element.prototype.requestFullscreen
+    Element.prototype.requestFullscreen = function (options?: FullscreenOptions) {
+      ;(window as unknown as { __fullscreenOn?: string | null }).__fullscreenOn = (options as { screen?: { label?: string } } | undefined)?.screen?.label ?? null
+      return original.call(this, options)
+    }
+  })
+  const page = await context.newPage()
+  const grantFor = async (workspaceId: string) => {
+    if (!grant) return
+    const { targetInfo } = await (await context.newCDPSession(page)).send('Target.getTargetInfo')
+    await (await browser.newBrowserCDPSession()).send('Browser.setPermission', { permission: { name: 'window-management' }, setting: 'granted', origin: workspaceOrigin(workspaceId), browserContextId: targetInfo.browserContextId })
+  }
+  return { browser, page, grantFor }
+}
+
+test('P3-21 fullscreen and another screen (演示 UI 改版 B6, G2): the console or the picture alone; the private notes go away for the picture; Esc leaves fullscreen before the show and gives the focus back; the step, the notes\' size and place stay', async ({ page, api, playwright }) => {
+  test.setTimeout(180_000)
+  const ws = await showWorkspace(api, `p3-21 ${Date.now()}`)
+  await setKey(api, ws, 'note-live', 'presentation', null)
+  const frame = await api.read(ALICE, ws.workspace_id, 'frame1')
+  const long = Array.from({ length: 80 }, (_, i) => `第 ${i + 1} 段：开场讲稿。`).join('\n')
+  await setKey(api, ws, 'frame1', 'presentation', { ...(frame.content.payload.presentation as Json), notes: long })
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await openCanvas(page, ALICE, ws.workspace_id)
+  await startShow(page)
+  await onStep(page, 's1')
+  const show = page.getByTestId('aiws-show')
+  const fullscreen = () => page.evaluate(() => document.fullscreenElement?.getAttribute('data-testid') ?? null)
+  // the console: the notes made larger and read some way down
+  await page.getByTestId('aiws-show-console').click()
+  await expect(show).toHaveAttribute('data-chrome', 'full')
+  const notes = page.getByTestId('aiws-show-notes-body')
+  await expect(notes).toContainText('第 80 段')
+  await page.getByTestId('aiws-show-notes-larger').click()
+  const font = await notes.evaluate((el) => getComputedStyle(el).fontSize)
+  await notes.hover()
+  await page.mouse.wheel(0, 500)
+  await expect.poll(() => notes.evaluate((el) => el.scrollTop)).toBeGreaterThan(200)
+  const place = await notes.evaluate((el) => el.scrollTop)
+
+  // fullscreen with the console: the notes stay; Esc leaves fullscreen, not the show, and the focus comes back
+  await page.getByTestId('aiws-show-fullscreen').click()
+  await page.getByTestId('aiws-show-full-console').click()
+  await expect.poll(fullscreen).toBe('aiws-show')
+  await expect(show).toHaveAttribute('data-chrome', 'full')
+  await expect(page.getByTestId('aiws-show-notes-panel')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect.poll(fullscreen).toBeNull()
+  await expect(show).toHaveAttribute('data-step', 's1')
+  await expect(page.getByTestId('aiws-show-fullscreen')).toBeFocused()
+  expect(await notes.evaluate((el) => getComputedStyle(el).fontSize)).toBe(font)
+  expect(await notes.evaluate((el) => el.scrollTop)).toBe(place)
+
+  // the picture alone: the notes put away, the controls rest; black has its way back on the stage itself
+  await page.getByTestId('aiws-show-fullscreen').click()
+  await page.getByTestId('aiws-show-full-picture').click()
+  await expect.poll(fullscreen).toBe('aiws-show')
+  await expect(show).toHaveAttribute('data-chrome', 'over')
+  await expect(show).toHaveAttribute('data-side', 'closed')
+  await expect(page.getByTestId('aiws-show-notes-panel')).toBeHidden()
+  await page.mouse.move(700, 300)
+  await expect(show).not.toHaveAttribute('data-awake', 'true', { timeout: 6000 })
+  await expect(page.getByTestId('aiws-show-bar')).toHaveCSS('opacity', '0')
+  await page.keyboard.press('b')
+  await expect(show).toHaveAttribute('data-black', 'true')
+  await page.mouse.move(720, 320)
+  await page.getByTestId('aiws-show-unblack').click()
+  await expect(show).not.toHaveAttribute('data-black', 'true')
+  await page.keyboard.press('ArrowRight')
+  await onStep(page, 's2')
+  // the exit button over the stage: out of fullscreen, the focus back on the control
+  await page.mouse.move(700, 300)
+  await page.getByTestId('aiws-live-exit-full').click()
+  await expect.poll(fullscreen).toBeNull()
+  await expect(show).toHaveAttribute('data-step', 's2')
+  await expect(page.getByTestId('aiws-show-fullscreen')).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(show).toHaveCount(0)
+
+  // another screen: the picture goes fullscreen on the second screen, without the notes
+  const two = await twoScreens(playwright, true)
+  await openWorkspacePage(two.page, ALICE, ws.workspace_id)
+  await two.grantFor(ws.workspace_id)
+  await startShow(two.page)
+  await onStep(two.page, 's1')
+  await two.page.getByTestId('aiws-show-notes').click()
+  await expect(two.page.getByTestId('aiws-show')).toHaveAttribute('data-side', 'open')
+  await two.page.getByTestId('aiws-show-more').click()
+  await two.page.getByTestId('aiws-show-other-screen').click()
+  await expect.poll(() => two.page.evaluate(() => document.fullscreenElement?.getAttribute('data-testid') ?? null)).toBe('aiws-show')
+  expect(await two.page.evaluate(() => (window as unknown as { __fullscreenOn?: string }).__fullscreenOn)).toBe('projector')
+  await expect(two.page.getByTestId('aiws-show')).toHaveAttribute('data-side', 'closed')
+  await two.page.keyboard.press('Escape')
+  await expect.poll(() => two.page.evaluate(() => document.fullscreenElement)).toBeNull()
+  await expect(two.page.getByTestId('aiws-show')).toBeVisible()
+  await two.page.keyboard.press('Escape')
+  await expect(two.page.getByTestId('aiws-show')).toHaveCount(0)
+  await two.browser.close()
+
+  // refused: the show stays on this screen and says why
+  const refused = await twoScreens(playwright, false)
+  await openWorkspacePage(refused.page, ALICE, ws.workspace_id)
+  await startShow(refused.page)
+  await onStep(refused.page, 's1')
+  await refused.page.getByTestId('aiws-show-more').click()
+  await refused.page.getByTestId('aiws-show-other-screen').click()
+  await expect(refused.page.getByTestId('aiws-show-screen-problem')).toContainText('无法放到其他屏幕')
+  expect(await refused.page.evaluate(() => document.fullscreenElement)).toBeNull()
+  await expect(refused.page.getByTestId('aiws-show')).toHaveAttribute('data-step', 's1')
+  await refused.browser.close()
+})
+
+test('P3-22 before the show (演示 UI 改版 G1): an edit still being saved is waited for and the show starts; one that cannot be saved stops the start and is counted; cancel keeps the editing, "start anyway" plays', async ({ page, api }) => {
+  const ws = await showWorkspace(api, `p3-22 ${Date.now()}`)
+  await openCanvas(page, ALICE, ws.workspace_id)
+  await setCanvasMode(page, 'presentation_edit')
+  await expect(page.getByTestId('aiws-path-select')).toHaveValue('path-intro')
+  let mode: 'slow' | 'fail' | 'pass' = 'slow'
+  await page.route('**/kapi/aiworkspace', async (route) => {
+    const body = route.request().postData() ?? ''
+    if (mode === 'pass' || !body.includes('"path-intro"') || !body.includes('doc.commit')) return route.continue()
+    if (mode === 'fail') return route.abort('connectionreset')
+    await new Promise((r) => setTimeout(r, 1500))
+    return route.continue()
+  })
+  const title = page.getByTestId('aiws-path-title')
+
+  // slow: the start waits for it (and says so), then plays; the new name is written
+  await title.fill('改过的名字')
+  await title.press('Tab')
+  await mainMenu(page, 'aiws-menu-collab', 'aiws-top-play')
+  await page.getByTestId('aiws-start-show-go').click()
+  await expect(page.getByTestId('aiws-show')).toBeVisible({ timeout: 30_000 })
+  await expect(page.getByTestId('aiws-start-pending')).toHaveCount(0)
+  expect((await pathOf(api, ws.workspace_id)).title).toBe('改过的名字')
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('aiws-show')).toHaveCount(0)
+
+  // refused: counted, the start waits for a decision; cancel stays in the editor
+  mode = 'fail'
+  await expect(title).toHaveValue('改过的名字')
+  await title.fill('没存上的名字')
+  await title.press('Tab')
+  await mainMenu(page, 'aiws-menu-collab', 'aiws-top-play')
+  await page.getByTestId('aiws-start-show-go').click()
+  const pending = page.getByTestId('aiws-start-pending')
+  await expect(pending).toContainText('还有 1 项修改没有提交', { timeout: 15_000 })
+  await expect(pending).toContainText('1 项输入只在这个窗口的内存中')
+  await expect(page.getByTestId('aiws-start-show-go')).toBeDisabled()
+  await pending.getByRole('button', { name: '取消' }).click()
+  await expect(page.getByTestId('aiws-start-show')).toHaveCount(0)
+  await expect(page.getByTestId('aiws-show')).toHaveCount(0)
+  await mainMenu(page, 'aiws-menu-collab', 'aiws-top-play')
+  await page.getByTestId('aiws-start-show-go').click()
+  await page.getByTestId('aiws-start-pending').getByRole('button', { name: '仍然开始' }).click()
+  await expect(page.getByTestId('aiws-show')).toBeVisible({ timeout: 30_000 })
+  await onStep(page, 's1')
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('aiws-show')).toHaveCount(0)
+  mode = 'pass'
+})
+
+test('P3-23 keys and focus on the local show (演示 UI 改版 I1): a held key turns once, modifiers and an IME leave the stage alone, a tabbed control takes its own key, focus goes back to what opened a layer, a window behind takes no key', async ({ page, api }) => {
+  const ws = await showWorkspace(api, `p3-23 ${Date.now()}`)
+  await setKey(api, ws, 'note-live', 'presentation', null)
+  await openCanvas(page, ALICE, ws.workspace_id)
+  await startShow(page)
+  await onStep(page, 's1')
+  const show = page.getByTestId('aiws-show')
+  // held down, the key repeats: one step
+  await page.keyboard.down('ArrowRight')
+  await page.keyboard.down('ArrowRight')
+  await page.keyboard.down('ArrowRight')
+  await page.keyboard.up('ArrowRight')
+  await onStep(page, 's2')
+  // with a modifier, or while an IME composes, the key is not the stage's
+  for (const key of ['Control+ArrowRight', 'Control+End', 'Meta+ArrowRight', 'Control+b']) await page.keyboard.press(key)
+  await page.evaluate(() => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', isComposing: true, bubbles: true })))
+  await page.waitForTimeout(500)
+  await expect(show).toHaveAttribute('data-step', 's2')
+  await expect(page.getByTestId('aiws-stage-black')).toHaveCount(0)
+  // a control reached with Tab: Space and Enter press it once and do not turn the page
+  const next = page.getByTestId('aiws-show-next')
+  await page.locator('.aiws-show-counter').focus()
+  await page.keyboard.press('Tab')
+  await expect(next).toBeFocused()
+  await expect.poll(() => next.evaluate((el) => el.matches(':focus-visible') && / 4px$/.test(getComputedStyle(el).boxShadow))).toBe(true)
+  // the controls stay while the keyboard is on one of them
+  await page.waitForTimeout(2600)
+  await expect(page.getByTestId('aiws-show')).toHaveAttribute('data-awake', 'true')
+  await expect(next).toBeVisible()
+  await page.keyboard.press('Space')
+  await onStep(page, 's3')
+  await page.keyboard.press('Enter')
+  await onStep(page, 's4')
+  const counter = page.locator('.aiws-show-counter')
+  await counter.focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByTestId('aiws-show-steps-dialog')).toBeVisible()
+  await expect(show).toHaveAttribute('data-step', 's4')
+  expect(await page.evaluate(() => !!document.activeElement?.closest('[data-testid="aiws-show-steps-dialog"]'))).toBe(true)
+  await page.keyboard.press('ArrowRight')
+  await expect(show).toHaveAttribute('data-step', 's4')
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('aiws-show-steps-dialog')).toHaveCount(0)
+  await expect(counter).toBeFocused()
+  await expect(show).toBeVisible()
+  // the menu: opened with the keyboard, Esc closes it and gives the focus back, the show stays
+  const more = page.getByTestId('aiws-show-more')
+  await more.focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByTestId('aiws-show-first')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('aiws-show-first')).toHaveCount(0)
+  await expect(more).toBeFocused()
+  await expect(show).toBeVisible()
+  await expect(show).toHaveAttribute('data-step', 's4')
+  await page.keyboard.press('Home')
+  await onStep(page, 's1')
+
+  // the show in a window behind another one takes no key; brought to the front it does again
+  const win = workspaceWindow(page, ws.workspace_id)
+  await win.getByRole('button', { name: desktopLabel('common.restoreWindow') }).click()
+  const box = (await win.boundingBox())!
+  const list = page.getByTestId('window-aiworkspace')
+  const behind = (await list.boundingBox())!
+  const spot = { x: behind.x + behind.width - 20, y: behind.y + behind.height - 20 }
+  expect(spot.x > box.x + box.width || spot.y > box.y + box.height).toBe(true)
+  await page.mouse.click(spot.x, spot.y)
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('b')
+  await page.waitForTimeout(500)
+  await expect(show).toHaveAttribute('data-step', 's1')
+  await expect(page.getByTestId('aiws-stage-black')).toHaveCount(0)
+  await list.getByRole('button', { name: desktopLabel('common.restoreWindow') }).click()
+  const bar = (await page.getByTestId('window-drag-aiworkspace').boundingBox())!
+  await page.mouse.move(bar.x + 40, bar.y + bar.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(bar.x + 640, bar.y + 500, { steps: 8 })
+  await page.mouse.up()
+  await page.getByTestId(`window-drag-aiws-${ws.workspace_id.slice(3)}`).click({ position: { x: 20, y: 10 } })
+  await page.keyboard.press('ArrowRight')
+  await onStep(page, 's2')
+})
+
+test('P3-24 the local show in unusual windows (演示 UI 改版 I1): right to left, a page zoomed to 200%, half a screen, a long title, a browser without element fullscreen; the notes scroll on their own', async ({ page, api }) => {
+  const ws = await showWorkspace(api, `p3-24 ${Date.now()}`)
+  await setKey(api, ws, 'note-live', 'presentation', null)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await openWorkspacePage(page, ALICE, ws.workspace_id)
+  await page.addInitScript(() => {
+    window.localStorage.setItem('buckyos.prototype.locale.v1', 'ar')
+    Object.defineProperty(Element.prototype, 'requestFullscreen', { value: undefined, configurable: true })
+    Object.defineProperty(Document.prototype, 'fullscreenEnabled', { get: () => false, configurable: true })
+  })
+  await page.reload()
+  await expect(page.getByTestId('aiws-canvas')).toBeVisible({ timeout: 30_000 })
+  expect(await page.evaluate(() => document.documentElement.dir)).toBe('rtl')
+  await setCanvasMode(page, 'presentation_edit')
+  const long = '一个很长很长的演讲路径名字'.repeat(12)
+  await page.getByTestId('aiws-path-title').fill(long)
+  await page.getByTestId('aiws-path-title').press('Tab')
+  await expect.poll(async () => (await pathOf(api, ws.workspace_id)).title).toBe(long)
+  await startShow(page)
+  await onStep(page, 's1')
+  const show = page.getByTestId('aiws-show')
+  await page.getByTestId('aiws-show-console').click()
+  await expect(show).toHaveAttribute('data-chrome', 'full')
+  expect(await page.getByTestId('aiws-show-notes-body').evaluate((el) => getComputedStyle(el.closest('.aiws-live-notes') ?? el).overflowY)).toMatch(/auto|scroll/)
+  await shot(page, 'p3-24-rtl-console')
+  const within = async (width: number, name: string) => {
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0)
+    for (const box of await page.locator('.aiws-live-bottom button, .aiws-live-top button').evaluateAll((els) => els.filter((el) => (el as HTMLElement).offsetParent).map((el) => { const r = el.getBoundingClientRect(); return { id: el.getAttribute('data-testid') ?? el.className, x: r.x, right: r.right } }))) {
+      expect(box.x, `${name} ${box.id}`).toBeGreaterThanOrEqual(0)
+      expect(box.right, `${name} ${box.id}`).toBeLessThanOrEqual(width)
+    }
+    await expect(page.getByTestId('aiws-show-next')).toBeVisible()
+    await expect(page.getByTestId('aiws-show-exit')).toBeVisible()
+    expect(await page.locator('.aiws-live-title').evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true)
+    await shot(page, `p3-24-${name}`)
+  }
+  await within(1440, 'rtl-1440')
+  // a 1280 × 800 window zoomed to 200%, and half of a tablet
+  for (const [width, height, name] of [[640, 400, 'zoom200'], [507, 768, 'split-507']] as const) {
+    await page.setViewportSize({ width, height })
+    await within(width, name)
+  }
+  await page.getByTestId('aiws-show-next').click()
+  await onStep(page, 's2')
+  // no element fullscreen (an iPhone's Safari): the picture alone fills the window, and the way back is there
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.getByTestId('aiws-show-fullscreen').click()
+  await page.getByTestId('aiws-show-full-picture').click()
+  await expect(show).toHaveAttribute('data-chrome', 'over')
+  expect(await page.evaluate(() => document.fullscreenElement)).toBeNull()
+  await expect(page.getByTestId('aiws-show-notes-body')).toBeHidden()
+  expect((await page.locator('.aiws-live-stage').boundingBox())!.width).toBeGreaterThan(1400)
+  await page.keyboard.press('ArrowRight')
+  await onStep(page, 's3')
+  await page.mouse.move(700, 450)
+  await page.getByTestId('aiws-show-console').click()
+  await expect(show).toHaveAttribute('data-chrome', 'full')
+  await expect(page.getByTestId('aiws-show-notes-body')).toBeVisible()
 })

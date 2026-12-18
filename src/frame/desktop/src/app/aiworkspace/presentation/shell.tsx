@@ -131,6 +131,19 @@ export function LiveShell({ rootRef, layout, className = '', data, stage, chrome
     document.addEventListener('fullscreenchange', left)
     return () => document.removeEventListener('fullscreenchange', left)
   }, [chrome, onChrome, rest])
+  const away = chrome !== rest || fullscreen
+  const cameFrom = useRef<HTMLElement | null>(null)
+  useLayoutEffect(() => {
+    const root = rootRef.current
+    if (away) {
+      cameFrom.current ??= root?.querySelector<HTMLElement>('button[data-live-full], [data-live-full] button') ?? null
+      return
+    }
+    const back = cameFrom.current
+    cameFrom.current = null
+    const focus = document.activeElement
+    if (back?.isConnected && (!focus || focus === document.body || !root?.contains(focus))) back.focus({ preventScroll: true })
+  }, [away, rootRef])
   return (
     <div ref={rootRef} className={`aiws-live aiws-live-theme cp-theme-dark ${className}`} {...data} data-stacked={layout.stacked ? 'true' : undefined} data-phone={layout.phone ? 'true' : undefined} data-short={layout.short ? 'true' : undefined}
       data-chrome={chrome} data-awake={awake ? 'true' : undefined} data-side={side ? (sideOpen ? 'open' : 'closed') : undefined} data-keyboard={keyboard ? 'true' : undefined}
@@ -163,7 +176,7 @@ export function useAwake(ref: RefObject<HTMLElement | null>, active: boolean): b
     let timer = 0
     const rest = () => {
       const focus = document.activeElement
-      const held = focus instanceof HTMLElement && ref.current?.contains(focus) && focus.matches('input, textarea, select, [aria-expanded="true"]')
+      const held = focus instanceof HTMLElement && ref.current?.contains(focus) && focus.matches('input, textarea, select, [aria-expanded="true"], :focus-visible')
       if (held) { timer = window.setTimeout(rest, REST_MS); return }
       setAwake(false)
     }
@@ -200,21 +213,22 @@ export function useFullscreenState(): boolean {
 
 /** Fullscreen: with `console`, the console or the picture alone; otherwise the stage with its controls floating over it.
  * `prefix` names its test ids. */
-export function FullscreenMenu({ chrome, setChrome, root, console, prefix, rest = 'full', consoleChrome = 'full', pictureChrome = 'picture' }: {
+export function FullscreenMenu({ chrome, setChrome, root, console, prefix, rest = 'full', consoleChrome = 'full', pictureChrome = 'picture', onPicture }: {
   chrome: LiveChrome; setChrome: (c: LiveChrome) => void; root: () => HTMLElement | null; console: boolean; prefix: string; rest?: LiveChrome; consoleChrome?: LiveChrome; pictureChrome?: LiveChrome
+  onPicture?: () => void
 }) {
   const { t } = useAiwsText()
   const fullscreen = useFullscreenState()
   const on = chrome !== rest || fullscreen
   if (!console) {
-    return <Tool label={on ? t('aiworkspace.presentation.shell.exitFull') : t('aiworkspace.presentation.shell.full')} icon={on ? <Minimize size={18} /> : <Maximize size={18} />} testId={`${prefix}-fullscreen`}
-      onClick={() => { if (on) { void leaveFullscreen(); setChrome(rest) } else { void enterFullscreen(root()); setChrome('over') } }} />
+    return <Tool label={on ? t('aiworkspace.presentation.shell.exitFull') : t('aiworkspace.presentation.shell.full')} icon={on ? <Minimize size={18} /> : <Maximize size={18} />} testId={`${prefix}-fullscreen`} full
+      onClick={() => { if (on) { void leaveFullscreen(); setChrome(rest) } else { void enterFullscreen(root()); onPicture?.(); setChrome('over') } }} />
   }
   const items: MenuItem[] = on
     ? [{ id: 'leave', label: t('aiworkspace.presentation.shell.exitFull'), testId: `${prefix}-full-exit`, run: () => { void leaveFullscreen(); setChrome(rest) } }]
     : [{ id: 'console', label: t('aiworkspace.presentation.shell.fullConsole'), testId: `${prefix}-full-console`, run: () => { void enterFullscreen(root()); setChrome(consoleChrome) } },
-       { id: 'picture', label: t('aiworkspace.presentation.shell.fullPicture'), testId: `${prefix}-full-picture`, run: () => { void enterFullscreen(root()); setChrome(pictureChrome) } }]
-  return <MenuButton items={items} label={t('aiworkspace.presentation.shell.full')} testId={`${prefix}-fullscreen`} align="end" floating>{on ? <Minimize size={18} /> : <Maximize size={18} />}</MenuButton>
+       { id: 'picture', label: t('aiworkspace.presentation.shell.fullPicture'), testId: `${prefix}-full-picture`, run: () => { void enterFullscreen(root()); onPicture?.(); setChrome(pictureChrome) } }]
+  return <span className="aiws-live-full-anchor" data-live-full=""><MenuButton items={items} label={t('aiworkspace.presentation.shell.full')} testId={`${prefix}-fullscreen`} align="end" floating>{on ? <Minimize size={18} /> : <Maximize size={18} />}</MenuButton></span>
 }
 
 export function LiveBrand() {
@@ -226,11 +240,12 @@ export function LiveBrand() {
 }
 
 /** One control of a bar: an icon with its name, or with its text. */
-export function Tool({ label, title, on, icon, text, testId, disabled, onClick, className = '', expanded, children }: {
+export function Tool({ label, title, on, icon, text, testId, disabled, onClick, className = '', expanded, children, full }: {
   label: string; title?: string; on?: boolean; icon?: ReactNode; text?: boolean; testId?: string; disabled?: boolean; onClick: () => void; className?: string; expanded?: boolean; children?: ReactNode
+  full?: boolean
 }) {
   return (
-    <button type="button" className={`aiws-tool${text ? ' aiws-tool-text' : ''} ${className}`} aria-label={text ? undefined : label} title={title ?? (text ? undefined : label)} aria-pressed={on} aria-expanded={expanded} data-testid={testId} disabled={disabled} onClick={onClick}>
+    <button type="button" className={`aiws-tool${text ? ' aiws-tool-text' : ''} ${className}`} aria-label={text ? undefined : label} title={title ?? (text ? undefined : label)} aria-pressed={on} aria-expanded={expanded} data-testid={testId} disabled={disabled} onClick={onClick} data-live-full={full ? '' : undefined}>
       {icon}{text && <span>{label}</span>}{children}
     </button>
   )

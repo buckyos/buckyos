@@ -59,6 +59,7 @@
 .aiws-live-main { grid-area: main; display: flex; flex-direction: column; gap: 14px; min-width: 0; min-height: 0; padding: 24px 28px 14px; box-sizing: border-box; }
 .aiws-live-stage { position: relative; flex: 1 1 0; display: flex; align-items: center; justify-content: center; min-width: 0; min-height: 0; }
 .aiws-live-fit { position: relative; flex: none; overflow: hidden; border-radius: 12px; background: #000; }
+.aiws-live-full-anchor { display: contents; }
 .aiws-live-over { position: absolute; inset: 0; z-index: 12; pointer-events: none; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px; box-sizing: border-box; }
 .aiws-live-over > * { pointer-events: auto; max-width: 100%; }
 .aiws-live-side {
@@ -171,7 +172,7 @@
 .aiws-root .aiws-live .aiws-show-status.has-trouble { color: var(--cp-warning); }
 .aiws-show-ink-tools { position: absolute; bottom: calc(100% + 10px); inset-inline-start: 0; z-index: 30; display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid #3b3c46; border-radius: 10px; }
 .aiws-root button.aiws-show-back { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 16px; border: 1px solid #3b3c46; border-radius: 20px; }
-.aiws-show-hint, .aiws-show-black-note, .aiws-show-trouble { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; max-width: min(560px, 100%); padding: 8px 12px; box-sizing: border-box; border: 1px solid #3b3c46; border-radius: 10px; font-size: 14px; }
+.aiws-show-hint, .aiws-show-black-note, .aiws-show-trouble { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; max-width: min(560px, 100%); padding: 8px 12px; box-sizing: border-box; border: 1px solid #3b3c46; border-radius: 10px; background: var(--aiws-live-float); color: var(--cp-text); font-size: 14px; }
 .aiws-show-trouble { border-color: color-mix(in srgb, var(--cp-warning) 50%, #3b3c46); }
 .aiws-root .aiws-show-black-note button { min-height: 36px; padding: 0 14px; border-radius: 8px; }
 .aiws-live-over > .is-quiet { transition: opacity 200ms ease; }

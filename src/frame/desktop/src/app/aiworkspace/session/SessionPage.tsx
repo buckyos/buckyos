@@ -159,7 +159,7 @@ export function SessionPage({ sessionId }: { sessionId: string }) {
         <div className="aiws-session-center">
           <div className="aiws-session-gate aiws-live-float" data-testid="aiws-session-left">
             <LiveBrand />
-            <b className="aiws-session-gate-title">{phase.title}</b>
+            <b className="aiws-session-gate-title" dir="auto">{phase.title}</b>
             <span className="aiws-muted">{t('aiworkspace.session.leave.done')}</span>
             <div className="aiws-session-gate-actions">
               <button type="button" className="is-primary" data-testid="aiws-session-rejoin" onClick={rejoin}><LogIn size={16} aria-hidden="true" />{t('aiworkspace.session.leave.rejoin')}</button>
@@ -203,7 +203,7 @@ function JoinGate({ info, transport, onJoin }: { info: SessionInfo | null; trans
         onJoin(name.trim())
       }}>
         <LiveBrand />
-        <b className="aiws-session-gate-title">{info?.title ?? t('aiworkspace.session.page.publicClass')}</b>
+        <b className="aiws-session-gate-title" dir="auto">{info?.title ?? t('aiworkspace.session.page.publicClass')}</b>
         {info?.state === 'prepared' && <span className="aiws-muted">{t('aiworkspace.session.page.notStarted')}</span>}
         <label className="aiws-session-field">{t('aiworkspace.session.page.yourName')}
           <input autoComplete="nickname"  data-testid="aiws-session-name" value={name} maxLength={64} onChange={(event) => setName(event.target.value)} placeholder={t('aiworkspace.session.page.namePlaceholder')} />
@@ -240,7 +240,8 @@ function Room({ welcome, store, path, channel, onLeave }: { welcome: Welcome; st
     room: model,
     following: () => following,
     tRel: () => channel.tRel(),
-    media: { get: (id) => model.media(id), subscribe: model.subscribe },
+    media: { get: (id) => model.media(id), subscribe: model.subscribe, speed: () => 1 },
+    answerSheet: null,
   }), [welcome, channel, model, following])
   const ended = snap.state === 'ended' || snap.state === 'archived' || welcome.session.state === 'expired'
   const props: RoomProps = { store, path, channel, welcome, model, snap, following, setFollowing, onLeave }
@@ -267,7 +268,7 @@ function ClassOver({ welcome }: { welcome: Welcome }) {
     <div className="aiws-session-center">
       <div className="aiws-session-gate aiws-live-float" data-testid="aiws-session-over" role="status">
         <LiveBrand />
-        <b className="aiws-session-gate-title">{welcome.session.title}</b>
+        <b className="aiws-session-gate-title" dir="auto">{welcome.session.title}</b>
         <span className="aiws-muted">{t('aiworkspace.session.page.over')}</span>
       </div>
     </div>

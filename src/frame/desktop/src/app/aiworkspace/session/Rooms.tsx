@@ -3,7 +3,7 @@
  * confirmation. Only the terminal that controls the room drives it: another terminal of the presenter, or the owner,
  * watches like the audience and may take the control over. */
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ChevronDown, ChevronLeft, ChevronRight, Eye, EyeOff, Hand, ListOrdered, LogOut, Minus, MoreHorizontal, Move, MousePointer2, PanelRight, Pencil, Play, Plus, RotateCcw, Send, Square, UserPlus, Users } from 'lucide-react'
 import { describeError } from '../api/session'
 import { randomId } from '../api/ids'
@@ -22,7 +22,7 @@ import { MenuButton, PopoverPanel, usePopover, type MenuItem } from '../ui/shell
 import { personName } from '../ui/values'
 import { useAiwsText } from '../useAiwsText'
 import type { SessionChannel, Welcome } from './channel'
-import { controlsRoom, useChannelStatus, useTick } from './context'
+import { controlsRoom, SessionContext, useChannelStatus, useSession, useTick } from './context'
 import { LinksDialog } from './LinksDialog'
 import { LiveStage } from './LiveStage'
 import type { RoomModel, RoomSnapshot } from './room'
@@ -94,11 +94,11 @@ function TitleMenu({ welcome, snap, extra, onLeave }: { welcome: Welcome; snap: 
   return (
     <span ref={bindAnchor} className="aiws-anchor aiws-session-title">
       <button ref={bindTrigger} type="button" className="aiws-tool aiws-tool-text" aria-expanded={open} aria-haspopup="dialog" data-testid="aiws-session-about" onClick={toggle}>
-        <span className="aiws-session-title-text">{info.title}</span><ChevronDown size={16} aria-hidden="true" />
+        <span className="aiws-session-title-text" dir="auto">{info.title}</span><ChevronDown size={16} aria-hidden="true" />
       </button>
       {open && (
         <PopoverPanel label={info.title} testId="aiws-session-about-panel" className="aiws-session-about">
-          <b className="aiws-session-about-title">{info.title}</b>
+          <b className="aiws-session-about-title" dir="auto">{info.title}</b>
           <dl>
             <dt>{t('aiworkspace.session.about.state')}</dt><dd>{t(STATE_KEY[snap.state])}</dd>
             <dt>{t('aiworkspace.session.about.presenter')}</dt><dd>{personName(info.presenter)}</dd>
@@ -188,7 +188,7 @@ export function PresenterRoom({ store, path, channel, welcome, model, snap, foll
       const key = stageKey(event)
       if (!key) return
       if (key === 'escape') {
-        if (chrome !== 'full') { void leaveFullscreen(); setChrome('full') }
+        if (chrome !== 'full' || document.fullscreenElement) { void leaveFullscreen(); setChrome('full') }
         else if (tool !== 'none') setTool('none')
         else if (roaming) backHome()
         return
@@ -320,7 +320,7 @@ export function PresenterRoom({ store, path, channel, welcome, model, snap, foll
       {snap.state === 'prepared' && (
         <div className="aiws-session-overlay">
           <div className="aiws-session-start aiws-live-float" data-testid="aiws-session-prestart">
-            <b>{welcome.session.title}</b>
+            <b dir="auto">{welcome.session.title}</b>
             <span className="aiws-muted">{t('aiworkspace.session.presenter.notStarted', { count: steps.length })}</span>
             {welcome.session.voice && !welcome.session.voice_service?.available && <div className="aiws-warning" data-testid="aiws-session-voice-unavailable">{t('aiworkspace.session.voice.unavailable', { reason: welcome.session.voice_service?.reason ?? '' })}</div>}
             <div className="aiws-session-start-actions">
@@ -425,6 +425,10 @@ function ListenerRoom({ store, path, channel, welcome, snap, following, setFollo
   // the voice: in it from the start of the class (the join button was the gesture); speaking where allowed
   const voice = useVoice({ channel, welcome, snap, auto: true })
   const live = snap.state === 'live'
+  const session = useSession()
+  const [sheet, setSheet] = useState<HTMLDivElement | null>(null)
+  const [touch] = useState(() => window.matchMedia('(pointer: coarse)').matches)
+  const answering = useMemo(() => session && { ...session, answerSheet: layout.phone || touch ? sheet : null }, [session, sheet, layout.phone, touch])
   const side = sideChoice ?? layout.stacked
   const named = welcome.session.show_names !== false
   const unread = useUnread(snap.log, side, welcome.session.head_event ?? 0)
@@ -435,7 +439,7 @@ function ListenerRoom({ store, path, channel, welcome, snap, following, setFollo
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (stageKey(event) !== 'escape') return
-      if (chrome !== 'full') { void leaveFullscreen(); setChrome('full') }
+      if (chrome !== 'full' || document.fullscreenElement) { void leaveFullscreen(); setChrome('full') }
       else if (picking) setPicking(null)
       else if (!following) follow()
     }
@@ -489,7 +493,7 @@ function ListenerRoom({ store, path, channel, welcome, snap, following, setFollo
   const top = (
     <>
       <LiveBrand />
-      <b className="aiws-session-title-text" title={welcome.session.title}>{welcome.session.title}</b>
+      <b className="aiws-session-title-text" dir="auto" title={welcome.session.title}>{welcome.session.title}</b>
       <span className="aiws-grow" />
       <StateChip snap={snap} channel={channel} short={layout.phone} />
       <Connection channel={channel} />
@@ -501,18 +505,20 @@ function ListenerRoom({ store, path, channel, welcome, snap, following, setFollo
     <LiveShell rootRef={rootRef} layout={layout} className="aiws-session-room is-audience" stage={path.stage} chrome={chrome} onChrome={setChrome}
       data={{ 'data-testid': 'aiws-session-audience', 'data-state': snap.state, 'data-channel': channelStatus, 'data-following': following ? 'true' : 'false' }}
       top={top} bottom={bottom} bottomLabel={t('aiworkspace.session.audience.controls')} bottomTestId="aiws-session-audience-bar"
-      film={layout.stacked ? <div className="aiws-session-presenter-row">{chip}</div> : null}
+      film={<>{layout.stacked && <div className="aiws-session-presenter-row">{chip}</div>}<div ref={setSheet} className="aiws-session-answer-sheet" data-testid="aiws-session-answer-sheet" /></>}
       side={<div className="aiws-session-live-side"><b className="aiws-session-section">{t('aiworkspace.session.side.liveTitle')}</b><SaidPanel log={snap.log} counts={snap.counts} named={named} testId="aiws-session-live-log" /></div>}
       sideOpen={side} sideLabel={t('aiworkspace.session.side.liveTitle')}
       over={<>
-        {!live && <div className="aiws-session-overlay"><div className="aiws-session-start aiws-live-float" data-testid="aiws-session-waiting"><b>{welcome.session.title}</b><span className="aiws-muted">{t('aiworkspace.session.audience.waiting')}</span></div></div>}
+        {!live && <div className="aiws-session-overlay"><div className="aiws-session-start aiws-live-float" data-testid="aiws-session-waiting"><b dir="auto">{welcome.session.title}</b><span className="aiws-muted">{t('aiworkspace.session.audience.waiting')}</span></div></div>}
         {picking && <div className="aiws-session-hint aiws-live-float" role="status">{t('aiworkspace.session.audience.pickHint')}<button type="button" onClick={() => setPicking(null)}>{t('aiworkspace.common.cancel')}</button></div>}
         {(problem || composer.problem) && <div className="aiws-session-problem aiws-live-float" role="alert" data-testid="aiws-session-problem">{composer.problem ? t('aiworkspace.session.audience.notSent', { detail: composer.problem }) : problem}</div>}
         <VoiceNotes voice={voice} />
       </>}>
-      <LiveStage store={store} path={path} steps={steps} snap={snap} channel={channel} presenter={false} free={!following} back={back} pure={pure}
-        onFree={() => setFollowing(false)}
-        onPick={picking ? (p) => { void react({ kind: 'feedback', symbol: picking, x: p.x, y: p.y, surface_id: p.surfaceId }); setPicking(null) } : undefined} />
+      <SessionContext.Provider value={answering}>
+        <LiveStage store={store} path={path} steps={steps} snap={snap} channel={channel} presenter={false} free={!following} back={back} pure={pure}
+          onFree={() => setFollowing(false)}
+          onPick={picking ? (p) => { void react({ kind: 'feedback', symbol: picking, x: p.x, y: p.y, surface_id: p.surfaceId }); setPicking(null) } : undefined} />
+      </SessionContext.Provider>
     </LiveShell>
   )
 }
@@ -526,7 +532,7 @@ function DisplayRoom({ store, path, channel, welcome, snap }: RoomProps) {
   return (
     <div className="aiws-session-room is-display" data-testid="aiws-session-display" data-state={snap.state} data-channel={status} data-following="true">
       <LiveStage store={store} path={path} steps={steps} snap={snap} channel={channel} presenter={false} still />
-      {snap.state !== 'live' && <div className="aiws-session-overlay"><div className="aiws-session-start aiws-live-float" data-testid="aiws-session-waiting"><b>{welcome.session.title}</b><span className="aiws-muted">{t('aiworkspace.session.audience.waiting')}</span></div></div>}
+      {snap.state !== 'live' && <div className="aiws-session-overlay"><div className="aiws-session-start aiws-live-float" data-testid="aiws-session-waiting"><b dir="auto">{welcome.session.title}</b><span className="aiws-muted">{t('aiworkspace.session.audience.waiting')}</span></div></div>}
       {status !== 'open' && <div className="aiws-session-display-note" role="status" data-testid="aiws-session-connection">{t(CHANNEL_KEY[status])}</div>}
       {voice.v.suspended && <button type="button" className="aiws-session-display-sound is-primary" data-testid="aiws-session-voice-resume" onClick={voice.dismiss}>{t('aiworkspace.session.voice.resume')}</button>}
     </div>

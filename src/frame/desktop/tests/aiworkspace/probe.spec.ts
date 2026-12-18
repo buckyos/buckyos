@@ -335,11 +335,24 @@ test('P3-19 presentation probe: a show over 1,000 Blocks with HTML Blocks and ed
   for (const f of frames) html.push({ op: 'entity.create', entity_id: f.id, type_id: 'buckyos.cell', parent_id: 'sf-show', order_key: `zf${f.id}z`, placement: { x: f.x, y: f.y, w: 1600, h: 900 }, payload: { view: { type: 'frame' }, title: f.id } })
   const vps = [{ id: 'pv1', x: 800, y: 600, zoom: 1.5 }, { id: 'pv2', x: 3600, y: 2600, zoom: 0.8 }, { id: 'pv3', x: 6900, y: 1200, zoom: 1.2 }]
   for (const v of vps) html.push({ op: 'entity.create', entity_id: v.id, type_id: 'buckyos.viewport', parent_id: 'shows', order_key: `zv${v.id}z`, payload: { title: v.id, surface_ref: { entity_id: 'sf-show' }, center: { x: v.x, y: v.y }, zoom: v.zoom } })
+  // a sound on the second Frame: nothing should play it while the show turns pages or draws its pictures
+  const silence = Buffer.alloc(44 + 16000)
+  silence.write('RIFF', 0); silence.writeUInt32LE(36 + 16000, 4); silence.write('WAVEfmt ', 8); silence.writeUInt32LE(16, 16); silence.writeUInt16LE(1, 20); silence.writeUInt16LE(1, 22)
+  silence.writeUInt32LE(8000, 24); silence.writeUInt32LE(16000, 28); silence.writeUInt16LE(2, 32); silence.writeUInt16LE(16, 34); silence.write('data', 36); silence.writeUInt32LE(16000, 40)
+  const sound = await api.uploadAsset(ALICE, ws.workspace_id, silence)
+  html.push({ op: 'entity.create', entity_id: 'probe-sound', type_id: 'buckyos.asset-ref', parent_id: 'sf-show-content', order_key: 'zsz', name: 'sound', payload: { object_id: sound.object_id, file_name: 'sound.wav', media_type: 'audio/wav' } },
+    { op: 'entity.create', entity_id: 'probe-sound-cell', type_id: 'buckyos.cell', parent_id: 'sf-show', order_key: 'zscz', placement: { x: 2600, y: 2000, w: 420, h: 100 }, payload: { source_ref: { entity_id: 'probe-sound' }, view: { type: 'asset' } } })
   const order = ['pf1', 'pv1', 'pf2', 'pv2', 'pf3', 'pv3', 'pf4', 'pf1']
   html.push({ op: 'entity.create', entity_id: 'pp', type_id: 'buckyos.show-path', parent_id: 'shows', order_key: 'zpz', payload: { title: '探针路径', purpose: 'presentation', stage: { w: 1920, h: 1080 }, steps: order.map((id, i) => ({ id: `ps${i}`, target: { kind: id.startsWith('pf') ? 'frame' : 'viewport', entity_id: id } })) } })
   const r = await api.commit(ALICE, ws, html)
   expect(r.status, JSON.stringify(r).slice(0, 400)).toBe('accepted')
   await api.rpc(ALICE, 'ws.set_user_state', { workspace_id: ws.workspace_id, entries: { 'surface:active': 'sf-show', mode: 'canvas' } })
+  await page.addInitScript(() => {
+    const play = HTMLMediaElement.prototype.play
+    const w = window as unknown as { __plays: number }
+    w.__plays = 0
+    HTMLMediaElement.prototype.play = function () { w.__plays += 1; return play.call(this) }
+  })
   await openProductionApp(page, ALICE)
   await page.locator(`[data-testid="aiws-workspace-card"][data-workspace-id="${ws.workspace_id}"]`).getByTestId('aiws-open').click()
   await expect(page.getByTestId('aiws-canvas')).toHaveAttribute('data-surface-id', 'sf-show')
@@ -371,16 +384,55 @@ test('P3-19 presentation probe: a show over 1,000 Blocks with HTML Blocks and ed
     steps.push({ step: t.step, kind: t.kind, arriveMs: Math.round(t.arrivedAt! - t.startedAt), frameP95: Math.round((gaps[Math.floor(gaps.length * 0.95)] ?? 0) * 10) / 10, frameMax: Math.round((gaps.at(-1) ?? 0) * 10) / 10 })
     await page.waitForTimeout(400)
   }
+  // jumping to the ends and back with the notes opened and closed each time
+  const jumpsAt = Date.now()
+  for (let i = 0; i < 6; i++) {
+    await page.getByTestId('aiws-show-notes').click()
+    await page.keyboard.press(i % 2 ? 'Home' : 'End')
+    await settle(i % 2 ? 0 : order.length - 1)
+  }
+  const jumpsMs = Date.now() - jumpsAt
   const long = await page.evaluate(() => (window as unknown as { __long: number }).__long)
   const dom = await domStats(page)
+  const media = await page.evaluate(() => ({ plays: (window as unknown as { __plays: number }).__plays, elements: document.querySelectorAll('audio, video').length, playing: [...document.querySelectorAll<HTMLMediaElement>('audio, video')].filter((m) => !m.paused).length }))
   await page.getByTestId('aiws-show-exit').click()
-  const report = { startMs, steps, longTasks: long + longTasks, dom, scale: { blocks: 1000, tables: 20, bigTableRows: 10_000, html: 12, richtext: 6 },
+  // closing cleans up: after four more shows opened, turned and closed, the page holds no more than after the first
+  const cdp = await page.context().newCDPSession(page)
+  const held = async () => {
+    await expect(page.getByTestId('aiws-show')).toHaveCount(0)
+    // the workspace's canvas comes back under the show: measure once it stands still
+    let last = -1
+    await expect.poll(async () => { const was = last; last = await page.evaluate(() => document.getElementsByTagName('*').length); return last === was }, { intervals: [500], timeout: 20_000 }).toBe(true)
+    await cdp.send('HeapProfiler.collectGarbage')
+    const listeners = async (expression: string) => {
+      const { result } = await cdp.send('Runtime.evaluate', { expression })
+      return (await cdp.send('DOMDebugger.getEventListeners', { objectId: result.objectId! })).listeners.length
+    }
+    return { heapMb: Math.round((await cdp.send('Runtime.getHeapUsage')).usedSize / 1048576), window: await listeners('window'), document: await listeners('document'), nodes: await page.evaluate(() => document.getElementsByTagName('*').length) }
+  }
+  const afterFirst = await held()
+  for (let round = 0; round < 4; round++) {
+    await mainMenu(page, 'aiws-menu-collab', 'aiws-top-play')
+    await page.getByTestId('aiws-start-path').selectOption({ label: '探针路径' })
+    await page.getByTestId('aiws-start-show-go').click()
+    await expect(page.getByTestId('aiws-show')).toHaveAttribute('data-live', 'true', { timeout: 60_000 })
+    await settle(0)
+    await page.keyboard.press('ArrowRight')
+    await settle(1)
+    await page.getByTestId('aiws-show-exit').click()
+  }
+  const afterFive = await held()
+  const report = { startMs, steps, jumpsMs, longTasks: long + longTasks, dom, media, cleanup: { afterFirst, afterFive }, scale: { blocks: 1000, tables: 20, bigTableRows: 10_000, html: 12, richtext: 6 },
     environment: { userAgent: await page.evaluate(() => navigator.userAgent), viewport: page.viewportSize(), build: 'vite preview (production build)', at: new Date().toISOString() } }
   mkdirSync('test-results', { recursive: true })
   writeFileSync('test-results/aiworkspace-probe-show.json', JSON.stringify(report, null, 2))
   test.info().annotations.push({ type: 'probe', description: JSON.stringify(report) })
   // the target is on stage within the flight time plus the ready wait (fly ≤ 1.2 s, fade 2 × 150 ms + ≤ 300 ms)
   for (const s of steps) expect(s.arriveMs, JSON.stringify(s)).toBeLessThan(2500)
+  expect(afterFive.window).toBeLessThanOrEqual(afterFirst.window)
+  expect(afterFive.document).toBeLessThanOrEqual(afterFirst.document)
+  expect(afterFive.nodes).toBeLessThanOrEqual(afterFirst.nodes + 50)
+  expect(afterFive.heapMb).toBeLessThan(afterFirst.heapMb + 30)
 })
 
 /* 脑图 TODO M1 probe: a mind map of 1,111 nodes (a root, 10 × 10 × 10) and a chain of 10 nested maps on one canvas.

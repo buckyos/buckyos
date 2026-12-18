@@ -15,6 +15,7 @@ import type { WorkspaceStore } from '../state/store'
 import type { Laid } from '../ui/canvas/layout'
 import type { Camera } from '../ui/canvas/render/camera'
 import { useShell } from '../ui/shell/shellContext'
+import { useConfirm } from '../ui/wish/confirm'
 import { useAiwsText } from '../useAiwsText'
 import {
   clampZoom, END, frameAtRatio, pathsOf, resolveSteps, sameRatio, STAGE_PRESETS, STEP_PROBLEM_TEXT, viewportOf, viewportRect, worldRectOf,
@@ -82,7 +83,7 @@ export function PathEditor({ surface, camera, laid }: { surface: EntityEnvelope;
   const selected = resolved.find((s) => s.step.id === selectedStep) ?? null
   const [finder, setFinder] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
-  const [pendingStage, setPendingStage] = useState<StageSize | null>(null)
+  const { node: asking, confirm } = useConfirm()
   const [dropAt, setDropAt] = useState<string | null>(null)
   const canWrite = store.session.info().capabilities.includes('structure') && !shell.phone
   const canEditPath = Boolean(pathEntity?.capabilities.includes('update')) && !shell.phone
@@ -212,6 +213,31 @@ export function PathEditor({ surface, camera, laid }: { surface: EntityEnvelope;
     return false
   }
   const problems = resolved.filter((s) => s.problem && s.problem !== 'rotated').length
+
+  const changeStage = async (stage: StageSize) => {
+    const frames = [...new Set(resolved.filter((s) => s.kind === 'frame').map((s) => s.targetId))]
+    if (frames.length > 0) {
+      let shared = false
+      const items = frames.map((id) => {
+        const name = store.outline.get(id)?.title ?? t('aiworkspace.presentation.frame.untitled')
+        const others = [...allPaths].filter(([other, p]) => other !== pathId && p.steps.some((s) => s.target.entity_id === id)).map(([other, p]) => p.title ?? other)
+        if (others.length === 0) return name
+        shared = true
+        return t('aiworkspace.presentation.path.stageFrameShared', { name, paths: others.join(', ') })
+      })
+      const body = t('aiworkspace.presentation.path.stageConfirm', { w: stage.w, h: stage.h, count: frames.length }) + (shared ? ` ${t('aiworkspace.presentation.path.stageSharedNote')}` : '')
+      if (!(await confirm({ title: t('aiworkspace.presentation.path.stageSize'), body, items, ok: t('aiworkspace.presentation.path.stageApply'), cancel: t('aiworkspace.common.cancel'), testId: 'aiws-path-stage-confirm' }))) return
+    }
+    await run(t('aiworkspace.presentation.path.stageSize'), () => setStage(store, pathId!, stage))
+  }
+  const deletePath = async (current: ShowPathPayload, entity: EntityEnvelope) => {
+    if (!(await confirm({ title: t('aiworkspace.presentation.path.delete'), body: t('aiworkspace.presentation.path.deleteConfirm', { name: current.title ?? '' }), ok: t('aiworkspace.presentation.path.delete'), cancel: t('aiworkspace.common.cancel'), testId: 'aiws-path-delete-confirm' }))) return
+    await run(t('aiworkspace.presentation.path.delete'), async () => {
+      const outcome = await store.submit({ editId: `path:delete:${pathId}`, label: t('aiworkspace.presentation.edit.deletePath'), operations: [{ op: 'entity.delete', entity_id: pathId!, expect: { rev: entity.life_rev } }] })
+      if (okOutcome(outcome)) selectPath(null)
+    })
+  }
+
   return (
     <>
       <div className="aiws-path-editor aiws-panel" data-testid="aiws-path-editor" onPointerDown={(event) => event.stopPropagation()}>
@@ -236,21 +262,8 @@ export function PathEditor({ surface, camera, laid }: { surface: EntityEnvelope;
         </div>
         {path && pathEntity && (
           <PathProps key={`${pathId}:${pathEntity.content_rev}`} pathId={pathId!} path={path} canEdit={canEditPath} stagePreset={stagePreset}
-            onStage={(stage) => (resolved.some((s) => s.kind === 'frame') ? setPendingStage(stage) : void run(t('aiworkspace.presentation.path.stageSize'), () => setStage(store, pathId!, stage)))}
-            onDelete={() => run(t('aiworkspace.presentation.path.delete'), async () => {
-              if (!window.confirm(t('aiworkspace.presentation.path.deleteConfirm', { name: path.title ?? '' }))) return
-              const outcome = await store.submit({ editId: `path:delete:${pathId}`, label: t('aiworkspace.presentation.edit.deletePath'), operations: [{ op: 'entity.delete', entity_id: pathId!, expect: { rev: pathEntity.life_rev } }] })
-              if (okOutcome(outcome)) selectPath(null)
-            })} />
-        )}
-        {pendingStage && path && (
-          <div className="aiws-warning" data-testid="aiws-path-stage-confirm">
-            {t('aiworkspace.presentation.path.stageConfirm', { w: pendingStage.w, h: pendingStage.h, count: new Set(resolved.filter((s) => s.kind === 'frame').map((s) => s.targetId)).size })}
-            <div className="aiws-dialog-actions">
-              <button type="button" className="is-primary" data-testid="aiws-path-stage-apply" onClick={() => { const stage = pendingStage; setPendingStage(null); void run(t('aiworkspace.presentation.path.stageSize'), () => setStage(store, pathId!, stage)) }}>{t('aiworkspace.presentation.path.stageApply')}</button>
-              <button type="button" onClick={() => setPendingStage(null)}>{t('aiworkspace.common.cancel')}</button>
-            </div>
-          </div>
+            onStage={(stage) => { void changeStage(stage) }}
+            onDelete={() => { void deletePath(path, pathEntity) }} />
         )}
         {path && (
           <>
@@ -322,6 +335,7 @@ export function PathEditor({ surface, camera, laid }: { surface: EntityEnvelope;
       <PathOverlay camera={camera} steps={resolved} surfaceId={surface.entity_id} selected={selectedStep} canEdit={canEditPath && surface.capabilities.includes('structure')}
         stage={path?.stage ?? null} onCommitViewport={(s, r) => { void commitViewport(s, r) }} onCommitFrame={(s, r) => { void commitFrame(s, r) }} />
       {finder && path && <Viewfinder camera={camera} rect={finderRect} onConfirm={() => { void addCurrentView() }} onCancel={() => setFinder(false)} busy={busy !== null} />}
+      {asking}
     </>
   )
 }
@@ -356,12 +370,12 @@ function PathProps({ pathId, path, canEdit, stagePreset, onStage, onDelete }: { 
         }}>{t('aiworkspace.common.apply')}</button>
       </div>
       <label>{t('aiworkspace.presentation.path.background')}
-        <span className="aiws-path-row">
-          <input type="color" aria-label={t('aiworkspace.presentation.path.backgroundLabel')} value={path.background ?? '#ffffff'} disabled={!canEdit} onChange={(event) => save({ background: event.target.value }, t('aiworkspace.presentation.path.backgroundLabel'))} />
-          <span className="aiws-grow" />
-          <button type="button" className="aiws-link" disabled={!canEdit} data-testid="aiws-path-delete" onClick={onDelete}>{t('aiworkspace.presentation.path.delete')}</button>
-        </span>
+        <input type="color" aria-label={t('aiworkspace.presentation.path.backgroundLabel')} value={path.background ?? '#ffffff'} disabled={!canEdit} onChange={(event) => save({ background: event.target.value }, t('aiworkspace.presentation.path.backgroundLabel'))} />
       </label>
+      <div className="aiws-path-row">
+        <span className="aiws-grow" />
+        <button type="button" className="aiws-link is-danger" disabled={!canEdit} data-testid="aiws-path-delete" onClick={onDelete}><Trash2 size={14} aria-hidden="true" /> {t('aiworkspace.presentation.path.delete')}</button>
+      </div>
     </div>
   )
 }

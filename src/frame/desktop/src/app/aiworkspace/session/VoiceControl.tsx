@@ -102,11 +102,13 @@ export function VoiceControl({ voice, toggle, fold, compact }: { voice: VoiceUi;
  * audio run. */
 export function VoiceNotes({ voice }: { voice: VoiceUi }) {
   const { t } = useAiwsText()
-  const lines = [voice.notice, voice.problem, voice.crowded ? t('aiworkspace.session.voice.crowded') : null].filter((x): x is string => !!x)
+  const lines = [voice.notice, voice.problem, voice.crowded ? t('aiworkspace.session.voice.crowded', { max: voice.maxSpeakers }) : null].filter((x): x is string => !!x)
   if (lines.length === 0 && !voice.v.suspended) return null
+  const down = voice.problem !== null && (voice.v.state === 'idle' || voice.v.state === 'lost')
   return (
     <div className="aiws-live-float aiws-session-voice-note" role="status" data-testid="aiws-session-voice-note">
       {lines.map((l, i) => <span key={i}>{l}</span>)}
+      {down && <button type="button" data-testid="aiws-session-voice-again" onClick={() => { void voice.connect() }}>{t('aiworkspace.session.voice.start')}</button>}
       <button type="button" data-testid="aiws-session-voice-ok" onClick={voice.dismiss}>{voice.v.suspended ? t('aiworkspace.session.voice.resume') : t('aiworkspace.session.voice.ok')}</button>
     </div>
   )

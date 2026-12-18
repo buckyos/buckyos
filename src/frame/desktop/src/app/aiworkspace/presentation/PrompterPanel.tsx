@@ -58,7 +58,7 @@ export function PrompterPanel({ view, onAction, onGoto }: { view: PrompterView; 
     <div className="aiws-prompter-panel">
       {view.head}
       <div className="aiws-prompter-head">
-        <span className="aiws-prompter-title" data-testid="aiws-prompter-title">{view.title}</span>
+        <span className="aiws-prompter-title" dir="auto" data-testid="aiws-prompter-title">{view.title}</span>
         <span className="aiws-prompter-count" data-testid="aiws-prompter-count">{view.count && view.index >= 0 ? `${view.index + 1} / ${view.count}` : ''}</span>
         <span className="aiws-prompter-clock" data-testid="aiws-prompter-clock">{view.clock}</span>
       </div>

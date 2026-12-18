@@ -45,10 +45,12 @@ export class SessionChannel {
   private closed = false
   private failures = 0
   private pingTimer = 0
+  private unanswered = 0
   private retryTimer = 0
   private nextId = 1
   private readonly pending = new Map<string, Pending>()
   private readonly listeners = new Set<(event: SessionEvent) => void>()
+  private early: SessionEvent[] = []
   private readonly statusListeners = new Set<() => void>()
   private readonly controlListeners = new Set<(controller: string | null) => void>()
   private welcomeWaiters: { resolve: (w: Welcome) => void; reject: (e: unknown) => void }[] = []
@@ -75,7 +77,16 @@ export class SessionChannel {
     return p
   }
 
-  onEvent(listener: (event: SessionEvent) => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
+  onEvent(listener: (event: SessionEvent) => void) {
+    this.listeners.add(listener)
+    for (const e of this.early.splice(0)) listener(e)
+    return () => { this.listeners.delete(listener) }
+  }
+
+  private emit(e: SessionEvent) {
+    if (this.listeners.size === 0) this.early.push(e)
+    else for (const l of [...this.listeners]) l(e)
+  }
   onStatus(listener: () => void) { this.statusListeners.add(listener); return () => { this.statusListeners.delete(listener) } }
   onControl(listener: (controller: string | null) => void) { this.controlListeners.add(listener); return () => { this.controlListeners.delete(listener) } }
 
@@ -124,6 +135,7 @@ export class SessionChannel {
       })
     }
     ws.onmessage = (message) => {
+      this.unanswered = 0
       let m: Record<string, unknown>
       try { m = JSON.parse(String(message.data)) as Record<string, unknown> } catch { return }
       switch (m.type) {
@@ -146,7 +158,7 @@ export class SessionChannel {
           const e = m.event as SessionEvent
           if (e.seq > this.lastSeq) this.lastSeq = e.seq
           this.started(e)
-          for (const l of [...this.listeners]) l(e)
+          this.emit(e)
           break
         }
         case 'pong': {
@@ -186,12 +198,14 @@ export class SessionChannel {
         }
       }
     }
-    ws.onclose = () => {
-      window.clearInterval(this.pingTimer)
-      for (const [id, p] of this.pending) { p.reject(new Error('the session channel closed')); this.pending.delete(id) }
-      if (this.ws === ws) this.ws = null
-      if (!this.closed) this.lost()
-    }
+    ws.onclose = () => this.gone(ws)
+  }
+
+  private gone(ws: WebSocket) {
+    window.clearInterval(this.pingTimer)
+    for (const [id, p] of this.pending) { p.reject(new Error('the session channel closed')); this.pending.delete(id) }
+    if (this.ws === ws) this.ws = null
+    if (!this.closed) this.lost()
   }
 
   private isLinkToken(token: string): boolean {
@@ -200,12 +214,23 @@ export class SessionChannel {
 
   private startPing() {
     window.clearInterval(this.pingTimer)
+    this.unanswered = 0
     this.ping()
     this.pingTimer = window.setInterval(() => this.ping(), PING_MS)
   }
 
   private ping() {
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ type: 'ping', c: performance.now() }))
+    const ws = this.ws
+    if (ws?.readyState !== WebSocket.OPEN) return
+    if (this.unanswered && performance.now() - this.unanswered > PING_MS / 2) {
+      ws.onclose = null
+      ws.onmessage = null
+      ws.close()
+      this.gone(ws)
+      return
+    }
+    if (!this.unanswered) this.unanswered = performance.now()
+    ws.send(JSON.stringify({ type: 'ping', c: performance.now() }))
   }
 
   private lost() {
@@ -242,7 +267,7 @@ export class SessionChannel {
           if (e.seq <= this.lastSeq) continue
           this.lastSeq = e.seq
           this.started(e)
-          for (const l of [...this.listeners]) l(e)
+          this.emit(e)
         }
       } catch {
         await new Promise((r) => window.setTimeout(r, 2000))

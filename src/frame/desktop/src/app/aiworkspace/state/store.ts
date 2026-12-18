@@ -437,19 +437,20 @@ export class WorkspaceStore {
   private disposeTimer: number | null = null
   /** What would be lost by leaving now (UI improvement §10): inputs only in this window's memory, edits still
    * being sent, and decisions pending that live nowhere else (a replica keeps its own on the device). */
-  leaveSummary(): { unsaved: number; attention: number; memoryOnly: number } {
+  leaveSummary(): { unsaved: number; attention: number; memoryOnly: number; items: number } {
     let unsaved = 0
     let attention = 0
+    const items = new Set(this.unsaved.keys())
     for (const entry of this.edits.snapshot().values()) {
-      if (entry.state === 'unsaved') unsaved += 1
-      else if (entry.state === 'needs_attention' && !entry.pendingKey) attention += 1
+      if (entry.state === 'unsaved') { unsaved += 1; items.add(entry.id) }
+      else if (entry.state === 'needs_attention' && !entry.pendingKey) { attention += 1; items.add(entry.id) }
     }
-    return { unsaved, attention, memoryOnly: this.unsaved.size }
+    return { unsaved, attention, memoryOnly: this.unsaved.size, items: items.size }
   }
 
   /** Before closing, switching or logging out: end the current edit (its blur flushes it) and wait a little for
    * the saves that can still complete. Resolves with what would still be lost. */
-  async prepareLeave(timeoutMs = 4000): Promise<{ unsaved: number; attention: number; memoryOnly: number }> {
+  async prepareLeave(timeoutMs = 4000): Promise<{ unsaved: number; attention: number; memoryOnly: number; items: number }> {
     const active = document.activeElement
     if (active instanceof HTMLElement && this.root?.contains(active)) active.blur()
     const deadline = Date.now() + timeoutMs
