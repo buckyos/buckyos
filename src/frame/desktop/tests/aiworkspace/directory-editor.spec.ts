@@ -4,7 +4,7 @@
  * replacement is chosen in the Zone picker. */
 
 import { devices, type Locator, type Page } from '@playwright/test'
-import { chooseFromZone, expect, openCanvas, openWorkspace, openWorkspacePage, test, type Api } from './fixtures'
+import { chooseFromZone, expect, openCanvas, openWorkspace, openWorkspacePage, phoneRow, test, type Api } from './fixtures'
 
 const ALICE = 'tok-alice'
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -268,7 +268,15 @@ test('DIR-20 (§15 #20, directory) a phone adds from the Zone, renames, moves an
   await expect(preview).toBeVisible()
   const shown = (await preview.boundingBox())!
   expect(shown.width).toBeGreaterThanOrEqual(viewport.width - 1)
-  await preview.getByTestId('content-preview-exit').tap()
+  // it takes the title row over: the file's name, nothing of the page's, its tools below the row, and Back closes it
+  const header = phoneRow(page)
+  await expect(header.getByTestId('mobile-header-title')).toHaveText('发票.png')
+  await expect(header.getByTestId('mobile-header-more')).toHaveCount(0)
+  await expect(header.getByTestId('mobile-header-list')).toHaveCount(0)
+  await expect(preview.getByTestId('content-preview-exit')).toHaveCount(0)
+  const lead = (await header.getByTestId('mobile-header-lead').boundingBox())!
+  expect((await preview.getByTestId('content-preview-toolbar').boundingBox())!.y).toBeGreaterThanOrEqual(lead.y + lead.height)
+  await header.getByTestId('mobile-header-back').tap()
   await expect(preview).toHaveCount(0)
   await editor.getByTestId('aiws-directory-up').tap()
   await expect(member(editor, '周末清单.txt')).toBeVisible()

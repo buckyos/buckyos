@@ -7,7 +7,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import { createPortal } from 'react-dom'
 import { ObjectImage } from '../../../../presentation/ObjectIcon'
 import { Check, ChevronRight, File as FileIcon, FileText, Film, Folder, FolderOpen, FolderSymlink, Image as ImageIcon, Music, Star, X, type LucideIcon } from 'lucide-react'
-import { ContentPreview, type ContentPreviewHandle } from '../../../../components/ContentPreview'
+import { ContentPreview, type ContentPreviewHandle, type ContentPreviewProps } from '../../../../components/ContentPreview'
+import { PhonePreview } from '../../../../components/PhonePreview'
 import type { PreviewSessionContext } from '../../../../components/preview/types'
 import { useLoad, useOutlineVersion, useStore, useVersion } from '../../state/hooks'
 import { photoLabels } from './photos'
@@ -19,6 +20,7 @@ import { useAssetStill, useShownBox } from '../media/rendition'
 import { assetSourceOf } from '../media/source'
 import { hueStyle, initial } from '../framework/faces'
 import { useOverlayMounted } from '../shell/popover'
+import { usePhoneTitleRow } from '../phone/titleRow'
 import { usePhone } from '../shell/shellContext'
 import { entityLabel } from '../sources/dataOps'
 import { formatBytes } from './format'
@@ -404,13 +406,14 @@ export function Stars({ rating, name, onRate, compact }: { rating: Rating; name:
   )
 }
 
-/** The preview of the files at a place: beside or under the list on a wide screen, the whole screen on a phone; previous
- * / next go through the same files. `start` is the file opened from the list; `onShown` follows the preview's own paging. */
+/** The preview of the files at a place: beside or under the list on a wide screen, the whole screen on a phone, where it
+ * takes the title row over (`PhonePreview`: the file's name, Back closes it); previous / next go through the same files. `start` is the file opened from the list; `onShown` follows the preview's own paging. */
 export function PreviewPane({ className, autoFocus, album, immersive, files, start, allowExport, reader, onRate, onShown, onClose,actions,error,raters,displayName }: { className?:string; autoFocus?:boolean; album?:boolean; immersive:boolean; error:string|null; raters:number; displayName:(id?:string)=>string; actions:(file:PreviewFile)=>ReactNode; files: PreviewFile[]; start: string; allowExport: boolean; reader: AssetReader; onRate: ((key: string, value: number | null) => void) | null; onShown: (key: string) => void; onClose: () => void }) {
   const { t } = useAiwsText()
   const portal = useWorkspaceRoot()
   const store = useStore()
   const phone = usePhone()
+  const row = usePhoneTitleRow()
   const full = phone || immersive
   const [shown, setShown] = useState(start)
   const [info,setInfo] = useState(!phone)
@@ -442,6 +445,10 @@ export function PreviewPane({ className, autoFocus, album, immersive, files, sta
   if (!file) return null
   const m = file.member
   const rating = m.rating
+  const viewerProps: ContentPreviewProps = {
+    ref: viewer, autoFocus, source: session.items[session.currentIndex].source, session, uiMode: 'visible', allowExport, prefetchAdjacent: false,
+    onItemChanged: (item) => { setShown(item.id); onShown(item.id) }, className: 'aiws-dir-preview-body',
+  }
   const body = (
     <div ref={host} className={`aiws-dir-preview aiws-preview-host${full ? ' is-full' : ''}${album ? ' is-album' : ''} ${className ?? ''}`} onTouchStartCapture={e => {
         touch.current = e.touches.length === 1 ? { x:e.touches[0].clientX, y:e.touches[0].clientY } : null
@@ -468,9 +475,8 @@ export function PreviewPane({ className, autoFocus, album, immersive, files, sta
         }
       }} data-testid="aiws-directory-preview" data-name={file.name} role={full ? 'dialog' : 'region'} aria-modal={full ? true : undefined}
       aria-label={t('aiworkspace.directory.previewOf', { name: file.name })} onPointerDown={full ? stop : undefined} onKeyDown={full ? stop : undefined}>
-      {/* the preview's own bar names the file, pages and closes (its exit) */}
-      <ContentPreview ref={viewer} autoFocus={autoFocus} source={session.items[session.currentIndex].source} session={session} uiMode="visible" allowExport={allowExport} prefetchAdjacent={false}
-        onItemChanged={(item) => { setShown(item.id); onShown(item.id) }} onRequestExit={onClose} className="aiws-dir-preview-body" />
+      {/* a phone's title row names the file and closes it; elsewhere the preview's own bar does (its exit) */}
+      {row ? <PhonePreview {...viewerProps} title={file.name} onClose={onClose} /> : <ContentPreview {...viewerProps} onRequestExit={onClose} />}
       {album ? actions(file) : <div className="aiws-photo-detail">
         <div className="aiws-wall-tools"><button onClick={() => setInfo(!info)} aria-expanded={info}>ⓘ</button>{actions(file)}</div>
         {info && <div>{[m.added_by && displayName(m.added_by), m.captured_local ? label('captured')+' '+m.captured_local+(m.timezone_inferred?' ('+label('inferred')+')':'') : m.captured_date,

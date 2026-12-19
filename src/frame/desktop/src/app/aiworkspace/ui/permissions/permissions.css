@@ -137,11 +137,11 @@
 .aiws-root .aiws-dialog.aiws-perm-dialog { width: min(560px, 100%); }
 .aiws-root .aiws-dialog.aiws-perm-dialog.is-wide { width: min(720px, 100%); }
 .aiws-root .aiws-perm-sheet-backdrop { position: fixed; inset: 0; z-index: 80; background: rgb(0 0 0 / 28%); display: flex; align-items: flex-end; }
-.aiws-root .aiws-perm-sheet { position: relative; width: 100%; max-height: 92vh; display: flex; flex-direction: column; background: var(--cp-surface-opaque, var(--cp-surface)); border-radius: 16px 16px 0 0; border: 1px solid var(--cp-border); border-bottom: none; padding: 12px 16px max(12px, env(safe-area-inset-bottom)); box-sizing: border-box; box-shadow: var(--cp-shadow); }
+.aiws-root .aiws-perm-sheet { position: relative; width: 100%; max-height: min(92vh, calc(100% - var(--aiws-inset-top))); display: flex; flex-direction: column; background: var(--cp-surface-opaque, var(--cp-surface)); border-radius: 16px 16px 0 0; border: 1px solid var(--cp-border); border-bottom: none; padding: 12px 16px max(12px, env(safe-area-inset-bottom)); box-sizing: border-box; box-shadow: var(--cp-shadow); }
 .aiws-root .aiws-perm-sheet-grip { width: 36px; height: 4px; border-radius: 2px; background: var(--cp-border); margin: -4px auto 8px; flex: none; }
 .aiws-root .aiws-perm-sheet-body { overflow: auto; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
 .aiws-root .aiws-perm-drawer { position: absolute; z-index: 60; top: 0; right: 0; bottom: 0; width: min(420px, 100%); display: flex; flex-direction: column; background: var(--cp-surface-opaque, var(--cp-surface)); border-inline-start: 1px solid var(--cp-border); box-shadow: var(--cp-shadow); box-sizing: border-box; }
-.aiws-root .aiws-perm-drawer.is-phone { position: fixed; inset: 0; width: 100%; z-index: 80; border: none; }
+.aiws-root .aiws-perm-drawer.is-phone { position: fixed; inset: 0; width: 100%; z-index: 80; border: none; padding-top: var(--aiws-inset-top); }
 .aiws-root .aiws-perm-drawer-head { display: flex; align-items: center; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--cp-border); }
 .aiws-root .aiws-perm-drawer-body { flex: 1 1 auto; overflow: auto; padding: 8px 12px 24px; display: flex; flex-direction: column; gap: 12px; }
 

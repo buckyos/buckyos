@@ -10,7 +10,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { File as FileIcon, FileText, Film, Music, Play, X } from 'lucide-react'
-import { ContentPreview } from '../../../../components/ContentPreview'
+import { ContentPreview, type ContentPreviewProps } from '../../../../components/ContentPreview'
+import { PhonePreview } from '../../../../components/PhonePreview'
 import type { ContentRef } from '../../../../components/preview/types'
 import type { ReadOk } from '../../api/session'
 import type { AssetContent } from '../../api/types'
@@ -18,6 +19,7 @@ import { useOutlineVersion, useStore } from '../../state/hooks'
 import type { WorkspaceStore } from '../../state/store'
 import { useAiwsText } from '../../useAiwsText'
 import { consumeIntent, useIntent } from '../blocks/editorToolbar'
+import { usePhoneTitleRow } from '../phone/titleRow'
 import { assetMediaType, fileBadge, formatDuration, mediaKindOf, playsInPlace, posterFacts, type MediaKind } from './kinds'
 import { assetSource, surfaceMediaSession } from './source'
 import { useSession } from '../../session/context'
@@ -214,22 +216,24 @@ function PlainAssetMedia({ asset, cellId, fit, activated = false, onActivate, on
 }
 
 /** The preview over the workspace (not the canvas world, which is transformed): previous / next go through the media
- * of the same Surface. */
+ * of the same Surface. On a phone it is a page of the window that takes the title row over (`PhonePreview`). */
 function MediaPreviewDialog({ store, cellId, source, name, onClose }: { store: WorkspaceStore; cellId: string | null; source: ContentRef; name: string; onClose: () => void }) {
   const { t } = useAiwsText()
   const [host, setHost] = useState<HTMLElement | null>(null)
   const [session] = useState(() => (cellId ? surfaceMediaSession(store, cellId, source) : undefined))
   const bindAnchor = (element: HTMLSpanElement | null) => { if (element) setHost(element.closest<HTMLElement>('.aiws-root') ?? document.body) }
   const stop = (event: { stopPropagation: () => void }) => event.stopPropagation()
+  const row = usePhoneTitleRow()
+  const viewerProps: ContentPreviewProps = { source, session, uiMode: 'visible', autoFocus: true, prefetchAdjacent: false, className: 'aiws-media-dialog-body' }
   return (
     <>
       <span ref={bindAnchor} hidden />
       {host && createPortal(
-        <div className={`aiws-media-dialog aiws-preview-host${host === document.body ? ' is-page' : ''}`} role="dialog" aria-modal="true" aria-label={t('aiworkspace.blocks.media.previewOf', { name })}
+        <div className={`aiws-media-dialog aiws-preview-host${host === document.body ? ' is-page' : ''}${row ? ' is-phone' : ''}`} role="dialog" aria-modal="true" aria-label={t('aiworkspace.blocks.media.previewOf', { name })}
           data-role="editor" data-testid="aiws-media-preview"
           onPointerDown={stop} onDoubleClick={stop} onContextMenu={stop} onWheel={stop}
           onClick={(event) => { if (event.target === event.currentTarget) onClose() }}>
-          <ContentPreview source={source} session={session} uiMode="visible" autoFocus prefetchAdjacent={false} onRequestExit={onClose} className="aiws-media-dialog-body" />
+          {row ? <PhonePreview {...viewerProps} title={name} onClose={onClose} /> : <ContentPreview {...viewerProps} onRequestExit={onClose} />}
         </div>,
         host,
       )}

@@ -1,4 +1,4 @@
-import { expect, openWorkspacePage, test, workspacePage, type Api } from './fixtures'
+import { expect, openWorkspacePage, phoneRow, test, workspacePage, type Api } from './fixtures'
 
 const ALICE = 'tok-alice'
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABAAAAAJCAIAAAC0SDtlAAAAFElEQVR42mPQiDpBEmIY1TAoNAAAk1q5oVLxFXwAAAAASUVORK5CYII=', 'base64')
@@ -320,12 +320,12 @@ test.describe('Native phone album', () => {
     await expect(viewer).toHaveAttribute('data-name','0.png')
     await viewer.getByTestId('content-preview-next').click()
     await expect(viewer).toHaveAttribute('data-name','1.png')
-    await viewer.getByTestId('content-preview-exit').click()
+    await phoneRow(page).getByTestId('mobile-header-back').tap()
     await expect(draft).toHaveValue('')
     await detail.getByTestId('aiws-album-expand').tap()
     await viewer.getByTestId('content-preview-prev').click()
     await expect(viewer).toHaveAttribute('data-name','0.png')
-    await viewer.getByTestId('content-preview-exit').click()
+    await phoneRow(page).getByTestId('mobile-header-back').tap()
     await expect(draft).toHaveValue('只属于第一张')
     expect(await api.headSeq(ALICE,ws.workspace_id)).toBe(seq)
     await thread.getByTestId('aiws-annotation-save').tap()

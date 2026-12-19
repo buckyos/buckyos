@@ -6,9 +6,16 @@
 
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { HeaderMenuItem } from 'buckyos/app-frame'
-import { useMobileBackHandler, useMobileHeader, useWindowMenu } from '../../../../desktop/windows/MobileNavContext'
+import { useMobileBackHandler, useMobileHeader, useWindowMenu, useWindowScope } from '../../../../desktop/windows/MobileNavContext'
 import { useStore } from '../../state/hooks'
 import { MenuList, type MenuItem } from '../shell/popover'
+import { usePhone } from '../shell/shellContext'
+
+export function usePhoneTitleRow(): boolean {
+  const phone = usePhone()
+  const scope = useWindowScope()
+  return phone && scope !== ''
+}
 
 /** The keyboard can shrink or pan the visible part of the window without resizing the app. */
 export function usePhoneViewport(phone: boolean) {

@@ -122,7 +122,7 @@ span.aiws-dir-crumb { display: inline-block; }
   .aiws-dir-body.has-preview > .aiws-dir-preview { height: auto; min-height: 360px; max-height: 70vh; position: sticky; top: 0; }
 }
 .aiws-dir-preview.is-full { position: fixed; inset: 0; z-index: 90; height: auto; border: none; border-radius: 0; background: var(--cp-bg);
-  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  padding: var(--aiws-inset-top) env(safe-area-inset-right) var(--aiws-inset-bottom) env(safe-area-inset-left); }
 
 /* menus and dialogs (drawn over the workspace) */
 .aiws-dir-menu { display: flex; flex-direction: column; gap: 1px; margin: 0 -6px -4px; }

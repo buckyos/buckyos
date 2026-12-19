@@ -30,7 +30,7 @@
 .aiws-map-place-attachments button span { flex:1; overflow-wrap:anywhere; text-align:start; color:var(--cp-text); }
 .aiws-map-place-attachments button small { color:var(--cp-muted); white-space:nowrap; }
 .aiws-map-place-attachments button svg { flex:none; }
-.aiws-map-place-album { position:fixed; inset:0; z-index:96; padding:0 14px; background:var(--cp-bg); }
+.aiws-map-place-album { position:fixed; inset:0; z-index:96; box-sizing:border-box; padding:var(--aiws-inset-top) 14px 0; background:var(--cp-bg); }
 .aiws-map-place-album .aiws-dir-list { overflow:auto; padding-bottom:12px; }
 .aiws-map-place-album .aiws-dir-body { flex:1; }
 .aiws-map-place-preview.aiws-dir-preview.is-full { z-index:97; }

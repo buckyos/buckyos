@@ -1287,6 +1287,8 @@
 .aiws-root .aiws-media:hover button.aiws-media-stop, .aiws-root button.aiws-media-stop:focus-visible { opacity: 1; }
 .aiws-root .aiws-media-dialog { position: absolute; inset: 0; z-index: 80; display: flex; padding: 24px; box-sizing: border-box; background: rgb(0 0 0 / 0.55); }
 .aiws-root .aiws-media-dialog > .aiws-media-dialog-body, .aiws-media-dialog.is-page > .aiws-media-dialog-body { border-radius: 12px; box-shadow: 0 18px 48px rgb(0 0 0 / 0.35); }
+.aiws-root .aiws-media-dialog.is-phone { padding: var(--aiws-inset-top) env(safe-area-inset-right) var(--aiws-inset-bottom) env(safe-area-inset-left); background: var(--cp-bg); }
+.aiws-root .aiws-media-dialog.is-phone > .aiws-media-dialog-body { border-radius: 0; box-shadow: none; }
 /* outside a workspace root (no such page today): over the whole page */
 .aiws-media-dialog.is-page { position: fixed; inset: 0; z-index: 10000; display: flex; padding: 24px; box-sizing: border-box; background: rgb(0 0 0 / 0.55); }
 /* a flow page sizes the Block by its content: a playing video keeps a playable height */

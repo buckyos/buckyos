@@ -2,8 +2,8 @@
  * a free canvas get their poster or card, play in place or open the preview. The media are made by the test (the video
  * by the browser's MediaRecorder). Screenshots go to test-results/aiworkspace-media/. */
 
-import type { Page } from '@playwright/test'
-import { openCanvas, setCanvasMode, test, expect, type Api } from './fixtures'
+import { devices, type Page } from '@playwright/test'
+import { openCanvas, openWorkspacePage, phoneRow, setCanvasMode, test, expect, type Api } from './fixtures'
 
 const ALICE = 'tok-alice'
 const SHOTS = 'test-results/aiworkspace-media'
@@ -200,4 +200,33 @@ test('MD-03 any other file is an icon card; its preview pages through the media 
   await expect(sound.getByTestId('aiws-media-inline')).toHaveAttribute('data-renderer', 'audio')
   await sound.getByTestId('aiws-media-stop').click()
   await expect(sound.getByTestId('aiws-media-player')).toHaveCount(0)
+})
+
+test.describe('on a phone', () => {
+  test.use({ isMobile: true, hasTouch: true, userAgent: devices['Pixel 7'].userAgent, viewport: { width: 390, height: 844 } })
+
+  test('MD-04 the preview of a file on the canvas is a page under the title row, which names it and goes back', async ({ page, api }) => {
+    const ws = await canvasWorkspace(api, `md-04 ${Date.now()}`)
+    const { object_id } = await api.uploadAsset(ALICE, ws.workspace_id, pdf())
+    const made = await api.commit(ALICE, ws, [
+      { op: 'entity.create', entity_id: 'paper', type_id: 'buckyos.asset-ref', parent_id: 'sf-m-content', order_key: 'a', payload: { object_id, media_type: 'application/pdf', file_name: 'paper.pdf' } },
+      { op: 'entity.create', entity_id: 'cell-paper', type_id: 'buckyos.cell', parent_id: 'sf-m', order_key: 'a', placement: { x: 20, y: 120, w: 300, h: 200 }, payload: { view: { type: 'asset', version: 1 }, source_ref: { entity_id: 'paper' } } },
+    ])
+    expect(made.status, JSON.stringify(made)).toBe('accepted')
+    await openWorkspacePage(page, ALICE, ws.workspace_id, 'sf-m')
+    const header = phoneRow(page)
+    const under = await header.getByTestId('mobile-header-title').textContent()
+    await block(page, 'cell-paper').dblclick()
+    const dialog = page.getByTestId('aiws-media-preview')
+    await expect(dialog.getByTestId('content-preview')).toHaveAttribute('data-renderer', 'pdf')
+    await expect(header.getByTestId('mobile-header-title')).toHaveText('paper.pdf')
+    await expect(header.getByTestId('mobile-header-more')).toHaveCount(0)
+    await expect(dialog.getByTestId('content-preview-exit')).toHaveCount(0)
+    const lead = (await header.getByTestId('mobile-header-lead').boundingBox())!
+    expect((await dialog.getByTestId('content-preview-toolbar').boundingBox())!.y).toBeGreaterThanOrEqual(lead.y + lead.height)
+    await page.screenshot({ path: `${SHOTS}/md04-phone-preview.png` })
+    await header.getByTestId('mobile-header-back').tap()
+    await expect(dialog).toHaveCount(0)
+    await expect(header.getByTestId('mobile-header-title')).toHaveText(under!)
+  })
 })

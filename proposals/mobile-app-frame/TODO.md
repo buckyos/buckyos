@@ -635,3 +635,17 @@ HomeStation Feed 下面的灰条（同日追加）：底栏收起时 Feed 下面
 - `shared/appframe/metrics.ts`：`headerMetrics.capsuleButton` 42 → 34。只有浏览器外壳的 `MobileAppHeader` 读它，所以“搜索 / 更多 / 最小化”三个按钮的胶囊从 130 宽变成 106 宽，左侧“返回 + 列表”胶囊一并收窄；单个按钮的圆（40）不变。客户端的 `.sys-group`（`container.css`）仍是 42，没有改。
 
 验证：`tsc`、改动文件 `eslint` 无新问题（`EntityList.tsx` 608 行的 `set-state-in-effect` 改动前就有）；e2e `messagehub-header`、`messagehub-notify`、`messagehub-ux`、`messagehub-group`、`mobile-app-header` 47 个中 45 个通过，失败的两个在改动前的代码上同样失败（中文标签里“Agent / 智能体”的翻译、桌面上消息的悬停操作按钮）。浏览器 375×812 外壳：没有第二行，点标题出下拉，选“群组”后标题为“群组”、列表只剩群；右侧胶囊收窄。iOS 26.0 模拟器客户端（DV Zone，部署新 WebUI）：消息 Tab 没有第二行，标题“消息 ▾”的下拉列出六个分类，选“智能体”后只剩 Jarvis、标题变成“智能体”，选回“全部”恢复。未验证：Android 客户端与真机。
+
+## 17. 2026-12-18 修订：AI Workspace 里的 Preview 接管标题行
+
+反馈（口述）：BuckyOS 客户端里打开 AI Workspace 的图片，Preview 的工具栏被标题行挡住；按设计 Preview 应该替换标题行。
+
+原因：§12、§14 的 `PhonePreview` 只接了 MessageHub 和 HomeStation。AI Workspace 有两个自己的查看器——目录、相册、地点、日程、表格附件和 HTML 扩展共用的 `PreviewPane`（`ui/directory/parts.tsx`），画布素材的 `MediaPreviewDialog`（`ui/media/AssetMedia.tsx`）——都直接用 `ContentPreview`，没有登记标题行，内容只让出安全区，工具栏（✕、文件名、更多）落在标题行下面。
+
+实施（`src/frame/desktop/src/app/aiworkspace/`）：
+
+- 两个查看器在有标题行的手机窗口里（`ui/phone/titleRow.tsx` 的 `usePhoneTitleRow`）改用 `PhonePreview`：标题是文件名，副标题是“第几个 / 共几个”，画布的列表按钮和“更多”不显示，返回关闭查看器；内容从 `--aiws-inset-top` 以下开始，底色是窗口的 `--cp-bg`（相册的大图仍是黑底）。演示房间页没有标题行，查看器保留自己的 ✕。电脑上不变。
+- 工作区自己的域名（`standalone/StandalonePage.tsx`）：工作区的内容放进自己的层叠上下文（`isolate`），在标题行之下，与外壳的窗口、共用独立页和客户端一致。§13“已知取舍”里“工作区的底部面板会盖住标题行”不再成立。
+- 同样只让出安全区、自己的顶栏会落在标题行下面的几个全屏页改为从 `--aiws-inset-top` 开始：地点相册、选点器、表格的记录面板、权限抽屉；权限的底部面板最高到标题行下沿。它们仍有自己的顶栏，没有并入标题行。
+
+验证：`tsc -p tsconfig.app.json` 无错误；改动文件 `eslint` 无新问题（`parts.tsx` 的 `preserve-manual-memoization` 是原有的）。真实后端的手机用例：`media.spec.ts` 新增 MD-04（画布素材），`directory-editor`、`directory-photos`、`trip-bar`、`team-trip` 改为用标题行的返回关闭查看器；其余手机用例里 PH16、PH18、PH20、MP02、EP-03 失败，在改动前的代码上同样失败。模拟的客户端（`mobile-app` 容器、`header.v2`、顶部留白 112）里从地图地点打开照片：发给客户端的标题行是文件名和“第 1 / 2 项”、没有列表和菜单，工具栏在 120，`frame.back` 关闭查看器、标题行恢复。未在真实的 iOS / Android 客户端里验证。

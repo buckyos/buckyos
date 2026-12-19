@@ -184,7 +184,7 @@ function WorkspacePage({ workspaceId, target, joined, phone, title, onShown, chi
     <main ref={setRoot} className="relative h-dvh w-full overflow-hidden bg-[color:var(--cp-bg)]" data-testid="aiws-tab" data-header-kind={showRow ? 'immersive' : undefined} style={insets}>
       <ClientFrame title={title} root={root} guard={guard} />
       {showRow ? <PageTitleRow title={title} root={root} safeTop={safeArea.top} onHome={home} /> : null}
-      {joined ? <AIWorkspaceAppPanel tab={tab} /> : children}
+      <div className="isolate h-full">{joined ? <AIWorkspaceAppPanel tab={tab} /> : children}</div>
     </main>
   )
 }

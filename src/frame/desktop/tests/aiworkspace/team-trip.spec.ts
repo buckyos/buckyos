@@ -1341,7 +1341,7 @@ test.describe('M01–02', () => {
     const menu = page.getByTestId('aiws-tree-row-menu')
     await more.tap()
     await expect(menu).toBeVisible()
-    await page.locator('.aiws-sheet-layer').filter({ has: menu }).tap({ position: { x: 12, y: 12 } })
+    await page.locator('.aiws-sheet-layer').filter({ has: menu }).tap({ position: { x: 12, y: 120 } })
     await expect(menu).toHaveCount(0)
     await expect(page.getByTestId('aiws-table-record-panel')).toHaveCount(0)
 
@@ -1439,7 +1439,7 @@ test.describe('M01–02', () => {
     await expect(preview).toHaveAttribute('data-name', 'personal.pdf')
     await expect(preview.locator('canvas').first()).toBeVisible()
     await picture(page, 'bookings-private')
-    await preview.getByTestId('content-preview-exit').click()
+    await phoneRow(page).getByTestId('mobile-header-back').tap()
     await close()
     await expect(card('flight').getByTestId('aiws-card-amount')).toContainText('8,480')
     await picture(page, 'bookings-open')
@@ -2804,7 +2804,8 @@ test.describe('Phone album', () => {
     await capture('big')
     const screen = browserName === 'chromium' ? await page.context().newCDPSession(page) : null
     const swipe = async (x: number, dx: number, dy = 0) => {
-      if (!screen) return page.getByTestId('content-preview-' + (dy ? 'exit' : dx < 0 ? 'next' : 'prev')).tap()
+      if (!screen) return dy ? phoneRow(page).getByTestId('mobile-header-back').tap()
+        : page.getByTestId('content-preview-' + (dx < 0 ? 'next' : 'prev')).tap()
       for (let i = 0; i < 6; i++) {
         await screen.send('Input.dispatchTouchEvent', { type: i === 0 ? 'touchStart' : 'touchMove',
           touchPoints: [{ x: x + i * dx, y: 400 + i * dy }] })
@@ -2821,7 +2822,7 @@ test.describe('Phone album', () => {
     }
     await swipe(300, -45)
     await shown(2)
-    await page.getByTestId('content-preview-exit').tap()
+    await phoneRow(page).getByTestId('mobile-header-back').tap()
     await expect(preview).toHaveCount(0)
     await expect(draft).toHaveValue('')
     await page.getByTestId('aiws-album-expand').tap()

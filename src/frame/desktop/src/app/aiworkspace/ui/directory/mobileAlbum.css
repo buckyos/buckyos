@@ -185,7 +185,7 @@
 .aiws-root .aiws-album-tools > button { min-height: 44px; border: none; text-align: start }
 .aiws-album-card [role=alert] { padding: 0 12px; font-size: 13px; color: var(--cp-danger) }
 .aiws-root .aiws-dir-preview.is-album, .aiws-root .aiws-dir-preview.is-album .aiws-dir-preview-body {
-  --cp-bg-strong: #090909; --cp-surface-opaque: #262629; --cp-text: #f9f9fb; --cp-muted: #c5c5c9;
+  --cp-bg: #090909; --cp-bg-strong: #090909; --cp-surface-opaque: #262629; --cp-text: #f9f9fb; --cp-muted: #c5c5c9;
   background: #090909; color: white; overscroll-behavior: none;
 }
 .aiws-dir-preview.is-album .aiws-dir-preview-body > div > [role=toolbar] { width: calc(100% - 16px); justify-content: space-between }

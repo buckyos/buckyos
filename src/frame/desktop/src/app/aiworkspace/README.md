@@ -210,7 +210,8 @@ ink/                      pen handwriting (notepads/aiworkspace-handwriting-todo
                           standard fonts the build serves under aiworkspace/pdfjs/ —, audio cover via
                           audioCover.ts), stage.ts (file + poster upload, Block size), source.ts (Preview Source
                           Resolver `aiworkspace-asset`, the Surface's media session), AssetMedia.tsx (picture /
-                          poster / card, in-place playback and the preview dialog with the system Preview component)
+                          poster / card, in-place playback and the preview dialog with the system Preview component; on a
+                          phone the dialog is a page that takes the title row over, `components/PhonePreview.tsx`)
   extensions/             declarative.tsx (interpreter of `buckyos.block-def` declarative definitions),
                           HtmlBlockHost.tsx + htmlRuntime.ts + bridge.ts (HTML extension Blocks: same-origin iframe,
                           `window.aiws` v2 API — named bindings, watch, typed writes in one batch —, snapshots,
@@ -479,7 +480,9 @@ own origin, i.e. its own OPFS, service worker and localStorage.
   Block frames it in the viewport. Flow and reading views use document order and scroll to the Block or heading.
   "More" opens the main menu, with undo and redo first while editing a flow page. Groups open as sheets.
   The data mode's tree and editor, an expanded Block (covering the row) and a control's page do the same with their own
-  title, Back and menu. The workspace's own registration (`PhoneShellRow`, the shell's first child, so the screens'
+  title, Back and menu. A file's viewer (`PreviewPane`, the media preview) covers the row with the file's name, its place
+  in the list and Back (`usePhoneTitleRow`); a session's room has no row, so the viewer keeps its own close there. The
+  workspace's own registration (`PhoneShellRow`, the shell's first child, so the screens'
   come after it) names it until a screen does, and its Back leaves the workspace for the list (the leave check
   applies). The row of `/workspace` is the shared standalone page's (drawn in a phone-sized browser tab, by the client in the BuckyOS
   client); a Workspace's own origin hosts it itself (`standalone/StandalonePage.tsx`: `MobileAppHeader` in a
