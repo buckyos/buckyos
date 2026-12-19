@@ -29,6 +29,7 @@ import { isMockRuntime } from '../../../runtime'
 import { aiwsT } from '../i18n'
 import type { BucketDownload } from './types'
 import { DEV_OVERRIDE_KEY } from './events'
+import { SharedReads } from './sharedReads'
 
 export const SERVICE_NAME = 'aiworkspace'
 export { DEV_OVERRIDE_KEY }
@@ -88,7 +89,8 @@ export interface Transport {
   /** The service told who the caller is (`ws.get_info.principal`): the only way a guest learns its principal. */
   learnPrincipal(principal: string): void
   importOptions(): Promise<{ endpoint: string; sessionToken: string | null }>
-  /** kRPC call; resolves with `result` (business results live there), rejects with TransportError. */
+  /** kRPC call; resolves with `result` (business results live there), rejects with TransportError. The same read asked
+   * for at once or within a second is sent once while nothing changes (`sharedReads.ts`). */
   call<T>(method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<T>
   /** Authenticated `GET <base>/<path>` (the asset route). */
   download(path: string, range?: AssetPrefix): Promise<Blob>
@@ -185,6 +187,7 @@ class DevOverrideTransport implements Transport {
   private readonly token: string
   private readonly guest: boolean
   private readonly limited: boolean
+  private readonly reads = new SharedReads()
 
   constructor(override: DevOverride) {
     this.token = override.token
@@ -202,7 +205,7 @@ class DevOverrideTransport implements Transport {
   async importOptions() { return { endpoint: new URL(this.base, window.location.origin).origin, sessionToken: this.token } }
 
   call<T>(method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
-    return guestCall<T>(this.base, method, params, this.token, this.seq++, signal)
+    return this.reads.call(method, params, signal, () => guestCall<T>(this.base, method, params, this.token, this.seq++, signal))
   }
 
   async download(path: string, range?: AssetPrefix): Promise<Blob> {
@@ -229,6 +232,7 @@ class ZoneTransport implements Transport {
   private guestLookup: Promise<boolean> | null = null
   private restrictedLookup: Promise<boolean> | null = null
   private seq = 1
+  private readonly reads = new SharedReads()
 
   async principal(): Promise<string | null> {
     this.principalLookup ??= zonePrincipal(this)
@@ -269,7 +273,11 @@ class ZoneTransport implements Transport {
     return (await this.isGuest()) ? guestToken() : (await this.token()) ?? guestToken()
   }
 
-  async call<T>(method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+  call<T>(method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+    return this.reads.call(method, params, signal, () => this.send<T>(method, params, signal))
+  }
+
+  private async send<T>(method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
     if (await this.isGuest()) return guestCall<T>(this.base(), method, params, guestToken(), this.seq++, signal)
     try {
       return await this.client().call<T, Record<string, unknown>>(method, params)
@@ -307,6 +315,7 @@ export class LinkTransport implements Transport {
   private seq = 1
   private readonly base: string
   private readonly token: string
+  private readonly reads = new SharedReads()
 
   constructor(token: string) {
     this.token = token
@@ -320,7 +329,7 @@ export class LinkTransport implements Transport {
   learnPrincipal() { /* a link has no identity to learn */ }
   async importOptions() { return { endpoint: new URL(this.base, window.location.origin).origin, sessionToken: this.token } }
   call<T>(method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
-    return guestCall<T>(this.base, method, params, this.token, this.seq++, signal)
+    return this.reads.call(method, params, signal, () => guestCall<T>(this.base, method, params, this.token, this.seq++, signal))
   }
   async download(path: string, range?: AssetPrefix): Promise<Blob> {
     return downloadAsset(this.base, path, this.token, range)

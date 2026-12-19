@@ -197,7 +197,15 @@ impl AppState {
         if !self.svc.is_current_workspace(id, &handle) {
             return Err(WsError::new(Code::WriterBusy, "workspace writer was replaced; retry"));
         }
-        f(&mut guard)
+        let started = std::time::Instant::now();
+        let result = f(&mut guard);
+        drop(guard);
+        // every other call on this Workspace waited for this one
+        let held = started.elapsed();
+        if held >= LONG_HOLD {
+            log::warn!("workspace {id} held for {} ms", held.as_millis());
+        }
+        result
     }
 }
 
@@ -395,6 +403,12 @@ fn other_principal(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsResul
     Ok(Some(other))
 }
 
+/// A call on a Workspace that keeps the others waiting this long is logged, and so is an RPC that takes this long.
+const LONG_HOLD: std::time::Duration = std::time::Duration::from_millis(300);
+const SLOW_RPC: std::time::Duration = std::time::Duration::from_millis(1000);
+/// Long polls: slow by design.
+const LONG_POLLS: &[&str] = &["doc.wait_changes", "session.watch", "show.watch"];
+
 pub(crate) async fn krpc(State(state): State<Arc<AppState>>, body: bytes::Bytes) -> Response {
     let req: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
@@ -403,6 +417,7 @@ pub(crate) async fn krpc(State(state): State<Arc<AppState>>, body: bytes::Bytes)
     let seq = req["sys"][0].as_u64().unwrap_or(0);
     let Some(method) = req["method"].as_str().map(str::to_string) else { return rpc_error(seq, "method required") };
     let params = req.get("params").cloned().unwrap_or(Value::Null);
+    let (started, about) = (std::time::Instant::now(), workspace_of(&params));
     // public: the entry page describes a link before anyone signs in
     if method == "share.callback" {
         return match share::callback(&state,&params).await {
@@ -568,6 +583,10 @@ pub(crate) async fn krpc(State(state): State<Arc<AppState>>, body: bytes::Bytes)
             Err(e) => Err(WsError::io(format!("handler panicked: {e}"))),
         }
     };
+    let took = started.elapsed();
+    if took >= SLOW_RPC && !LONG_POLLS.contains(&method.as_str()) {
+        log::warn!("slow {method} {}: {} ms", about.as_deref().unwrap_or("-"), took.as_millis());
+    }
     match result {
         Ok(mut v) => {
             decorate_result(&mut v, caller.as_ref(), &method);

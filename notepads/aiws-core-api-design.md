@@ -236,7 +236,7 @@ GROUP BY "客户" ORDER BY total DESC LIMIT 10
 
 - 实时 Workspace 每次查询新开一个只读连接（`BEGIN DEFERRED` 后读一次 head，确认和服务看到的 head 相同）；阶段工具用阶段快照自己的只读连接（它的读事务固定了版本）。视图建在连接的 temp 库里，定义为对 `table_records` 的 `json_extract`，限定 `source_id` 和未删除；查询结束删掉。
 - authorizer 只在**调用者的语句**准备和执行期间生效：服务自己在同一连接上做的读（解析路径、建逻辑表、整理 `read`）不受它管——阶段快照的读和 SQL 共用一个连接，不这样就会把服务自己的读也拒掉。生效时只放行：`SELECT`；对这些临时视图的读取；经由这些视图（authorizer 回调里的 accessor）对 `table_records` 的读取；`json_each` / `json_tree`；函数（拒绝 `load_extension`、`readfile`、`writefile`、`edit`、`fts3_tokenizer` 等）。其余一律拒绝，包括对 `entities`、`grants`、`commits`、`sqlite_master` 和直接对 `table_records` 的读取，`ATTACH`、`PRAGMA`、写入、建对象和递归 CTE。被拒绝时返回 `INVALID_OPERATION`，`sub_code: SQL_NOT_ALLOWED`；引用不存在或不可读的表统一返回 `NOT_FOUND`。
-- 注册的函数：`aiws_dec_cmp(a, b)`（十进制串的精确比较，-1 / 0 / 1）、`aiws_label(key, map)`、`aiws_labels(array, map)`（选项标签、引用路径的映射，映射表写在视图定义里）、`aiws_pick(object, keys)`（`_record` 只留活字段），排序规则 `aiws_dec`（十进制精确排序）。
+- 注册的函数：`aiws_dec_cmp(a, b)`（十进制串的精确比较，-1 / 0 / 1）、`aiws_label(key, map)`、`aiws_labels(array, map)`（选项标签、引用路径的映射，映射表写在视图定义里）、`aiws_pick(object, keys)`（`_record` 只留活字段）、`aiws_tree(rows)`（树形视图的顺序，用求值器的 `tree::arrange`），排序规则 `aiws_dec`（十进制精确排序）。
 - progress handler 每 1000 步检查一次时间，超时中断。
 - 逻辑表的列是对 JSON 的表达式，按它 JOIN 用不上索引：大表之间的 JOIN 要把小的一侧写成 `WITH d AS MATERIALIZED (SELECT …)`，SQLite 才会给它建自动索引；读了多张逻辑表的查询超时时，错误文字带这条提示。store 为 `table_records` 维护 `sqlite_stat1`（打开时没有就建，写入累计超过记录数的十分之一、至少 1000 条时重建），并删掉 STAT4 样本——内置的 SQLite 带 `SQLITE_ENABLE_STAT4`，有样本时规划器把物化的小表放在外层、对每一行扫一遍大表（§12.2）。
 - 查询在持有 Workspace 的情况下执行：同一 Workspace 的提交要等它结束，最长就是时间预算（SQL 2 秒，文本查询 1 秒）。

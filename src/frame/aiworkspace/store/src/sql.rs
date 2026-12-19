@@ -23,8 +23,9 @@ use aiworkspace_core::{Code, WsError, WsResult};
 use rusqlite::functions::FunctionFlags;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::types::ValueRef;
-use rusqlite::Connection;
+use rusqlite::{Connection, Statement};
 use serde_json::{json, Map, Value};
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -116,6 +117,8 @@ pub fn register_functions(conn: &Connection) -> rusqlite::Result<()> {
         Ok(sql_result(aiworkspace_core::sqlfn::cast(&sql_value(ctx.get_raw(0)), text_of(ctx.get_raw(1)).as_deref().unwrap_or(""), scale)))
     })?;
     conn.create_scalar_function("aiws_key", 1, det, move |ctx| Ok(aiworkspace_core::sqlfn::key(&sql_value(ctx.get_raw(0)))))?;
+    // the records of a tree table in tree order (树形表格 TODO H3), for the compiled tree views
+    conn.create_scalar_function("aiws_tree", 1, det, move |ctx| Ok(text_of(ctx.get_raw(0)).and_then(|rows| aiworkspace_core::sqlfn::tree(&rows))))?;
     // relative dates and times (待办与日历 TODO R3, R5), the core's own algorithm:
     // aiws_rel(value, 'date' | 'time', base_day, tz, viewer_tz) — what the value computes to, NULL while it cannot be
     conn.create_scalar_function("aiws_rel", 5, det, move |ctx| {
@@ -182,6 +185,14 @@ fn authorize(state: &Mutex<AuthState>, a: AuthContext<'_>) -> Authorization {
 struct Host<'a> {
     conn: &'a Connection,
     state: &'a Mutex<AuthState>,
+    /// The last statement [`check`](SqlHost::check) prepared: the one admitted is run as it is, not compiled again.
+    checked: RefCell<Option<(String, Statement<'a>)>>,
+}
+
+impl<'a> Host<'a> {
+    fn new(conn: &'a Connection, state: &'a Mutex<AuthState>) -> Self {
+        Host { conn, state, checked: RefCell::new(None) }
+    }
 }
 
 impl SqlHost for Host<'_> {
@@ -189,10 +200,10 @@ impl SqlHost for Host<'_> {
         self.conn.execute_batch(sql).map_err(db_err)
     }
     fn check(&self, sql: &str) -> Result<Prepared, Refused> {
-        self.conn
-            .prepare(sql)
-            .map(|st| Prepared { columns: st.column_names().iter().map(|c| c.to_string()).collect(), readonly: st.readonly(), parameters: st.parameter_count() })
-            .map_err(|e| Refused { message: sqlite_message(&e), detail: e.to_string() })
+        let st = self.conn.prepare(sql).map_err(|e| Refused { message: sqlite_message(&e), detail: e.to_string() })?;
+        let prepared = Prepared { columns: st.column_names().iter().map(|c| c.to_string()).collect(), readonly: st.readonly(), parameters: st.parameter_count() };
+        self.checked.replace(Some((sql.to_string(), st)));
+        Ok(prepared)
     }
     fn auth(&self, f: &mut dyn FnMut(&mut AuthState)) {
         f(&mut self.state.lock().unwrap())
@@ -235,7 +246,7 @@ fn sqlite_message(e: &rusqlite::Error) -> String {
 /// Create the logical table `name` of `table` on the connection: `SELECT <projection> FROM <the table> AS b<condition>`.
 #[allow(clippy::too_many_arguments)]
 fn create_view(conn: &Connection, state: &Mutex<AuthState>, ctx: &dyn ReadCtx, access: &Access, name: &str, table: &EntityRow, tz: Option<&str>, projection: &str, condition: &str) -> WsResult<()> {
-    aiworkspace_core::sqlauth::create_view(&Host { conn, state }, ctx, access, name, table, tz, projection, condition, &crate::workspace::random_id("aiws_"))
+    aiworkspace_core::sqlauth::create_view(&Host::new(conn, state), ctx, access, name, table, tz, projection, condition, &crate::workspace::random_id("aiws_"))
 }
 
 fn drop_views(conn: &Connection) -> WsResult<()> {
@@ -290,7 +301,7 @@ fn run(conn: &Connection, ctx: &dyn ReadCtx, access: &Access, params: &Value, he
         );
     }
     let result = (|| -> WsResult<Value> {
-        let host = Host { conn, state: &state };
+        let host = Host::new(conn, &state);
         let q = aiworkspace_core::sqlauth::prepare(&host, ctx, access, params, tz, names, prepared, &|| crate::workspace::random_id("aiws_"))?;
         let args: Vec<rusqlite::types::Value> = q.args.iter().map(sql_param).collect();
         let n = q.columns.len();
@@ -298,7 +309,11 @@ fn run(conn: &Connection, ctx: &dyn ReadCtx, access: &Access, params: &Value, he
         enforce(true);
         let stepped = (|| -> WsResult<(Vec<Value>, bool)> {
             let failed = |e: rusqlite::Error| WsError::sub(Code::InvalidOperation, "SQL_ERROR", e.to_string());
-            let mut stmt = conn.prepare(params["sql"].as_str().unwrap_or_default()).map_err(failed)?;
+            let sql = params["sql"].as_str().unwrap_or_default();
+            let mut stmt = match host.checked.take() {
+                Some((checked, stmt)) if checked == sql => stmt,
+                _ => conn.prepare(sql).map_err(failed)?,
+            };
             let mut rows = stmt.query(rusqlite::params_from_iter(args.iter())).map_err(failed)?;
             let mut out: Vec<Value> = Vec::new();
             let mut bytes = 0usize;

@@ -1929,14 +1929,15 @@ to `head_seq` (a moved Workspace is `SNAPSHOT_EXPIRED`) and to the request.
   (refreshed at open when missing and after writes passing a tenth of the records; the STAT4 samples are dropped, they
   make SQLite scan the large side once per row of the small one). An authorizer allows only SELECT, reads through the logical
   tables and functions (not `load_extension` and the like), and recursive CTEs (`WITH RECURSIVE`: they read what the
-  query may read anyway, and the time, row and byte limits bound them — a tree view compiles to one): kernel tables,
+  query may read anyway, and the time, row and byte limits bound them): kernel tables,
   `table_records` directly, writes, `ATTACH` and `PRAGMA` are `INVALID_OPERATION` / `SQL_NOT_ALLOWED`, a syntax error `SQL_ERROR`, a table the
   caller cannot read or that does not exist `NOT_FOUND`, a URL table `NOT_MATERIALIZED`. Budgets: 16 KiB of SQL, 2
   seconds (`LIMIT_EXCEEDED`, `data.limit: time`), `max_rows` (default 1000, at most 5000; more is `truncated: true`),
   4 MiB of result (`LIMIT_EXCEEDED`, `bytes`). A query runs with the Workspace held: commits to it wait for it (at most
   the 2 seconds; a text query at most its 1 second). Answer: `columns`, `rows`, `truncated`, `read: [{ table, entity_id,
   path, content_rev }]` (the tables actually read, with their versions), `head_seq`. Comparisons, ordering and NULLs
-  are SQLite's; the functions `aiws_dec_cmp(a, b)`, `aiws_label`, `aiws_labels`, `aiws_pick` and the collation
+  are SQLite's; the functions `aiws_dec_cmp(a, b)`, `aiws_label`, `aiws_labels`, `aiws_pick`, `aiws_tree` (the order of
+  a tree view: “Tree tables”) and the collation
   `aiws_dec` (exact decimal order) are there for the compiled views. `expect_head: { epoch, seq }` refuses a Workspace
   at another head (`SNAPSHOT_EXPIRED` / `HEAD_MISMATCH`). SQL runs on the service, on a wish stage's snapshot and — the
   same statement, the same answer — on a browser replica's own SQLite (sqlite-wasm; Table 内核与扩展 TODO P0.5): the
@@ -2108,7 +2109,9 @@ by the view's sorts, then the order field, then the view's manual order, then cr
 
 - a table view opts in: `tree: { parent_field, order_field? }` in the view given to `sqlview::compile_view` (WASM
   `view_sql`) gives the rows in tree order with `_depth` (0 for a root), `_has_children` and `_context` (1: shown only
-  as the ancestor of a record the filter keeps; not counted by `count_sql`). A table read (`doc.read` with a table
+  as the ancestor of a record the filter keeps; not counted by `count_sql`). The order is the SQL function
+  `aiws_tree(rows)`, these read rules over `[[id, parent, matched], …]` (every record, in the order of siblings) →
+  `[[id, depth, has_children, context], …]`. A table read (`doc.read` with a table
   selector and `tree: true`, the Desktop's `query`) gives these rows, each with `tree: { depth, has_children,
   context? }`. A grouped view is flat, with the
   diagnostic `TREE_WITH_GROUP`;

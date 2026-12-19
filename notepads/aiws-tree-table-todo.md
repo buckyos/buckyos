@@ -117,7 +117,7 @@
 **H7 SQL 和 Agent。** 做法见 Q2，下面是建议的做法。
 
 - `doc.query` 的沙箱放开递归 CTE（`WITH RECURSIVE`），现有的时间、行数、字节上限照样适用。
-- 视图编译器（`A/core/src/sqlview.rs`）对树形视图生成递归 CTE：
+- 视图编译器（`A/core/src/sqlview.rs`）对树形视图生成一条按树排序的 SELECT（顺序由 SQL 函数 `aiws_tree` 算；原来用嵌套的递归 CTE，SQLite 每引用一次就把表的视图重新展开编译一遍，宽表空着也要半秒）：
   - 按树的顺序输出；
   - 多给三列：`_depth`、`_has_children`、`_context`（只作为上下文显示的祖先）；
   - 分页仍按 offset，和现在一样。
@@ -253,7 +253,7 @@ Q1 选 a 时依赖基础 TODO B5：B5 的内核部分（字段、值、SQL 列�
     - 准入：`TREE_CYCLE`、`TREE_TOO_DEEP`，都带 `record_id`；声明了树时删或改父字段、顺序字段，报 `TREE_FIELD_IN_USE`。
     - 读规则按 H3，测试数据是 `A/fixtures/vectors/tree.json`，websdk 用同一份。
   - 父字段是记录引用（Q1 a）：`object_ref` + `ref_purpose: "record"` + `ref_table`（`value.rs`）。写入可以只给记录 ID，存的是完整引用；SQL 里这一列是记录 ID。
-  - `sqlview.rs` 把树形视图编译成递归 CTE，多给 `_depth`、`_has_children`、`_context`。`filter.rs` 的求值器给出同样的行，每行带 `tree: { depth, has_children, context? }`。设了分组的视图平铺，带诊断 `TREE_WITH_GROUP`。
+  - `sqlview.rs` 把树形视图编译成用 `aiws_tree` 排序的 SELECT，多给 `_depth`、`_has_children`、`_context`。`filter.rs` 的求值器给出同样的行，每行带 `tree: { depth, has_children, context? }`。设了分组的视图平铺，带诊断 `TREE_WITH_GROUP`。
   - 表的正文文本按树的顺序列记录，标题每层缩进两格（`body.rs`）。
   - 模板和克隆换 ID 时，`ref_table` 和引用里的表 ID 跟着换（`store/src/template.rs` 的 `ID_KEYS`、`core/src/plan.rs`）。
 - **store / server（H7）：**
