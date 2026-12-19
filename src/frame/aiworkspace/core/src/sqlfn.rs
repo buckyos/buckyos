@@ -43,6 +43,7 @@ pub const FUNCTIONS: &[(&str, usize)] = &[
     ("aiws_rel_cmp", 2),
     ("aiws_cast", 3),
     ("aiws_key", 1),
+    ("aiws_tree", 1),
 ];
 
 pub fn parse_map(text: Option<&str>) -> Map<String, Value> {
@@ -120,6 +121,19 @@ pub fn key(v: &SqlValue) -> String {
     }
 }
 
+/// `aiws_tree(rows)`: the read rules of a tree table ([`crate::tree::arrange`]) over `[[id, parent, matched], …]`, every
+/// record in the order of siblings → `[[id, depth, has_children, context], …]`, the records shown in tree order. NULL
+/// when `rows` is no such list.
+pub fn tree(rows: &str) -> Option<String> {
+    let rows: Vec<(String, Value, Value)> = serde_json::from_str(rows).ok()?;
+    let ids: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+    let parents: Vec<Option<&str>> = rows.iter().map(|r| r.1.as_str()).collect();
+    let matched: Vec<bool> = rows.iter().map(|r| r.2.as_f64().is_some_and(|m| m != 0.0)).collect();
+    let placed = crate::tree::arrange(&ids, &parents, &matched, &mut |a, b| a.cmp(&b));
+    let shown: Vec<Value> = placed.iter().map(|p| json!([ids[p.index], p.depth, p.has_children as u8, p.context as u8])).collect();
+    Some(Value::Array(shown).to_string())
+}
+
 /// Any of the functions by name (a host without typed bindings). `zones`: the reader's zones for `aiws_rel`.
 pub fn call(name: &str, args: &[SqlValue], zones: &dyn Fn(Option<&str>) -> Box<dyn Zones>) -> SqlValue {
     let text = |i: usize| args.get(i).and_then(SqlValue::text);
@@ -152,6 +166,7 @@ pub fn call(name: &str, args: &[SqlValue], zones: &dyn Fn(Option<&str>) -> Box<d
             cast(args.first().unwrap_or(&SqlValue::Null), text(1).as_deref().unwrap_or(""), scale)
         }
         "aiws_key" => SqlValue::Text(key(args.first().unwrap_or(&SqlValue::Null))),
+        "aiws_tree" => SqlValue::of(text(0).and_then(|rows| tree(&rows))),
         _ => SqlValue::Null,
     }
 }
@@ -188,6 +203,16 @@ mod tests {
         assert_eq!(key(&t("food")), "food");
         assert_eq!(key(&SqlValue::Integer(3)), "3");
         assert_eq!(key(&SqlValue::Null), "");
+    }
+
+    #[test]
+    fn trees() {
+        // b's parent is a (listed after it), c is kept only as the ancestor of d, x names no record
+        let rows = r#"[["b","a",1],["a",null,1],["x","gone",1],["c",null,0],["d","c",1],["e","c",null]]"#;
+        assert_eq!(tree(rows).unwrap(), r#"[["a",0,1,0],["b",1,0,0],["x",0,0,0],["c",0,1,1],["d",1,0,0]]"#);
+        assert_eq!(tree("[]").unwrap(), "[]");
+        assert_eq!(tree("{}"), None);
+        assert_eq!(tree("[[1,2,3]]"), None);
     }
 
     #[test]

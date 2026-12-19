@@ -236,6 +236,24 @@ fn tree_views_over_good_and_broken_data() {
     }
 }
 
+/// SQLite compiles the view of a table again at every mention, also of a CTE that reads it: a tree view of a wide table
+/// must not cost more than a few flat ones, however few rows there are.
+#[test]
+fn a_tree_view_names_its_table_twice() {
+    let env = env();
+    let h = workspace(&env);
+    let mut ws = h.lock().unwrap();
+    create_plan(&mut ws, true, None);
+    for view in [json!({ "tree": true }), json!({ "tree": true, "filter": cmp("n", "gt", json!(3)) })] {
+        let (rows, _, _, sql) = compiled(&ws, &view, None);
+        assert!(rows.is_empty());
+        assert_eq!(sql.matches(PLAN).count(), 2, "{sql}");
+        for cte in ["\"@n\"", "\"@t\""] {
+            assert!(sql.matches(&format!("FROM {cte}")).count() == 1, "{cte} is read once: {sql}");
+        }
+    }
+}
+
 #[test]
 fn an_agent_walks_the_tree_with_a_recursive_query() {
     let env = env();

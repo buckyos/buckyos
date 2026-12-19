@@ -26,8 +26,10 @@
 //!   The functions: `aiws_rel(value, kind, base_day, tz, viewer_tz)` (the computed text; `kind`: `date` / `time`),
 //!   `aiws_rel_key(value)` (the order of a relative form among relative forms) and `aiws_rel_cmp(a, b)` (-1 / 0 / 1,
 //!   NULL unless both are relative forms of one kind).
-//! - **Trees** (树形表格 TODO H7): the view of a table that declares a tree compiles to a recursive query giving the
-//!   rows in tree order with `_depth`, `_has_children` and `_context` (1: shown only as the ancestor of a match).
+//! - **Trees** (树形表格 TODO H7): the view of a table that declares a tree compiles to a query giving the rows in tree
+//!   order with `_depth`, `_has_children` and `_context` (1: shown only as the ancestor of a match). The order is
+//!   `aiws_tree(rows)`: over every record as `[id, parent, matched]` in the order of siblings, the records shown as
+//!   `[id, depth, has_children, context]`.
 
 use crate::access::Access;
 use crate::error::{WsError, WsResult};
@@ -985,64 +987,32 @@ fn display_columns(c: &FieldColumns) -> Vec<String> {
     std::iter::once(ident(&c.display)).chain(c.rel.as_ref().map(|r| ident(r))).collect()
 }
 
-/// The recursive query of a tree view (树形表格 TODO H3, H7), the read rules in SQL:
+/// The query of a tree view (树形表格 TODO H3, H7). The read rules are the evaluator's own ([`crate::tree::arrange`], as
+/// the SQL function `aiws_tree`):
 ///
-/// - `@n`: every record with the parent it names among the records (`@p`), whether the filter keeps it (`@m`) and its
-///   place among all records by the sibling order (`@o`: siblings are a subset, so one ranking serves every level);
-/// - `@r0`: the walk down from the roots, giving each record its depth and its path — the ranks from its root down,
-///   eight digits each, which is the tree order. Every 32 levels a record starts a tree of its own: its path starts
-///   over;
-/// - `@lost` / `@up` / `@cut`: what the roots do not reach hangs on a cycle; a walk up from each such record finds the
-///   cycles, and of each the record with the smallest id is where it is cut;
-/// - `@c0`: the same walk down from the cuts;
-/// - `@t`: every record in tree order. With a filter, `@next` is the path of the first match at or after the record: a
-///   record's descendants follow it directly, so it is shown when that path starts with its own — a match or an
-///   ancestor of one. A record has children when the next record shown is under it.
+/// - `@n`: one list of every record — its id, the parent it names, whether the filter keeps it — in the order of
+///   siblings (siblings are a subset, so one order serves every level), and what `aiws_tree` makes of it;
+/// - `@t`: the records shown, a row each, with their place in the tree order (`@o`), depth, children and context.
 ///
-/// Every join of a recursion looks records up by a column SQLite indexes on its own; the rest is sorting.
+/// The table is named twice. SQLite compiles a view, and a CTE with all it names, once more at every mention: the same
+/// rules written as nested recursive CTEs took a wide table to some ninety copies of its view, half a second to
+/// compile whatever the rows.
 fn tree_sql(table: &str, positions: &str, select: &str, parent: &str, condition: Option<&str>, order: &[String]) -> String {
-    let with = if positions.is_empty() { "WITH RECURSIVE ".to_string() } else { format!("{}, ", positions.trim_end().replacen("WITH ", "WITH RECURSIVE ", 1)) };
-    let levels = crate::tree::MAX_LEVELS;
+    let with = if positions.is_empty() { "WITH ".to_string() } else { format!("{}, ", positions.trim_end()) };
     let matched = condition.unwrap_or("1");
     // the names of this query's own columns start with `@`: a field's display column never does by accident
-    let (next, keep) = match condition {
-        Some(_) => (
-            r#", min(CASE WHEN "@m" THEN "@path" END) OVER (ORDER BY "@path" ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS "@next""#,
-            r#" WHERE substr(t."@next", 1, length(t."@path")) = t."@path""#,
-        ),
-        None => ("", ""),
-    };
-    let down = |from: &str, stop: &str| {
-        format!(
-            r#"UNION ALL SELECT n."@id", r."@d" + 1, CASE WHEN (r."@d" + 1) % {levels} = 0 THEN '' ELSE r."@path" END || printf('%08d', n."@o"), n."@m" FROM "{from}" r JOIN "@n" n ON n."@p" = r."@id"{stop}"#
-        )
-    };
     format!(
         r#"{with}"@n" AS MATERIALIZED (
-            SELECT v."_id" AS "@id", (SELECT x."_id" FROM {table} x WHERE x."_id" = v.{parent}) AS "@p", ({matched}) AS "@m",
-                   row_number() OVER (ORDER BY {order}) AS "@o"
-            FROM {table} AS v
-        ), "@r0"("@id", "@d", "@path", "@m") AS (
-            SELECT "@id", 0, printf('%08d', "@o"), "@m" FROM "@n" WHERE "@p" IS NULL
-            {from_roots}
-        ), "@lost" AS MATERIALIZED (SELECT "@id", "@p" FROM "@n" WHERE "@id" NOT IN (SELECT "@id" FROM "@r0")),
-        "@up"("@s", "@c", "@k") AS (
-            SELECT "@id", "@p", 1 FROM "@lost"
-            UNION ALL SELECT u."@s", l."@p", u."@k" + 1 FROM "@up" u JOIN "@lost" l ON l."@id" = u."@c" WHERE u."@c" != u."@s" AND u."@k" < (SELECT count(*) FROM "@lost")
-        ), "@cut" AS MATERIALIZED (SELECT "@s" AS "@id" FROM "@up" GROUP BY "@s" HAVING max("@c" = "@s") = 1 AND min("@c") = "@s"),
-        "@c0"("@id", "@d", "@path", "@m") AS (
-            SELECT "@id", 0, printf('%08d', "@o"), "@m" FROM "@n" WHERE "@id" IN (SELECT "@id" FROM "@cut")
-            {from_cuts}
+            SELECT aiws_tree(json_group_array(json_array(v."_id", v.{parent}, ({matched})) ORDER BY {order})) AS "@rows" FROM {table} AS v
         ), "@t" AS MATERIALIZED (
-            SELECT "@id", "@d" % {levels} AS "@e", "@path", "@m"{next}
-            FROM (SELECT * FROM "@r0" UNION ALL SELECT * FROM "@c0")
+            SELECT j.key AS "@o", json_extract(j.value, '$[0]') AS "@id", json_extract(j.value, '$[1]') AS "@d",
+                   json_extract(j.value, '$[2]') AS "@c", json_extract(j.value, '$[3]') AS "@x"
+            FROM "@n", json_each("@n"."@rows") AS j
         )
-        SELECT {select}, t."@e" AS "_depth", COALESCE(substr(lead(t."@path") OVER (ORDER BY t."@path"), 1, length(t."@path")) = t."@path", 0) AS "_has_children", NOT t."@m" AS "_context"
-        FROM "@t" t JOIN {table} AS v ON v."_id" = t."@id"{keep}
-        ORDER BY t."@path""#,
+        SELECT {select}, t."@d" AS "_depth", t."@c" AS "_has_children", t."@x" AS "_context"
+        FROM "@t" t JOIN {table} AS v ON v."_id" = t."@id"
+        ORDER BY t."@o""#,
         order = order.join(", "),
-        from_roots = down("@r0", ""),
-        from_cuts = down("@c0", r#" WHERE n."@id" NOT IN (SELECT "@id" FROM "@cut")"#),
     )
 }
 

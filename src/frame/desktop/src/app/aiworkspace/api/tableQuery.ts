@@ -53,6 +53,8 @@ export function intersectFilters(a: FilterNode | null | undefined, b: FilterNode
 }
 
 const ALIAS = 't'
+/** From this many rows a page is read to show the rows, not only to count them. */
+const ONE_PAGE = 50
 
 export function hasParameters(filter?: FilterNode | null): boolean {
   if (!filter) return false
@@ -125,9 +127,12 @@ export async function queryBySql(deps: TableQueryDeps, params: QueryParams): Pro
   const offset = params.cursor ? Number.parseInt(params.cursor, 10) || 0 : 0
   const tables = { [ALIAS]: sourceId }
   const zone = deps.tz ? { tz: deps.tz } : {}
-  const [page, count, groups] = await Promise.all([
+  const countAll = () => deps.sql({ sql: c.count_sql, tables, ...zone })
+  // a page that asks for a few rows is after the count; a first page usually holds every row and needs none
+  const early = offset > 0 || limit < ONE_PAGE ? countAll() : null
+  const [page, counted, groups] = await Promise.all([
     deps.sql({ sql: `${c.sql} LIMIT ? OFFSET ?`, params: [...(c.params ?? []), limit, offset], tables, max_rows: limit, ...zone }),
-    deps.sql({ sql: c.count_sql, tables, ...zone }),
+    early,
     c.group_sql ? deps.sql({ sql: c.group_sql, tables, max_rows: 5000, ...zone }) : Promise.resolve(null),
   ])
   // a tree view's three columns follow the record
@@ -138,7 +143,9 @@ export async function queryBySql(deps: TableQueryDeps, params: QueryParams): Pro
     if (r.length >= 4) row.tree = { depth: Number(r[1] ?? 0), has_children: Boolean(r[2]), ...(r[3] ? { context: true } : {}) }
     return row
   })
-  const total = Number(count.rows[0]?.[0] ?? 0)
+  // the whole view is on the page: its rows are the count, without a tree's context rows (the count leaves them out)
+  const whole = offset === 0 && rows.length < limit
+  const total = whole ? rows.filter((row) => !row.tree?.context).length : Number((counted ?? await countAll()).rows[0]?.[0] ?? 0)
   const out: QueryPage = {
     rows,
     total,
