@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import { layoutStorageKey } from '../../../src/models/layout'
 import { MOCK_DESKTOP_FOLDER_KEY, seedDesktopFolder, TILE_HOLD_MS } from '../fixtures/desktop'
 
 /** The mock Desktop folder (api/desktop_items_mock.ts): file name → entry. */
@@ -15,7 +16,7 @@ async function savedCells(page: Page, formFactor: 'desktop' | 'mobile', itemId: 
       if (item) return { page: pageIndex, x: item.x, y: item.y, w: item.w, h: item.h }
     }
     return null
-  }, [`buckyos.layout.${formFactor}.v3`, itemId] as const)
+  }, [layoutStorageKey(formFactor, 'alice'), itemId] as const)
 }
 
 const widgetText = (widget: string) => JSON.stringify({ widget })

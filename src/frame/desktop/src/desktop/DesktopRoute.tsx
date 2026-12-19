@@ -120,7 +120,6 @@ import {
   clamp,
   columnsForWidth,
   GRID_GAP,
-  layoutStorageKey,
   rowsForHeight,
   effectiveRowHeight,
   mapPageToGrid,
@@ -358,14 +357,15 @@ export function DesktopRoute() {
   // The Desktop folder can change elsewhere (Files, another device): look again when the page comes back
   // into view, now and then while it is shown, and right after Files changes it in this page.
   const storeStatus = snap.status
+  const layoutKey = store.getLayoutStorageKey()
   useEffect(() => {
-    if (storeStatus !== 'success' || typeof BroadcastChannel === 'undefined') return
-    const channel = new BroadcastChannel(layoutStorageKey(formFactor))
+    if (storeStatus !== 'success' || !layoutKey || typeof BroadcastChannel === 'undefined') return
+    const channel = new BroadcastChannel(layoutKey)
     channel.onmessage = (event) => {
       if (event.data === 'restore') void store.refreshDesktopFolder({ restoreLayout: true })
     }
     return () => channel.close()
-  }, [formFactor, store, storeStatus])
+  }, [layoutKey, store, storeStatus])
 
   useEffect(() => {
     if (storeStatus !== 'success') return

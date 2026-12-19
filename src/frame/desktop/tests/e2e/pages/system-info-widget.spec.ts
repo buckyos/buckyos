@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { layoutStorageKey } from '../../../src/models/layout'
 import { MOCK_DESKTOP_FOLDER_KEY, seedDesktopFolder, openFromAllApps } from '../fixtures/desktop'
 
 const accountKey = 'buckyos.mock.control-panel.v1'
@@ -239,7 +240,7 @@ test('removing a card deletes its descriptor and does not add it back on reload'
   await page.getByTestId('system-info-widget').click({ button: 'right' })
   await page.getByRole('menuitem', { name: 'Remove from desktop' }).click()
   await expect(page.getByTestId('system-info-widget')).toHaveCount(0)
-  await page.evaluate(() => localStorage.removeItem('buckyos.layout.desktop.v3'))
+  await page.evaluate((key) => localStorage.removeItem(key), layoutStorageKey('desktop', 'alice'))
   await page.reload()
   await expect(page.getByTestId('system-info-widget')).toHaveCount(0)
   await openFromAllApps(page, 'settings')

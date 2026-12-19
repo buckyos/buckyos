@@ -19,6 +19,7 @@
  *   use different rule sets (handled in the store layer).
  */
 import type {
+  DeadZone,
   DesktopPageState,
   FormFactor,
   LayoutItem,
@@ -44,12 +45,17 @@ export const desktopTaskbarPinnedStorageKey = 'buckyos.desktop.taskbar-pinned.v1
 /** v2: the default pins became MessageHub, AI Workspace, HomeStation and AI Center. */
 export const desktopTaskbarAppsStorageKey = 'buckyos.desktop.taskbar-apps.v2'
 
-/**
- * Where this device keeps its desktop item positions (and the dead zone). v3: items are the Desktop folder's
- * entries, keyed by file name (models/desktopFolder.ts).
- */
-export function layoutStorageKey(formFactor: FormFactor) {
-  return `buckyos.layout.${formFactor}.v3`
+export function layoutStorageKey(formFactor: FormFactor, userId: string) {
+  return `buckyos.layout.${formFactor}.v4.${encodeURIComponent(userId)}`
+}
+
+export function deadZoneStorageKey(formFactor: FormFactor) {
+  return `buckyos.dead-zone.${formFactor}.v1`
+}
+
+export function readDeviceDeadZone(formFactor: FormFactor): DeadZone | undefined {
+  return readJson<DeadZone>(deadZoneStorageKey(formFactor))
+    ?? readJson<LayoutState>(`buckyos.layout.${formFactor}.v3`)?.deadZone
 }
 
 // ---------------------------------------------------------------------------

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
+import { layoutStorageKey } from '../../../src/models/layout'
 import { MOCK_DESKTOP_FOLDER_KEY, openFromAllApps, seedDesktopFolder } from '../fixtures/desktop'
 
 /** The mock Desktop folder (api/desktop_items_mock.ts): file name → entry. */
@@ -50,13 +51,83 @@ async function expectDefaultShortcuts(page: Page, formFactor: 'desktop' | 'mobil
   if (formFactor === 'mobile') {
     expect(columns[3]).toBeLessThan(page.viewportSize()!.width)
   } else {
-    const clock = await center(page, 'desktop-item-Clock.widget')
-    expect(columns[0]).toBeGreaterThan(clock.x)
+    const clock = await page.locator('[data-widget-type="clock"]').boundingBox()
+    expect(columns[0]).toBeGreaterThan(clock!.x + clock!.width)
   }
 }
 
 test.describe('Desktop folder', () => {
   test.use({ viewport: { width: 1440, height: 900 } })
+
+  test('a new local user starts with the Chinese defaults even with stale browser positions', async ({ page }) => {
+    await page.setViewportSize({ width: 783, height: 982 })
+    await page.addInitScript((key) => {
+      if (sessionStorage.getItem('new-local-user')) return
+      sessionStorage.setItem('new-local-user', '1')
+      localStorage.setItem('buckyos.prototype.locale.v1', 'zh-CN')
+      localStorage.setItem('buckyos.mock.control-panel.v1', JSON.stringify({
+        account: { user_id: 'bob', user_name: 'Bob', user_type: 'user' }, agents: [],
+      }))
+      const items = [
+        { id: 'MessageHub.lnk', type: 'app', appId: 'messagehub', x: 0, y: 0, w: 1, h: 1 },
+        { id: 'HomeStation.lnk', type: 'app', appId: 'homestation', x: 1, y: 1, w: 1, h: 1 },
+        { id: 'Files.lnk', type: 'app', appId: 'files', x: 2, y: 0, w: 1, h: 1 },
+      ]
+      const stale = JSON.stringify({ version: 1, formFactor: 'desktop', pages: [{ id: 'desktop-page-1', items }] })
+      localStorage.setItem('buckyos.layout.desktop.v3', stale)
+      localStorage.setItem(key, stale)
+    }, layoutStorageKey('desktop', 'bob'))
+    await page.goto('/?scenario=normal')
+    await expect(page.getByTestId('desktop-item-使用说明.widget')).toContainText('开始使用')
+    await expect(() => expectDefaultShortcuts(page)).toPass({ timeout: 5000 })
+    await page.reload()
+    await expect(() => expectDefaultShortcuts(page)).toPass({ timeout: 5000 })
+  })
+
+  for (const formFactor of ['desktop', 'mobile'] as const) {
+    test(`the ${formFactor} layout and restore notification belong to the signed-in user`, async ({ page, context }) => {
+      if (formFactor === 'mobile') {
+        await page.setViewportSize({ width: 390, height: 844 })
+        await page.addInitScript(() => {
+          localStorage.setItem('buckyos.layout.mobile.v3', JSON.stringify({ deadZone: { top: 0, bottom: 8, left: 12, right: 12 } }))
+        })
+      }
+      await page.goto('/?scenario=normal')
+      await expect(() => expectDefaultShortcuts(page, formFactor)).toPass({ timeout: 5000 })
+      if (formFactor === 'mobile') await expect(page.getByTestId('desktop-workspace')).toHaveCSS('padding-left', '12px')
+      const messageHub = page.getByTestId('desktop-app-messagehub')
+      const lastColumn = await center(page, 'desktop-app-my-network')
+      const lastRow = await center(page, 'desktop-app-users-agents')
+      await messageHub.hover()
+      await page.mouse.down()
+      await page.mouse.move(lastColumn.x, lastRow.y, { steps: 10 })
+      await page.mouse.up()
+      const moved = () => expect.poll(async () => (await center(page, 'desktop-app-messagehub')).y).toBeCloseTo(lastRow.y, 0)
+      await moved()
+
+      const switchAccount = (id: string) => page.evaluate((user_id) => {
+        localStorage.setItem('buckyos.mock.control-panel.v1', JSON.stringify({
+          account: { user_id, user_name: user_id, user_type: user_id === 'alice' ? 'admin' : 'user' }, agents: [],
+        }))
+      }, id)
+      await switchAccount('bob')
+      const settings = await context.newPage()
+      await settings.setViewportSize(page.viewportSize()!)
+      await settings.goto('/?scenario=normal')
+      await expect(() => expectDefaultShortcuts(settings, formFactor)).toPass({ timeout: 5000 })
+      await settings.goto('/app/settings/appearance')
+      await settings.getByTestId('settings-restore-desktop').click()
+      await settings.getByTestId('settings-restore-desktop-confirm').click()
+      await expect(settings.getByTestId('settings-restore-desktop-note')).toHaveText('The desktop is back in the default arrangement.')
+      await settings.close()
+      await moved()
+      await page.reload()
+      await expect(() => expectDefaultShortcuts(page, formFactor)).toPass({ timeout: 5000 })
+      await switchAccount('alice')
+      await page.reload()
+      await moved()
+    })
+  }
 
   test('a new account starts with the getting-started note, the default shortcuts and taskbar pins', async ({ page }) => {
     const consoleErrors: string[] = []
@@ -282,12 +353,12 @@ test.describe('Desktop folder', () => {
         { id: 'mobile-page-2', items: [app('Agent Browser.lnk', 'agent-browser', 0, 0)] },
       ],
     }
-    await page.addInitScript((layout) => {
+    await page.addInitScript(([key, layout]) => {
       if (!window.sessionStorage.getItem('desktop-layout-seeded')) {
-        window.localStorage.setItem('buckyos.layout.mobile.v3', layout)
+        window.localStorage.setItem(key, layout)
         window.sessionStorage.setItem('desktop-layout-seeded', '1')
       }
-    }, JSON.stringify(saved))
+    }, [layoutStorageKey('mobile', 'alice'), JSON.stringify(saved)] as const)
     const slideOf = (testId: string) => page.locator('.swiper-slide')
       .filter({ has: page.getByTestId(testId) })
       .evaluate((slide) => [...slide.parentElement!.children].indexOf(slide))

@@ -73,6 +73,7 @@ import {
 import { clampWidgetSize, defaultWidgetSize, widgetDefinition } from '../desktop/widgets/catalog'
 import { fetchDesktopPayload } from '../mock/provider'
 import { isMockRuntime } from '../runtime'
+import { getBootIdentity } from '../sso/identity'
 import { WorkspaceDirectory } from './workspaceDirectory'
 import { isWorkspaceTargetQuery, workspaceAppId, workspaceTarget } from '../shared/workspaceApps'
 import { workspaceLinkForLocale, workspaceOriginOn, workspacePageUrl } from '../app/aiworkspace/links'
@@ -106,9 +107,11 @@ import {
   applyDragCollision,
   clamp,
   coordToSlot,
+  deadZoneStorageKey,
   findNearestFittingRect,
   invalidatePositions,
   layoutStorageKey,
+  readDeviceDeadZone,
   readJson,
   readWindowAppearancePreferences,
   refreshSlotIndexes,
@@ -198,9 +201,12 @@ function minimizedWindow(w: WindowRecord, minimizedOrder: number | null): Window
   }
 }
 
-async function agentGuideAllowedForAccount(): Promise<boolean> {
+async function desktopAccount() {
   const account = await fetchCurrentAccount().catch(() => null)
-  return Boolean(account && userTypeCanCreateAgents(account.user_type))
+  return {
+    userId: account?.user_id,
+    agentGuideAllowed: Boolean(account && userTypeCanCreateAgents(account.user_type)),
+  }
 }
 
 export interface ContextMenuState {
@@ -390,6 +396,7 @@ export class DesktopUIStore {
     else this.publishApps()
   })
   private defaultPayload: DesktopPayload | null = null
+  private layoutUserId?: string
   private agentGuideAllowed = false
   private agentGuidePresentation: AgentGuidePresentation = {}
 
@@ -705,18 +712,19 @@ export class DesktopUIStore {
     })
 
     try {
-      const [rawPayload, agentGuideAllowed, folder] = await Promise.all([
+      const [rawPayload, account, folder] = await Promise.all([
         fetchDesktopPayload({ formFactor, scenario }),
-        agentGuideAllowedForAccount(),
+        desktopAccount(),
         scenario === 'normal' ? this.listFolder() : Promise.resolve(null),
       ])
       if (this.isStaleInit(seq)) return
-      this.agentGuideAllowed = agentGuideAllowed
-      const payload = { ...rawPayload, apps: withAccountBuiltins(rawPayload.apps, { agentGuide: agentGuideAllowed }) }
+      this.layoutUserId = account.userId
+      this.agentGuideAllowed = account.agentGuideAllowed
+      const payload = { ...rawPayload, apps: withAccountBuiltins(rawPayload.apps, { agentGuide: this.agentGuideAllowed }) }
       this.defaultPayload = payload
       const apps = this.resolveApps(payload.apps, formFactor)
       this.acceptFolder(folder)
-      const stored = scenario === 'normal' ? readJson<LayoutState>(layoutStorageKey(formFactor)) : null
+      const stored = scenario === 'normal' ? this.readLayout(formFactor, payload.layout) : null
       let layoutState = this.layoutFromFolder(apps, formFactor, stored, stored?.deadZone ?? payload.layout.deadZone)
 
       // Validate positions against current grid (init-time reflow)
@@ -762,10 +770,10 @@ export class DesktopUIStore {
     })
 
     try {
-      const [payload, appsResult, agentGuideAllowed, folder] = await Promise.all([
+      const [payload, appsResult, account, folder] = await Promise.all([
         fetchDesktopPayload({ formFactor, scenario: 'normal' }),
         fetchAppList(),
-        agentGuideAllowedForAccount(),
+        desktopAccount(),
         this.listFolder(),
       ])
       if (this.isStaleInit(seq)) return
@@ -773,16 +781,17 @@ export class DesktopUIStore {
         throw appsResult.error ?? new Error('apps.list unavailable')
       }
 
-      this.agentGuideAllowed = agentGuideAllowed
+      this.layoutUserId = account.userId
+      this.agentGuideAllowed = account.agentGuideAllowed
       const authorizedDefinitions = withAccountBuiltins(
         buildAuthorizedAppDefinitions(payload.apps, appsResult.data.apps, this.backendAppMapperOptions()),
-        { agentGuide: agentGuideAllowed },
+        { agentGuide: this.agentGuideAllowed },
       )
       this.defaultPayload = payload
       const apps = this.resolveApps(authorizedDefinitions, formFactor)
       this.acceptFolder(folder)
-      const stored = readJson<LayoutState>(layoutStorageKey(formFactor))
-      let layoutState = this.layoutFromFolder(apps, formFactor, stored, stored?.deadZone ?? payload.layout.deadZone)
+      const stored = this.readLayout(formFactor, payload.layout)
+      let layoutState = this.layoutFromFolder(apps, formFactor, stored, stored.deadZone)
       const { gridCols, gridRows } = this.snapshot.runtime
       layoutState = invalidatePositions(layoutState, gridCols, gridRows)
 
@@ -819,8 +828,9 @@ export class DesktopUIStore {
     this.defaultPayload = payload
     const apps = this.resolveApps(definitions, formFactor)
     const app = findDesktopAppById(apps, page.appId)
-    // The desktop's own layout, so that saving a preference here writes it back as it was.
-    const layoutState = readJson<LayoutState>(layoutStorageKey(formFactor)) ?? payload.layout
+    const identity = getBootIdentity()
+    this.layoutUserId = identity.kind === 'account' ? identity.user_id : undefined
+    const layoutState = this.readLayout(formFactor, payload.layout)
     this.update({
       status: 'success',
       error: null,
@@ -835,8 +845,8 @@ export class DesktopUIStore {
       },
     })
     if (!isMockRuntime()) {
-      void agentGuideAllowedForAccount().then((allowed) => {
-        this.agentGuideAllowed = allowed
+      void desktopAccount().then((account) => {
+        this.agentGuideAllowed = account.agentGuideAllowed
         return this.refreshApps()
       }).catch((error: unknown) => console.warn('standalone: installed apps are unavailable', error))
     }
@@ -873,6 +883,10 @@ export class DesktopUIStore {
 
   /** Takes a listing in; null means no folder (the empty mock scenario). */
   private acceptFolder(folder: (DesktopFolderListing & { unavailable?: boolean }) | null) {
+    if (folder?.created && this.layoutUserId) {
+      window.localStorage.removeItem(layoutStorageKey('desktop', this.layoutUserId))
+      window.localStorage.removeItem(layoutStorageKey('mobile', this.layoutUserId))
+    }
     this.desktopEntries = folder ? folder.items.map(parseDesktopEntry) : []
     this.desktopFolderPath = folder?.path ?? ''
     this.desktopFolderAvailable = Boolean(folder && !folder.unavailable)
@@ -916,6 +930,10 @@ export class DesktopUIStore {
     return this.desktopFolderPath
   }
 
+  getLayoutStorageKey(formFactor = this.snapshot.formFactor) {
+    return this.layoutUserId ? layoutStorageKey(formFactor, this.layoutUserId) : null
+  }
+
   /**
    * Picks up changes made elsewhere (Files, another device). Coalesced and rate-limited, so callers can ask
    * on every focus; `force` skips the rate limit (after a local change in Files).
@@ -934,6 +952,10 @@ export class DesktopUIStore {
     this.desktopFolderRefresh = (async () => {
       const folder = await this.listFolder()
       if (seq !== this.initSeq || folder.unavailable || this.desktopFolderWrites > 0) return
+      if (folder.path !== this.desktopFolderPath) {
+        await this.init(this.snapshot.formFactor, this.snapshot.scenario, true)
+        return
+      }
       const entries = folder.items.map(parseDesktopEntry)
       const reset = folder.created || options.restoreLayout
       if (!reset && sameDesktopEntries(entries, this.desktopEntries)) return
@@ -1782,7 +1804,6 @@ export class DesktopUIStore {
   async restoreDefaults() {
     if (!this.defaultPayload) return false
     const seq = this.initSeq
-    const { formFactor } = this.snapshot
     if (this.standalone || (!this.desktopFolderAvailable && this.snapshot.scenario === 'normal')) {
       const folder = await this.listFolder()
       if (this.isStaleInit(seq)) return false
@@ -1818,8 +1839,9 @@ export class DesktopUIStore {
     if (this.standalone) {
       this.update({ layoutState: { ...this.defaultPayload.layout, deadZone: this.getResolvedDeadZone() } })
       this.persistLayout()
-      if (typeof BroadcastChannel !== 'undefined') {
-        const channel = new BroadcastChannel(layoutStorageKey(formFactor))
+      const key = this.getLayoutStorageKey()
+      if (key && typeof BroadcastChannel !== 'undefined') {
+        const channel = new BroadcastChannel(key)
         channel.postMessage('restore')
         channel.close()
       }
@@ -1858,8 +1880,8 @@ export class DesktopUIStore {
 
     writeJson(windowAppearanceStorageKey, nextWindowAppearance)
 
-    const stored = this.standalone && readJson<LayoutState>(layoutStorageKey(this.snapshot.formFactor))
-    const layoutState = stored ?? this.snapshot.layoutState
+    const { layoutState, formFactor } = this.snapshot
+    writeJson(deadZoneStorageKey(formFactor), nextDeadZone)
     this.update({
       layoutState: layoutState
         ? { ...layoutState, deadZone: nextDeadZone }
@@ -1873,7 +1895,6 @@ export class DesktopUIStore {
     if (this.snapshot.formFactor === 'desktop') {
       this.normalizeOpenWindowsForViewport(callbacks.viewportSize)
     }
-    this.persistLayout()
   }
 
   /** Window opacity from the account (AccountAppearanceSync); the Settings app saves it through applySettings. */
@@ -2085,11 +2106,17 @@ export class DesktopUIStore {
     writeJson(windowGeometryStorageKey, this.windowGeometryByApp)
   }
 
-  /** 持久化合并后的 Layout（包含 Group 1 deadZone + Group 4 + Group 5） */
+  private readLayout(formFactor: FormFactor, defaults: LayoutState): LayoutState {
+    const key = this.getLayoutStorageKey(formFactor)
+    const stored = key ? readJson<LayoutState>(key) : null
+    return { ...(stored ?? defaults), deadZone: readDeviceDeadZone(formFactor) ?? defaults.deadZone }
+  }
+
   private persistLayout() {
     const { layoutState, formFactor, scenario, status } = this.snapshot
     if (!layoutState || scenario !== 'normal' || status !== 'success' || layoutState.formFactor !== formFactor) return
-    writeJson(layoutStorageKey(formFactor), layoutState)
+    const key = this.getLayoutStorageKey()
+    if (key) writeJson(key, layoutState)
   }
 
   private normalizeWindowGeometry(
