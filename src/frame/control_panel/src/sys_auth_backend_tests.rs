@@ -268,6 +268,14 @@ fn login_requester_uses_route_identity_on_custom_domains() {
     assert!(ControlPanelServer::is_public_rpc_method("auth.describe_target"));
 }
 
+#[test]
+fn developer_mode_is_read_without_a_session_and_changed_only_with_one() {
+    assert!(ControlPanelServer::is_public_rpc_method("system.dev_mode.get"));
+    for method in ["system.dev_mode.set", "system.buckyos_info.get", "system.overview"] {
+        assert!(!ControlPanelServer::is_public_rpc_method(method), "{method}");
+    }
+}
+
 fn gateway_info() -> Value {
     json!({
         "app_info": {
