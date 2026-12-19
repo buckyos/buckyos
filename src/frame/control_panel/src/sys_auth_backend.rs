@@ -1337,6 +1337,8 @@ impl ControlPanelServer {
                 | "user.invite.get"
                 | "user.invite.accept_password"
                 | "zone.presentation.get"
+                // The command line asks this before it touches a developer identity, so before it can sign in.
+                | "system.dev_mode.get"
         )
     }
 
