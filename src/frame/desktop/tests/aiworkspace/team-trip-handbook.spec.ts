@@ -121,6 +121,49 @@ test('M02 and N01 · covers, stamps and multiple shared notes use place IDs and 
   } finally { await peer.close() }
 })
 
+test('Daily titles persist in the itinerary and date picker and clear independently', async ({ api, page }) => {
+  const ws = await setup(api)
+  const { workspace_id } = ws
+  const summary = async () => (await api.table(alice, workspace_id, { source_id: 'trip' })).rows[0]
+  const style = { days: { D1: { color: '#aa1267' }, D2: { title: '自由活动' } } }
+  const added = await api.commit(alice, ws, [{ op: 'table.set_values', source_id: 'trip', values: [
+    { record_id: 'summary', field_id: 'style', value: style, expect: { rev: 0 } },
+  ] }])
+  expect(added.status, JSON.stringify(added)).toBe('accepted')
+  const art = control(page, 'materials-panel').getByTestId('trip-art-trip-summary')
+  const input = art.getByTestId('trip-art-title')
+  const overview = control(page, 'overview-table')
+  const banner = overview.getByTestId('trip-choose-day')
+  const first = overview.getByTestId('trip-day-D1')
+  for (const [previous, value, expected] of [['', '  京都漫步  ', '京都漫步'], ['小巷寻味', '   ', '早餐后集合']]) {
+    await openWorkspacePage(page, alice, workspace_id, 'page-prep')
+    await expect(control(page, 'organizer').getByTestId('trip-prepare')).toBeVisible()
+    await fitAll(page)
+    await art.locator('summary').click()
+    await art.getByTestId('trip-art-day').selectOption('D1')
+    await expect(input).toHaveValue(previous)
+    await input.fill(value)
+    await art.getByTestId('trip-save-title').click()
+    const D1 = value.trim() ? { ...style.days.D1, title: expected } : style.days.D1
+    await expect.poll(async () => (await summary()).values.style).toEqual({ days: { ...style.days, D1 } })
+    await openWorkspacePage(page, alice, workspace_id, 'page-itinerary')
+    await banner.click()
+    await expect(overview.getByTestId('trip-day-D2')).toContainText('自由活动')
+    await expect(first).toContainText(expected)
+    await first.click()
+    await expect(banner).toContainText(expected)
+    await expect(overview.locator('.plan-route')).toHaveCSS('--accent', '#aa1267')
+    if (!previous) {
+      await banner.click()
+      await overview.getByTestId('trip-edit-day-title').click()
+      await expect(overview.getByTestId('trip-art-title')).toHaveValue(expected)
+      await overview.getByTestId('trip-art-title').fill('小巷寻味')
+      await overview.getByTestId('trip-save-title').click()
+      await expect(banner).toContainText('小巷寻味')
+    }
+  }
+})
+
 test('M03 · two draft themes stay independent of the current itinerary and other workspaces', async ({ api, page }) => {
   const ws = await setup(api, { withPlan: false })
   const { workspace_id } = ws

@@ -1491,16 +1491,34 @@ function placeMaterials(node, row) {
     }
   })
 }
+async function saveArt(table, row, date, patch, label) {
+  const style = row.values.style || {}
+  const theme = { ...(date ? style.days?.[date] : style), ...patch }
+  if (patch.title === '') delete theme.title
+  const next = date ? { ...style, days: { ...style.days, [date]: theme } } : theme
+  await commit(label, [change(table, row, { style: next })])
+}
+function dayTitleEditor(theme, save) {
+  const editor = el('div')
+  editor.className = 'day-title-editor'
+  const label = el('label', tr('当天标题', 'Day title'))
+  const input = el('input', null, 'art-title')
+  input.value = dayTitle(theme)
+  input.placeholder = tr('留空自动生成', 'Leave blank for automatic title')
+  const submit = button(tr('保存标题', 'Save title'), () => save({ title: input.value.trim() }), 'save-title')
+  input.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) submit.click() }
+  label.append(input)
+  editor.append(label, submit)
+  return editor
+}
 function draftArt(node, row, stops, table = 'drafts') {
   const key = table + '-' + row.record_id
   const title = table === 'trip' ? tr('行程主题', 'Trip artwork') : tr('草案主题', 'Draft artwork')
   materialGroup(node, title, 'art-' + key, async body => {
     const style = row.values.style || {}
     const days = planDays(stops, table === 'trip' ? row.values : row.values.snapshot?.trip || {})
-    const dates = [...new Set(stops.map(r => r.values.date).filter(Boolean).map(days.key))].sort((a, b) =>
-      a.localeCompare(b, 'en', { numeric: true }))
-    const day = picker(title, [['', allTitle()], ...dates.map(d => [d, d])],
-      dates.includes(materialUI.days.get(key)) ? materialUI.days.get(key) : '', 'art-day')
+    const day = picker(title, [['', allTitle()], ...days.keys.map(d => [d, d])],
+      days.keys.includes(materialUI.days.get(key)) ? materialUI.days.get(key) : '', 'art-day')
     const controls = el('div')
     controls.className = 'material-row'
     body.append(day, controls)
@@ -1510,9 +1528,7 @@ function draftArt(node, row, stops, table = 'drafts') {
       materialUI.days.set(key, date)
       const local = date ? style.days?.[date] || {} : style
       const save = async patch => {
-        const theme = { ...local, ...patch }
-        const next = date ? { ...style, days: { ...style.days, [date]: theme } } : theme
-        await commit(title, [change(table, row, { style: next })])
+        await saveArt(table, row, date, patch, title)
         await refresh()
       }
       controls.replaceChildren(el('b', tr('横幅', 'Banner')))
@@ -1529,6 +1545,7 @@ function draftArt(node, row, stops, table = 'drafts') {
         requestPrep('materials', { day: date || null, draft: table === 'trip' ? null : row.record_id,
           title: row.values.title, purpose: 'banner' }, row.record_id), 'ask-banner', !can('prep_jobs')))
       if (date) {
+        controls.prepend(dayTitleEditor(local, save))
         const color = el('input', null, 'art-color')
         color.type = 'color'
         color.value = artColor(local.color) || '#087965'
@@ -3080,6 +3097,7 @@ function planSelection(rows, params, routes, groups, fields, places, roster, day
 
 const planStamp = new Intl.DateTimeFormat(aiws.locale, { month: 'numeric', day: 'numeric', timeZone: 'UTC' })
 const planWeekday = new Intl.DateTimeFormat(aiws.locale, { weekday: 'short', timeZone: 'UTC' })
+const dayTitle = theme => typeof theme?.title === 'string' ? theme.title.trim() : ''
 function planDayInfo(model, key) {
   const { days, byDay, summary } = model
   const items = byDay.get(key) || []
@@ -3091,9 +3109,10 @@ function planDayInfo(model, key) {
   const theme = flight ? 'air' :
     new Set(items.flatMap(r => strings(r.values.group_ids))).size > 1 ? 'night' :
     items.some(r => r.values.kind === 'meal' || r.values.place_category === 'shop') ? 'town' : 'sun'
-  const title = key === 'all' ? model.route?.title || allTitle() : key === 'none' ? label :
-    arrival ? tr('飞往', 'Flight to ') + arrival.replace(/\s[A-Z]{3}$/, '') :
+  const automatic = arrival ? tr('飞往', 'Flight to ') + arrival.replace(/\s[A-Z]{3}$/, '') :
     theme === 'night' ? tr('分组出游', 'Group outings') : highlight?.values.title || tr('当天没有安排', 'No activities')
+  const title = key === 'all' ? model.route?.title || allTitle() : key === 'none' ? label :
+    dayTitle(summary.style?.days?.[key]) || automatic
   const when = date ? planStamp.format(date) + ' ' + planWeekday.format(date) : label
   return { when, badge: date ? planStamp.format(date) : label, title, theme, caption: [date && key.startsWith('D') ? key : '', summary.destination].filter(Boolean).join(' · ') }
 }
@@ -3649,11 +3668,13 @@ function PlanController() {
     b.prepend(planIcon(icon))
     return b
   }
-  function popup(title, content, dropdown = false) {
+  function popup(title, content, dropdown = false, extra) {
     const heading = el('div')
     const close = action('', 'X', () => dialog.close())
     close.setAttribute('aria-label', tr('关闭', 'Close'))
-    heading.append(el('b', title), close)
+    heading.append(el('b', title))
+    if (extra) heading.append(extra)
+    heading.append(close)
     dialog.setAttribute('aria-label', title)
     dialog.className = dropdown ? 'picker' : ''
     dialog.replaceChildren(heading, content)
@@ -3680,7 +3701,22 @@ function PlanController() {
       if (key === model.day) b.append(planIcon('Check'))
       list.append(b)
     }
-    popup(tr('选择日期', 'Choose a day'), list, true)
+    const { day, summaryRow } = model
+    let edit
+    if (can('trip') && summaryRow && model.days.keys.includes(day)) {
+      const label = tr('编辑当天标题', 'Edit day title')
+      edit = button(label, () => {
+        const editor = dayTitleEditor(summaryRow.values.style?.days?.[day], async patch => {
+          await saveArt('trip', summaryRow, day, patch, label)
+          if (editor.isConnected) dialog.close()
+          await reload()
+        })
+        popup(planDayInfo(model, day).when, editor)
+        editor.querySelector('input').focus()
+      }, 'edit-day-title')
+      edit.className = 'edit-day-title'
+    }
+    popup(tr('选择日期', 'Choose a day'), list, true, edit)
     header.querySelector('button').setAttribute('aria-expanded', 'true')
     list.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest' })
   }
@@ -3906,7 +3942,8 @@ function PlanController() {
         optional('footprints'), aiws.input('photos').listing().catch(() => null),
       ])
       if (ticket !== sequence) return
-      const summary = trip.find(r => r.record_id === 'summary')?.values || {}
+      const summaryRow = trip.find(r => r.record_id === 'summary')
+      const summary = summaryRow?.values || {}
       const art = summary.style ? await materialFiles().catch(() => []) : []
       if (ticket !== sequence) return
       const rows = chosenRows(stops, choices)
@@ -3925,7 +3962,7 @@ function PlanController() {
       allRows.set(source('stops').entity_id, stops)
       allRows.set(source('roster').entity_id, roster)
       model = {
-        rows, days, summary, art, routes, roster, locations, photos, visited, groups: acl.groups, fields: table.fields,
+        rows, days, summary, summaryRow, art, routes, roster, locations, photos, visited, groups: acl.groups, fields: table.fields,
         base: table.base?.date || summary.start_date, zone: table.base?.tz || summary.timezone || 'UTC',
         byDay: Map.groupBy(rows, r => days.key(r.values.date)), places: new Map(locations.map(r => [r.record_id, r.values])),
         ...planMembers(roster, pointers, acl.groups, rows),

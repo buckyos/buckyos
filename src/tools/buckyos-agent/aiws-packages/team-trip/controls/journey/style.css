@@ -470,6 +470,15 @@ body.plan-controller {
 .panel .material-group > div, .place-links { display: grid; gap: 7px; }
 .panel .material-group textarea { display: block; width: 100%; }
 .panel .material-group input[type=color] { width: 40px; height: 34px; padding: 2px; vertical-align: middle; }
+.day-title-editor { display: flex; align-items: end; gap: 8px; flex-basis: 100%; }
+.day-title-editor label { display: grid; gap: 4px; flex: 1; min-width: 0; font-weight: 600; }
+.day-title-editor input { width: 100%; min-width: 0; font-weight: 400; }
+.day-title-editor button { flex: none; }
+.plan-controller dialog > div:first-child .edit-day-title { margin-inline-start: auto; width: auto; padding: 0 10px; border-radius: 10px; font-size: 13px; color: #106854; background: #e4f1eb; }
+.plan-controller dialog > .day-title-editor:last-child { padding: 14px; }
+.plan-controller .day-title-editor input { font: inherit; font-size: 16px; font-weight: 400; color: var(--ink); border: 1px solid #c7d8d1; border-radius: 9px; padding: 10px; }
+.plan-controller dialog .day-title-editor button { min-height: 42px; padding: 0 12px; border-radius: 9px; background: #106854; color: white; font-weight: 600; }
+.plan-controller dialog > .day-title-editor:last-child button:hover { background: #085544; }
 .panel .material-row, .panel .material-picker, .handbook-chooser { display: flex; gap: 7px; align-items: center; flex-wrap: wrap; }
 .panel .material-row { border-bottom: 1px solid #e9ede9; padding-bottom: 8px; }
 .panel .material-picker { flex-basis: 100%; background: #eff5ed; padding: 8px; border-radius: 8px; }

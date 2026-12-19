@@ -172,6 +172,8 @@ Set `WS` to the existing workspace ID in the message or the one returned by the 
 
 New trips use the HTML `PlanController` in `overview-table`. It renders activities, transfers and child stops from the same `plan` table as the editor `plan-1` in Prepare. Update the source records and preserve IDs, parents and sibling order. Check `view.type` before changing a layout. Older trips can still use a Table Block for `overview-table`.
 
+Starting in Team Trip 0.1.34, a shared day title lives in the `style` field of the `trip` table's `summary` row. For D1, merge `days.D1.title` into the current style using its field revision. Preserve other days, colors, banners and activity groups. Remove only the title to restore the automatic label. For a draft, apply the same change to that draft's own `style` field.
+
 For a 0.1.14 wizard request, read `month`, `days`, `team_size`, `team_type` and `note` from the summary. Use the description to plan the pace and breaks. Leave identities and invitations to the organizer. Verify local time zones, names, addresses and entrances before placing stops. Flag uncertain details. For five days plan D0 through D4, including transfers and durations. Mark `needs_booking` where appropriate. With `accounting=off` the order table omits `currency`, `quote` and `paid`. With `accounting=on` new orders and expense rows default to the selected currency. Check actual fields in older workspaces.
 
 ```bash

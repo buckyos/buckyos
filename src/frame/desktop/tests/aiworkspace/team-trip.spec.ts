@@ -2391,6 +2391,28 @@ test.describe('V01–V04 mobile', () => {
     }
   })
 
+  test('A shared day title updates the phone outline and leaves the split itinerary intact', async ({ api, page }) => {
+    const { workspace_id } = await splitDay(api)
+    const plan = async () => (await api.table(alice, workspace_id, { source_id: 'plan' })).rows
+    const before = await plan()
+    await openWorkspacePage(page, alice, workspace_id, 'page-itinerary')
+    await choosePlanDay(page, 'D5')
+    await expect(planDay(page)).toContainText('分组出游')
+    for (const [value, expected] of [['圣诞夜漫步', '圣诞夜漫步'], ['', '分组出游']]) {
+      await planDay(page).tap()
+      await controller(page).getByTestId('trip-edit-day-title').tap()
+      await controller(page).getByTestId('trip-art-title').fill(value)
+      if (value) await picture(page, 'day-title-editor')
+      await controller(page).getByTestId('trip-save-title').tap()
+      await expect(planDay(page)).toContainText(expected)
+      await expect(itinerary(page).locator('.split .join')).toHaveCount(1)
+      await openOutline(page)
+      await expect(outlineItem(page, 'D5')).toContainText(expected)
+      await outlineItem(page, 'D5').tap()
+    }
+    expect(await plan()).toEqual(before)
+  })
+
   test('D5 shares the selected family across the map and itinerary, with one dinner and a reset on D7', async ({ api, page }) => {
     const ws = await splitDay(api)
     const before = await api.headSeq(bob, ws.workspace_id)

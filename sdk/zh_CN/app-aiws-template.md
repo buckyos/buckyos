@@ -409,6 +409,8 @@ await commitOps(aiws, workspace_id, [{ op: 'entity.delete', entity_id: 'note', e
 | `src/materials.js`、`src/pages.js` | 素材选择、地点笔记、共享日页和手册 |
 | `*_test.ts` | 模板及升级回归测试 |
 
+从 0.1.34 起，`trip` 表的 `summary` 行和各条 `drafts` 记录都可以在已有的 `style` JSON 中保存当天标题。例如 `{"days":{"D1":{"title":"老城漫步","color":"#087965"}}}`。行程横幅、日期列表和手机大纲共用 `src/plan-model.js` 的 `planDayInfo`。非空标题优先显示，省略或留空时按当天活动生成。更新时保留其余主题设置。0.1.33 工作区升级 `journey` 控件即可，无需改表。
+
 0.1.32 通过 `page-prep` 的 `visible_when_populated` 控制初始画面。大纲只保存无序的地点 ID。每份草案有输入快照和独立的标准树表视图，表的筛选条件、分区和新建默认值使用同一个草案 ID。只在采用时向正式的 `plan` 和 `choices` 写入映射后的树。预算分析使用独立的 `budgets` 和 `quotes`，关闭记账的工作区也保留这些表。扩展包的宿主接口版本仍为 HTML 8，完整交互需要支持 `aiws.sendToAgent`、`aiws.focusBlock`、树表分区和画布可见性规则的 Desktop。
 
 `make.ts` 用到的 `aiworkspace` 和 `nfs_server` 两个程序要从 BuckyOS 源码构建，适合在这个仓库里开发的人。第三方开发者连开发 Zone 就行，像上面的 `make.mjs` 那样。

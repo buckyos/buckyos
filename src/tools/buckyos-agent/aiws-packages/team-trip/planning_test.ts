@@ -9,9 +9,9 @@ const host = {
   bindings: { stops: { entity_id: "plan" }, places: { entity_id: "places" }, choices: { entity_id: "choices" } },
 };
 const model = new Function("aiws", [src("pages"), src("planning"), isSubactivity.toString(), mapVisits.toString(), src("plan-model"),
-  "return {checkPlan, matchMember, scopedCurrent, localRef, chosenRows, plannedTime, planDays, planSelection, planMembers, planProjection, planPlacesTab, planPlacePhotos, planPlaceDetail}",
+  "return {checkPlan, matchMember, scopedCurrent, localRef, chosenRows, plannedTime, planDays, planDayInfo, planSelection, planMembers, planProjection, planPlacesTab, planPlacePhotos, planPlaceDetail}",
 ].join("\n"));
-const { checkPlan, matchMember, scopedCurrent, localRef, chosenRows, plannedTime, planDays, planSelection, planMembers, planProjection, planPlacesTab, planPlacePhotos, planPlaceDetail } = model(host);
+const { checkPlan, matchMember, scopedCurrent, localRef, chosenRows, plannedTime, planDays, planDayInfo, planSelection, planMembers, planProjection, planPlacesTab, planPlacePhotos, planPlaceDetail } = model(host);
 
 const row = (record_id: string, values: object) => ({ record_id, values: { date: "D1", audience: "all", ...values } });
 const places = [
@@ -83,6 +83,32 @@ Deno.test("the controller intersects route and personal filters without changing
   assert.deepEqual(select({ day: "D1", route: "sights", member: "alice" }), [all]);
   assert.deepEqual(select({ day: "none" }), [rows[3]]);
   assert.deepEqual(select({ route: "missing" }), []);
+});
+
+Deno.test("day titles override flights and group outings without changing the theme or special views", () => {
+  const rows = [
+    row("park", { date: "2026-12-20", kind: "visit", group_ids: ["a", "b"], title: "宪法广场" }),
+    row("flight", { date: "D2", kind: "transport", method: "flight", destination: place("mex") }),
+  ];
+  const style = { days: {
+    D1: { title: "  老城漫步  " }, D2: { title: "出发" }, D3: { title: "自由活动" },
+    all: { title: "忽略" }, none: { title: "忽略" },
+  } };
+  const summary = { start_date: "2026-12-19", end_date: "2026-12-22", style };
+  const days = planDays(rows, summary);
+  const byDay = Map.groupBy(rows, r => days.key(r.values.date));
+  const info = (key: string) => planDayInfo({ days, summary, byDay, places: new Map([["mex", { title: "墨西哥城 MEX" }]]) }, key);
+  assert.equal(info("D1").title, "老城漫步");
+  assert.equal(info("D1").theme, "night");
+  assert.equal(info("D2").title, "出发");
+  assert.equal(info("D2").theme, "air");
+  assert.equal(info("D3").title, "自由活动");
+  assert.equal(info("all").title, "全部行程");
+  assert.equal(info("none").title, "未安排");
+  style.days.D1.title = "   ";
+  style.days.D2.title = "";
+  assert.equal(info("D1").title, "分组出游");
+  assert.equal(info("D2").title, "飞往墨西哥城");
 });
 
 Deno.test("daily badges restart while visit focus identifies the whole trip and never counts a child", () => {

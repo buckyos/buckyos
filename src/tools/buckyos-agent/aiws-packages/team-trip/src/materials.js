@@ -185,16 +185,34 @@ function placeMaterials(node, row) {
     }
   })
 }
+async function saveArt(table, row, date, patch, label) {
+  const style = row.values.style || {}
+  const theme = { ...(date ? style.days?.[date] : style), ...patch }
+  if (patch.title === '') delete theme.title
+  const next = date ? { ...style, days: { ...style.days, [date]: theme } } : theme
+  await commit(label, [change(table, row, { style: next })])
+}
+function dayTitleEditor(theme, save) {
+  const editor = el('div')
+  editor.className = 'day-title-editor'
+  const label = el('label', tr('当天标题', 'Day title'))
+  const input = el('input', null, 'art-title')
+  input.value = dayTitle(theme)
+  input.placeholder = tr('留空自动生成', 'Leave blank for automatic title')
+  const submit = button(tr('保存标题', 'Save title'), () => save({ title: input.value.trim() }), 'save-title')
+  input.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) submit.click() }
+  label.append(input)
+  editor.append(label, submit)
+  return editor
+}
 function draftArt(node, row, stops, table = 'drafts') {
   const key = table + '-' + row.record_id
   const title = table === 'trip' ? tr('行程主题', 'Trip artwork') : tr('草案主题', 'Draft artwork')
   materialGroup(node, title, 'art-' + key, async body => {
     const style = row.values.style || {}
     const days = planDays(stops, table === 'trip' ? row.values : row.values.snapshot?.trip || {})
-    const dates = [...new Set(stops.map(r => r.values.date).filter(Boolean).map(days.key))].sort((a, b) =>
-      a.localeCompare(b, 'en', { numeric: true }))
-    const day = picker(title, [['', allTitle()], ...dates.map(d => [d, d])],
-      dates.includes(materialUI.days.get(key)) ? materialUI.days.get(key) : '', 'art-day')
+    const day = picker(title, [['', allTitle()], ...days.keys.map(d => [d, d])],
+      days.keys.includes(materialUI.days.get(key)) ? materialUI.days.get(key) : '', 'art-day')
     const controls = el('div')
     controls.className = 'material-row'
     body.append(day, controls)
@@ -204,9 +222,7 @@ function draftArt(node, row, stops, table = 'drafts') {
       materialUI.days.set(key, date)
       const local = date ? style.days?.[date] || {} : style
       const save = async patch => {
-        const theme = { ...local, ...patch }
-        const next = date ? { ...style, days: { ...style.days, [date]: theme } } : theme
-        await commit(title, [change(table, row, { style: next })])
+        await saveArt(table, row, date, patch, title)
         await refresh()
       }
       controls.replaceChildren(el('b', tr('横幅', 'Banner')))
@@ -223,6 +239,7 @@ function draftArt(node, row, stops, table = 'drafts') {
         requestPrep('materials', { day: date || null, draft: table === 'trip' ? null : row.record_id,
           title: row.values.title, purpose: 'banner' }, row.record_id), 'ask-banner', !can('prep_jobs')))
       if (date) {
+        controls.prepend(dayTitleEditor(local, save))
         const color = el('input', null, 'art-color')
         color.type = 'color'
         color.value = artColor(local.color) || '#087965'

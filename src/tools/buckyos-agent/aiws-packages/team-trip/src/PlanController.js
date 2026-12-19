@@ -23,11 +23,13 @@ function PlanController() {
     b.prepend(planIcon(icon))
     return b
   }
-  function popup(title, content, dropdown = false) {
+  function popup(title, content, dropdown = false, extra) {
     const heading = el('div')
     const close = action('', 'X', () => dialog.close())
     close.setAttribute('aria-label', tr('关闭', 'Close'))
-    heading.append(el('b', title), close)
+    heading.append(el('b', title))
+    if (extra) heading.append(extra)
+    heading.append(close)
     dialog.setAttribute('aria-label', title)
     dialog.className = dropdown ? 'picker' : ''
     dialog.replaceChildren(heading, content)
@@ -54,7 +56,22 @@ function PlanController() {
       if (key === model.day) b.append(planIcon('Check'))
       list.append(b)
     }
-    popup(tr('选择日期', 'Choose a day'), list, true)
+    const { day, summaryRow } = model
+    let edit
+    if (can('trip') && summaryRow && model.days.keys.includes(day)) {
+      const label = tr('编辑当天标题', 'Edit day title')
+      edit = button(label, () => {
+        const editor = dayTitleEditor(summaryRow.values.style?.days?.[day], async patch => {
+          await saveArt('trip', summaryRow, day, patch, label)
+          if (editor.isConnected) dialog.close()
+          await reload()
+        })
+        popup(planDayInfo(model, day).when, editor)
+        editor.querySelector('input').focus()
+      }, 'edit-day-title')
+      edit.className = 'edit-day-title'
+    }
+    popup(tr('选择日期', 'Choose a day'), list, true, edit)
     header.querySelector('button').setAttribute('aria-expanded', 'true')
     list.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest' })
   }
@@ -280,7 +297,8 @@ function PlanController() {
         optional('footprints'), aiws.input('photos').listing().catch(() => null),
       ])
       if (ticket !== sequence) return
-      const summary = trip.find(r => r.record_id === 'summary')?.values || {}
+      const summaryRow = trip.find(r => r.record_id === 'summary')
+      const summary = summaryRow?.values || {}
       const art = summary.style ? await materialFiles().catch(() => []) : []
       if (ticket !== sequence) return
       const rows = chosenRows(stops, choices)
@@ -299,7 +317,7 @@ function PlanController() {
       allRows.set(source('stops').entity_id, stops)
       allRows.set(source('roster').entity_id, roster)
       model = {
-        rows, days, summary, art, routes, roster, locations, photos, visited, groups: acl.groups, fields: table.fields,
+        rows, days, summary, summaryRow, art, routes, roster, locations, photos, visited, groups: acl.groups, fields: table.fields,
         base: table.base?.date || summary.start_date, zone: table.base?.tz || summary.timezone || 'UTC',
         byDay: Map.groupBy(rows, r => days.key(r.values.date)), places: new Map(locations.map(r => [r.record_id, r.values])),
         ...planMembers(roster, pointers, acl.groups, rows),

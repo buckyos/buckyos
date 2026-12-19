@@ -40,6 +40,7 @@ function planSelection(rows, params, routes, groups, fields, places, roster, day
 
 const planStamp = new Intl.DateTimeFormat(aiws.locale, { month: 'numeric', day: 'numeric', timeZone: 'UTC' })
 const planWeekday = new Intl.DateTimeFormat(aiws.locale, { weekday: 'short', timeZone: 'UTC' })
+const dayTitle = theme => typeof theme?.title === 'string' ? theme.title.trim() : ''
 function planDayInfo(model, key) {
   const { days, byDay, summary } = model
   const items = byDay.get(key) || []
@@ -51,9 +52,10 @@ function planDayInfo(model, key) {
   const theme = flight ? 'air' :
     new Set(items.flatMap(r => strings(r.values.group_ids))).size > 1 ? 'night' :
     items.some(r => r.values.kind === 'meal' || r.values.place_category === 'shop') ? 'town' : 'sun'
-  const title = key === 'all' ? model.route?.title || allTitle() : key === 'none' ? label :
-    arrival ? tr('飞往', 'Flight to ') + arrival.replace(/\s[A-Z]{3}$/, '') :
+  const automatic = arrival ? tr('飞往', 'Flight to ') + arrival.replace(/\s[A-Z]{3}$/, '') :
     theme === 'night' ? tr('分组出游', 'Group outings') : highlight?.values.title || tr('当天没有安排', 'No activities')
+  const title = key === 'all' ? model.route?.title || allTitle() : key === 'none' ? label :
+    dayTitle(summary.style?.days?.[key]) || automatic
   const when = date ? planStamp.format(date) + ' ' + planWeekday.format(date) : label
   return { when, badge: date ? planStamp.format(date) : label, title, theme, caption: [date && key.startsWith('D') ? key : '', summary.destination].filter(Boolean).join(' · ') }
 }

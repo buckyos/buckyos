@@ -105,6 +105,8 @@ buckyos aiws read plan --selector '{"kind":"table_record","record_id":"meal"}' -
 
 D0 是 `trip` 表中 `summary` 行的出发日，D1 是次日。日期未定也能按相对日安排行程。筹备、Overview、地图、日历和当天页面共用 Plan 记录。改期前在筹备页核对受影响的订单、日页和相对期限，保留订单票面日期、现场留言与已拍照片。
 
+从 Team Trip 0.1.34 起，修改正式行程某天的标题时，先读取 `trip` 表 `summary` 行的 `style` 和字段版本。以 D1 为例，只改 `style.days.D1.title`，带版本检查写回合并后的 `style`，保留主色、横幅和其他日期的设置。删除该标题即可恢复自动生成。活动的 `group_ids` 和 `title` 保持原值。
+
 在筹备页选择日序和“创建或打开”。[包内控件](../../src/tools/buckyos-agent/aiws-packages/team-trip/src/pages.js)通过第 8 版宿主接口 `aiws.openPage` 和 `aiws.page` 一次提交日页及其视图。在线新建时宿主用 `ext.add_from_template` 指定 `instance_id`、`parent_id:"surfaces"` 和相同的 `id_seed`、`page.seed`。已有页面可在本地重开。Day 1 使用稳定 ID `trip-day-1`，按 `date = D1` 展示 Plan。再次执行时核对种子、来源定义、画布和内容目录，复用原页，保留手工调整。讨论和照片引用原来源。同行者在根上有导出权。启用记账的订单表中只填适合团队共享的报价和实付金额。放链接前按[共享手册](../../src/apps/jarvis_agent/agent/cmd_skills/aiworkspace_template_dev/references/sharing.md#safe-links-on-a-trip)核对读者对目标和源数据的权限，凭证和私链不得进入提示词或共享页面。
 
 新建旅行的 Overview 由 [PlanController](../../src/tools/buckyos-agent/aiws-packages/team-trip/src/PlanController.js) 按日期和树序展示行程。`overview-table` 是 HTML 实例，`source_ref` 和 `bindings.stops` 都指向 `plan`。修改行程时读写这张表，保留记录 ID 和父子关系。筹备页的 `plan-1` 仍是编辑用的表格块。处理旧工作区时先读实例的 `view.type`，旧版 `overview-table` 可能仍为表格。
