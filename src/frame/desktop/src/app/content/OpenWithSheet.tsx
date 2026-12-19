@@ -11,7 +11,7 @@ import { previewSaveSourceOf } from '../../components/preview/hostSources'
 import { readAll } from '../../components/preview/io'
 import { useSaveToZone } from '../../components/saveToZone'
 import {
-  canSendCopy, copyText, downloadBlobToDevice, downloadToDevice, offersDownload, prepareSendCopy, SEND_COPY_MAX_BYTES, sendPreparedCopy, useSendCopyState,
+  canSendCopy, copyText, downloadBlobToDevice, downloadToDevice, offersDownload, prepareSendCopy, sendCopyMaxBytes, sendPreparedCopy, useSendCopyState,
 } from '../../components/delivery'
 import { refIdentity } from '../../components/preview/session'
 import { importableItems, importToAiws, previewImportItem, useAiwsImportWay } from '../../components/aiwsImport'
@@ -93,7 +93,7 @@ export function OpenWithSheet({ target, onClose, preferFullApp, overlay = 'absol
   const sendOffered = canSend && sendState !== 'failed'
   useEffect(() => {
     // The share sheet opens within the click: the copy is read when this sheet opens.
-    if (canSend && readRef) void prepareSendCopy(sendKey, { name: fileName, mime: mediaType }, () => readAll(readRef, SEND_COPY_MAX_BYTES))
+    if (canSend && readRef) void prepareSendCopy(sendKey, { name: fileName, mime: mediaType }, () => readAll(readRef, sendCopyMaxBytes()))
   }, [canSend, fileName, mediaType, readRef, sendKey])
   const send = () => {
     sendPreparedCopy(sendKey).then(result => { if (result === 'sent') onClose() }, (reason: unknown) => setFailure(t('delivery.failure.sendCopy', 'Could not send a copy: {{reason}}', { reason: reason instanceof Error ? reason.message : String(reason) })))

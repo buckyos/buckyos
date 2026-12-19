@@ -81,7 +81,7 @@ import {
   downloadToDevice,
   offersDownload,
   prepareSendCopy,
-  SEND_COPY_MAX_BYTES,
+  sendCopyMaxBytes,
   sendPreparedCopy,
   useSendCopyState,
 } from './delivery'
@@ -1159,7 +1159,7 @@ function ContentViewer(props: ContentPreviewProps) {
   const sendOffered = canSend && sendState !== 'failed'
   const prepareSend = useCallback(() => {
     if (!canSend || !sendKey || !originalReadRef) return
-    void prepareSendCopy(sendKey, { name: displayName, mime: mediaType }, () => readAll(originalReadRef, SEND_COPY_MAX_BYTES))
+    void prepareSendCopy(sendKey, { name: displayName, mime: mediaType }, () => readAll(originalReadRef, sendCopyMaxBytes()))
   }, [canSend, displayName, mediaType, originalReadRef, sendKey])
   const sendCurrent = useCallback(() => {
     if (!sendKey) return

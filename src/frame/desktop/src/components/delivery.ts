@@ -10,10 +10,13 @@
  */
 
 import { useSyncExternalStore } from 'react'
+import { CHROMIUM_SHARE_MAX_BYTES, chromiumShareType, isChromium, isPhoneSystem } from './shareTypes'
 
-/** A phone or a tablet: nothing points finely. Phones use D in place of B (TODO §3 B). */
-export function isTouchDevice(): boolean {
-  return typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches && !window.matchMedia('(any-pointer: fine)').matches
+/** A phone or a tablet without a mouse. Phones use D in place of B (TODO §3 B). The pointer alone does not tell: a Windows
+ * computer with a touch screen may report no mouse although it has one. */
+export function isPhoneOrTablet(): boolean {
+  return typeof window !== 'undefined' && isPhoneSystem(navigator)
+    && !!window.matchMedia?.('(pointer: coarse)').matches && !window.matchMedia('(any-pointer: fine)').matches
 }
 
 /** Why handing content over did not work: `denied` the browser refused, `unsupported` it cannot do it at all, `read` the
@@ -61,9 +64,9 @@ export function downloadBlobToDevice(blob: Blob, name: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
 }
 
-/** B is offered on a computer, and on a phone only when D cannot send this file. */
+/** B is always offered on a computer, and on a phone only when D cannot send this file. */
 export function offersDownload(sendCopyAvailable: boolean): boolean {
-  return !isTouchDevice() || !sendCopyAvailable
+  return !isPhoneOrTablet() || !sendCopyAvailable
 }
 
 // ─── C: copy image ───
@@ -203,16 +206,28 @@ export async function copyText(text: string): Promise<void> {
 
 // ─── D: send a copy ───
 
-/** The largest file prepared for the share sheet: it is read whole into memory before the sheet opens. */
+/** The largest file read whole into memory to be handed over. */
 export const SEND_COPY_MAX_BYTES = 200 * 1024 * 1024
 
+/** The largest file this browser's share sheet takes. */
+export function sendCopyMaxBytes(): number {
+  return typeof navigator !== 'undefined' && isChromium(navigator) ? CHROMIUM_SHARE_MAX_BYTES : SEND_COPY_MAX_BYTES
+}
+
+/** The media type a file is shared with here; null when the browser would refuse the file (see `shareTypes.ts`). */
+function shareTypeOf(name: string, mime?: string): string | null {
+  return isChromium(navigator) ? chromiumShareType(name) : mime || 'application/octet-stream'
+}
+
 /** Whether this browser's share sheet takes a file of this name, type and size (desktop Firefox and Chrome on Linux
- * take none, Chrome on Windows only some types). */
+ * take none, Chromium elsewhere only some types: no Markdown, ZIP or Office document). */
 export function canSendCopy(name: string, mime?: string, size?: number): boolean {
   if (typeof navigator === 'undefined' || typeof navigator.share !== 'function' || typeof navigator.canShare !== 'function') return false
-  if (typeof size === 'number' && size > SEND_COPY_MAX_BYTES) return false
+  if (typeof size === 'number' && size > sendCopyMaxBytes()) return false
+  const type = shareTypeOf(name, mime)
+  if (!type) return false
   try {
-    return navigator.canShare({ files: [new File([], name || 'file', { type: mime || 'application/octet-stream' })] })
+    return navigator.canShare({ files: [new File([], name || 'file', { type })] })
   } catch {
     return false
   }
@@ -242,10 +257,12 @@ export function prepareSendCopy(key: string, file: { name: string; mime?: string
   prepared = entry
   changed()
   return load().then((blob) => {
-    if (blob.size > SEND_COPY_MAX_BYTES) throw new Error('too large')
-    entry.file = new File([blob], file.name, { type: file.mime || blob.type || 'application/octet-stream' })
+    if (blob.size > sendCopyMaxBytes()) throw new Error('too large')
+    const type = shareTypeOf(file.name, file.mime || blob.type)
+    if (!type) throw new Error('not a type the share sheet takes')
+    entry.file = new File([blob], file.name, { type })
     entry.state = navigator.canShare?.({ files: [entry.file] }) ? 'ready' : 'failed'
-  }, (error: unknown) => {
+  }).catch((error: unknown) => {
     entry.state = 'failed'
     entry.error = error instanceof Error ? error.message : String(error)
   }).finally(() => {

@@ -66,7 +66,7 @@ import { isPikgFile, useOpenPikgInstaller } from '../../sysdlg/app_installer/ope
 import type { SelectedContent } from 'buckyos/content'
 import { classifyFileKind } from './data/fileKinds'
 import { extensionOf, mediaTypeFromExtension } from 'buckyos/content'
-import { canCopyImage, canSendCopy, copyImage, deliveryFailureText, isTouchDevice, prepareSendCopy, sendCopyState, sendPreparedCopy, subscribeSendCopy } from '../../components/delivery'
+import { canCopyImage, canSendCopy, copyImage, deliveryFailureText, isPhoneOrTablet, prepareSendCopy, sendCopyState, sendPreparedCopy, subscribeSendCopy } from '../../components/delivery'
 import { importableItems, importToAiws, useAiwsImportWay, type AiwsImportItem } from '../../components/aiwsImport'
 import '../../components/preview/files.css'
 import './filebrowser.css'
@@ -194,7 +194,7 @@ function deliveryOf(items: FileItem[]): FileMenuContext['delivery'] {
   return {
     copyImage: entry.kind === 'image' && canCopyImage(),
     sendCopy: sendableEntry(entry) ? sendCopyState(sendKeyOf(entry)) : 'unavailable',
-    touch: isTouchDevice(),
+    phone: isPhoneOrTablet(),
   }
 }
 
