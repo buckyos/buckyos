@@ -128,7 +128,7 @@ export interface FileMenuContext {
   delivery?: {
     copyImage: boolean
     sendCopy: 'unavailable' | 'idle' | 'preparing' | 'ready' | 'failed'
-    touch: boolean
+    phone: boolean
   }
   /** "Import to AI Workspace…" is offered for these entries (AI Workspace installed, files only; TODO
    * aiws-import-quick-entry §3). */

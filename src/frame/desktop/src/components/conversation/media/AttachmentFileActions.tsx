@@ -1,8 +1,8 @@
 import { Download, FolderCheck, FolderDown, Send } from 'lucide-react'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { extensionOf, mediaTypeFromExtension } from 'buckyos/content'
 import { LoadingOrb } from '../../LoadingOrb'
-import { canSendCopy, offersDownload, prepareSendCopy, SEND_COPY_MAX_BYTES, sendCopyState, sendPreparedCopy, useSendCopyState } from '../../delivery'
+import { canSendCopy, offersDownload, prepareSendCopy, sendCopyMaxBytes, sendCopyState, sendPreparedCopy, useSendCopyState } from '../../delivery'
 import { useI18n } from '../../../i18n/provider'
 import { useSaveToZone } from '../../saveToZone'
 import { getObjectAccess } from '../history/objectAccess'
@@ -53,12 +53,14 @@ export function SaveButton({ attachment, name, kind, innerPath, compact = false,
  * Downloading to this device (TODO #798 §3 B), next to saving into the Zone. A phone whose share sheet takes the file
  * sends a copy instead (D): to its photos, Lark or WeChat.
  */
-export function DownloadButton({ attachment, name, innerPath, compact = false }: { attachment: AttachmentAddress; name: string; innerPath?: string; compact?: boolean }) {
+export function DownloadButton({ attachment, name, size, innerPath, compact = false }: { attachment: AttachmentAddress; name: string; size?: number; innerPath?: string; compact?: boolean }) {
   const { t } = useI18n()
   const [state, setState] = useState<'idle' | 'loading' | 'failed'>('idle')
   const fileName = name.split('/').pop() || name
-  const [sendable] = useState(() => !!attachment.objId && canSendCopy(fileName, mediaTypeFromExtension(extensionOf(fileName)) || undefined))
-  const [shown] = useState(() => offersDownload(sendable))
+  const shown = useMemo(
+    () => offersDownload(!!attachment.objId && canSendCopy(fileName, mediaTypeFromExtension(extensionOf(fileName)) || undefined, size)),
+    [attachment.objId, fileName, size],
+  )
   if (!shown) return <SendCopyButton attachment={attachment} name={fileName} innerPath={innerPath} compact={compact} />
   const download = () => {
     const access = getObjectAccess()
@@ -118,7 +120,7 @@ function SendCopyButton({ attachment, name, innerPath, compact }: { attachment: 
     void prepareSendCopy(key, { name, mime: mediaTypeFromExtension(extensionOf(name)) || undefined }, async () => {
       const response = await fetch(await access.contentUrl(objId, attachment.context, innerPath))
       if (!response.ok) throw new Error(`HTTP ${response.status}`)
-      if (Number(response.headers.get('Content-Length') ?? 0) > SEND_COPY_MAX_BYTES) throw new Error('too large')
+      if (Number(response.headers.get('Content-Length') ?? 0) > sendCopyMaxBytes()) throw new Error('too large')
       return response.blob()
     }).then(() => {
       if (sendCopyState(key) === 'ready' && performance.now() - at < SHARE_WITHIN_TAP_MS) void send()

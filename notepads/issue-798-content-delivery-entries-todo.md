@@ -44,7 +44,7 @@
 | 动作 | 中文 | English | 交付 | 出现条件 |
 | --- | --- | --- | --- | --- |
 | A 存进 Zone | 存到我的文件… | Save to My Files… | 用系统选择器选位置，服务端 commit，字节不经过浏览器。选择器里仍可选共享目录 | 内容不在当前用户自己的文件里：聊天、HomeStation、压缩包成员、AIWS 资源、Agent 交付物与下载。手机和桌面上都排第一 |
-| B 存到本机 | 下载到本机 | Download to this device | 浏览器下载原始字节 | 桌面显示。手机上浏览器支持 D 时不显示，由 D 代替；不支持 D 时显示 |
+| B 存到本机 | 下载到本机 | Download to this device | 浏览器下载原始字节 | 电脑上始终显示。手机和平板上浏览器支持 D 时不显示，由 D 代替；不支持 D 时显示。按系统判断（Android、iOS / iPadOS、鸿蒙），带触摸屏的 Windows 电脑算电脑（owner 2026-12-18） |
 | C 复制内容 | 复制图片 | Copy image | 系统剪贴板 `image/png`。不超过约 1600 万像素时按原图像素；更大的图把长边缩到 4096，菜单里不另作说明 | 能解码的图片，手机和桌面都有；Preview 里看图片时 Ctrl/⌘C 也是它 |
 | D 交给本机的其他应用 | 发送副本… | Send a copy… | 系统分享面板，`navigator.share({ files })` | 浏览器支持文件分享时才显示：手机、macOS Safari、Windows 上的 Chrome / Edge |
 | E 在 BuckyOS 里复制 | 复制（配 Ctrl/⌘C） | Copy | Zone 引用列表 | 只在 Files 里作为命名入口，不加“粘到外部只得到文件名”之类的说明。Preview 不再提供这一项。拖拽各处照旧 |
@@ -88,6 +88,7 @@
 - **只能写 PNG。** JPEG、WebP、HEIC 都要先解码再编码成 PNG，结果会丢 EXIF、体积变大，GIF 只剩第一帧，所以大图要缩（规则见 §3 的 C）。Safari 要求在点击处理函数里同步构造 `ClipboardItem`，内容用 Promise 传入。读取地址必须同源或允许 CORS，否则 canvas 被污染，无法编码；HomeStation 走的是 bucket 地址，要实测。websdk 的 `writeClipboard` 已经支持 Blob 表示。
 - **“复制图片”顺带写引用也没用。** Chromium 的 `web ` 自定义格式在 `paste` 事件里读不到，只能用 `navigator.clipboard.read()` 读，而这个调用会弹权限。所以在 BuckyOS App 里按 Ctrl/⌘V 只会得到一张新的 PNG，拿不到原文件的引用。这是 C 和 E 不合并的原因。
 - **Web Share 带文件**：iOS Safari 15+、Android Chrome、macOS Safari、Windows Chrome / Edge 支持；Linux 上的 Chrome 和桌面 Firefox 不支持，这时不显示 D。必须在点击后很短的时间内调用，所以文件要在菜单打开时预取。
+- **`canShare()` 在 Chromium 上不能判断文件类型**（2026-12-18 在 Chrome / Edge 159 上实测）：它对任何文件都返回 true，真正的白名单在浏览器进程里。`.md`、`.zip`、`.docx` 等类型，以及超过 50 MB 的文件，到 `share()` 才报 `NotAllowedError: Permission denied`。白名单写在 [shareTypes.ts](../src/frame/desktop/src/components/shareTypes.ts)，不在其中的文件不显示 D，由 B 代替；Safari 不受这个限制。
 - **Chrome / Edge 的 `DownloadURL` 拖拽格式**：拖到资源管理器或 Finder 会生成真实文件，下载用的是浏览器自己的会话，地址不会交给目标应用。T1 的拖出用它。
 
 ## 6. owner 裁决（2026-12-06，全部按建议）

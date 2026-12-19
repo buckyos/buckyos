@@ -400,7 +400,7 @@ function ThumbnailTile({ attachment, kind, info, dragOut = false }: { attachment
         <span className="min-w-0 flex-1 truncate text-[11px] opacity-75">{info.name ?? attachment.label}{info.size !== undefined ? ` · ${formatBytes(info.size)}` : ''}</span>
         <SaveButton attachment={attachment} name={info.name ?? attachment.label} kind="file" compact />
         <CollectButton attachment={attachment} name={info.name ?? attachment.label} compact />
-        <DownloadButton attachment={attachment} name={info.name ?? attachment.label} compact />
+        <DownloadButton attachment={attachment} name={info.name ?? attachment.label} size={info.size} compact />
       </span>
     </div>
   )
@@ -434,7 +434,7 @@ function FileCard({ attachment, kind, info, mediaType, isSelf }: { attachment: M
       </button>
       <SaveButton attachment={attachment} name={info.name ?? attachment.label} kind="file" />
       <CollectButton attachment={attachment} name={info.name ?? attachment.label} />
-      <DownloadButton attachment={attachment} name={info.name ?? attachment.label} />
+      <DownloadButton attachment={attachment} name={info.name ?? attachment.label} size={info.size} />
     </div>
   )
 }
