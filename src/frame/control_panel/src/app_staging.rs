@@ -8,7 +8,7 @@ use crate::app_install_driver::pikg_staging_root;
 use crate::buckets::{BucketKeys, ZoneBucket};
 use crate::pikg::PikgReader;
 use buckyos_api::bucket_client::{Binding, PutRequest};
-use buckyos_api::pikg_trust::PikgSourceRecord;
+use buckyos_api::pikg_trust::{PikgSourceKind, PikgSourceRecord};
 use buckyos_api::{
     get_buckyos_api_runtime, PikgStagingMetadata, PikgStagingPurpose, StagingHandle, StagingQuota,
     SystemConfigError, APP_INSTALL_SCHEMA_VERSION, CONTROL_PANEL_PIKG_STAGING_BUCKET,
@@ -23,6 +23,7 @@ use ndn_toolkit::{cacl_file_object, CheckMode};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::Mutex;
 
 const INSPECT_TTL_SECS: u64 = 60 * 60;
@@ -368,7 +369,7 @@ impl PikgStagingStore {
                 source,
                 &lease,
                 PinScope::Recursive,
-                Some(std::time::Duration::from_secs(IMPORT_LEASE_SECS)),
+                Some(Duration::from_secs(IMPORT_LEASE_SECS)),
             )
             .await
             .map_err(|error| Self::error(format!("retain staging source failed: {error}")))?;
@@ -390,8 +391,8 @@ impl PikgStagingStore {
                 .verify_all_contents()
                 .await
                 .map_err(|error| Self::error(format!("verify staged pikg failed: {error}")))?;
-            let metadata = self
-                .register(
+            let register = || {
+                self.register(
                     source,
                     reader.pikg_digest().to_string(),
                     file.size,
@@ -399,9 +400,29 @@ impl PikgStagingStore {
                     owner_app_id,
                     zone_did,
                     purpose,
-                    origin,
+                    origin.clone(),
                 )
-                .await?;
+            };
+            let mut registration = register().await;
+            if origin.kind == PikgSourceKind::System {
+                for delay_ms in [500, 1000, 2000] {
+                    let Err(RPCErrors::HttpTransportError(error)) = &registration else {
+                        break;
+                    };
+                    if !error.is_connect() || error.is_timeout() {
+                        break;
+                    }
+                    log::warn!(
+                        "PIKG staging connection failed, retrying in {delay_ms}ms: {error:?}"
+                    );
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    registration = register().await;
+                }
+                if let Err(RPCErrors::HttpTransportError(error)) = &registration {
+                    log::warn!("PIKG staging transport failed: {error:?}");
+                }
+            }
+            let metadata = registration?;
             let mut readers = self.readers.lock().unwrap();
             readers.retain(|(id, _)| id != source);
             readers.push((source.clone(), Arc::new(reader)));
@@ -452,7 +473,7 @@ impl PikgStagingStore {
             zone_did,
             PikgStagingPurpose::Install,
             PikgSourceRecord {
-                kind: buckyos_api::pikg_trust::PikgSourceKind::System,
+                kind: PikgSourceKind::System,
                 ..Default::default()
             },
         )
@@ -1009,7 +1030,7 @@ pub(crate) mod tests {
         assert!(staging.shared_reader(&object, &"a".repeat(64)).await.is_err());
         drop((first, again));
         let from_message = PikgSourceRecord {
-            kind: buckyos_api::pikg_trust::PikgSourceKind::Message,
+            kind: PikgSourceKind::Message,
             referrer: Some("did:bns:carol".to_string()),
             ..Default::default()
         };

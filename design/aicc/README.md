@@ -40,6 +40,7 @@ Model Driver 价格、variant 参数表及旧版本挂点已移除，Provider/Ad
 - `protocol_clients.md`：协议客户端清单（层、协议族、基础客户端、operation、方言的残余差异），由测试与注册表校验；改它需要发版本。
 - `match_rule.md`：Model Driver、Provider Rules、请求/价格条件及发布 track 共用的统一匹配语义，采用字符串优先、多维对象按需展开的配置形式。
 - `driver_metadata_schema.md`：当前 Model Driver v2 字段、厂商规格、模型家族、固定预设与匹配/版本规则。
+- [DeepSeek V4.1 Flash 1214 模型与 Provider 接入设计](deepseek_flash_1214.md)涵盖模型元数据、原厂与 OpenRouter 规则、单 Key 用途覆盖及后续 SN 上游 AICC 迁移。
 - `internal_module_architecture.md`：AICC 重构后的内部模块职责、依赖方向、协议代际复用、运行时快照和生命周期边界。
 - `provider_architecture_durable_data_schema.md`：Issue #579 新 Provider 架构的持久数据边界，定义三类 catalog、Provider Instance 外部真相源和实例级 inventory LKGS。
 - `aicc_runtime_durable_data_schema.md`：AICC 运行时持久记录，定义幂等/重启恢复 execution、route trace、session exact-model 历史、artifact 租户归属和 audit 表。

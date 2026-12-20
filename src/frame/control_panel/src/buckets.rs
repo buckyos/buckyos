@@ -335,6 +335,7 @@ pub(crate) mod tests {
     pub(crate) struct MemoryBucket {
         name: &'static str,
         bindings: std::sync::Mutex<BTreeMap<String, Binding>>,
+        list_errors: std::sync::Mutex<std::collections::VecDeque<RPCErrors>>,
     }
 
     impl MemoryBucket {
@@ -342,7 +343,12 @@ pub(crate) mod tests {
             Self {
                 name,
                 bindings: Default::default(),
+                list_errors: Default::default(),
             }
+        }
+
+        pub(crate) fn fail_next_list(&self, error: RPCErrors) {
+            self.list_errors.lock().unwrap().push_back(error);
         }
     }
 
@@ -399,6 +405,9 @@ pub(crate) mod tests {
         }
 
         async fn list(&self, prefix: &str) -> Result<Vec<Binding>, RPCErrors> {
+            if let Some(error) = self.list_errors.lock().unwrap().pop_front() {
+                return Err(error);
+            }
             Ok(self
                 .bindings
                 .lock()

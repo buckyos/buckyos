@@ -106,6 +106,8 @@ control-panel 是 Zone 的资源管理服务，用户、设备、应用、Agent 
 - 本地文件：外部账号登录（OAuth）的状态 `data/var/control-panel/oauth.sqlite`，配置订阅的缓存 `data/var/control-panel/config_feed/`；用户的桌面文件夹 `data/home/<用户>/Desktop/`，里面的快捷方式（`.lnk`）和小组件（`.widget`）由 control-panel 写入。
 - 桶：`user/control-panel/<用户>/wallpapers`（桌面壁纸）；Zone 级的 `packages`、`package_objects`（已安装应用的包和元数据对象）、`agent_templates`（用命令行安装的 Agent 模板）、`pikg_staging`（安装前暂存的包，保留 1 天）。
 
+创建 Agent 或安装系统预装应用时，control-panel 会把安装包登记到 `pikg_staging`。如果建立连接失败且未超时，control-panel 会自动重试登记，最多 3 次。创建 Agent 时若仍出现 `runtime_stage_failed`，且错误指向 `/kapi/nfs-server`，请检查文件服务。服务恢复后，在原创建页面点“重试”即可保留名字并从失败步骤继续。
+
 命令行：`buckyos app`（应用）、`buckyos agent`（Agent）、`buckyos runtime`（Agent 的运行环境）、`buckyos ext-tools`（扩展工具）、`buckyos executor`（轻量设备与执行端）、`buckyos log`（系统日志）、`buckyos diagnostic`（诊断包）、`buckyos system`（系统状态和版本）都由 control-panel 应答。
 
 ### repo-service：本 Zone 的包仓库

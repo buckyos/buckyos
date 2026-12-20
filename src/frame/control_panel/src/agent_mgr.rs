@@ -5299,6 +5299,80 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn runtime_staging_recovers_from_a_refused_bucket_connection() {
+        use crate::app_staging::{tests::test_named_store, PikgStagingStore};
+        use crate::buckets::{list_all, tests::MemoryBucket, zone_bucket};
+        use buckyos_api::{BucketClient, CONTROL_PANEL_PIKG_STAGING_BUCKET};
+
+        let root = temp_dir("runtime-staging");
+        let path = template_pikg(&root, "0.7.0").await;
+        let template = PikgReader::open(&path, None).await.unwrap();
+        let built = build_agent_runtime_pikg(
+            &template,
+            &AgentId::parse("xiaobai.test.buckyos.io").unwrap(),
+            "小白",
+            AgentPermissionMode::ReadWrite,
+            &root.join("runtime"),
+        )
+        .await
+        .unwrap();
+        let index = Arc::new(MemoryBucket::new(CONTROL_PANEL_PIKG_STAGING_BUCKET));
+        let staging = PikgStagingStore::with_parts(
+            root.join("incoming"),
+            index.clone(),
+            test_named_store(&root).await,
+        );
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let url = format!("http://{}/kapi/nfs-server", socket.local_addr().unwrap());
+        let client = BucketClient::new(::kRPC::kRPC::new(&url, None));
+        let bucket = zone_bucket(CONTROL_PANEL_PIKG_STAGING_BUCKET).unwrap();
+        let refused = || list_all(&client, &bucket, "");
+        let zone = zone();
+        let stage = || staging.stage_preinstall_file(&built.path, OWNER, INTERNAL_APP_ID, &zone);
+
+        index.fail_next_list(refused().await.unwrap_err());
+        let staged = stage().await.unwrap();
+        assert_eq!(stage().await.unwrap().handle, staged.handle);
+        assert_eq!(index.list("").await.unwrap().len(), 1);
+
+        index.fail_next_list(RPCErrors::NoPermission("denied".into()));
+        assert!(matches!(stage().await, Err(RPCErrors::NoPermission(_))));
+
+        index.fail_next_list(refused().await.unwrap_err());
+        let upload = staging
+            .finalize_named_object(
+                staged.content_obj_id.as_ref().unwrap(),
+                Some(&staged.pikg_digest),
+                staged.size,
+                OWNER,
+                "buckyos-tool",
+                &zone,
+                PikgStagingPurpose::Install,
+                Default::default(),
+            )
+            .await;
+        assert!(matches!(upload, Err(RPCErrors::HttpTransportError(e)) if e.is_connect()));
+
+        for _ in 0..4 {
+            index.fail_next_list(refused().await.unwrap_err());
+        }
+        assert!(matches!(stage().await, Err(RPCErrors::HttpTransportError(e)) if e.is_connect()));
+        assert_eq!(index.list("").await.unwrap().len(), 1);
+        assert_eq!(stage().await.unwrap().handle, staged.handle);
+
+        let _listener = socket.listen(1).unwrap();
+        let slow = BucketClient::new(::kRPC::kRPC::new_with_timeout(
+            &url,
+            None,
+            Duration::from_millis(100),
+        ));
+        index.fail_next_list(list_all(&slow, &bucket, "").await.unwrap_err());
+        assert!(matches!(stage().await, Err(RPCErrors::HttpTransportError(e)) if e.is_timeout()));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
     async fn submitted_agent_templates_are_registered_satisfied_and_updated() {
         use ndn_toolkit::{cacl_file_object, CheckMode};
         let root = temp_dir("templates");
