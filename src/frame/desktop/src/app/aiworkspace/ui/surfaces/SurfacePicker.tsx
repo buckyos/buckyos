@@ -14,6 +14,7 @@ import { ArrowDownAZ, ChevronDown, ChevronLeft, ChevronRight, Ellipsis, Folder, 
 import { describeError } from '../../api/session'
 import type { EntityEnvelope } from '../../api/types'
 import { useOutlineVersion, useReadOnlyReason, useStore, useUserState } from '../../state/hooks'
+import { useWorkspaceSettings } from '../../state/settings'
 import { useAiwsText } from '../../useAiwsText'
 import { SurfaceIcon } from '../canvas/icons'
 import { accepted, deleteSurfaceFolder, renameBase, renameSurface, type RenameBase } from '../canvas/surfaceManage'
@@ -90,6 +91,8 @@ function PickerBody({ phone, onClose }: { phone: boolean; onClose: () => void })
   const { t } = useAiwsText()
   const version = useOutlineVersion()
   const readOnly = useReadOnlyReason()
+  const settings = useWorkspaceSettings()
+  const defaultId = settings.value.default_surface
   const [query, setQuery] = useState('')
   const [moving, setMoving] = useState<string | null>(null)
   const [renaming, setRenaming] = useState<{ id: string; value: string; base: Promise<RenameBase> } | null>(null)
@@ -235,6 +238,12 @@ function PickerBody({ phone, onClose }: { phone: boolean; onClose: () => void })
     items.push({ id: 'rename', testId: `aiws-surface-rename-${id}`, label: t('aiworkspace.surfaces.rename'), disabled: own !== null, reason: own, run: () => startRename(e) })
     if (!folder) items.push({ id: 'duplicate', testId: `aiws-surface-duplicate-${id}`, label: t('aiworkspace.surfaces.duplicate'), disabled: beside !== null, reason: beside, run: () => duplicate(e) })
     items.push({ id: 'move', testId: `aiws-surface-move-${id}`, label: t('aiworkspace.surfaces.move'), disabled: own !== null, reason: own, run: () => setMoving(id) })
+    if (!folder) {
+      const clear = defaultId === id
+      const label = t(clear ? 'aiworkspace.surfaces.clearDefault' : 'aiworkspace.surfaces.setDefault')
+      items.push({ id: 'default', testId: `aiws-surface-default-${id}`, label, disabled: settings.loading || !!settings.writeReason, reason: settings.writeReason,
+        run: () => { void settings.update({ default_surface: clear ? null : id }, label).then(fail) } })
+    }
     items.push({ id: 'permissions', testId: `aiws-surface-permissions-${id}`, label: t('aiworkspace.surfaces.permissions'), run: () => permissions(e) })
     items.push({ id: 'copy-path', testId: `aiws-surface-copy-path-${id}`, label: t('aiworkspace.surfaces.copyPath'), run: () => { void copyPath(e) } })
     items.push({ id: 'sep-delete', separator: true })
@@ -377,6 +386,7 @@ function PickerBody({ phone, onClose }: { phone: boolean; onClose: () => void })
                       <span className="aiws-sp-name">{entryLabel(e)}</span>
                       {row.trail && <small className="aiws-sp-trail aiws-muted" data-testid="aiws-surface-trail">{row.trail}</small>}
                     </span>
+                    {!folder && e.entity_id === defaultId && <span className="aiws-chip aiws-chip-derived" data-testid="aiws-surface-default-badge">{t('aiworkspace.surfaces.default')}</span>}
                     {folder
                       ? row.childCount === 0 && !results && <span className="aiws-chip">{t('aiworkspace.surfaces.emptyFolder')}</span>
                       : <span className="aiws-chip" data-testid="aiws-surface-mode">{e.layout?.mode === 'free' ? t('aiworkspace.surfaces.free') : t('aiworkspace.surfaces.flow')}</span>}

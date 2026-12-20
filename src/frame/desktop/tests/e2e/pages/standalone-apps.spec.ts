@@ -267,7 +267,7 @@ test('iOS workspace home refreshes memberships on return and keeps New between t
   await remote.getByTestId('aiws-open').click()
   await expect(page.locator('body')).toHaveAttribute('data-opened', JSON.stringify(['https://aiws-2612abcd.other.example/team-notes?lang=en', '_blank', 'noopener,noreferrer']))
   await expect.poll(async () => (await sent(page, 'header.set')).at(-1)).toMatchObject({
-    second_row: { items: [{ label: 'Recent' }, { label: 'All', active: true }, { label: 'My' }, { label: 'Presentation' }] },
+    second_row: { items: [{ label: 'Recent' }, { label: 'All', active: true }, { label: 'My' }, { label: 'Shared with me' }, { label: 'Presentation' }] },
   })
   await tell(page, 'header.event', { kind: 'item', id: 'recent' })
   await expect(page.getByTestId('aiws-home-grid-recent')).toBeVisible()
@@ -276,6 +276,10 @@ test('iOS workspace home refreshes memberships on return and keeps New between t
   await tell(page, 'header.event', { kind: 'item', id: 'mine' })
   await expect(cards).toHaveCount(1)
   await expect(cards).toContainText('My notes')
+  await tell(page, 'header.event', { kind: 'item', id: 'shared' })
+  await expect(page.getByTestId('aiws-home-grid-shared')).toBeVisible()
+  await expect(cards).toHaveCount(1)
+  await expect(remote).toBeVisible()
   await tell(page, 'header.event', { kind: 'item', id: 'all' })
   await expect(cards).toHaveCount(2)
   joined = false

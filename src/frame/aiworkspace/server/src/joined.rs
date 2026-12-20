@@ -296,7 +296,7 @@ mod tests {
     use super::*;
     use axum::{routing::post, Json, Router};
     use buckyos_api::{
-        custody_cases, verify_signed_assertion, DeviceSigner, CROSS_ZONE_LOGIN_METHOD,
+        custody_cases, verify_signed_assertion, BuckyOSRuntime, BuckyOSRuntimeType, CROSS_ZONE_LOGIN_METHOD,
     };
     use name_lib::DidDocType;
     use std::sync::Arc;
@@ -321,11 +321,16 @@ mod tests {
             "hostname":"work.example","oods":[],"boot_jwt":"","exp":4102444800u64,"iat":1,
             "verificationMethod":[],"authentication":[]}),
         );
+        let user = Principal::new(DID::from_str("did:bns:lucy").unwrap());
         let routes = Router::new().route("/kapi/verify-hub", post(|Json(req): Json<Value>| async move {
             assert_eq!(req["method"], CROSS_ZONE_LOGIN_METHOD);
-            let identity = verify_signed_assertion(&custody_cases::resolver(), req["params"]["assertion"].as_str().unwrap(),
+            let custody = custody_cases::resolver().with_doc(
+                &DID::from_str("did:bns:lucy").unwrap(), None,
+                json!({"@context":"https://www.buckyos.org/ns/owner", "id":"did:bns:lucy", "binded_zone_list":["did:web:alice.example"]}),
+            );
+            let identity = verify_signed_assertion(&custody, req["params"]["assertion"].as_str().unwrap(),
                 &DID::from_str(custody_cases::TARGET_ZONE).unwrap(), "work.example", buckyos_kit::buckyos_get_unix_timestamp()).await.unwrap();
-            assert_eq!(identity.requester.to_string(), "did:web:bob.example");
+            assert_eq!(identity.requester.to_string(), "did:bns:lucy");
             assert_eq!(identity.target.canonical_key(), "system:aiworkspace");
             Json(json!({"sys":req["sys"],"result":{"session_token":"remote-list","refresh_token":"refresh"}}))
         })).route("/kapi/aiworkspace",post(|Json(req): Json<Value>| async move {
@@ -343,15 +348,17 @@ mod tests {
         let serve = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
         let key = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(key.path(), custody_cases::ALICE_OOD_KEY).unwrap();
-        let signer = DeviceSigner::new(
-            DID::from_str("did:web:ood1.alice.example").unwrap(),
-            name_lib::load_private_key(key.path()).unwrap(),
-        );
-        let client = CrossZoneClient::new(signer, None)
+        let mut runtime = BuckyOSRuntime::new(AIWORKSPACE_SERVICE_NAME, None, BuckyOSRuntimeType::KernelService);
+        runtime.zone_id = home;
+        let mut device = name_lib::DeviceDocument::new("ood1", "test-key".into());
+        device.id = DID::from_str("did:web:ood1.alice.example").unwrap();
+        runtime.device_config = Some(device);
+        assert!(CrossZoneClient::from_runtime(&runtime).is_err());
+        runtime.device_private_key = Some(name_lib::load_private_key(key.path()).unwrap());
+        let client = CrossZoneClient::from_runtime(&runtime)
             .unwrap()
             .with_resolver(Arc::new(resolver))
-            .with_origins([("work.example".into(), origin)].into());
-        let user = Principal::new(DID::from_str("did:web:bob.example").unwrap());
+            .with_local_zone("work.example", origin);
         let response = collect(&client, &user, targets).await;
         serve.abort();
         assert_eq!(response["unavailable_zones"], 1);

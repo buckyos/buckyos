@@ -57,7 +57,7 @@ test.describe('AI Workspace on a phone', () => {
 
       // the categories are the row's second row
       const tabs = header.getByTestId('mobile-header-tabs')
-      await expect(tabs.getByRole('tab')).toHaveText(['Recent', 'All', 'My', 'Presentation'])
+      await expect(tabs.getByRole('tab')).toHaveText(['Recent', 'All', 'My', 'Shared with me', 'Presentation'])
       await expect(tabs.getByRole('tab', { name: 'All', exact: true })).toHaveAttribute('aria-selected', 'true')
       await expect(list).toHaveAttribute('data-category', 'all')
       await tabs.getByRole('tab', { name: 'Recent' }).click()
@@ -66,6 +66,10 @@ test.describe('AI Workspace on a phone', () => {
       await expect(list).toHaveAttribute('data-category', 'sessions')
       await tabs.getByRole('tab', { name: 'My' }).click()
       await expect(list).toHaveAttribute('data-category', 'mine')
+      await tabs.getByRole('tab', { name: 'Shared with me' }).click()
+      await expect(list).toHaveAttribute('data-category', 'shared')
+      await expect(page.getByTestId('aiws-home-empty')).toContainText('Remember this choice')
+      await expect(page.getByTestId('aiws-home-new-card')).toHaveCount(0)
       await tabs.getByRole('tab', { name: 'All', exact: true }).click()
       const cards = page.getByTestId('aiws-workspace-card')
       await expect(cards).toHaveCount(workspaces.length)

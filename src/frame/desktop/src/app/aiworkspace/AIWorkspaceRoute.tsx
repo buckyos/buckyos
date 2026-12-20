@@ -9,12 +9,14 @@ import { signOutToLogin } from '../../auth/signOut'
 import { useI18n } from '../../i18n/provider'
 import { StandalonePage } from '../standalone/StandalonePage'
 import { AIWorkspaceAppPanel, type TabHost } from './AIWorkspaceAppPanel'
+import { workspaceFormFactor } from './ui/shell/shellContext'
 
 export function AIWorkspaceRoute() {
   const navigate = useNavigate()
   const { t } = useI18n()
   const appName = t('apps.aiworkspace')
   const [shownTitle, setShownTitle] = useState<string | null>(null)
+  const [formFactor] = useState(workspaceFormFactor)
 
   const tab: TabHost = {
     workspaceId: null,
@@ -27,7 +29,7 @@ export function AIWorkspaceRoute() {
   }
 
   return (
-    <StandalonePage appId="aiworkspace" routed title={shownTitle ? `${shownTitle} · ${appName}` : undefined}>
+    <StandalonePage appId="aiworkspace" routed formFactor={formFactor} title={shownTitle ? `${shownTitle} · ${appName}` : undefined}>
       {() => <div className="min-h-0 flex-1 overflow-hidden" data-testid="aiws-tab"><AIWorkspaceAppPanel tab={tab} /></div>}
     </StandalonePage>
   )

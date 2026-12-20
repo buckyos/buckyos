@@ -14,7 +14,7 @@ const KEY = 'aiworkspace.homePrefs'
 /** The preference holding the home's settings. */
 export const HOME_PREF = 'home'
 
-export const HOME_CATEGORIES = ['recent', 'all', 'mine', 'sessions'] as const
+export const HOME_CATEGORIES = ['recent', 'all', 'mine', 'shared', 'sessions'] as const
 export type HomeCategory = typeof HOME_CATEGORIES[number]
 export type OwnerFilter = 'all' | 'shared'
 export type PermissionFilter = 'all' | 'edit' | 'read'
@@ -45,7 +45,7 @@ function parse(raw: unknown): HomePrefs {
     category: HOME_CATEGORIES.includes(p.category as HomeCategory) ? p.category as HomeCategory : null,
     workspaces: {
       ...(typeof w.tag === 'string' && w.tag ? { tag: w.tag } : {}),
-      owner: p.category === 'mine' ? 'all' : pick(w.owner, ['all', 'shared'], 'all'),
+      owner: p.category === 'mine' || p.category === 'shared' ? 'all' : pick(w.owner, ['all', 'shared'], 'all'),
       permission: pick(w.permission, ['all', 'edit', 'read'], DEFAULT_PREFS.workspaces.permission),
       offline: w.offline === true,
       sort: pick(w.sort, ['modified', 'opened', 'name'], DEFAULT_PREFS.workspaces.sort),
@@ -110,7 +110,7 @@ export function isDefaultSessionFilter(prefs: HomePrefs): boolean {
 
 /** Whether the filters that apply to this category leave anything out. */
 export function filtersActive(category: HomeCategory, prefs: HomePrefs): boolean {
-  if (category === 'all' || category === 'mine') return !isDefaultWorkspaceFilter(prefs)
+  if (category === 'all' || category === 'mine' || category === 'shared') return !isDefaultWorkspaceFilter(prefs)
   if (category === 'sessions') return !isDefaultSessionFilter(prefs)
   return !isDefaultWorkspaceFilter(prefs) || !isDefaultSessionFilter(prefs)
 }

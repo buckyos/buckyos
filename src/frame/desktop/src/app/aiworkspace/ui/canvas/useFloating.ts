@@ -5,7 +5,7 @@ import { PROTOCOL_VERSION, type EntityEnvelope } from '../../api/types'
 import { randomId } from '../../api/ids'
 import { useOutlineVersion, useStore } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
-import { canFill, useFullscreen, exitFullscreen, showFullscreen } from './fullscreen'
+import { canFill, useFullscreen, useFullscreenBack, exitFullscreen, showFullscreen } from './fullscreen'
 import { useShell } from '../shell/shellContext'
 import type { Rect } from './render/camera'
 
@@ -137,7 +137,10 @@ export function useFloating(main: RefObject<HTMLDivElement | null>, surfaceId: s
       : { left: 10, bottom: 14, width: box ? Math.max(0, box.w - 20) : 0 }
     return { boxes, insets: { top, bottom, left, right, toolbarBottom, bottomLeft } }
   }, [roots, hidden, safe, bars, covers, device, fullscreen, extendTop, extendBottom, insetTop, visibleBottom, edges, width, height])
-  const back = useCallback(() => exitFullscreen(store, surfaceId, fullscreen), [store, surfaceId, fullscreen])
+  const phoneHome = device === 'phone' && store.outline.get(surfaceId)?.layout?.mode === 'free'
+    ? roots.find(root => root.placement.viewport.device === 'phone' && root.placement.viewport.fill === 'primary')?.entity_id
+    : undefined
+  const back = useFullscreenBack(store, surfaceId, fullscreen, phoneHome)
   const supported = store.session.info().protocol_version === PROTOCOL_VERSION && store.core.protocol_version?.() === PROTOCOL_VERSION
   const editable = (e: EntityEnvelope) => canLayout && supported && e.capabilities.includes('structure') && !e.locked && e.struct_rev !== undefined
     && e.parent_id === surfaceId && viewportAllowed(e)

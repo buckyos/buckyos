@@ -61,8 +61,8 @@
 .aiws-note-looks button > span { position: relative; height: 60px; width: 82px; direction: ltr }
 .aiws-root .aiws-note-looks .aiws-paper { width: 240px; height: 174px; transform: scale(.34); transform-origin: 0 0; align-items: center; justify-content: center; font: 50px Georgia }
 .aiws-note-mentions { display: flex; flex-wrap: wrap; gap: 3px }
-.aiws-workspace[data-phone=true] .aiws-side[data-tab=annotations] { inset: auto 0 var(--aiws-visible-bottom, 0px); width: 100%; max-width: none; height: min(82dvh, calc(100% - var(--aiws-visible-bottom, 0px))); border-radius: 18px 18px 0 0; padding-bottom: env(safe-area-inset-bottom) }
-.aiws-workspace[data-phone=true] .aiws-note-fields textarea { font-size: 16px }
+.aiws-root .aiws-workspace[data-phone=true] .aiws-side.is-drawer[data-tab=annotations] { inset: auto 0 var(--aiws-view-bottom, 0px); width: 100%; max-width: none; height: min(82dvh, calc(100% - var(--aiws-view-top, 0px) - var(--aiws-view-bottom, 0px))); border-radius: 18px 18px 0 0; padding-bottom: env(safe-area-inset-bottom) }
+.aiws-root :is(.aiws-workspace[data-phone=true], .aiws-modal-backdrop[data-phone]) :is(.aiws-note-fields, .aiws-annotation-draft) textarea { font-size: 16px }
 
 .aiws-root .aiws-modal-backdrop:has(> .aiws-discussion) {
   align-items: center; padding: 16px; z-index: 90; background: rgb(12 18 28 / .32);

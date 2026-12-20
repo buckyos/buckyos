@@ -155,10 +155,11 @@ function bootstrap(nonce: string, locale: string, version: number, canPresent: b
     ${version >= 8 ? `groups: function(){ return call('input', { name: '', what: 'groups' }); },
     openPermissions: function(){ return call('command', { name: 'permissions' }); },
     openNote: function(id){ return call('command', { name: 'note', value: id }); },
+    addComment: function(binding, record){ return call('command', { name: 'comment', value: { binding, record } }); },
     focusBlock: function(id){ return call('command', { name: 'focusBlock', value: id }); },
     sendToAgent: function(text, requestId){ return call('command', { name: 'sendToAgent', value: { text: text, requestId: requestId } }); },
     openVisit: function(record){ return call('command', { name: 'visit', value: record }); },
-    addPhotos: function(record){ return call('command', { name: 'photos', value: record }); },
+    addPhotos: function(record, place){ return call('command', { name: 'photos', value: place ? { record, place } : record }); },
     previewFiles: function(dir, names, start){ return call('command', { name: 'preview', value: { dir, names, start } }); },
     params: {
       get: function(){ return call('params', { action: 'get' }); },
@@ -187,7 +188,7 @@ function bootstrap(nonce: string, locale: string, version: number, canPresent: b
     submit: function(operations, label, preconditions){ return call('submit', { operations: operations, label: label || '', preconditions }); },
     upload: function(data, fileName, mediaType){
       var bytes = typeof data === 'string' ? new TextEncoder().encode(data) : (data instanceof ArrayBuffer ? new Uint8Array(data) : data);
-      return call('upload', { bytes: Array.from(bytes), file_name: fileName || 'file', media_type: mediaType || null });
+      return call('upload', { bytes: bytes instanceof Uint8Array ? bytes : Array.from(bytes), file_name: fileName || 'file', media_type: mediaType || null });
     },
     snapshot: function(dataUrl){ return call('snapshot', { data_url: dataUrl }); },
     asset: function(name){
@@ -561,7 +562,7 @@ export class HtmlRuntime {
           }
           this.agentGesture = false
         }
-        if (['visit', 'photos', 'preview'].includes(p.name) && !navigator.userActivation?.isActive) {
+        if (['visit', 'photos', 'preview', 'comment'].includes(p.name) && !navigator.userActivation?.isActive) {
           throw new Error(aiwsT('aiworkspace.extension.emitBeforeGesture', { name: p.name }))
         }
         return need(this.bridge.command)(p.name, p.value ?? null)
@@ -575,7 +576,7 @@ export class HtmlRuntime {
       case 'query': return this.bridge.query(payload)
       case 'submit': return this.bridge.submit((p.operations as unknown as Operation[]) ?? [], String(p.label ?? ''), this.version >= 8 && Array.isArray(p.preconditions) ? p.preconditions : undefined)
       case 'upload': {
-        const bytes = new Uint8Array(((p.bytes as number[]) ?? []).map((n) => n & 255))
+        const bytes = p.bytes instanceof Uint8Array ? p.bytes : new Uint8Array(((p.bytes as number[]) ?? []).map((n) => n & 255))
         return this.bridge.upload(bytes, String(p.file_name ?? 'file'), typeof p.media_type === 'string' ? p.media_type : undefined) as unknown as Json
       }
       case 'snapshot':

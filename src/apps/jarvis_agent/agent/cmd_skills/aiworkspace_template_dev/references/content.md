@@ -235,6 +235,8 @@ For an existing Block read its full placement and struct_rev. Use the SDK's `pla
 
 Use `device:"phone"` or `device:"desktop"` inside viewport to keep the original location on other devices. A toolbar can override any of anchor, dx, dy, w and h in `phone`. For a full-screen body, set `fill:"primary"` on one Block and `fill:"alternate"` on others. Use the default block role. For example, Team Trip shows the itinerary and map side by side on desktop. On phones, use `"viewport":{"anchor":"top-left","w":720,"h":480,"device":"phone","fill":"primary"}` on the itinerary and `"fill":"alternate"` on the map.
 
+On a free canvas, Back from a phone-only primary Block goes to the enclosing screen. Back from the alternate map returns to the itinerary.
+
 Each Surface option accepts a reference such as `{"entity_id":"overview-table"}` or an array of references. It applies only while a named Block fills the phone screen.
 
 - `config.extend_to_top` lets an HTML Block or native map draw behind the title bar when no other toolbar needs space at the top. Inside the iframe, use `var(--aiws-inset-top, 0px)` to keep text, buttons and dialogs below the title bar. The host updates the inset as the layout changes.

@@ -22,7 +22,7 @@ import { headerHeight, headerInsetTop } from '../../shared/appframe/metrics'
 import { watchScroll, watchScrollWithin } from '../../shared/appframe/scrollHide'
 import { useI18n } from '../../i18n/provider'
 import { useDesktopUISnapshot, desktopUIStore, type OpenWindowRequest } from '../../models/DesktopUIDataModel'
-import type { SystemPreferencesInput, WindowLaunch } from '../../models/ui'
+import type { FormFactor, SystemPreferencesInput, WindowLaunch } from '../../models/ui'
 import { useAppText } from '../../presentation/appText'
 import { useCurrentUser } from '../../presentation/currentUser'
 import { useDocumentTitle } from '../../presentation/documentHead'
@@ -42,6 +42,7 @@ import { closeStandalonePage, openStandaloneWindow } from './host'
 
 export interface StandalonePageProps {
   appId: string
+  formFactor?: FormFactor
   launch?: WindowLaunch
   /** The app's pages are routes: another page of it is another address, not another launch. */
   routed?: boolean
@@ -203,12 +204,13 @@ export function SystemAppContent({ appId, windowId, launch, onClose }: { appId: 
 
 const keepPagePath = () => {}
 
-export function StandalonePage({ appId, launch, routed = false, title, editsAppearance, children }: StandalonePageProps) {
+export function StandalonePage({ appId, launch, routed = false, title, editsAppearance, children, formFactor }: StandalonePageProps) {
   const page = usePage()
   const navigate = useNavigate()
   const location = useLocation()
   const appText = useAppText()
-  const narrow = useMediaQuery('(max-width: 768px)')
+  const small = useMediaQuery('(max-width: 768px)')
+  const narrow = formFactor ? formFactor === 'mobile' : small
   const initial = useRef({ navigate, launch, narrow })
   const [windowId, setWindowId] = useState('')
   const [inPage, setInPage] = useState<{ appId: string; launch: WindowLaunch } | null>(null)

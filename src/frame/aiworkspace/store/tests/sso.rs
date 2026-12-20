@@ -428,21 +428,28 @@ fn workspace_list_tracks_accepted_and_revoked_did_invitations() {
     let env = env();
     let id = new_ws(&env, "shared workspace");
     let handle = env.svc.workspace(&id).unwrap();
-    let did = "did:web:invited.example";
-    let visible = || env.svc.list_workspaces(&Caller::external(did)).unwrap()["workspaces"].clone();
+    let did = "did:bns:lucy";
+    let external = Caller::external(did);
+    let local = with_did(Caller::user("traveller"), did);
+    let namesake = with_did(Caller::user("lucy"), "did:bns:other");
+    let visible = |who: &Caller| env.svc.list_workspaces(who).unwrap()["workspaces"].clone();
     let mut ws = handle.lock().unwrap();
     group(&mut ws, "readers", &[], &["read"]);
     let (entry_id, secret, _) = ws.share_request(&alice(), "share", &json!({}), "readers", ENTRY_DID_LOGIN, None, None).unwrap();
-    let local = split_entry_id(&entry_id).unwrap().1;
-    let entry = ws.check_share_callback(local, &secret, true).unwrap();
-    ws.share_grant(local, &entry, did, false).unwrap();
+    let entry_key = split_entry_id(&entry_id).unwrap().1;
+    let entry = ws.check_share_callback(entry_key, &secret, true).unwrap();
+    ws.share_grant(entry_key, &entry, did, false).unwrap();
     drop(ws);
-    assert_eq!(visible(), json!([]));
-    handle.lock().unwrap().share_grant(local, &entry, did, true).unwrap();
-    assert_eq!(visible()[0]["workspace_id"], id);
-    assert_eq!(env.svc.list_workspaces(&Caller::external("did:web:other.example")).unwrap()["workspaces"], json!([]));
-    handle.lock().unwrap().close_entry(&alice(), local, true).unwrap();
-    assert_eq!(visible(), json!([]));
+    assert_eq!(visible(&external), json!([]));
+    assert_eq!(visible(&local), json!([]));
+    handle.lock().unwrap().share_grant(entry_key, &entry, did, true).unwrap();
+    assert_eq!(visible(&external)[0]["workspace_id"], id);
+    assert_eq!(visible(&local)[0]["workspace_id"], id);
+    assert_eq!(visible(&namesake), json!([]));
+    assert_eq!(visible(&Caller::external("did:bns:other")), json!([]));
+    handle.lock().unwrap().close_entry(&alice(), entry_key, true).unwrap();
+    assert_eq!(visible(&external), json!([]));
+    assert_eq!(visible(&local), json!([]));
 }
 
 #[test]

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 const src = (file: string) => Deno.readTextFileSync(new URL("./src/" + file + ".js", import.meta.url));
 const model = new Function("aiws", "document", [
   ...["labels", "pages", "planning", "organize", "panel", "materials"].map(src),
-  "return { handbookBody, handbookRevision, openDay, pageSpec, localRef, selectPlaceFile, publicPlaceNotes, resourceFiles, materialFiles, artColor }",
+  "return { handbookBody, handbookRevision, openDay, pageSpec, localRef, selectPlaceFile, publicPlaceNotes, resourceFiles, materialFiles, artColor, uploadAttachment }",
 ].join("\n"));
 const inputs = { trip: "trip", stops: "plan", choices: "choices", places: "places", media: "place_media", materials: "materials-d",
   roster: "roster", footprints: "footprints", photos: "photos-d", stamps: "stamps-d" };
@@ -109,4 +109,38 @@ Deno.test("a private or unreadable directory cannot supply candidates", async ()
   assert.deepEqual(await files("shared", true, ["read"]), []);
   assert.deepEqual(await files("shared", false, []), []);
   assert.equal((await files("shared", false, ["read"]))[0].object_id, "obj");
+});
+
+Deno.test("a place attachment preserves older links, checks access before upload and never replaces a namesake", async () => {
+  const dir = { type_id: "buckyos.dir", scope: "shared", capabilities: ["read", "append"],
+    content: { payload: { members: { "路线.txt": { kind: "file", object_id: "old" } } } } };
+  const table = { parent_id: "folder", capabilities: ["read", "update"] };
+  const folder = { capabilities: ["structure"] };
+  const docs = new Map<string, unknown>([["materials-d", dir], ["places", table], ["folder", folder]]);
+  const place = { ...row("p", { resources: [{ entity_id: "ref" }] }), revs: { resources: 9 } };
+  const file = new File(["新的路线"], "路线.txt");
+  const writes: Record<string, unknown>[][] = [];
+  let uploads = 0;
+  const { uploadAttachment } = model({
+    ...host, context: { ...host.context, interactive: true },
+    bindings: { ...host.bindings, places: { entity_id: "places", capabilities: table.capabilities } },
+    read: (id: string) => Promise.resolve(docs.get(id)),
+    upload: () => { uploads++; return { object_id: "new" }; },
+    submit: (ops: Record<string, unknown>[]) => { writes.push(ops); return { status: "accepted" }; },
+  }, stub);
+  dir.scope = "personal";
+  await assert.rejects(uploadAttachment(file, stops[0], place));
+  dir.scope = "shared";
+  folder.capabilities = [];
+  await assert.rejects(uploadAttachment(file, stops[0], place));
+  assert.equal(uploads, 0);
+  folder.capabilities = ["structure"];
+  await uploadAttachment(file, stops[0], place);
+  assert.equal(writes.length, 1);
+  const [add, asset, link] = writes[0];
+  assert.equal(add.entity_id, "materials-d");
+  assert.notEqual(add.name, file.name);
+  assert.deepEqual(add.expect, { rev: 0 });
+  assert.deepEqual(link.values, [{ record_id: "p", field_id: "resources", expect: { rev: 9 },
+    value: [{ entity_id: "ref" }, { entity_id: asset.entity_id }] }]);
 });

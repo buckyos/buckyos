@@ -26,7 +26,7 @@ function FilterFields({ category, prefs, tags, onChange }: { category: HomeCateg
               {[...new Set([...(tags ?? []), ...(w.tag ? [w.tag] : [])])].sort().map(tag => <option key={tag} value={tag}>{tag}</option>)}
             </select>
           </label>}
-          {category !== 'mine' && <label className="aiws-home-filter-row">{t('aiworkspace.home.filter.owner')}
+          {(category === 'all' || category === 'recent') && <label className="aiws-home-filter-row">{t('aiworkspace.home.filter.owner')}
             <select data-testid="aiws-home-filter-owner" value={w.owner} onChange={(event) => setW({ owner: event.target.value as OwnerFilter })}>
               <option value="all">{t('aiworkspace.home.filter.owner.all')}</option>
               <option value="shared">{t('aiworkspace.home.filter.owner.shared')}</option>

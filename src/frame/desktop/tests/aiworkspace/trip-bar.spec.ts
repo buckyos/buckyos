@@ -1,5 +1,5 @@
 import { devices, type Page } from '@playwright/test'
-import { expect, openWorkspacePage, phoneRow, test, type Api } from './fixtures'
+import { expect, openWorkspacePage, phoneRow, postPhoneComment, test, type Api } from './fixtures'
 import { Fingers } from './touchFingers'
 
 const alice = 'tok-alice'
@@ -329,9 +329,12 @@ test.describe('PlanController', () => {
     await people.locator('.member-stop').first().tap()
     await expect(station(page, 'hall').locator('.avatars')).toBeVisible()
     await expect(station(page, 'museum').locator(':scope > .summary .avatars')).toHaveCount(0)
+    await station(page, 'hall').getByTestId('trip-add').tap()
+    await expect(people.getByTestId('trip-add-comment')).toHaveText('发评论')
+    await expect(people.getByTestId('trip-add-attachment')).toHaveText('上传附件')
     const [chooser] = await Promise.all([
       page.waitForEvent('filechooser', { timeout: 10000 }),
-      station(page, 'hall').getByTestId('trip-add-photos').tap(),
+      people.getByTestId('trip-add-photos').tap(),
     ])
     await chooser.setFiles({ name: 'hall.png', mimeType: 'image/png', buffer: image })
     const listing = () => api.rpc(alice, 'dir.list', { workspace_id, entity_id: 'photos-d' })
@@ -347,6 +350,83 @@ test.describe('PlanController', () => {
     await expect(station(page, 'hall')).toHaveCount(0)
     await expect(station(page, 'museum').locator('.avatars')).toBeVisible()
     await expect(station(page, 'museum').locator('.recent')).toHaveCount(0)
+  })
+
+  test('the plus menu links comments and attachments to the place and keeps them out of the photo album', async ({ page, api }) => {
+    const trip = await create(api)
+    const { workspace_id } = trip
+    await trip.insert([{ record_id: 'hall', values: { title: '参观', date: 'D0', place: ref('places', 'lobby') } }],
+      [{ record_id: 'lobby', values: { title: '展厅入口', lat: 35, lon: 137 } }])
+    await openWorkspacePage(page, 'tok-bob', workspace_id, 'page-itinerary')
+    await heading(page, 'hall').tap()
+    const add = station(page, 'hall').getByTestId('trip-add')
+    const dialog = controller(page).getByRole('dialog')
+    const links = station(page, 'hall').getByTestId('trip-place-links-lobby')
+    await add.tap()
+    await dialog.getByTestId('trip-add-comment').tap()
+    const draft = page.getByTestId('aiws-html-comment')
+    await expect(draft).toContainText('展厅入口')
+    await postPhoneComment(draft, '记得带耳机')
+    await expect(links).toContainText('记得带耳机')
+    await add.tap()
+    const [chooser] = await Promise.all([
+      page.waitForEvent('filechooser', { timeout: 10000 }),
+      dialog.getByTestId('trip-add-attachment').tap(),
+    ])
+    await chooser.setFiles({ name: '路线.txt', mimeType: 'text/plain', buffer: Buffer.from('从东门进入') })
+    await expect(links).toContainText('路线.txt')
+    const listing = (entity_id: string) => api.rpc(alice, 'dir.list', { workspace_id, entity_id })
+    expect((await listing('photos-d')).members?.['路线.txt']).toBeUndefined()
+    const file = (await listing('materials-d')).members['路线.txt']
+    const { rows } = await api.table(alice, workspace_id, { source_id: 'places' })
+    const [asset] = rows[0].values.resources as { entity_id: string }[]
+    expect((await api.rpc(alice, 'doc.read', { workspace_id, entity_id: asset.entity_id })).content.payload.object_id).toBe(file.object_id)
+    await links.getByText('路线.txt').tap()
+    await expect(page.getByTestId('aiws-directory-preview')).toHaveAttribute('data-name', '路线.txt')
+  })
+
+  test('a traveller with only read and comment can open a comment without upload options', async ({ page, api }) => {
+    const trip = await create(api)
+    await trip.insert([{ record_id: 'lunch', values: { title: '午饭', date: 'D0' } }])
+    await api.rpc(alice, 'acl.set', { workspace_id: trip.workspace_id, changes: [{ subject: 'hiker', allow: ['read', 'comment'] }] })
+    await openWorkspacePage(page, 'tok-hiker', trip.workspace_id, 'page-itinerary')
+    await heading(page, 'lunch').tap()
+    await station(page, 'lunch').getByTestId('trip-add').tap()
+    const dialog = controller(page).getByRole('dialog')
+    await expect(dialog.getByTestId('trip-add-photos')).toHaveCount(0)
+    await expect(dialog.getByTestId('trip-add-attachment')).toHaveCount(0)
+    await dialog.getByTestId('trip-add-comment').tap()
+    const draft = page.getByTestId('aiws-html-comment')
+    await expect(draft).toContainText('午饭')
+    await draft.locator('textarea').fill('十二点见')
+    await draft.getByTestId('aiws-annotation-save').tap()
+    await expect(station(page, 'lunch')).toContainText('十二点见')
+  })
+
+  test('the plus menu honours a transfer destination and provides activity attachments without a place', async ({ page, api }) => {
+    const trip = await create(api)
+    await trip.insert([
+      { record_id: 'ride', values: { title: '中转', date: 'D0', kind: 'transport', origin: ref('places', 'gate'), destination: ref('places', 'hotel') } },
+      { record_id: 'meet', values: { title: '集合/午餐', date: 'D0' } },
+    ], ['gate', 'hotel'].map((record_id, i) => ({ record_id, values: { title: ['北门', '酒店'][i], lat: 35 + i, lon: 137 } })))
+    const { workspace_id } = trip
+    await openWorkspacePage(page, alice, workspace_id, 'page-itinerary')
+    await heading(page, 'ride').tap()
+    await station(page, 'ride').getByTestId('trip-add').tap()
+    const dialog = controller(page).getByRole('dialog')
+    await dialog.getByTestId('trip-add-place').selectOption('hotel')
+    const pick = async (id: string) => {
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser', { timeout: 10000 }), dialog.getByTestId(id).tap()])
+      return chooser
+    }
+    await (await pick('trip-add-photos')).setFiles({ name: 'arrival.png', mimeType: 'image/png', buffer: image })
+    await expect.poll(async () => (await api.rpc(alice, 'dir.list', { workspace_id, entity_id: 'photos-d' })).members['arrival.png']?.link).toMatchObject({
+      item: { selector: { record_id: 'ride' } }, place: { selector: { record_id: 'hotel' } },
+    })
+    await heading(page, 'meet').tap()
+    await station(page, 'meet').getByTestId('trip-add').tap()
+    await (await pick('trip-add-attachment')).setFiles({ name: '指引.txt', mimeType: 'text/plain', buffer: Buffer.from('请准时') })
+    await expect(station(page, 'meet').locator('.document')).toContainText('指引.txt')
   })
 
   test('a station previews its materials and lets the organiser set the current activity', async ({ page, api }) => {

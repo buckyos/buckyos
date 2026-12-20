@@ -173,6 +173,56 @@ function PlanController() {
     }
     return gallery
   }
+  function addActions(actions, row, places) {
+    const photos = materialAccess('photos', 'append')
+    const comment = context.canComment && typeof aiws.addComment === 'function'
+    const attach = places.size ? can('places') && materialAccess('materials', 'read') && materialAccess('materials', 'append') :
+      can('stops') && (row.values.materials || materialAccess('stops', 'structure'))
+    if (!photos && !comment && !attach) return
+    const add = action('', 'Plus', () => {
+      const list = el('div')
+      list.className = 'options'
+      const first = places.keys().next().value
+      const select = places.size > 1 && picker(tr('地点', 'Place'),
+        [...places].map(([id, v]) => [id, v.title || id]), first, 'add-place')
+      const selected = () => select ? select.value : first
+      if (select) list.append(select)
+      if (photos) list.append(action(tr('发照片', 'Add photos'), 'ImagePlus', () => {
+        dialog.close()
+        return aiws.addPhotos(row.record_id, selected())
+      }, 'add-photos'))
+      if (comment) list.append(action(tr('发评论', 'Add comment'), 'MessageCircle', () => {
+        dialog.close()
+        return selected() ? aiws.addComment('places', selected()) : aiws.addComment('stops', row.record_id)
+      }, 'add-comment'))
+      if (attach) {
+        const file = el('input')
+        file.hidden = true
+        file.type = 'file'
+        const upload = action(tr('上传附件', 'Upload attachment'), 'FileText', () => file.click(), 'add-attachment')
+        file.onchange = async () => {
+          const chosen = file.files[0]
+          if (!chosen) return
+          const id = selected()
+          const place = model.locations.find(r => r.record_id === id)
+          upload.disabled = true
+          if (select) select.disabled = true
+          try {
+            if (id && !place) throw new Error(t('conflict'))
+            await uploadAttachment(chosen, row, place)
+            if (list.isConnected) dialog.close()
+            await reload()
+          } catch (e) { error(e) }
+          finally { file.value = ''; upload.disabled = false; if (select) select.disabled = false }
+        }
+        list.append(upload, file)
+      }
+      popup(places.size === 1 ? places.get(first).title : row.values.title, list)
+    }, 'add')
+    add.setAttribute('aria-label', tr('添加内容', 'Add content'))
+    add.setAttribute('aria-haspopup', 'dialog')
+    actions.append(add)
+  }
   function detail(row, noteShown) {
     const info = el('div')
     const { record_id: id, values: v } = row
@@ -183,15 +233,19 @@ function PlanController() {
       info.append(docs)
       documents(docs, v.materials.entity_id)
     }
-    const places = new Map([v.origin || v.place || v.effective_place, v.destination].flatMap(ref => {
+    const start = v.kind === 'transport' ? v.origin : v.origin || v.place || v.effective_place
+    const places = new Map([start, v.destination].flatMap(ref => {
       const key = localId(ref, 'places')
       return model.places.has(key) ? [[key, model.places.get(key)]] : []
     }))
+    const links = el('div')
+    info.append(links)
     if (places.size) {
-      const links = el('div')
-      info.append(links)
       model.notes ||= publicPlaceNotes(new Set(model.places.keys()))
       showPlaceLinks(links, places, model.notes).catch(() => {})
+    } else {
+      model.stopNotes ||= publicPlaceNotes(new Set(model.rows.map(r => r.record_id)), 'stops')
+      showPlaceLinks(links, new Map([[id, v]]), model.stopNotes).catch(() => {})
     }
     const photos = model.photos.get(id)
     if (photos?.length) info.append(album(photos))
@@ -201,8 +255,7 @@ function PlanController() {
       action(tr('地图', 'Map'), 'MapPin', () => { save(); return aiws.emit('map', { record: id }) }, 'map'))
     if (bindings.footprints?.capabilities.includes('append')) actions.append(
       action(model.visited.has(id) ? tr('已打卡', 'Visited') : tr('打卡', 'Check in'), 'Footprints', () => aiws.openVisit(id), 'checkin'))
-    if (bindings.photos?.capabilities.includes('append')) actions.append(
-      action(tr('照片', 'Photos'), 'ImagePlus', () => aiws.addPhotos(id), 'add-photos'))
+    addActions(actions, row, places)
     const more = action('', 'Ellipsis', () => options(row), 'more')
     more.setAttribute('aria-label', tr('更多活动操作', 'More actions'))
     actions.append(more)

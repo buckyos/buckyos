@@ -230,6 +230,36 @@ export function workspaceOrigin(workspaceId: string, port: string | number = pro
   return `http://aiws-${workspaceId.replace(/^ws_/, '')}.localhost:${port}`
 }
 
+export async function postPhoneComment(panel: Locator, text: string) {
+  const editor = panel.locator('textarea')
+  const save = panel.getByTestId('aiws-annotation-save')
+  await editor.fill(text)
+  await expect(editor).toHaveCSS('font-size', '16px')
+  try {
+    for (const top of [0, 108]) {
+      await panel.page().evaluate(offsetTop => {
+        const viewport = window.visualViewport!
+        Object.defineProperties(viewport, { height: { value: 320, configurable: true }, offsetTop: { value: offsetTop, configurable: true } })
+        viewport.dispatchEvent(new Event(offsetTop ? 'scroll' : 'resize'))
+      }, top)
+      for (const control of [editor, save]) {
+        if (control === save) await save.scrollIntoViewIfNeeded()
+        const box = (await control.boundingBox())!
+        expect(box.y).toBeGreaterThanOrEqual(top)
+        expect(box.y + box.height).toBeLessThanOrEqual(top + 320)
+      }
+    }
+    await save.tap()
+  } finally {
+    await panel.page().evaluate(() => {
+      const viewport = window.visualViewport!
+      Reflect.deleteProperty(viewport, 'height')
+      Reflect.deleteProperty(viewport, 'offsetTop')
+      viewport.dispatchEvent(new Event('resize'))
+    })
+  }
+}
+
 /** A workspace page: the service ignores the first segment and, with `id`, the second (links.ts). */
 export function workspacePage(workspaceId: string, surfaceId?: string | null, port?: string | number): string {
   return surfaceId ? `${workspaceOrigin(workspaceId, port)}/w/s?id=${encodeURIComponent(surfaceId)}` : `${workspaceOrigin(workspaceId, port)}/w`

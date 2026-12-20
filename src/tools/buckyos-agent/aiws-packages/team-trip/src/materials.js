@@ -73,14 +73,14 @@ function materialGroup(node, title, key, render) {
   details.open = materialUI.opened.has(key)
   node.append(details)
 }
-async function publicPlaceNotes(ids) {
-  const rows = (await aiws.outline('root', 32)).filter(e => e.type_id === 'buckyos.annotation' && e.target_id === source('places').entity_id)
+async function publicPlaceNotes(ids, table = 'places') {
+  const rows = (await aiws.outline('root', 32)).filter(e => e.type_id === 'buckyos.annotation' && e.target_id === source(table).entity_id)
   const notes = []
   for (const e of rows) {
     const note = await aiws.read(e.entity_id).catch(() => null)
     if (!note || note.scope === 'personal') continue
     const value = note.content.payload
-    const place = localId(value.target, 'places')
+    const place = localId(value.target, table)
     if (value.kind === 'note' && ids.has(place)) notes.push({ id: e.entity_id, place, title: value.body?.split('\n')[0] || tr('地点笔记', 'Place note') })
   }
   return notes
@@ -119,6 +119,41 @@ function selectPlaceFile(row, file, purpose, media) {
   const priorities = media.filter(r => r.values.role === purpose && localId(r.values.place, 'places') === id).map(r => r.values.priority || 0)
   return [asset, insert('media', newId(), { title: file.name, place: localRef('places', id), role: purpose,
     image: { entity_id }, priority: Math.max(0, ...priorities) + 1 })]
+}
+async function uploadAttachment(file, stop, place) {
+  const label = tr('上传附件', 'Upload attachment')
+  const table = place ? 'places' : 'stops'
+  const ref = place ? bindings.materials : stop.values.materials
+  if (place && (!ref || place.values.resources != null && !Array.isArray(place.values.resources))) throw new Error(t('unavailable'))
+  if (ref && (!ref.entity_id || ref.workspace_id || ref.selector && ref.selector.kind !== 'entity' ||
+    ref.version && ref.version.mode !== 'live_head')) throw new Error(t('unavailable'))
+  const dir = ref && await aiws.read(ref.entity_id)
+  if (dir && (dir.type_id !== 'buckyos.dir' || dir.source || dir.scope === 'personal' || dir.content.payload.meta?.private ||
+    !dir.capabilities.includes('append'))) throw new Error(t('unavailable'))
+  let parent
+  if (place || !dir) {
+    parent = (await aiws.read(source(table).entity_id)).parent_id
+    if (!can(table) || !parent || !(await aiws.read(parent)).capabilities.includes('structure')) throw new Error(t('unavailable'))
+  }
+  const { object_id } = await aiws.upload(await file.arrayBuffer(), file.name, file.type)
+  const member = { kind: 'file', object_id }
+  if (!dir) {
+    const entity_id = newId()
+    return commit(label, [
+      { op: 'entity.create', type_id: 'buckyos.dir', entity_id, parent_id: parent, order_key: entity_id.replaceAll('-', '') + 'a',
+        payload: { members: { [file.name]: member } } },
+      change('stops', stop, { materials: { entity_id, selector: { kind: 'entity' }, version: { mode: 'live_head' } } }),
+    ])
+  }
+  const members = dir.content.payload.members || {}
+  const existing = Object.keys(members).find(name => members[name].object_id === object_id)
+  const name = existing || (members[file.name] ? newId() + '-' + file.name : file.name)
+  const ops = existing ? [] : [{ op: 'dir.set_member', entity_id: ref.entity_id, name, member, expect: { rev: 0 } }]
+  if (place) {
+    if (existing && (await resourceFiles(place.values, [{ object_id }])).length) return
+    ops.push(...selectPlaceFile(place, { object_id, name, parent }, 'guide'))
+  }
+  if (ops.length) await commit(label, ops)
 }
 function placeMaterials(node, row) {
   const { record_id: id, values: v } = row

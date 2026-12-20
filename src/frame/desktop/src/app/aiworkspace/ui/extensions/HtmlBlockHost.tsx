@@ -6,6 +6,7 @@
  * `window.aiws`. Crashes and silence fall back to the snapshot; other Blocks are unaffected. */
 
 import { useContext, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { FileCode2, Play } from 'lucide-react'
 import { useMobileBackHandler } from '../../../../desktop/windows/MobileNavContext'
 import type { Json } from '../../api/types'
@@ -23,6 +24,9 @@ import { makeBridge, type HtmlPanel } from './bridge'
 import { PreviewPane } from '../directory/parts'
 import { sessionAssetReader } from '../media/previewGrant'
 import { useOverlayMounted } from '../shell/popover'
+import { Modal } from '../shell/dialogs'
+import { AnnotationDraft } from '../notes/Composer'
+import { useWorkspaceRoot } from '../window'
 import { Visits } from '../table/FootprintActions'
 import { EventNote } from './EventNote'
 import { raiseEvent } from './events'
@@ -172,6 +176,7 @@ function HtmlView(context: RenderContext) {
 /** Mounted after activation (or by itself in view mode, `live`: nothing to stop or go back to): the real runtime. */
 function HtmlActive(context: RenderContext & { live?: boolean; action?: Json; detailFor?: string }) {
   const { phone, identity } = useShell()
+  const root = useWorkspaceRoot()
   const ui = useContext(WorkspaceUiContext)
   const reading = useContext(ReadingContext)
   const selected = useFullscreen(useStore(), context.cell.parent_id ?? '')
@@ -229,7 +234,7 @@ function HtmlActive(context: RenderContext & { live?: boolean; action?: Json; de
           resolve(input.disabled ? [] : Array.from(input.files ?? []))
           input.value = ''
         }
-        input.showPicker()
+        input.click()
       }),
       extra: { phone, reading, fullscreen, action: context.action ?? null, agent: canChatWithAgent(identity) } }))
     runtimeRef.current = runtime
@@ -275,6 +280,10 @@ function HtmlActive(context: RenderContext & { live?: boolean; action?: Json; de
       {isolated && !context.action && readable(photos) && <input ref={picker} hidden type="file" multiple accept="image/*,video/*" disabled={!upload.editable} data-testid="aiws-html-photos" />}
       {panel?.kind === 'visit' && context.payload.bindings?.footprints && <Visits key={panel.item ?? 'mine'} source={panel.source} item={panel.item}
         fields={panel.fields} bindings={context.payload.bindings} cellId={cellId} close={close} />}
+      {panel?.kind === 'comment' && createPortal(
+        <Modal testId="aiws-html-comment" label={panel.pending.label} onClose={close}>
+          <AnnotationDraft pending={panel.pending} target={panel.parent} done={close} />
+        </Modal>, root)}
       {previewOpen && <PreviewPane immersive files={preview.files} start={preview.start}
         allowExport={directory.capabilities.includes('export')} reader={sessionAssetReader(store.session)} onRate={null}
         onShown={() => {}} onClose={close} actions={() => null} error={null} raters={0} displayName={id => id ?? ''} />}

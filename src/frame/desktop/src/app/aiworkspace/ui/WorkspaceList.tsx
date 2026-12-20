@@ -1,5 +1,5 @@
-/* The home (UI framework PRD §9): workspace and public class cards in four categories — Recent, All, My and
- * Presentation — with search, filter settings, New (the same dialog as inside a workspace) and Import (a package
+/* The home (UI framework PRD §9): workspace and public class cards
+ * with search, filter settings, New (the same dialog as inside a workspace) and Import (a package
  * chosen in the system file picker, Zone first). A click on a card opens it; everything else about a workspace is in
  * its card's ⋯ menu. A phone gets two columns of cards and New / Import as floating buttons (§9.4); its title,
  * search, the categories (the second row) and "filters" / "refresh" (the "more" menu) are in the system's title row
@@ -48,7 +48,11 @@ interface Props { client: AiwsClient; onOpen: (workspaceId: string, conversation
 
 type CardAction = 'clone' | 'delete' | 'prepare'
 const ACTION_FAILED: Record<'clone' | 'delete', string> = { clone: 'aiworkspace.core.list.cloneFailed', delete: 'aiworkspace.core.list.deleteFailed' }
-const CATEGORY_KEY: Record<HomeCategory, string> = { recent: 'aiworkspace.home.tab.recent', all: 'aiworkspace.home.tab.all', mine: 'aiworkspace.home.tab.mine', sessions: 'aiworkspace.home.tab.sessions' }
+const CATEGORY_KEY: Record<HomeCategory, string> = {
+  recent: 'aiworkspace.home.tab.recent', all: 'aiworkspace.home.tab.all', mine: 'aiworkspace.home.tab.mine',
+  shared: 'aiworkspace.home.filter.owner.shared', sessions: 'aiworkspace.home.tab.sessions',
+}
+const includesJoined = (category: HomeCategory | null) => category === 'all' || category === 'recent' || category === 'shared'
 
 type Message = { kind: 'info' | 'error'; text: string; openClone?: string }
 
@@ -80,7 +84,7 @@ export function WorkspaceList({ client, onOpen, opening, restricted = false }: P
   const prefs = home.prefs
   const setPrefs = (next: HomePrefs) => home.set(next)
   const choose = (category: HomeCategory) => {
-    if (category === 'all' || category === 'recent') {
+    if (includesJoined(category)) {
       list.reload()
       joined.reload()
     }
@@ -108,9 +112,11 @@ export function WorkspaceList({ client, onOpen, opening, restricted = false }: P
   const recentList = useMemo(() => recentItems(workspaces, sessions.data, recent.data ?? []), [recent.data, workspaces, sessions.data])
   const settled = !list.loading && !recent.loading && !sessions.loading && !me.loading && home.ready
   const category: HomeCategory | null = settled ? prefs.category ?? (!phone && recentList.length > 0 ? 'recent' : 'all') : null
-  const includesJoined = category === 'all' || category === 'recent'
-  const workspaceTab = category === 'all' || category === 'mine'
-  const visibleWorkspaces = category === 'mine' ? workspaces.filter((ws) => isMine(ws, facts.me)) : workspaces
+  const loadingJoined = includesJoined(category) && joined.loading
+  const joinedUnavailable = includesJoined(category) && (joined.error || !!joined.data?.unavailable_zones)
+  const workspaceTab = category === 'all' || category === 'mine' || category === 'shared'
+  const visibleWorkspaces = category === 'mine' || category === 'shared'
+    ? workspaces.filter((ws) => isMine(ws, facts.me) === (category === 'mine')) : workspaces
 
   const openWorkspace = (workspaceId: string, conversation?: boolean) => {
     void noteOpened(transport, 'workspace', workspaceId).catch(() => undefined).then(() => { recent.reload(); onOpen(workspaceId, conversation) })
@@ -280,16 +286,16 @@ export function WorkspaceList({ client, onOpen, opening, restricted = false }: P
               <>
                 {category === 'sessions' && sessions.error && <div className="aiws-error" role="alert" data-testid="aiws-home-sessions-error">{t('aiworkspace.session.mine.loadFailed', { error: sessions.error })}</div>}
                 <div className="aiws-home-grid" data-testid={`aiws-home-grid-${category}`}>
-                  {workspaceTab && !restricted && !narrowed && (!phone || ((!includesJoined || !joined.loading) && visibleWorkspaces.length === 0)) &&
+                  {workspaceTab && category !== 'shared' && !restricted && !narrowed && (!phone || (!loadingJoined && visibleWorkspaces.length === 0)) &&
                     <NewWorkspaceCard onNew={() => setCreating('workspace')} onTemplate={() => setCreating('template')} />}
                   {filtered}
                 </div>
-                {includesJoined && (joined.error || !!joined.data?.unavailable_zones) &&
+                {joinedUnavailable &&
                   <div className="aiws-warning" role="status">{t('aiworkspace.home.zonesUnavailable')} <button type="button" className="aiws-link" onClick={joined.reload}>{t('aiworkspace.common.refresh')}</button></div>}
-                {includesJoined && joined.loading ? <div className="aiws-muted aiws-home-empty" role="status">{t('aiworkspace.home.loading')}</div>
-                  : filtered.length === 0 && !(category === 'sessions' && sessions.error) && (narrowed && unfiltered > 0
+                {loadingJoined ? <div className="aiws-muted aiws-home-empty" role="status">{t('aiworkspace.home.loading')}</div>
+                  : filtered.length === 0 && !(category === 'sessions' && sessions.error) && !(category === 'shared' && joinedUnavailable) && (narrowed && unfiltered > 0
                   ? <div className="aiws-muted aiws-home-empty" data-testid="aiws-home-no-match">{t('aiworkspace.home.noMatch')} <button type="button" className="aiws-link" data-testid="aiws-home-clear" onClick={() => { setQuery(''); setPrefs(clearedFilters(prefs)) }}>{t('aiworkspace.home.clearFilters')}</button></div>
-                  : <div className="aiws-muted aiws-home-empty" data-testid="aiws-home-empty">{t(workspaceTab ? 'aiworkspace.core.list.empty' : category === 'sessions' ? 'aiworkspace.home.sessions.empty' : 'aiworkspace.home.recent.empty')}</div>)}
+                  : <div className="aiws-muted aiws-home-empty" data-testid="aiws-home-empty">{t(category === 'shared' ? 'aiworkspace.home.shared.empty' : workspaceTab ? 'aiworkspace.core.list.empty' : category === 'sessions' ? 'aiworkspace.home.sessions.empty' : 'aiworkspace.home.recent.empty')}</div>)}
               </>
             )}
       </div>

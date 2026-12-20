@@ -14,7 +14,6 @@ import { MobileAppHeader } from '../../../desktop/MobileAppHeader'
 import { useSafeAreaInsets } from '../../../desktop/safeArea'
 import { MobileNavProvider, MobileWindowScope, useWindowChrome, useWindowChromeStore, type WindowChromeStore } from '../../../desktop/windows/MobileNavContext'
 import { useI18n } from '../../../i18n/provider'
-import type { FormFactor } from '../../../models/ui'
 import { useDocumentTitle } from '../../../presentation/documentHead'
 import { isMockRuntime } from '../../../runtime'
 import { hasSecondRow, headerModel } from '../../../shared/appframe/header'
@@ -29,12 +28,10 @@ import { IMPORT_PARAM, readPageImport } from '../ui/handover/pageImport'
 import { externalImports } from '../ui/import/externalImport'
 import { useAiwsText } from '../useAiwsText'
 import { SessionPage } from '../session/SessionPage'
-import { PageFormFactor } from '../ui/shell/shellContext'
+import { PageFormFactor, workspaceFormFactor } from '../ui/shell/shellContext'
 
 /** The page's one window: what the workspace registers for the title row is kept under this id. */
 const PAGE_WINDOW = 'aiws-page'
-/** Phone-sized, as the shell decides it (`max-width: 768px`). */
-const PHONE_WIDTH = 768
 
 /** This origin's session is ended here (`/sso_logout` of this host), then the Zone host asks to sign in again. */
 async function signOut() {
@@ -223,12 +220,7 @@ export function StandalonePage() {
   const [shownTitle, setShownTitle] = useState<string | null>(null)
   useDocumentTitle(shownTitle ? `${shownTitle} · ${appName}` : appName)
   // phone or desktop, once (as the shared standalone page decides it): this origin has no Desktop shell to ask
-  const [formFactor] = useState<FormFactor>(() => {
-    const { orientation, width, height } = window.screen
-    const rotated = orientation?.type.startsWith('landscape') && orientation.angle % 180 !== 0
-    const narrow = window.matchMedia?.(`(max-width: ${PHONE_WIDTH}px)`).matches
-    return narrow || (rotated && Math.min(width, height) <= PHONE_WIDTH) ? 'mobile' : 'desktop'
-  })
+  const [formFactor] = useState(workspaceFormFactor)
 
   if (!workspaceId) {
     return <main className="h-dvh w-full overflow-hidden bg-[color:var(--cp-bg)]"><div className="aiws-root"><div className="aiws-error" role="alert">{text.t('aiworkspace.core.app.notWorkspaceHost')}</div></div></main>

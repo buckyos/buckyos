@@ -54,7 +54,9 @@ body.plan-controller {
   display: flex; align-items: center; justify-content: center; gap: 4px; min-height: 40px; min-width: 30px; font-size: 13px; font-weight: 600;
 }
 .plan-controller .station-actions svg { width: 16px; height: 16px; }
-.plan-controller .station-actions button:last-child svg { width: 21px; height: 21px; }
+.plan-controller .station-actions button[aria-label] { min-width: 40px; }
+.plan-controller .station-actions button[aria-label] svg { width: 21px; height: 21px; }
+.plan-controller .options button svg { margin: 0 9px 0 4px; }
 .plan-controller .document, .plan-controller .recent button:first-child { justify-content: flex-start; width: 100%; }
 .plan-controller .document { background: #f4f3e9; border: 1px solid #e2e3d8; padding: 6px; border-radius: 9px; margin-bottom: 4px; }
 .plan-controller .document b { font-weight: 500; overflow-wrap: anywhere; }

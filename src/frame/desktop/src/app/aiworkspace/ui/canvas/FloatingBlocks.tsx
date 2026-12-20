@@ -219,7 +219,7 @@ function FloatingFrame({ root, box, ...props }: LayerProps & { root: Root; box: 
     }}
     onKeyDown={(e) => {
       if (e.defaultPrevented || e.nativeEvent.isComposing) return
-      if (v.fill && e.key === 'Escape' && !editing && !(e.target as HTMLElement).closest('input, textarea, [contenteditable=true], [role=dialog]')) {
+      if (v.fill && floating.back && e.key === 'Escape' && !editing && !(e.target as HTMLElement).closest('input, textarea, [contenteditable=true], [role=dialog]')) {
         e.preventDefault()
         e.stopPropagation()
         floating.back()
@@ -282,7 +282,7 @@ function ObjectList({ floating, properties, select, selected }: LayerProps) {
 export function FloatingBlocks(props: LayerProps) {
   const { t } = useAiwsText()
   const { floating: f, app, design, selected } = props
-  useMobileBackHandler(f.fullscreen && f.device === 'phone' ? f.back : null)
+  useMobileBackHandler(f.device === 'phone' ? f.back ?? null : null)
   if (!f.roots.length) return null
   const selectedBox = selected && f.boxes.get(selected)
   const fullDirectory = f.edges && f.roots.some(root => root.entity_id === f.fullscreen && root.view_type === 'directory')

@@ -42,6 +42,7 @@ import { BindDialogHost } from '../controls/data/BindDialogs'
 import { PermissionsHost } from '../permissions'
 import { FrameworkHost } from '../framework/FrameworkHost'
 import { Discussion } from '../notes/Discussion'
+import { usePhoneViewport } from '../phone/titleRow'
 import { expandStatus, personalZoneShown, resetPersonalLayout, setPersonalZone } from '../framework/personal'
 import { useUserPrefs } from '../../state/prefs'
 import { isDataControl } from '@controls/contract'
@@ -166,7 +167,10 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspaceList, onOpenWor
     if (entry) store.userState.set('surface:active', entry.entity_id)
     if (!phone) store.userState.set('mode', 'canvas')
   }, [loaded, store, target, home, refresh, surfaces, phone])
-  const selectSurface = useCallback((surfaceId: string) => store.userState.set('surface:active', surfaceId), [store])
+  const selectSurface = useCallback((surfaceId: string) => {
+    store.userState.set('surface:active', surfaceId)
+    void store.userState.flush('surface:active')
+  }, [store])
 
   // ---- right panel and layout preferences (user work state, `ui:*`)
   const sideState = useUserState<SideTab>('ui:side')
@@ -323,7 +327,7 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspaceList, onOpenWor
   }, [attention, client])
 
   // ---- window size class of the application container (§11)
-  const rootRef = useRef<HTMLDivElement>(null)
+  const rootRef = usePhoneViewport(phone)
   const [size, setSize] = useState<SizeClass>('wide')
   useEffect(() => {
     const el = rootRef.current
@@ -331,7 +335,7 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspaceList, onOpenWor
     const observer = new ResizeObserver(() => setSize(sizeOf(el.clientWidth)))
     observer.observe(el)
     return () => observer.disconnect()
-  }, [])
+  }, [rootRef])
 
   /** Show an entity: a Block focuses its Surface on the canvas; data opens its standard editor in a tab of its own in
    * the data mode — on a phone too, full screen (UI 框架 PRD §5.3, §5.6). */
@@ -421,7 +425,7 @@ export function WorkspaceShell({ client, onClose, onOpenWorkspaceList, onOpenWor
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [store, windowId])
+  }, [store, windowId, rootRef])
 
   const workspaceInfo = store.session.info()
   const controlPage = pageControl && store.outline.get(pageControl) ? pageControl : null

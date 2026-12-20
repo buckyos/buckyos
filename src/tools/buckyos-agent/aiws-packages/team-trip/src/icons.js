@@ -16,6 +16,8 @@ const planPaths = {
   MapFilled: 'M2 5 8.5 2l7 3L22 2v17l-6.5 3-7-3L2 22ZM8.5 2v17m7-14v17',
   MapPin: 'M12 22S4 14 4 10a8 8 0 1 1 16 0c0 4-8 12-8 12m3-12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
   ImagePlus: 'M20 12v8H4V4h8m4 2h6m-3-3v6M4 18l6-6 4 4 2-2 4 4M9 8h.1',
+  Plus: 'M12 4v16M4 12h16',
+  MessageCircle: 'M4 17a9 9 0 1 1 3 3l-5 2zM8 10h8m-8 4h5',
   FileText: 'M5 2h9l5 5v15H5ZM14 2v6h5M9 12h6m-6 4h4',
   Ellipsis: 'M5 12h.5m6.5 0h.5m6.5 0h.5', List: 'M4 6h.1M8 6h13M4 12h.1M8 12h13M4 18h.1M8 18h13',
   Users: 'M14 8a4 4 0 1 0-8 0 4 4 0 1 0 8 0M2 21v-2q0-4 8-4t8 4v2m0-16a4 4 0 0 1 0 7m2 4q2 1 2 5',

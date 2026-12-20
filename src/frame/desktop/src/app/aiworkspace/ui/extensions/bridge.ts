@@ -23,6 +23,7 @@ import { panelAgent, sendToPanelSession } from '../jarvis/session'
 import { listDirectory } from '../directory/listing'
 import { instantiatePage } from './pages'
 import { readable } from '../canvas/reading'
+import { recordAnchor } from '../controls/data/focus'
 import type { CanvasOutline } from '../canvas/canvasOutline'
 import { placePresenter, registerPlaceDetail } from '../controls/schedule/placeDetail'
 import { canPresentMap, presentMap } from '../controls/schedule/state'
@@ -46,6 +47,7 @@ import type { HostBridge } from './htmlRuntime'
 
 export type HtmlPanel =
   | { kind: 'visit'; source: string; fields: VisitFields; item?: string }
+  | { kind: 'comment'; parent: string; pending: ReturnType<typeof recordAnchor> }
   | { kind: 'preview'; dir: string; files: PreviewFile[]; start: string }
 
 export interface BridgeTarget {
@@ -397,6 +399,12 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
   }
   const source = target.payload.source_ref?.entity_id
   const sourceTable = () => source && available(source) && whole(target.payload.source_ref, source) && store.outline.get(source)?.type_id === 'buckyos.table-source'
+  const commentParent = () => {
+    if (!target.showPanel || !modePolicy(target.mode).annotate) return
+    const surface = surfaceOf(store, target.cell.entity_id)
+    const parent = surface && store.outline.get(surface)?.content_folder_id
+    if (parent && available(parent) && store.outline.get(parent)?.capabilities.includes('comment')) return parent
+  }
   const batches = new Map<string, { label: string; operations: Operation[] }>()
   const requireWrites = (entityId: string = target.cell.entity_id) => { if (!writeAllowed(store, target.mode, interactive, entityId)) throw new Error(aiwsT('aiworkspace.extension.writesNotAllowed', { mode: target.mode })) }
   const submit = async (operations: Operation[], label: string, preconditions?: Json[]): Promise<Json> => {
@@ -516,6 +524,19 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
         target.openNote(value)
         return null
       }
+      if (name === 'comment' && target.showPanel) {
+        const { binding: input, record } = (value ?? {}) as Record<string, Json>
+        const parent = commentParent()
+        if (!parent || typeof input !== 'string' || typeof record !== 'string' || !record) return limit()
+        const table = binding(input).entity_id
+        const ref = input === 'source' ? target.payload.source_ref : bindings[input]
+        if (!available(table) || !whole(ref, table) || store.outline.get(table)?.type_id !== 'buckyos.table-source') return limit()
+        const row = (await store.session.read<QueryRow>(table, { kind: 'table_record', record_id: record })).content
+        if (row.record_id !== record || !available(table) || commentParent() !== parent) return limit()
+        const title = typeof row.values.title === 'string' && row.values.title || record
+        target.showPanel({ kind: 'comment', parent, pending: recordAnchor(table, record, title) })
+        return null
+      }
       if (!action && name === 'preview' && target.showPanel) {
         const { dir, names, start } = (value ?? {}) as Record<string, Json>
         if (typeof dir !== 'string' || !available(dir) || store.outline.get(dir)?.type_id !== 'buckyos.dir' ||
@@ -540,7 +561,9 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
       }
       if ((name === 'visit' || name === 'photos') && source && sourceTable()) {
         const fields = target.payload.config?.item_fields as VisitFields | undefined
-        const item = typeof value === 'string' && value ? value : undefined
+        const selection = name === 'photos' && value && typeof value === 'object' ? value as Record<string, Json> : undefined
+        const record = selection ? selection.record : value
+        const item = typeof record === 'string' && record ? record : undefined
         if (name === 'visit' && target.showPanel) {
           const visits = binding('footprints').entity_id
           const entity = store.outline.get(visits)
@@ -566,7 +589,10 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
           const row = (await store.session.read<QueryRow>(source, { kind: 'table_record', record_id: item })).content
           if (!writable() || !available(source) || row.record_id !== item) return limit()
           const places = bindings.places?.entity_id
-          const place = places && available(places) && whole(bindings.places, places) && recordAt(stopEndpoints(row, stopFields(fields)).start, places)
+          const { start, end } = stopEndpoints(row, stopFields(fields))
+          const endpoints = places && available(places) && whole(bindings.places, places) ? [recordAt(start, places), recordAt(end, places)] : []
+          const place = selection ? endpoints.find(id => id && id === selection.place) : endpoints[0]
+          if (selection && !place) return limit()
           const ref = (entity_id: string, record_id: string): PhotoRef => ({ entity_id, selector: { kind: 'table_record', record_id } })
           const link = { item: ref(source, item), ...(place ? { place: ref(places, place) } : {}) }
           uploadQueue(store).add(dir, { entityId: dir, prefix: '' }, files.map(file => ({ file, name: file.name, mode: 'new', link })))
@@ -583,6 +609,7 @@ export function makeBridge(store: WorkspaceStore, target: BridgeTarget, onSnapsh
     },
     context: () => ({
       surface_id: surfaceOf(store, target.cell.entity_id) ?? null,
+      canComment: !!commentParent(),
       manage: !!store.outline.get('root')?.capabilities.includes('manage'),
       create: !!store.outline.get('surfaces')?.capabilities.includes('structure'),
       cell_id: target.cell.entity_id,

@@ -165,6 +165,43 @@ async function scopedTree(api: Api, title: string): Promise<{ workspace_id: stri
   return ws
 }
 
+test('a manager can set and clear a shared default canvas without overriding direct links or a refresh', async ({ page, api, browser }) => {
+  const { workspace_id } = await scopedTree(api, 'Default canvas')
+  await api.rpc(ALICE, 'acl.set', { workspace_id, changes: [{ subject: 'bob', allow: ['read'] }] })
+  const home = async () => (await api.rpc(ALICE, 'ws.get_info', { workspace_id })).settings.default_surface
+  await openWorkspacePage(page, ALICE, workspace_id, 'c-board')
+  const list = await openPicker(page)
+  const badge = list.getByTestId('aiws-surface-item-c-week').getByTestId('aiws-surface-default-badge')
+  await list.getByTestId('aiws-surface-more-c-week').click()
+  await page.getByTestId('aiws-surface-default-c-week').click()
+  await expect.poll(home).toBe('c-week')
+  await expect(badge).toBeVisible()
+  await expect(shown(page)).toHaveAttribute('data-surface-id', 'c-board')
+
+  const reader = await browser.newPage({ ...devices['iPhone 13'], locale: 'zh-CN' })
+  try {
+    await openWorkspacePage(reader, BOB, workspace_id)
+    await expect(shown(reader)).toHaveAttribute('data-surface-id', 'c-week')
+    const title = phoneRow(reader).getByTestId('mobile-header-title-button')
+    await title.tap()
+    await reader.getByTestId('aiws-surface-more-c-board').tap()
+    await expect(reader.getByTestId('aiws-surface-default-c-board')).toBeDisabled()
+    await openWorkspacePage(reader, BOB, workspace_id, 'c-out')
+    await expect(shown(reader)).toHaveAttribute('data-surface-id', 'c-out')
+    await openWorkspacePage(reader, BOB, workspace_id)
+    await expect(shown(reader)).toHaveAttribute('data-surface-id', 'c-week')
+    await title.tap()
+    await reader.getByTestId('aiws-surface-item-c-board').getByRole('menuitem').tap()
+    await expect(shown(reader)).toHaveAttribute('data-surface-id', 'c-board')
+    await reader.reload()
+    await expect(shown(reader)).toHaveAttribute('data-surface-id', 'c-board')
+  } finally { await reader.close() }
+  await list.getByTestId('aiws-surface-more-c-week').click()
+  await page.getByTestId('aiws-surface-default-c-week').click()
+  await expect.poll(home).toBeUndefined()
+  await expect(badge).toHaveCount(0)
+})
+
 test('§15-4 Q5 a grant on one canvas folder only: the picker shows the folder and its canvases under the folders above it (fold only, no name, no menu), opens them, nothing else; a canvas moved in follows; a grant on one canvas the same', async ({ page, api }) => {
   const ws = await scopedTree(api, `scoped ${Date.now()}`)
   await api.rpc(ALICE, 'acl.set', { workspace_id: ws.workspace_id, changes: [{ subject: 'bob', resource: '/surfaces/部门/项目A', allow: ['read'] }] })

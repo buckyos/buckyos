@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { renderPackage } from './print-package'
 import { devices, type Page } from '@playwright/test'
-import { test, expect, asUser, expectAllCommitted, fitAll, mainMenu, openPhoneMenu, openWorkspacePage, phoneRow, setCanvasMode, workspacePage, Api } from './fixtures'
+import { test, expect, asUser, expectAllCommitted, postPhoneComment, fitAll, mainMenu, openPhoneMenu, openWorkspacePage, phoneRow, setCanvasMode, workspacePage, Api } from './fixtures'
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAABAAAAAJCAIAAAC0SDtlAAAAFElEQVR42mPQiDpBEmIY1TAoNAAAk1q5oVLxFXwAAAAASUVORK5CYII=', 'base64')
 const alice = 'tok-alice', bob = 'tok-bob'
@@ -962,8 +962,7 @@ test.describe('M01–02', () => {
     await expect.poll(photosOf).toContain('nara.webp')
     await expect(detail.getByRole('tab')).toHaveCount(2)
     await detail.getByTestId('aiws-map-discussion').tap()
-    await detail.locator('textarea').fill('傍晚的光线特别美！')
-    await detail.getByTestId('aiws-annotation-save').tap()
+    await postPhoneComment(detail, '傍晚的光线特别美！')
     await expect(detail.locator('.aiws-record-discussions')).toContainText('傍晚的光线')
     await page.getByTestId('aiws-panel-back').tap()
     await expect(detail.getByTestId('aiws-map-discussion')).toContainText('1 条讨论')
@@ -2276,6 +2275,71 @@ test('V01–V06 · desktop map and itinerary stay side by side on the original c
 
 test.describe('V01–V04 mobile', () => {
   test.use({ isMobile: true, hasTouch: true, userAgent: devices['Pixel 7'].userAgent, viewport: { width: 390, height: 844 } })
+  test('the phone picker can make the itinerary the default for companions', async ({ api, page, browser }) => {
+    const { workspace_id } = await create(api)
+    await openWorkspacePage(page, alice, workspace_id)
+    await phoneRow(page).getByTestId('mobile-header-title-button').tap()
+    const list = page.getByTestId('aiws-surface-list')
+    await expect(list.getByTestId('aiws-surface-item-page-prep').getByTestId('aiws-surface-default-badge')).toBeVisible()
+    await list.getByTestId('aiws-surface-more-page-itinerary').tap()
+    await page.getByTestId('aiws-surface-default-page-itinerary').tap()
+    await expect(list.getByTestId('aiws-surface-item-page-itinerary').getByTestId('aiws-surface-default-badge')).toBeVisible()
+    await expect(list.getByTestId('aiws-surface-default-badge')).toHaveCount(1)
+    const peer = await browser.newPage({ ...devices['iPhone 13'] })
+    try {
+      await openWorkspacePage(peer, bob, workspace_id)
+      await expect(peer.getByTestId('aiws-floating-overview-table')).toBeVisible()
+    } finally { await peer.close() }
+  })
+
+  test('Back from the map restores the itinerary, then returns to the phone workspace list', async ({ api, page }) => {
+    const { workspace_id } = await create(api)
+    const before = await api.headSeq(alice, workspace_id)
+    await page.route('https://tile.openstreetmap.org/**', route => route.fulfill({ contentType: 'image/png', body: PNG }))
+    await openWorkspacePage(page, alice, workspace_id, 'page-itinerary')
+    const back = phoneRow(page).getByTestId('mobile-header-back')
+    const plan = page.getByTestId('aiws-floating-overview-table')
+    await expect(plan).toBeVisible()
+    await schedule(page, 'switch').tap()
+    await expect(page.getByTestId('aiws-floating-places-map')).toBeVisible()
+    await back.tap()
+    await expect(plan).toBeVisible()
+    await page.setViewportSize({ width: 844, height: 390 })
+    await back.tap()
+    await expect(page.getByTestId('aiws-list')).toHaveClass(/is-phone/)
+    await expect(phoneRow(page)).toBeVisible()
+    await page.addInitScript(() => Object.defineProperty(screen, 'orientation', { value: undefined }))
+    await openWorkspacePage(page, alice, workspace_id, 'page-itinerary')
+    await expect(plan).toBeVisible()
+    await expect(page.getByTestId('aiws-workspace')).toHaveAttribute('data-phone', 'true')
+    expect(await api.headSeq(alice, workspace_id)).toBe(before)
+  })
+
+  test('a hidden phone view returns on re-entry and nested alternate views return to the primary', async ({ api, page }) => {
+    const { workspace_id } = await create(api)
+    const before = await api.headSeq(alice, workspace_id)
+    await openWorkspacePage(page, alice, workspace_id, 'page-itinerary')
+    const plan = page.getByTestId('aiws-floating-overview-table')
+    await expect(plan).toBeVisible()
+    await openPhoneMenu(page, ['aiws-menu-view', 'aiws-menu-floating'])
+    await page.getByTestId('aiws-hide-overview-table').tap()
+    await expect(plan).toBeHidden()
+    await page.keyboard.press('Escape')
+    await pick(page, 'page-photos', true)
+    const album = page.getByTestId('aiws-mobile-album')
+    await expect(album).toBeVisible()
+    await showBlock(page, 'footprints-passport')
+    await showBlock(page, 'stamps')
+    const back = phoneRow(page).getByTestId('mobile-header-back')
+    await back.tap()
+    await expect(page.getByTestId('aiws-floating-footprints-passport')).toBeVisible()
+    await back.tap()
+    await expect(album).toBeVisible()
+    await pick(page, 'page-itinerary', true)
+    await expect(plan).toBeVisible()
+    expect(await api.headSeq(alice, workspace_id)).toBe(before)
+  })
+
   test('sandboxed itinerary and toolbar fit their phone slots across zoom, resize and map switches', async ({ api, page, browserName }) => {
     test.skip(browserName !== 'chromium', 'Chromium device emulation with independent frame zoom')
     const ws = await create(api)

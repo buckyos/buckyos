@@ -151,7 +151,7 @@ aiws.ready()                                                       // 告诉宿�
 | 5 | `aiws.on('bind')`、`aiws.on('init_control')`：放置控件时由脚本决定绑定 |
 | 6 | `aiws.query(sql, params)`：对工作区的表做一次 SQL 查询 |
 | 7 | `aiws.mediaUrl` 和 `input(name).bytes` 可以要缩略图或内嵌用的派生版本，而不是原始文件 |
-| 8 | `aiws.params`、`input(name).records(options?)` / `listing(options)` / `sibling` / `thumbnail`、`groups`、`openPermissions`、`openNote`、`on("record")`、`openVisit`、`addPhotos`、`previewFiles`、上下文动作、`page` / `openPage`、`expand`、`confirm`、`copy` 和 `chooseCover`，手机可选的 `outline.set` / `outline.clear` 和 `mapPresentation`，手机与桌面可选的 `placeDetail` |
+| 8 | `aiws.params`、`input(name).records(options?)` / `listing(options)` / `sibling` / `thumbnail`、`groups`、`openPermissions`、`openNote`、`on("record")`、`openVisit`、`addPhotos`、`addComment`、`previewFiles`、上下文动作、`page` / `openPage`、`expand`、`confirm`、`copy` 和 `chooseCover`，手机可选的 `outline.set` / `outline.clear` 和 `mapPresentation`，手机与桌面可选的 `placeDetail` |
 
 宿主比定义旧时（定义的 `host_api` 高于宿主支持的版本），控件显示为静态快照并提示“需要宿主 API n”，不会报错。使用可选成员时先判断它是否存在，例如 `typeof aiws.asset === 'function'`。
 
@@ -278,7 +278,8 @@ Team Trip 的 [PlanController](../../src/tools/buckyos-agent/aiws-packages/team-
 在普通 HTML 实例的运行态，可使用下面的接口。绑定应指向本工作区内可读的完整实体。打开面板、预览和上传需要用户操作。
 
 - `aiws.openVisit(recordId)` 打开打卡面板，`aiws.openVisit()` 打开我的足迹。实例以活动表为 `source_ref`，将 `footprints` 绑定到 `buckyos.footprint@1` 表，并分别开启 `config.item_fields.checkin` 和 `mine`。足迹表的 `item` 字段应引用该活动表。打卡需要足迹表的 `append` 权限和本人确认。
-- `aiws.addPhotos(recordId)` 让用户选文件，加入 `photos` 目录的上传队列并关联该活动。需要目录的 `append` 权限。绑定 `places` 且能确定起点时也会关联地点。
+- `aiws.addPhotos(recordId, placeId?)` 让用户选文件，加入 `photos` 目录的上传队列并关联该活动。需要目录的 `append` 权限。绑定 `places` 且能确定起点时默认关联起点。指定 `placeId` 时，只能选该活动在绑定表中的起点或终点。
+- `aiws.addComment(binding, recordId)` 在用户点按后打开宿主的评论编辑框，用户保存后才写入。参数 `binding` 是本地可读整表的绑定名或 `"source"`。当前画布内容文件夹需要 `comment` 权限。可用 `aiws.context.canComment` 判断是否显示入口。
 - `await aiws.input("photos").thumbnail(name, 140, 140)` 返回目录成员的缩略图数据 URL，无缩略图时返回 `null`。`aiws.previewFiles(dirId, names, start)` 在宿主中预览文件，`start` 是 `names` 中的一个文件名。目录需直接绑定，或由来源表的 `object_ref` 字段引用。
 
 ### 用数据决定画布上显示哪些块
@@ -866,7 +867,7 @@ buckyos aiws place calendar --workspace "$WS" --surface "$CANVAS" --bind "events
 {"anchor":"top-left","w":640,"h":64,"role":"toolbar","phone":{"anchor":"bottom-left","w":260,"dx":8,"dy":8}}
 ```
 
-普通 Block 的 `viewport.fill` 可设为 `primary`（默认全屏）或 `alternate`（切换时全屏）。单页只显示一个全屏主体。多个默认主体按画布顺序选择首个可读项。为地图和表格同时保存原位与手机全屏设置时，可分别写入以下 placement。
+普通 Block 的 `viewport.fill` 可设为 `primary`（默认全屏）或 `alternate`（切换时全屏）。单页只显示一个全屏主体。多个默认主体按画布顺序选择首个可读项。自由画布上，手机专用的默认主体（`device:"phone"`）是该画布的手机主页。从备用主体返回时优先回到上一个主体，回到主页后由外层处理返回操作。为地图和表格同时保存原位与手机全屏设置时，可分别写入以下 placement。
 
 ```json
 [

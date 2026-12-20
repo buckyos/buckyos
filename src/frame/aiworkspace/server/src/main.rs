@@ -117,6 +117,9 @@ async fn buckyos_service_main(fixtures: bool) {
         std::process::exit(1);
     }
     runtime.set_main_service_port(AIWORKSPACE_SERVICE_PORT).await;
+    if let Err(e) = runtime.load_device_private_key() {
+        log::warn!("device key unavailable, cannot list workspaces in other Zones: {e}");
+    }
     // each Workspace has its own origin on the Zone's host (内核架构改进 D21): `aiws-<id>.<zonehost>`
     let public_base = runtime
         .get_zone_config()

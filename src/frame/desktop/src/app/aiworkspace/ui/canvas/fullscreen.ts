@@ -1,4 +1,4 @@
-import { createContext, useSyncExternalStore } from 'react'
+import { createContext, useCallback, useLayoutEffect, useSyncExternalStore } from 'react'
 import { viewportFor, type ViewportDevice } from '@controls/placement'
 import type { EntityEnvelope } from '../../api/types'
 import { useOutlineVersion } from '../../state/hooks'
@@ -54,8 +54,18 @@ export function showFullscreen(store: WorkspaceStore, cellId: string, device: Vi
   if (previous !== cellId) select(store, e.parent_id, { id: cellId, previous: e.placement?.viewport?.fill === 'primary' ? null : previous })
 }
 
-export function exitFullscreen(store: WorkspaceStore, surface: string, from?: string | null) {
-  const choice = states.get(store)?.get(surface)
-  const id = choice && from === choice.id ? choice.previous : null
-  select(store, surface, { id, previous: null })
+export function exitFullscreen(store: WorkspaceStore, surface: string) {
+  select(store, surface, { id: null, previous: null })
+}
+
+export function useFullscreenBack(store: WorkspaceStore, surface: string, id: string | null, phoneHome?: string) {
+  useLayoutEffect(() => {
+    if (phoneHome && states.get(store)?.get(surface)?.id === null) showFullscreen(store, phoneHome)
+  }, [store, surface, phoneHome])
+  const back = useCallback(() => {
+    const choice = states.get(store)?.get(surface)
+    const previous = choice?.id === id ? choice.previous : null
+    select(store, surface, { id: previous ?? phoneHome ?? null, previous: null })
+  }, [store, surface, id, phoneHome])
+  return id && id !== phoneHome ? back : undefined
 }

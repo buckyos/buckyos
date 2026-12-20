@@ -4,6 +4,7 @@
  * none of this is a document write. */
 
 import { createContext, useContext } from 'react'
+import { isPhoneSystem } from '../../../../components/shareTypes'
 import { useFormFactor } from '../../../../models/DesktopUIDataModel'
 import type { FormFactor } from '../../../../models/ui'
 import type { AiwsClient } from '../../api/client'
@@ -57,6 +58,15 @@ export type SizeClass = 'wide' | 'medium' | 'narrow'
 
 /** The form factor a page outside the Desktop's shell decided for itself (a Workspace's own origin). */
 export const PageFormFactor = createContext<FormFactor | null>(null)
+
+const PHONE_WIDTH = 768
+
+export function workspaceFormFactor(): FormFactor {
+  const { width, height, orientation } = window.screen
+  const rotated = orientation?.type.startsWith('landscape') && orientation.angle % 180 !== 0
+  const narrow = window.matchMedia?.(`(max-width: ${PHONE_WIDTH}px)`).matches
+  return narrow || (Math.min(width, height) <= PHONE_WIDTH && (rotated || isPhoneSystem(navigator))) ? 'mobile' : 'desktop'
+}
 
 export function usePhone(): boolean {
   const page = useContext(PageFormFactor)
