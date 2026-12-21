@@ -25,8 +25,8 @@ BuckyOS 里只有调度器做决策。其他组件，包括每个节点上的 no
 
 调度器的源码在 `src/kernel/scheduler/`。核心算法 `NodeScheduler` 在 `scheduler.rs`，不做任何 IO；读写 system-config、把动作翻译成键值操作的部分在 `system_config_agent.rs`、`app.rs`、`service.rs`。进程有两种运行方式：
 
-- `scheduler --boot`：Zone 首次启动时运行一次，写入初始数据并完成第一轮调度；
-- 常驻模式：每 5 秒一轮，同时在 3400 端口提供 kRPC 服务 `/kapi/scheduler`。方法有安装计划的提交、查询、取消和重试（`submit_install_plan`、`get_install_plan_status`、`cancel_install_plan`、`retry_install_plan`），重算权限（`refresh_rbac`），修改网关的短入口（`mutate_shortcut`），以及 `run_thunk`。
+- `scheduler --boot`：Zone 首次启动时运行一次，在同一笔事务中写入初始数据和第一轮调度结果；
+- 常驻模式通常每轮间隔 5 秒，连续失败时逐步增加到 30 秒，同时在 3400 端口提供 kRPC 服务 `/kapi/scheduler`。方法有安装计划的提交、查询、取消和重试（`submit_install_plan`、`get_install_plan_status`、`cancel_install_plan`、`retry_install_plan`），重算权限（`refresh_rbac`），修改网关的短入口（`mutate_shortcut`），以及 `run_thunk`。
 
 ## 输入
 
@@ -179,7 +179,8 @@ New 状态的节点改为 Prepare，Removing 的改为 Deleted。节点数不超
 
 - 应用条目的原地刷新：应用 spec 的部署描述（AppDoc 的对象 ID 和 `spec_generation`）变了，就改写节点配置里对应条目的执行规格和部署描述，应用升级走的就是这条路径（节点上怎样替换，见 [内核流程：调度器的驱动力](flow-scheduler-loop.md)）。Agent 的运行方式（容器或本机）也在这里跟随所有者的设置变化。
 - 权限策略：首轮、或者用户、节点、规格（模型应用的启停和资源需求不算）相对快照有变化时，重新生成 `system/rbac/policy`（见 [权限与隐私](permission-and-privacy.md)）。节点的比较包括上报的内存用量，所以设备信息每次上报（约 30 秒）后都会重新生成一次。
-- 网关配置：为受影响的节点生成 `nodes/<node>/gateway_info` 和 `nodes/<node>/gateway_config`。节点信息有变化时（同样包括内存用量）所有节点都重新生成；放置或回收了实例的节点、原地刷新过应用条目的节点、模型应用迁出的节点、域名托管配置过期的节点也会重新生成。内核服务按 `/kapi/<service>` 路径路由，应用按子域名路由（见[内核：cyfs-gateway](kernel-gateway.md)）。
+- 调度器每轮生成一份全 Zone 共用的服务和应用路由表，与每个节点的 `nodes/<node>/gateway_info` 比较。服务下线、恢复、端口或权重改变时，调度器在发布服务信息的同一笔事务中修正受影响的路由。已有的缺失或过期条目也会被修复。仅实例上报时间变化不会触发网关写入。
+- 节点信息变化时，调度器会为所有节点重新生成 `gateway_info` 和 `gateway_config`。放置或回收了实例、原地刷新过应用条目、迁出了模型应用、域名托管配置过期的节点也会重新生成这两份配置。内核服务按 `/kapi/<service>` 路径路由，应用按子域名路由（见[内核：cyfs-gateway](kernel-gateway.md)）。
 - 内容处理器登记 `system/content_registry`：根据已启用应用声明的内容处理器重新生成。
 - 节点执行器的授权：根据 `nodes/<node>/settings` 和 Agent 规格，生成写进节点配置的授权快照。
 - 扩展工具：把 `system/ext_tools/desired/<id>` 按各节点的平台展开，写进节点配置的 `ext_tools`。
@@ -189,7 +190,7 @@ New 状态的节点改为 Prepare，Removing 的改为 Deleted。节点数不超
 
 ### 快照
 
-事务提交成功后，如果本轮的状态（用户、节点、规格、实例、服务信息及其刷新时间）和上一轮快照不同，调度器把它写到 `system/scheduler/snapshot`。其中包括实例的上报时间，所以运行中的 Zone 几乎每一轮都会写快照。快照只用于下一轮的变化检测，不是事实来源。快照和事务是分开写的：两者之间崩溃，下一轮会误判为“有变化”，多重写一遍权限和网关配置，因为写入是幂等的，结果不受影响。
+调度器比较本轮与上一轮的用户、节点、规格、实例、服务信息及其刷新时间。只要其中一项发生变化，调度器就把 `system/scheduler/snapshot` 加入本轮的事务。快照与调度动作一起生效。实例的上报时间也参与比较，所以活跃的 Zone 几乎每轮都会更新快照。下一轮从 system-config 读取实际配置，用快照判断变化。
 
 ## Thunk 调度（规划，部分实现）
 

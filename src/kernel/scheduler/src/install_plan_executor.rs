@@ -7,7 +7,7 @@ use package_lib::PackageId;
 use std::collections::{BTreeSet, HashMap};
 
 use crate::scheduler_server::SchedulerServer;
-use crate::system_config_agent::{refresh_rbac, schedule_loop};
+use crate::system_config_agent::{refresh_rbac, schedule_once};
 
 const EXECUTION_ROOT: &str = "system/scheduler/install_plan_executions";
 const MAX_CAS_RETRIES: usize = 8;
@@ -481,15 +481,20 @@ impl SchedulerServer {
         if self.load_current_deployment(&record).await?.is_none() {
             return self.fail_superseded_execution(record, revision).await;
         }
-        match schedule_loop(false, true).await {
+        match schedule_once(&self.system_config_client, None).await {
             Ok(_) => self.complete_install_execution(key).await,
             Err(error) => {
+                log::error!("install schedule failed: {error:#}");
                 let (record, revision) = self.load_execution(key).await?;
                 self.fail_execution(
                     &path,
                     record,
                     revision,
-                    install_error(InstallErrorCode::ActivationFailed, true, error.to_string()),
+                    install_error(
+                        InstallErrorCode::ActivationFailed,
+                        true,
+                        error.root_cause().to_string(),
+                    ),
                 )
                 .await
             }

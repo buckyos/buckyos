@@ -34,15 +34,14 @@ NodeScheduler — 纯函数式、平台无关的服务调度器
 
 ## Schedule Loop（已实现，见 system_config_agent.rs::schedule_loop）
 
-每 5 秒执行一轮调度：
+正常每轮间隔 5 秒，失败后退避重试：
 1. 从 system_config 拉取全量系统状态（dump_configs_for_scheduler）
 2. 通过 create_scheduler_by_system_config() 构造 NodeScheduler 实例
 3. 从 system_config 加载上一次调度快照（system/scheduler/snapshot）
 4. 调用 scheduler.schedule(last_snapshot) 得到 Vec<SchedulerAction>
 5. 通过 schedule_action_to_tx_actions() 将 SchedulerAction 转换为 KV 事务操作
 6. 附加处理：更新 RBAC 策略、更新 Node 的 gateway_config（路由规则）
-7. 通过 exec_tx() 事务提交所有变更
-8. 如果快照有变化，保存本次调度快照到 system/scheduler/snapshot
+7. 快照有变化时，将 system/scheduler/snapshot 和调度动作一起通过 exec_tx() 提交
 
 支持两种运行模式：
 - Boot 模式（--boot）：仅执行一次调度，用于系统初始化

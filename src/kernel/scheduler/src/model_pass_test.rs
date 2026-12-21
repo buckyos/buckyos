@@ -165,7 +165,7 @@ fn web_app(name: &str, app_index: u16) -> AppServiceSpec {
     spec
 }
 
-fn kernel_service(doc: AppDoc, name: &str, port: u16) -> KernelServiceSpec {
+pub(crate) fn kernel_service(doc: AppDoc, name: &str, port: u16) -> KernelServiceSpec {
     let mut spec_config = ServiceSpecConfig::default();
     spec_config.service_config.insert(
         "www".to_string(),
@@ -258,21 +258,13 @@ fn normalized(key: &str, raw: Option<&String>) -> Value {
     value
 }
 
-/// One scheduler round as `schedule_loop` runs it: plan, apply, persist the snapshot.
-/// Returns every key the round wrote with its resulting value.
 pub(crate) async fn round(input: &mut HashMap<String, String>) -> BTreeMap<String, Value> {
-    let plan = build_schedule_plan(input, false).await.expect("schedule round");
-    apply_tx(input, &plan.tx_actions);
-    let mut written: BTreeMap<String, Value> = plan
-        .tx_actions
+    let actions = build_schedule_plan(input, false).await.expect("schedule round");
+    apply_tx(input, &actions);
+    actions
         .keys()
         .map(|key| (key.clone(), normalized(key, input.get(key))))
-        .collect();
-    if plan.need_persist_snapshot {
-        input.insert(SNAPSHOT_KEY.to_string(), serde_json::to_string(&plan.schedule_snapshot).unwrap());
-        written.insert(SNAPSHOT_KEY.to_string(), normalized(SNAPSHOT_KEY, input.get(SNAPSHOT_KEY)));
-    }
-    written
+        .collect()
 }
 
 /// The L5-4 Zone: ood1 and node2 (no containers), two kernel services and four Apps.
@@ -981,6 +973,72 @@ fn report_kernel_instances(input: &mut HashMap<String, String>) {
             input.insert(format!("services/{service}/instances/{node}"), report.to_string());
         }
     }
+}
+
+#[tokio::test]
+async fn heartbeat_expiry_and_recovery_update_all_gateways_without_placement_changes() {
+    let mut input = zone_input(&[("ood1", "ood", true), ("node2", "server", true)]);
+    for (service, doc, port) in [
+        ("control-panel", buckyos_api::generate_control_panel_service_doc(), 4020),
+        ("verify-hub", buckyos_api::generate_verify_hub_service_doc(), 3300),
+        ("msg-center", buckyos_api::generate_msg_center_service_doc(), 4050),
+    ] {
+        let spec = kernel_service(doc, service, port);
+        input.insert(format!("services/{service}/spec"), serde_json::to_string(&spec).unwrap());
+    }
+    let initial = round(&mut input).await;
+    report_kernel_instances(&mut input);
+    let services = ["verify-hub", "msg-center"];
+    let gateways = ["nodes/ood1/gateway_info", "nodes/node2/gateway_info"];
+    let report_at = |input: &mut HashMap<String, String>, time: u64| {
+        let mut snapshot: Value = serde_json::from_str(&input[SNAPSHOT_KEY]).unwrap();
+        for service in services {
+            let nodes = kernel_nodes(input, service);
+            assert_eq!(nodes.len(), 1);
+            let key = format!("services/{service}/instances/{}", nodes[0]);
+            let mut report: Value = serde_json::from_str(&input[&key]).unwrap();
+            report["last_update_time"] = json!(time);
+            input.insert(key, report.to_string());
+            snapshot["service_info_refresh_times"][service] = json!(1);
+        }
+        input.insert(SNAPSHOT_KEY.into(), snapshot.to_string());
+    };
+
+    let now = buckyos_kit::buckyos_get_unix_timestamp();
+    report_at(&mut input, now - 100);
+    let expired = round(&mut input).await;
+    report_at(&mut input, now - 5);
+    let recovered = round(&mut input).await;
+    for writes in [&expired, &recovered] {
+        assert!(!writes
+            .keys()
+            .any(|key| key.ends_with("/config") || key.ends_with("/gateway_config")));
+    }
+    for service in services {
+        let key = format!("services/{service}/info");
+        assert_eq!(expired[&key]["node_list"], json!({}));
+        assert_eq!(recovered[&key], initial[&key]);
+        for gateway in gateways {
+            assert!(initial[gateway]["service_info"][service].is_object());
+            assert!(expired[gateway]["service_info"].get(service).is_none());
+        }
+    }
+    for gateway in gateways {
+        assert_eq!(recovered[gateway], initial[gateway]);
+        assert!(expired[gateway]["app_info"].get("messagehub").is_none());
+        assert_eq!(recovered[gateway]["app_info"]["messagehub"]["service_id"], "msg-center");
+    }
+
+    report_at(&mut input, now);
+    let refreshed = round(&mut input).await;
+    assert!(refreshed.contains_key("services/verify-hub/info"));
+    assert!(!refreshed.keys().any(|key| key.starts_with("nodes/")));
+
+    input.insert(gateways[0].into(), expired[gateways[0]].to_string());
+    let repaired = round(&mut input).await;
+    assert_eq!(repaired[gateways[0]], initial[gateways[0]]);
+    assert!(!repaired.contains_key(gateways[1]));
+    assert!(!repaired.contains_key("services/verify-hub/info"));
 }
 
 /// §5 of notepads/local-model-review-fix-todo.md: the L5-4 rounds in a Zone with local-models on

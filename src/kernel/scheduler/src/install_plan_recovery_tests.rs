@@ -7,9 +7,17 @@ use tokio::net::TcpListener;
 #[path = "../../../test/install_plan_fixture.rs"]
 mod fixture;
 
+#[derive(Clone, Copy, PartialEq)]
+enum TxTimeout {
+    BeforeCommit,
+    AfterCommit,
+}
+
 #[derive(Default)]
 struct Database {
     values: HashMap<String, (String, u64)>,
+    tx_timeout: Option<TxTimeout>,
+    scheduler_reads: usize,
     before_tx: Vec<(String, String)>,
     after_get: Option<(String, usize, Vec<(String, String)>)>,
 }
@@ -26,6 +34,11 @@ impl Database {
     fn handle(&mut self, method: &str, params: &Value) -> std::result::Result<Value, String> {
         let key = params["key"].as_str().unwrap_or_default();
         match method {
+            "dump_configs_for_scheduler" => {
+                self.scheduler_reads += 1;
+                let input: HashMap<_, _> = self.values.iter().map(|(k, (v, _))| (k, v)).collect();
+                Ok(json!(input))
+            }
             "sys_config_get" => {
                 let result = self
                     .values
@@ -162,10 +175,26 @@ impl TestConfig {
                     let mut body = vec![0; length];
                     stream.read_exact(&mut body).await.unwrap();
                     let request: Value = serde_json::from_slice(&body).unwrap();
-                    let result = db
-                        .lock()
-                        .unwrap()
-                        .handle(request["method"].as_str().unwrap(), &request["params"]);
+                    let method = request["method"].as_str().unwrap();
+                    let params = &request["params"];
+                    let fault = if method == "sys_config_exec_tx" {
+                        db.lock().unwrap().tx_timeout.take()
+                    } else {
+                        None
+                    };
+                    if let Some(fault) = fault {
+                        assert!(params["actions"]["system/scheduler/snapshot"].is_object());
+                        assert!(params["actions"]["nodes/ood1/config"].is_object());
+                        if fault == TxTimeout::AfterCommit {
+                            db.lock().unwrap().handle(method, params).unwrap();
+                        }
+                        tokio::time::pause();
+                        tokio::time::advance(std::time::Duration::from_secs(60)).await;
+                        tokio::time::resume();
+                        let _ = stream.read(&mut [0]).await;
+                        return;
+                    }
+                    let result = db.lock().unwrap().handle(method, params);
                     let response = match result {
                         Ok(result) => json!({"sys": [request["sys"][0]], "result": result}),
                         Err(error) => json!({"sys": [request["sys"][0]], "error": error}),
@@ -207,6 +236,64 @@ impl TestConfig {
         self.put(&install_record_key("alice", spec.app_id()), &installed);
         self.put(APP_REGISTRY_KEY, &AppRegistry::default());
         (execution, spec, installed)
+    }
+}
+
+#[tokio::test]
+async fn schedule_reloads_after_timeout_without_replaying_committed_placement() {
+    use crate::model_pass_test::{kernel_service, zone_input};
+    use crate::system_config_agent::execute_schedule_round;
+
+    for (boot, fault) in [
+        (false, TxTimeout::BeforeCommit),
+        (false, TxTimeout::AfterCommit),
+        (true, TxTimeout::BeforeCommit),
+        (true, TxTimeout::AfterCommit),
+    ] {
+        let test = TestConfig::new().await;
+        let client = &test.server.system_config_client;
+        let mut seed = zone_input(&[("ood1", "ood", true)]);
+        seed.insert(APP_REGISTRY_KEY.into(), serde_json::to_string(&AppRegistry::default()).unwrap());
+        let service = kernel_service(generate_verify_hub_service_doc(), "verify-hub", 3300);
+        seed.insert("services/verify-hub/spec".into(), serde_json::to_string(&service).unwrap());
+        {
+            let mut db = test.db.lock().unwrap();
+            let device = "devices/ood1/info";
+            db.put(device.into(), seed.remove(device).unwrap());
+            if !boot {
+                for (key, value) in seed.drain() {
+                    db.put(key, value);
+                }
+            }
+            db.tx_timeout = Some(fault);
+        }
+        let initial = boot.then_some(seed);
+        let err = execute_schedule_round(client, initial.clone(), 1).await.unwrap_err();
+        assert!(
+            matches!(err.downcast_ref::<SystemConfigError>(), Some(SystemConfigError::Timeout(_))),
+            "{err:#}"
+        );
+        let applied = fault == TxTimeout::AfterCommit;
+        {
+            let db = test.db.lock().unwrap();
+            assert_eq!(db.scheduler_reads, 1);
+            assert_eq!(db.values.contains_key("boot/config"), !boot || applied);
+            assert_eq!(db.values.contains_key("system/scheduler/snapshot"), applied);
+            assert_eq!(db.values.contains_key("services/verify-hub/info"), applied);
+            if boot && !applied {
+                assert_eq!(db.values.len(), 1);
+            }
+        }
+        let retry = if applied { None } else { initial };
+        execute_schedule_round(client, retry, 2).await.unwrap();
+        let db = test.db.lock().unwrap();
+        assert_eq!(db.scheduler_reads, 2);
+        assert_eq!(db.values["boot/config"].1, 1);
+        assert_eq!(db.values["nodes/ood1/config"].1, if boot { 1 } else { 2 });
+        assert_eq!(db.values["services/verify-hub/info"].1, 1);
+        let snapshot: crate::scheduler::NodeScheduler =
+            serde_json::from_str(&db.values["system/scheduler/snapshot"].0).unwrap();
+        assert_eq!(snapshot.replica_instances.len(), 1);
     }
 }
 

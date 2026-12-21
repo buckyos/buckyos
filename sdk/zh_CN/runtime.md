@@ -204,6 +204,8 @@ async fn start() -> Result<(), RPCErrors> {
 
 `set_buckyos_api_runtime()` 把 Runtime 注册成进程全局的，并启动后台续期任务；之后在任何地方用 `get_buckyos_api_runtime()` 取回。`login()` 失败时会按策略重试。数据目录直接读 `BUCKYOS_DATA_DIR`：Rust 的 `get_data_folder()` 对应用服务返回的是 `$BUCKYOS_ROOT/data/<用户>/<AppId>`，不是 node-daemon 挂载的那个目录。
 
+使用 Runtime 上报实例心跳的 Rust 服务可以调用 `runtime.set_service_healthy(false)`，将后续心跳的 `health` 标为 `unhealthy`。服务恢复后调用 `runtime.set_service_healthy(true)`。默认值为 `healthy`，修改状态不会立即发送心跳。
+
 ### 常用接口
 
 | 用途 | TypeScript | Rust |

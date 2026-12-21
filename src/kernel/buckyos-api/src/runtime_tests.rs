@@ -1329,6 +1329,9 @@ async fn service_instance_reports_use_canonical_runtime_identity() {
             request
         });
         let mut runtime = BuckyOSRuntime::new(app_id, owner.map(str::to_string), runtime_type);
+        if app_id == "scheduler" {
+            runtime.set_service_healthy(false);
+        }
         runtime.device_config = Some(DeviceDocument::new("ood1", "test-key".to_string()));
         *runtime.main_service_port.write().await = 10032;
         assert!(runtime
@@ -1356,6 +1359,12 @@ async fn service_instance_reports_use_canonical_runtime_identity() {
             serde_json::from_str(request["params"]["value"].as_str().unwrap()).unwrap();
         assert_eq!(report.node_id, "ood1");
         assert_eq!(report.service_ports["www"], 10032);
+        let expected_health = if app_id == "scheduler" {
+            DeploymentHealth::Unhealthy
+        } else {
+            DeploymentHealth::Healthy
+        };
+        assert_eq!(report.health, expected_health);
         assert!(*runtime.last_update_service_info_time.read().await > 0);
     }
 }

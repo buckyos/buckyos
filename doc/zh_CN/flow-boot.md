@@ -200,10 +200,10 @@ OOD 启动 system-config（端口 3200）后，先把本机的设备文档和设
 
 1. 只有 OOD 列表里的第一个 OOD 执行初始化；其它 OOD 每 5 秒检查一次，等它完成。多 OOD 时，第一个 OOD 还要等所有 OOD 都登记了设备信息。
 2. node-daemon 运行 `scheduler --boot`（`src/kernel/scheduler/src/main.rs`）。调度器从 `BUCKYOS_ZONE_DOC` 读取 Zone 文档；如果 `boot/config` 已经存在，它拒绝执行，避免覆盖已经初始化的 Zone。
-3. 调度器用 `security/start_config.json` 渲染初始化模板（优先 `security/scheduler/boot.template.toml`，没有时用 `etc/scheduler/boot.template.toml`），再补上 Zone 配置、verify-hub 密钥、核心服务的定义、默认用户、OOD 的节点配置，逐项写入 system-config。写入用的是“创建”，已经存在的键会让初始化失败。其中 `boot/config` 保存 `ZoneConfig`：一份公开的 Zone 文档加上 verify-hub 公钥等内部字段。
-4. 调度器执行一轮调度，然后让 system-config 刷新信任密钥：把所有者公钥和 verify-hub 公钥加入信任列表。verify-hub 是统一登录、签发会话令牌的服务，此后各服务用它签发的令牌访问 system-config。
+3. 调度器用 `security/start_config.json` 渲染初始化模板，优先读取 `security/scheduler/boot.template.toml`，没有时读取 `etc/scheduler/boot.template.toml`。它补上 Zone 配置、verify-hub 密钥、核心服务定义、默认用户和 OOD 的节点配置，再结合已登记的设备信息计算第一轮调度。
+4. 调度器用一笔事务写入初始数据、首轮调度结果和快照。初始键使用 `Create`，其中节点配置等键直接写入调度后的值。若初始键已存在，整笔事务失败。提交成功后，调度器让 system-config 刷新信任公钥并结束引导模式。
 
-初始化失败时 node-daemon 等 5 秒重试。初始化成功后，node-daemon 读出 `boot/config`，设置环境变量 `BUCKYOS_ZONE_CONFIG`，进入正常运行。
+如果响应超时，node-daemon 等 5 秒后重新读取 `boot/config`。该键保存 Zone 文档、verify-hub 公钥等信息。事务未提交时它仍然缺失，node-daemon 可以重试初始化。事务已经提交时，首轮调度结果也已写入，node-daemon 可以直接进入正常运行。
 
 verify-hub 运行之前没有人能拿到会话令牌，所以 system-config 在没有 `boot/config` 时处于引导模式：只接受本机 node-daemon 用设备私钥签发的引导断言，只允许初始化需要的操作；信任密钥刷新后这个模式永久关闭。细节见[内核：system-config](kernel-system-config.md)的“引导模式”。
 

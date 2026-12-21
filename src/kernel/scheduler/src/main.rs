@@ -31,7 +31,7 @@ use name_client::*;
 use name_lib::*;
 use scheduler_server::*;
 use std::sync::Arc;
-use system_config_agent::schedule_loop;
+use system_config_agent::{schedule_loop, schedule_once};
 use system_config_builder::{StartConfigSummary, SystemConfigBuilder};
 
 const BUCKYOS_ZONE_DOC_ENV: &str = "BUCKYOS_ZONE_DOC";
@@ -186,11 +186,10 @@ async fn do_boot_scheduler() -> Result<()> {
         None,
         Some(rpc_session_token.as_str()),
     ));
-    let boot_config = system_config_client.get("boot/config").await;
-    if boot_config.is_ok() {
-        return Err(anyhow::anyhow!(
-            "boot/config already exists, boot scheduler failed"
-        ));
+    match system_config_client.get("boot/config").await {
+        Ok(_) => anyhow::bail!("boot/config already exists, boot scheduler failed"),
+        Err(SystemConfigError::KeyNotFound(_)) => {}
+        Err(err) => return Err(err.into()),
     }
 
     let roots = identity_roots().map_err(anyhow::Error::msg)?;
@@ -216,21 +215,8 @@ async fn do_boot_scheduler() -> Result<()> {
         error!("load ZoneConfig from boot/config failed: {:?}", e);
         e
     })?;
-    //info!("use init list from template {} to do boot scheduler",template_type_str);
-    //write to system_config
-    for (key, value) in init_list.iter() {
-        system_config_client.create(key, value).await?;
-    }
-
     info!("start boot schedule...");
-    let boot_result = schedule_loop(true, true).await;
-    if boot_result.is_err() {
-        error!(
-            "boot schedule_loop failed: {:?}",
-            boot_result.err().unwrap()
-        );
-        return Err(anyhow::anyhow!("schedule_loop failed"));
-    }
+    schedule_once(&system_config_client, Some(init_list)).await?;
     system_config_client.refresh_trust_keys().await?;
     info!("system_config_service refresh trust keys success.");
 
@@ -302,9 +288,8 @@ async fn service_main(is_boot: bool) -> Result<i32> {
             anyhow::anyhow!("register global runtime failed: {}", err)
         })?;
 
-        let system_config_client = get_buckyos_api_runtime()?
-            .get_system_config_client()
-            .await?;
+        let runtime = get_buckyos_api_runtime()?;
+        let system_config_client = runtime.get_system_config_client().await?;
         let scheduler_server = SchedulerServer::new(system_config_client);
         scheduler_server.recover_install_plan_executions().await?;
 
@@ -314,17 +299,13 @@ async fn service_main(is_boot: bool) -> Result<i32> {
         runner
             .add_http_server("/kapi/scheduler".to_string(), Arc::new(scheduler_server))
             .map_err(|err| anyhow::anyhow!("add scheduler http server failed: {:?}", err))?;
-        info!("Start scheduler loop task...");
-        tokio::spawn(async move {
-            if let Err(err) = schedule_loop(false, false).await {
-                error!("schedule_loop failed: {:?}", err);
+        tokio::select! {
+            result = runner.run() => {
+                result.map_err(|err| anyhow::anyhow!("scheduler runner exited: {err:?}"))?;
+                Ok(0)
             }
-        });
-        if let Err(err) = runner.run().await {
-            error!("scheduler runner exited with error: {:?}", err);
-            return Err(anyhow::anyhow!("scheduler runner exited: {:?}", err));
+            _ = schedule_loop(runtime) => Err(anyhow::anyhow!("schedule loop stopped")),
         }
-        return Ok(0);
     }
 }
 
@@ -569,20 +550,37 @@ mod test {
             .await
             .expect("boot schedule should succeed");
 
-        let this_snapshot = serde_json::to_string_pretty(&schedule_plan.schedule_snapshot).unwrap();
-        println!("this_snapshot: {}", this_snapshot);
-
-        assert!(!schedule_plan.tx_actions.is_empty());
-        assert!(!schedule_plan.tx_actions.contains_key("system/content_registry"));
+        assert!(!schedule_plan.contains_key("system/content_registry"));
         let running_plan = build_schedule_plan(&init_map, false)
             .await
             .expect("normal schedule should succeed");
-        assert!(running_plan.tx_actions.contains_key("system/content_registry"));
-        assert_eq!(schedule_plan.schedule_snapshot.nodes.len(), 1);
-        assert!(schedule_plan
-            .schedule_snapshot
-            .service_infos
-            .contains_key("scheduler"));
+        assert!(running_plan.contains_key("system/content_registry"));
+        let mut expected = init_map.clone();
+        crate::model_pass_test::apply_tx(&mut expected, &schedule_plan);
+        let mut seeds = init_map.clone();
+        let device_key = format!("devices/{TEST_DEVICE_NAME}/info");
+        let device = seeds.remove(&device_key).unwrap();
+        let mut applied = HashMap::from([(device_key.clone(), device)]);
+        let mut boot_tx = schedule_plan;
+        include_boot_config(&mut boot_tx, seeds.clone()).unwrap();
+        assert!(!boot_tx.contains_key(&device_key));
+        for key in seeds.keys() {
+            assert!(
+                matches!(boot_tx.get(key), Some(KVAction::Create(_))),
+                "{key}"
+            );
+        }
+        crate::model_pass_test::apply_tx(&mut applied, &boot_tx);
+        assert_eq!(applied.len(), expected.len());
+        for (key, value) in &expected {
+            if applied[key] != *value {
+                let parsed = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
+                assert_eq!(parsed(&applied[key]), parsed(value), "{key}");
+            }
+        }
+        let snapshot = load_schedule_snapshot(&applied).expect("boot transaction includes snapshot");
+        assert_eq!(snapshot.nodes.len(), 1);
+        assert!(snapshot.service_infos.contains_key("scheduler"));
 
         assert!(!init_map.contains_key("test/private_template"));
         let private_template_dir = temp_root.path().join("security/scheduler");

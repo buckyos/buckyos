@@ -303,6 +303,7 @@ pub struct BuckyOSRuntime {
     authentication: RwLock<RuntimeAuthStatus>,
     trust_keys: Arc<RwLock<HashMap<String, DecodingKey>>>,
     last_update_service_info_time: RwLock<u64>,
+    service_healthy: AtomicBool,
     named_store_mgr: OnceCell<NamedDataMgr>,
     system_config_client: OnceCell<Arc<SystemConfigClient>>,
     kevent_client: OnceCell<KEventClient>,
@@ -361,6 +362,7 @@ impl BuckyOSRuntime {
             node_gateway_port: DEFAULT_NODE_GATEWAY_PORT,
             trust_keys: Arc::new(RwLock::new(HashMap::new())),
             last_update_service_info_time: RwLock::new(0),
+            service_healthy: AtomicBool::new(true),
             named_store_mgr: OnceCell::new(),
             system_config_client: OnceCell::new(),
             kevent_client: OnceCell::new(),
@@ -1093,6 +1095,10 @@ impl BuckyOSRuntime {
         }))
     }
 
+    pub fn set_service_healthy(&self, healthy: bool) {
+        self.service_healthy.store(healthy, Ordering::Relaxed);
+    }
+
     pub async fn update_service_instance_info(&self) -> Result<()> {
         let authentication = self.get_authentication_status().await;
         if authentication.state != RuntimeAuthState::Ready {
@@ -1145,7 +1151,11 @@ impl BuckyOSRuntime {
             node_session_id,
             observed_at: now,
             expires_at: now.saturating_add(SERVICE_INSTANCE_INFO_UPDATE_INTERVAL * 3),
-            health: DeploymentHealth::Healthy,
+            health: if self.service_healthy.load(Ordering::Relaxed) {
+                DeploymentHealth::Healthy
+            } else {
+                DeploymentHealth::Unhealthy
+            },
             deployment_error: None,
         };
 

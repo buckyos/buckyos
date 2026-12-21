@@ -453,6 +453,42 @@ fn transaction_main_key_preserves_colons_in_key() {
     assert!(parse_tx_main_key(&json!({ "main_key": "legacy:7" })).is_err());
 }
 
+#[tokio::test]
+async fn only_loopback_connections_allow_larger_scheduler_transactions() {
+    use http::StatusCode;
+    use http_body_util::{BodyExt, Full};
+
+    let local = "127.0.0.1:1234";
+    let remote = "192.0.2.10:1234";
+    let limit = DEFAULT_MAX_RPC_BODY_SIZE;
+    for (peer, size, expected) in [
+        (Some(remote), limit, StatusCode::OK),
+        (Some(remote), limit + 1, StatusCode::PAYLOAD_TOO_LARGE),
+        (None, limit + 1, StatusCode::PAYLOAD_TOO_LARGE),
+        (Some(local), 2 * limit, StatusCode::OK),
+        (Some("[::1]:1234"), 2 * limit, StatusCode::OK),
+        (Some(local), 2 * limit + 1, StatusCode::PAYLOAD_TOO_LARGE),
+    ] {
+        let info = StreamInfo::with_addrs(peer.map(String::from), Some(local.into()));
+        let rpc = RPCRequest::new("sys_config_exec_tx", json!({"actions": {
+            "system/scheduler/snapshot": {"action": "update", "value": "{}"}
+        }}));
+        let mut body = serde_json::to_vec(&rpc).unwrap();
+        body.resize(size, b' ');
+        let req = http::Request::post("/kapi/system_config")
+            .header("X-Forwarded-For", "127.0.0.1")
+            .body(Full::new(Bytes::from(body)).map_err(|e| match e {}).boxed())
+            .unwrap();
+        let response = SystemConfigServer::new().serve_request(req, info).await.unwrap();
+        assert_eq!(response.status(), expected, "peer={peer:?} size={size}");
+        if expected == StatusCode::OK {
+            let bytes = response.collect().await.unwrap().to_bytes();
+            let rpc: RPCResponse = serde_json::from_slice(&bytes).unwrap();
+            assert!(matches!(rpc.result, RPCResult::Failed(err) if err.contains("No session token")));
+        }
+    }
+}
+
 #[test]
 fn security_state_reload_uses_config_uri() {
     assert!(should_reload_security_state("obj://config/boot/config"));

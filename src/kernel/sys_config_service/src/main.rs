@@ -4,7 +4,7 @@ mod install_info;
 mod zone_did_resolver;
 
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -25,8 +25,8 @@ use buckyos_api::{
 };
 use buckyos_http_server::*;
 use buckyos_http_server::{
-    serve_http_by_rpc_handler, server_err, HttpServer, ServerError, ServerErrorCode, ServerResult,
-    StreamInfo,
+    serve_http_by_rpc_handler_with_limit, server_err, HttpServer, ServerError, ServerErrorCode,
+    ServerResult, StreamInfo, DEFAULT_MAX_RPC_BODY_SIZE,
 };
 use buckyos_kit::*;
 use bytes::Bytes;
@@ -1403,7 +1403,17 @@ impl HttpServer for SystemConfigServer {
         info: StreamInfo,
     ) -> ServerResult<http::Response<BoxBody<Bytes, ServerError>>> {
         if *req.method() == Method::POST {
-            return serve_http_by_rpc_handler(req, info, self).await;
+            let local = info
+                .conn_src_addr
+                .as_deref()
+                .and_then(|addr| addr.parse::<SocketAddr>().ok())
+                .is_some_and(|addr| addr.ip().is_loopback());
+            let limit = if local {
+                2 * DEFAULT_MAX_RPC_BODY_SIZE
+            } else {
+                DEFAULT_MAX_RPC_BODY_SIZE
+            };
+            return serve_http_by_rpc_handler_with_limit(req, info, self, limit).await;
         }
         return Err(server_err!(
             ServerErrorCode::BadRequest,
