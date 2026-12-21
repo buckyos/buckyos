@@ -146,7 +146,7 @@ export function TaskbarMenu({
                   const shortcut = store.getSnapshot().layoutState?.pages
                     .flatMap((page) => page.items)
                     .find((item) => item.type === 'app' && item.appId === app.id)
-                  if (shortcut) void store.removeDesktopItem(shortcut.id)
+                  if (shortcut) store.askRemoveDesktopItem(shortcut.id)
                 } else {
                   void store.addAppToDesktop(app.id, appText(app).title)
                 }

@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { MOCK_APP_LAUNCH_KEY, openFromAllApps, pinTaskbarApps, routeAppHost, seedDefaultDesktopWith } from '../fixtures/desktop'
+import { MOCK_APP_LAUNCH_KEY, openFromAllApps, pinTaskbarApps, routeAppHost, seedDefaultDesktopWith, seedDeviceState } from '../fixtures/desktop'
 import { headerMetrics, taskbarBottom, taskbarMetrics, taskbarTop } from '../../../src/shared/appframe/metrics'
 
 // The taskbar tests below exercise its mechanics with these pins rather than the defaults.
@@ -605,9 +605,7 @@ test('taskbar apps launch from All apps, toggle like Windows 7, and pin from the
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 800 })
-  await page.addInitScript(() => {
-    window.localStorage.setItem('buckyos.desktop.taskbar-pinned.v1', 'true')
-  })
+  await seedDeviceState(page, 'taskbar', { pinned: true })
   await page.goto('/?scenario=normal')
 
   const taskbar = page.getByTestId('desktop-taskbar')
@@ -658,9 +656,7 @@ test('taskbar apps launch from All apps, toggle like Windows 7, and pin from the
 test('taskbar app buttons reorder by dragging', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 })
   await pinTaskbarApps(page, systemPins)
-  await page.addInitScript(() => {
-    window.localStorage.setItem('buckyos.desktop.taskbar-pinned.v1', 'true')
-  })
+  await seedDeviceState(page, 'taskbar', { pinned: true })
   await page.goto('/?scenario=normal')
 
   const appButtons = page.getByTestId('desktop-taskbar').getByRole('navigation').locator('[data-app-id]')
@@ -702,9 +698,7 @@ test('taskbar app buttons reorder by dragging', async ({ page }) => {
 test('taskbar show desktop hides every window and brings them back', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 })
   await pinTaskbarApps(page, systemPins)
-  await page.addInitScript(() => {
-    window.localStorage.setItem('buckyos.desktop.taskbar-pinned.v1', 'true')
-  })
+  await seedDeviceState(page, 'taskbar', { pinned: true })
   await page.goto('/?scenario=normal')
 
   await page.getByTestId('taskbar-app-settings').click()
@@ -1078,7 +1072,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
       const header = page.getByTestId('mobile-app-header')
       await expect(header).toHaveAttribute('data-kind', 'standard')
       await expect(page.getByRole('banner')).toHaveCount(1)
-      const content = page.locator('[data-window-content]')
+      const content = page.locator('[data-window-content]:visible')
       const headerBox = await rect(header)
       expect((await rect(content)).top).toBeGreaterThanOrEqual(headerBox.bottom - 1)
       await expect.poll(() => page.locator('meta[name="theme-color"]').getAttribute('content')).toBe(colorScheme === 'dark' ? '#242426' : '#f5f5f4')
@@ -1214,7 +1208,7 @@ test('phone: an installed App opens its own site in a new tab when a tap asks fo
   await page.goto(withNotesApp)
   await expect(page.getByTestId('desktop-pages')).toBeVisible()
   await page.getByTestId('desktop-app-files').click()
-  const front = page.locator('[data-window-id]')
+  const front = page.locator('[data-window-id]:visible')
   await expect(front).toHaveAttribute('data-window-id', /\|files\|/)
   const opened = context.waitForEvent('page')
   await page.evaluate(async (path) => {
@@ -1323,7 +1317,7 @@ test('phone: signing in after a failed refresh returns to the pending launch onl
 test('phone: MessageHub and HomeStation open over the home and the taskbar switches between them', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 })
   await page.goto('/?scenario=normal')
-  const front = page.locator('[data-window-id]')
+  const front = page.locator('[data-window-id]:visible')
   await page.getByTestId('desktop-app-messagehub').click()
   await expect(front).toHaveAttribute('data-window-id', /\|messagehub\|/)
   await expect(page.getByTestId('mobile-app-header')).toHaveCount(1)

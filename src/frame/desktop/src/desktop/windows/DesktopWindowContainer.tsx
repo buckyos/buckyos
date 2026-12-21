@@ -1,10 +1,14 @@
 import clsx from 'clsx'
 import { RotateCw, X } from 'lucide-react'
-import type {
-  CSSProperties,
-  PointerEvent as ReactPointerEvent,
-  ReactNode,
-  Ref,
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+  type Ref,
 } from 'react'
 import { AppIcon } from '../../components/DesktopVisuals'
 import { useI18n } from '../../i18n/provider'
@@ -15,7 +19,18 @@ import {
   resolveWindowDialogPermissions,
 } from './dialogs'
 import type { DesktopWindowDataModel, ResizeDirection } from './types'
-import { useWindowChrome } from './MobileNavContext'
+import { hasSecondRow } from '../../shared/appframe/header'
+import { headerHeight, headerInsetTop } from '../../shared/appframe/metrics'
+import { watchScroll, watchScrollWithin } from '../../shared/appframe/scrollHide'
+import { mobileHeaderKind } from '../shell'
+import { useBottomGround } from './bottomGround'
+import { useWindowChrome, useWindowChromeStore } from './MobileNavContext'
+
+export interface MobileWindowPresentation {
+  hidden: boolean
+  safeTop: number
+  bottom: number
+}
 
 function WindowMinimizeIcon() {
   return (
@@ -121,9 +136,15 @@ function mixWithTransparency(color: string, opacityPercent: number) {
   return `color-mix(in srgb, ${color} ${clampOpacityPercent(opacityPercent)}%, transparent)`
 }
 
+/**
+ * With `mobile`, the phone's full-screen App. An immersive App's content starts at the top of the screen, under the
+ * floating title row; a standard one starts below the row. The content root carries `--buckyos-inset-top` /
+ * `--buckyos-inset-bottom`: how much of it the host's bars cover.
+ */
 export function DesktopWindowContainer({
   children,
   isFront,
+  mobile,
   ref,
   onClose,
   onDragPointerDown,
@@ -138,6 +159,7 @@ export function DesktopWindowContainer({
 }: {
   children: ReactNode
   isFront: boolean
+  mobile?: MobileWindowPresentation
   onClose: () => void
   onDragPointerDown: (event: ReactPointerEvent<HTMLDivElement>) => void
   onFocus: () => void
@@ -156,9 +178,47 @@ export function DesktopWindowContainer({
   const { t } = useI18n()
   const appText = useAppText()
   const { app } = uiModel
-  const { reopen } = useWindowChrome(uiModel.id)
+  const windowId = uiModel.id
+  const chrome = useWindowChrome(windowId)
+  const chromeStore = useWindowChromeStore()
+  const { reopen } = chrome
+  const windowRef = useRef<HTMLDivElement | null>(null)
+  const contentRef = useRef<HTMLDivElement | null>(null)
+  const setWindowNode = useCallback(
+    (node: HTMLDivElement | null) => {
+      windowRef.current = node
+      if (typeof ref === 'function') ref(node)
+      else if (ref) ref.current = node
+    },
+    [ref],
+  )
+  const isMobile = Boolean(mobile)
+  const isHidden = mobile ? mobile.hidden : uiModel.state === 'minimized'
   const isMaximized = uiModel.state === 'maximized'
   const hasFullBleedContent = app.manifest.contentPadding === 'none'
+  const kind = mobileHeaderKind(app)
+  const second = hasSecondRow(chrome.header)
+  const barHeight = mobile ? headerHeight(kind, second, mobile.safeTop) : 0
+  const insetTop = mobile ? headerInsetTop(kind, second, mobile.safeTop) : 0
+  const bottom = mobile?.bottom ?? 0
+  const ground = useBottomGround(windowRef, bottom, !mobile || mobile.hidden)
+
+  const scroller = chrome.scroller
+  useEffect(() => {
+    const root = contentRef.current
+    if (!isMobile || !chromeStore || !root) return
+    chromeStore.scrolled(windowId)
+    const report = (sample: Parameters<typeof chromeStore.scrolled>[1]) => chromeStore.scrolled(windowId, sample)
+    return scroller ? watchScroll(scroller, report) : watchScrollWithin(root, report)
+  }, [isMobile, scroller, chromeStore, windowId])
+
+  const toldInsets = useRef(false)
+  useLayoutEffect(() => {
+    if (!isMobile && !toldInsets.current) return
+    toldInsets.current = isMobile
+    chromeStore?.setInsets(windowId, { top: insetTop, bottom: 0 })
+  }, [isMobile, insetTop, chromeStore, windowId])
+
   const titleBarOpacity = clampOpacityPercent(windowAppearance.titleBarOpacity)
   const backgroundOpacity = clampOpacityPercent(windowAppearance.backgroundOpacity)
   const titleBarStyle = {
@@ -167,42 +227,59 @@ export function DesktopWindowContainer({
       titleBarOpacity,
     ),
   }
-  const windowStyle = {
-    ...style,
-    background: mixWithTransparency('var(--cp-surface-opaque)', backgroundOpacity),
-  } satisfies CSSProperties
+  const windowStyle = (mobile
+    ? { display: isHidden ? 'none' : undefined }
+    : {
+        ...style,
+        display: isHidden ? 'none' : undefined,
+        background: mixWithTransparency('var(--cp-surface-opaque)', backgroundOpacity),
+      }) satisfies CSSProperties
   const titleTextColor = isFront ? 'var(--cp-text)' : 'var(--cp-muted)'
+  const insets = { '--buckyos-inset-top': `${insetTop}px`, '--buckyos-inset-bottom': '0px' } as CSSProperties
 
   return (
     <div
-      ref={ref}
+      ref={setWindowNode}
       data-testid={`window-${app.id}`}
       // The window's runtime id, for Shell code and tests that look a window up in the DOM.
-      data-window-id={uiModel.id}
+      data-window-id={windowId}
+      data-header-kind={mobile ? kind : undefined}
+      hidden={mobile?.hidden || undefined}
+      inert={mobile?.hidden || undefined}
       // Positioned by `transform` (see desktopWindowTransform) so a move is
       // compositor-only; `left/top` stay at 0.
       className={clsx(
-        'pointer-events-auto shell-window absolute left-0 top-0 flex flex-col overflow-hidden transition-[box-shadow,opacity] duration-200 ease-[var(--cp-ease-smooth)]',
-        // A maximized window fills the workspace edge to edge.
-        isMaximized ? 'rounded-none border-0' : 'rounded-[12px] border border-[color:var(--cp-border)]',
-        isFront ? 'opacity-100' : 'opacity-[0.97]',
+        'pointer-events-auto flex flex-col overflow-hidden',
+        mobile
+          ? 'fixed inset-0 bg-[color:color-mix(in_srgb,var(--cp-bg)_94%,var(--cp-surface))]'
+          : [
+              'shell-window absolute left-0 top-0 transition-[box-shadow,opacity] duration-200 ease-[var(--cp-ease-smooth)]',
+              // A maximized window fills the workspace edge to edge.
+              isMaximized ? 'rounded-none border-0' : 'rounded-[12px] border border-[color:var(--cp-border)]',
+              isFront ? 'opacity-100' : 'opacity-[0.97]',
+            ],
       )}
       style={windowStyle}
       onMouseDown={(event) => {
-        if (shouldIgnoreWindowFocus(event.target)) {
+        if (mobile || shouldIgnoreWindowFocus(event.target)) {
           return
         }
 
         onFocus()
       }}
     >
+      {mobile && ground && bottom ? (
+        <div aria-hidden="true" data-testid="mobile-window-bottom-ground" className="pointer-events-none absolute inset-x-0 bottom-0" style={{ height: bottom, background: ground }} />
+      ) : null}
       <WindowDialogProvider
+        insets={mobile ? { top: barHeight, right: 0, bottom, left: 0 } : undefined}
         permissions={resolveWindowDialogPermissions(app)}
-        surface="desktop"
+        surface={mobile ? 'mobile' : 'desktop'}
       >
+        {mobile ? null : (
         <div
           data-testid={`window-drag-${app.id}`}
-          className="relative flex h-8 cursor-move select-none items-center justify-end border-b border-[color:var(--cp-border)] pr-1"
+          className="relative flex h-8 shrink-0 cursor-move select-none items-center justify-end border-b border-[color:var(--cp-border)] pr-1"
           style={titleBarStyle}
           onPointerDown={onDragPointerDown}
           onDoubleClick={(event) => {
@@ -289,18 +366,31 @@ export function DesktopWindowContainer({
             </WindowChromeButton>
           </div>
         </div>
+        )}
 
         <div
-          data-window-content=""
-          className={clsx(
-            'desktop-scrollbar min-h-0 flex-1',
-            hasFullBleedContent ? 'overflow-hidden p-0' : 'overflow-y-auto p-5',
-          )}
+          className="flex min-h-0 flex-1 flex-col"
+          style={mobile ? { paddingTop: kind === 'standard' ? barHeight : 0, paddingBottom: bottom } : undefined}
         >
-          {children}
+          <div
+            ref={contentRef}
+            data-window-content=""
+            className={clsx(
+              'desktop-scrollbar min-h-0 flex-1',
+              mobile && 'overscroll-y-contain',
+              hasFullBleedContent ? 'overflow-hidden p-0' : ['overflow-y-auto', mobile ? 'p-4' : 'p-5'],
+            )}
+            style={
+              mobile
+                ? hasFullBleedContent ? insets : { ...insets, paddingTop: 'calc(var(--buckyos-inset-top) + 14px)' }
+                : undefined
+            }
+          >
+            {children}
+          </div>
         </div>
 
-        {!isMaximized && app.manifest.resizable !== false ? (
+        {!mobile && !isMaximized && app.manifest.resizable !== false ? (
           <>
             <div
               data-testid={`window-resize-left-${app.id}`}

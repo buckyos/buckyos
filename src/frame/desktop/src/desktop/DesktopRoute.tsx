@@ -75,7 +75,6 @@ import {
   getDesktopWindowWorkspaceBounds,
 } from './windows/geometry'
 import { MobileNavProvider } from './windows/MobileNavContext'
-import { MobileWindowSheet } from './windows/MobileWindowSheet'
 import {
   desktopAvatarRowHeight,
   desktopWorkspaceInsets,
@@ -89,6 +88,11 @@ import { useTray } from './tray/trayModel'
 import { NotificationHint } from './tray/TrayButtons'
 import { useHasWallpaperPicture, useWallpaperSnapshot } from './wallpaper/store'
 import { AccountAppearanceSync } from './appearance/AccountAppearanceSync'
+import { DesktopNotices, RemoveDesktopItemDialog } from './session/DesktopNotices'
+import { DesktopSessionSync } from './session/DesktopSessionSync'
+import { useDeviceType } from './session/deviceType'
+import { deviceTypeStore } from './session/store'
+import { onZoneRecovered } from '../api/zone_link'
 import { useI18n } from '../i18n/provider'
 import { loadingTipKeys } from '../i18n/loading-tips'
 import { useAppText } from '../presentation/appText'
@@ -229,6 +233,7 @@ export function DesktopRoute() {
   const isMobile = useMediaQuery('(max-width:768px)')
   const navigate = useNavigate()
   const formFactor: FormFactor = isMobile ? 'mobile' : 'desktop'
+  const deviceType = useDeviceType(deviceTypeStore).type
   // In the BuckyOS phone client the desktop is a page of the client (its Home tab): the client draws the title row,
   // the system drawer and the tabs, and opens Apps in its own views.
   const framePage = useSyncExternalStore(standaloneFrame.subscribe, standaloneFrame.getPage)
@@ -337,9 +342,12 @@ export function DesktopRoute() {
   )
   const density = settingsSnap.desktopIconSize
 
-  // Init store on mount / formFactor change
+  // Init store on mount; a formFactor change keeps the runtime and only switches the layout
+  const started = useRef(false)
   useEffect(() => {
-    void store.init(formFactor, scenario)
+    if (started.current) void store.switchFormFactor(formFactor)
+    else void store.init(formFactor, scenario)
+    started.current = true
   }, [store, formFactor, scenario])
 
   const account = useRef(currentUser?.userId)
@@ -357,16 +365,6 @@ export function DesktopRoute() {
   // The Desktop folder can change elsewhere (Files, another device): look again when the page comes back
   // into view, now and then while it is shown, and right after Files changes it in this page.
   const storeStatus = snap.status
-  const layoutKey = store.getLayoutStorageKey()
-  useEffect(() => {
-    if (storeStatus !== 'success' || !layoutKey || typeof BroadcastChannel === 'undefined') return
-    const channel = new BroadcastChannel(layoutKey)
-    channel.onmessage = (event) => {
-      if (event.data === 'restore') void store.refreshDesktopFolder({ restoreLayout: true })
-    }
-    return () => channel.close()
-  }, [layoutKey, store, storeStatus])
-
   useEffect(() => {
     if (storeStatus !== 'success') return
     const changed = () => { void store.refreshWorkspaces(true) }
@@ -381,11 +379,13 @@ export function DesktopRoute() {
       ? watchDfsPath(folderPath, () => void store.refreshDesktopFolder({ force: true }))
       : undefined
     const timer = window.setInterval(refresh, 30_000)
+    const stopRecovered = onZoneRecovered(() => void store.refreshDesktopFolder({ force: true }))
     window.addEventListener('focus', refresh)
     document.addEventListener('visibilitychange', refresh)
     return () => {
       window.removeEventListener(WORKSPACES_CHANGED, changed)
       stopWatching?.()
+      stopRecovered()
       window.clearInterval(timer)
       window.removeEventListener('focus', refresh)
       document.removeEventListener('visibilitychange', refresh)
@@ -428,6 +428,9 @@ export function DesktopRoute() {
       if (formFactor === 'desktop') {
         store.normalizeOpenWindowsForViewport(nextViewportSize)
       }
+    }
+    if (formFactor === 'desktop') {
+      store.normalizeOpenWindowsForViewport({ width: window.innerWidth, height: window.innerHeight })
     }
     window.addEventListener('resize', updateViewportSize)
     window.addEventListener('orientationchange', updateViewportSize)
@@ -831,9 +834,6 @@ export function DesktopRoute() {
   // Memoised inside the store on (apps, windows) identity.
   const windowLayerModel = store.getWindowLayerModel()
   const topMobileWindow = isMobile ? windowLayerModel.topWindow : undefined
-  const mobileSheets = isMobile ? windowLayerModel.windows.filter(({ id, app }) =>
-    id === topMobileWindow?.id || (!inMobileClient && mobileSiteTarget(app) === 'desktop'),
-  ) : []
   const activeMobileApp = topMobileWindow?.app
   // On desktop the launcher grid starts below the floating avatar; the phone's pages start below its title row.
   const workspaceTopPadding =
@@ -891,6 +891,7 @@ export function DesktopRoute() {
     >
       <DesktopBackgroundSync fallback={appearance.wallpaper} pageCount={backgroundPageCount} />
       {currentUser ? <AccountAppearanceSync key={currentUser.userId} userId={currentUser.userId} /> : null}
+      <DesktopSessionSync />
       <section
         className="relative z-10"
         style={
@@ -980,6 +981,7 @@ export function DesktopRoute() {
                   isMobile && gridSpec.rowHeight < 96 && '[--icon-padding-top:8px]',
                 )}
                 data-testid="desktop-workspace"
+                data-device-type={deviceType}
                 data-density={density}
                 data-form-factor={formFactor}
                 {...backdropGesture}
@@ -1016,6 +1018,8 @@ export function DesktopRoute() {
                 />
               </div>
 
+              {isMobile && topMobileWindow ? null : <DesktopNotices top={workspaceTopPadding + 8} />}
+
               {isMobile && (
                 <div
                   data-testid="mobile-pager"
@@ -1030,11 +1034,11 @@ export function DesktopRoute() {
                 </div>
               )}
 
-              {!isMobile && (
-                <DesktopWindowLayer
+              <DesktopWindowLayer
                   activityLog={activityLog}
                   layoutState={resolvedLayout}
                   locale={locale}
+                  mobile={isMobile ? { safeTop: mobileSafeTop, bottom: safeArea.bottom + resolvedDeadZone.bottom } : undefined}
                   onClose={handleCloseWindow}
                   onGeometryChange={updateWindowGeometry}
                   onFocus={focusWindow}
@@ -1049,28 +1053,7 @@ export function DesktopRoute() {
                   uiModel={windowLayerModel}
                   windowAppearance={windowAppearance}
                   workspaceSize={viewportSize}
-                />
-              )}
-
-              {mobileSheets.map((sheet) => (
-                <MobileWindowSheet
-                  key={sheet.id}
-                  hidden={sheet.id !== topMobileWindow?.id}
-                  activityLog={activityLog}
-                  app={sheet.app}
-                  windowId={sheet.id}
-                  launch={sheet.launch}
-                  deadZone={resolvedDeadZone}
-                  safeAreaBottom={safeArea.bottom}
-                  safeTop={mobileSafeTop}
-                  layoutState={resolvedLayout}
-                  locale={locale}
-                  onSaveSettings={applySettings}
-                  runtimeContainer={runtimeContainer}
-                  themeMode={themeMode}
-                  windowAppearance={windowAppearance}
-                />
-              ))}
+              />
             </MobileNavProvider>
           ) : null}
 
@@ -1124,10 +1107,10 @@ export function DesktopRoute() {
           {t('desktop.menu.showInFiles', 'Show in Files')}
         </MenuItem>
         <MenuItem
-          disabled={!contextMenuItem || contextMenuItem.type === 'file' || !desktopFolderPath}
+          disabled={!contextMenuItem || contextMenuItem.type === 'file' || !canEditDesktop}
           data-testid="desktop-menu-remove"
           onClick={() => {
-            if (contextMenuItem) void store.removeDesktopItem(contextMenuItem.id)
+            if (contextMenuItem) store.askRemoveDesktopItem(contextMenuItem.id)
           }}
         >
           {t('shell.removeFromDesktop', 'Remove from desktop')}
@@ -1236,6 +1219,7 @@ export function DesktopRoute() {
       <OpenWithHost />
       <AiwsImportHost />
       <ShellFailureDialog />
+      <RemoveDesktopItemDialog />
     </main>
   )
 }

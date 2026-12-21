@@ -7,11 +7,9 @@ username + ui_session_id + state_key => ui_state_value (可以读写)
 保存在system_config中
 /config/users/$userid/desktop/$ui_session_id/$state_key => $state_value
 
-实际使用的$state_key 是：
-- appearance
-- window_layout
-- app_items_layout
-- widgets_layout
+固定的 $ui_session_id：
+- default：账号通用（appearance、client_home）
+- phone / pad / pc：按设备类型的桌面配置，$state_key 是 layout、taskbar、appearance
 
 桌面上有哪些项目不在这里：它们是用户 home 下 Desktop 文件夹里的文件（见 desktop_folder.rs，
 items.* 动作），各 session 只记录项目的位置。
@@ -20,24 +18,48 @@ items.* 动作），各 session 只记录项目的位置。
 1） uisession的管理，包括创建uisession, 删除uisession, 获取uisession列表，重命名uisession
 2）针对state_key的读写操作,通过json_path来支持部分写
 
-客户端使用逻辑
-0）判断localStorage中是否存在配置
-1）不存在尝试选择一个uisession同步配置
-2）存在则判断远端的配置是否被本地配置更新，远端更新则同步更新本地配置
-3）定期把localStorage中的配置和远端的配置进行对比，判断和上一次同步点，是否有变化。并定期更新（2次更新之间的间隔不会小于10秒）
+客户端使用逻辑（Desktop 的 src/desktop/session/sync.ts）
+0）修改先存进 localStorage，再带上读到的 revision 用 if_revision 条件写
+1）409 时用返回的最新值和本机修改按部分合并后重写，同一部分两边都改了就交给用户选
+2）回到前台、恢复联网和写入失败退避后重新读取
 
 */
 
+use super::agent_mgr::{AgentKv, ZoneKv};
 use super::desktop_folder;
 use super::ControlPanelServer;
-use buckyos_api::{get_buckyos_api_runtime, SystemConfigError};
+use buckyos_api::get_buckyos_api_runtime;
+use buckyos_kit::KVAction;
 use buckyos_http_server::*;
 use bytes::Bytes;
 use http::{Method, StatusCode};
 use http_body_util::combinators::BoxBody;
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use uuid::Uuid;
+
+const MAX_STATE_BYTES: usize = 256 * 1024;
+const PARTIAL_WRITE_ATTEMPTS: usize = 4;
+
+enum DesktopError {
+    Conflict(Value),
+    Refused(String),
+    Failed(String),
+}
+
+impl From<String> for DesktopError {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
+enum StateEdit {
+    Replace(Value),
+    SetPath(String, Value),
+    DeletePath(String),
+    Delete,
+}
 
 /// Config key prefix for desktop UI sessions.
 /// Full path: /config/users/{userid}/desktop/{session_id}/{state_key}
@@ -268,14 +290,32 @@ impl ControlPanelServer {
             );
         }
 
-        let result = match action {
-            "session.list" => self.desktop_session_list(userid).await,
+        let if_revision = match body.get("if_revision") {
+            None | Some(Value::Null) => None,
+            Some(value) => match value.as_str().and_then(|text| text.parse::<u64>().ok()) {
+                Some(revision) => Some(revision),
+                None => {
+                    return self.desktop_json_response(
+                        StatusCode::BAD_REQUEST,
+                        json!({"ok": false, "error": "if_revision must be a decimal string"}),
+                    );
+                }
+            },
+        };
+
+        let result: Result<Value, DesktopError> = match action {
+            "session.list" => self
+                .desktop_session_list(userid)
+                .await
+                .map_err(DesktopError::Failed),
             "session.create" => {
                 let name = body
                     .get("name")
                     .and_then(|v| v.as_str())
                     .unwrap_or("default");
-                self.desktop_session_create(userid, name).await
+                self.desktop_session_create(userid, name)
+                    .await
+                    .map_err(DesktopError::Failed)
             }
             "session.delete" => {
                 let session_id = body
@@ -283,7 +323,12 @@ impl ControlPanelServer {
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| "missing session_id".to_string())
                     .map_err(|e| server_err!(ServerErrorCode::BadRequest, "{}", e))?;
-                self.desktop_session_delete(userid, session_id).await
+                match ZoneKv::connect().await {
+                    Ok(kv) => delete_session(&kv, userid, session_id)
+                        .await
+                        .map_err(DesktopError::Failed),
+                    Err(error) => Err(DesktopError::Failed(error.to_string())),
+                }
             }
             "session.rename" => {
                 let session_id = body
@@ -296,7 +341,9 @@ impl ControlPanelServer {
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| "missing name".to_string())
                     .map_err(|e| server_err!(ServerErrorCode::BadRequest, "{}", e))?;
-                self.desktop_session_rename(userid, session_id, name).await
+                self.desktop_session_rename(userid, session_id, name)
+                    .await
+                    .map_err(DesktopError::Failed)
             }
             "state.get" => {
                 let session_id = body
@@ -310,8 +357,12 @@ impl ControlPanelServer {
                     .ok_or_else(|| "missing state_key".to_string())
                     .map_err(|e| server_err!(ServerErrorCode::BadRequest, "{}", e))?;
                 let json_path = body.get("json_path").and_then(|v| v.as_str());
-                self.desktop_state_get(userid, session_id, state_key, json_path)
-                    .await
+                match ZoneKv::connect().await {
+                    Ok(kv) => read_state(&kv, userid, session_id, state_key, json_path)
+                        .await
+                        .map_err(DesktopError::Failed),
+                    Err(error) => Err(DesktopError::Failed(error.to_string())),
+                }
             }
             "state.set" => {
                 let session_id = body
@@ -329,8 +380,16 @@ impl ControlPanelServer {
                     .get("value")
                     .cloned()
                     .ok_or_else(|| server_err!(ServerErrorCode::BadRequest, "missing value"))?;
-                self.desktop_state_set(userid, session_id, state_key, json_path, value)
-                    .await
+                let edit = match json_path {
+                    Some(path) => StateEdit::SetPath(path.to_string(), value),
+                    None => StateEdit::Replace(value),
+                };
+                match ZoneKv::connect().await {
+                    Ok(kv) => {
+                        write_state(&kv, userid, session_id, state_key, edit, if_revision).await
+                    }
+                    Err(error) => Err(DesktopError::Failed(error.to_string())),
+                }
             }
             "state.delete" => {
                 let session_id = body
@@ -343,9 +402,16 @@ impl ControlPanelServer {
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| "missing state_key".to_string())
                     .map_err(|e| server_err!(ServerErrorCode::BadRequest, "{}", e))?;
-                let json_path = body.get("json_path").and_then(|v| v.as_str());
-                self.desktop_state_delete(userid, session_id, state_key, json_path)
-                    .await
+                let edit = match body.get("json_path").and_then(|v| v.as_str()) {
+                    Some(path) => StateEdit::DeletePath(path.to_string()),
+                    None => StateEdit::Delete,
+                };
+                match ZoneKv::connect().await {
+                    Ok(kv) => {
+                        write_state(&kv, userid, session_id, state_key, edit, if_revision).await
+                    }
+                    Err(error) => Err(DesktopError::Failed(error.to_string())),
+                }
             }
             "items.list" | "items.write" | "items.delete" => {
                 return self.desktop_items_action(userid, action, &body).await;
@@ -362,9 +428,17 @@ impl ControlPanelServer {
             Ok(data) => {
                 self.desktop_json_response(StatusCode::OK, json!({"ok": true, "data": data}))
             }
-            Err(e) => self.desktop_json_response(
+            Err(DesktopError::Conflict(latest)) => self.desktop_json_response(
+                StatusCode::CONFLICT,
+                json!({"ok": false, "error": "conflict", "data": latest}),
+            ),
+            Err(DesktopError::Refused(error)) => self.desktop_json_response(
+                StatusCode::BAD_REQUEST,
+                json!({"ok": false, "error": error}),
+            ),
+            Err(DesktopError::Failed(error)) => self.desktop_json_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                json!({"ok": false, "error": e}),
+                json!({"ok": false, "error": error}),
             ),
         }
     }
@@ -562,47 +636,6 @@ impl ControlPanelServer {
         }))
     }
 
-    /// Delete a UI session and all its state.
-    async fn desktop_session_delete(
-        &self,
-        userid: &str,
-        session_id: &str,
-    ) -> Result<Value, String> {
-        let runtime = get_buckyos_api_runtime().map_err(|e| format!("get runtime: {}", e))?;
-        let client = runtime
-            .get_system_config_client()
-            .await
-            .map_err(|e| format!("get config client: {}", e))?;
-
-        let session_prefix = desktop_session_key(userid, session_id);
-
-        // List all keys under this session and delete them
-        let items = client
-            .list(&session_prefix)
-            .await
-            .map_err(|e| format!("list session keys: {}", e))?;
-
-        for item in &items {
-            let _ = client.delete(item).await;
-        }
-
-        // Also delete the meta key explicitly
-        let meta_key = desktop_session_meta_key(userid, session_id);
-        let _ = client.delete(&meta_key).await;
-
-        log::info!(
-            "desktop: deleted session {} for user {} ({} keys removed)",
-            session_id,
-            userid,
-            items.len()
-        );
-
-        Ok(json!({
-            "session_id": session_id,
-            "deleted_keys": items.len(),
-        }))
-    }
-
     /// Rename a UI session.
     async fn desktop_session_rename(
         &self,
@@ -643,166 +676,6 @@ impl ControlPanelServer {
         }))
     }
 
-    // ── State read/write ────────────────────────────────────────────────
-
-    /// Get a state value, optionally at a json_path.
-    async fn desktop_state_get(
-        &self,
-        userid: &str,
-        session_id: &str,
-        state_key: &str,
-        json_path: Option<&str>,
-    ) -> Result<Value, String> {
-        let runtime = get_buckyos_api_runtime().map_err(|e| format!("get runtime: {}", e))?;
-        let client = runtime
-            .get_system_config_client()
-            .await
-            .map_err(|e| format!("get config client: {}", e))?;
-
-        let key = desktop_state_key(userid, session_id, state_key);
-        let config_value = match client.get(&key).await {
-            Ok(value) => value,
-            // Never written is an answer, not a failure: the desktop then seeds the state from what it has.
-            Err(SystemConfigError::KeyNotFound(_)) => {
-                return Ok(json!({
-                    "session_id": session_id,
-                    "state_key": state_key,
-                    "value": Value::Null,
-                    "version": Value::Null,
-                    "exists": false,
-                }))
-            }
-            Err(e) => return Err(format!("get state: {}", e)),
-        };
-
-        let parsed: Value = serde_json::from_str(&config_value.value)
-            .unwrap_or(Value::String(config_value.value.clone()));
-
-        let result = if let Some(path) = json_path {
-            json_path_get(&parsed, path).unwrap_or(Value::Null)
-        } else {
-            parsed
-        };
-
-        Ok(json!({
-            "session_id": session_id,
-            "state_key": state_key,
-            "value": result,
-            "version": config_value.version,
-            "exists": true,
-        }))
-    }
-
-    /// Set a state value, optionally at a json_path for partial update.
-    async fn desktop_state_set(
-        &self,
-        userid: &str,
-        session_id: &str,
-        state_key: &str,
-        json_path: Option<&str>,
-        value: Value,
-    ) -> Result<Value, String> {
-        let runtime = get_buckyos_api_runtime().map_err(|e| format!("get runtime: {}", e))?;
-        let client = runtime
-            .get_system_config_client()
-            .await
-            .map_err(|e| format!("get config client: {}", e))?;
-
-        let key = desktop_state_key(userid, session_id, state_key);
-
-        let final_value = if let Some(path) = json_path {
-            // Partial update: load existing value, merge at path
-            let existing = match client.get(&key).await {
-                Ok(v) => serde_json::from_str::<Value>(&v.value).unwrap_or(json!({})),
-                Err(_) => json!({}),
-            };
-            let mut root = existing;
-            json_path_set(&mut root, path, value)?;
-            root
-        } else {
-            value
-        };
-
-        let serialized =
-            serde_json::to_string(&final_value).map_err(|e| format!("serialize state: {}", e))?;
-        client
-            .set(&key, &serialized)
-            .await
-            .map_err(|e| format!("set state: {}", e))?;
-
-        // Update session's updated_at timestamp. A session first written without `session.create` (the
-        // desktop's well-known `default` one, shared by all of the user's devices) gets its metadata here.
-        let meta_key = desktop_session_meta_key(userid, session_id);
-        let now = chrono::Utc::now().to_rfc3339();
-        match client.get(&meta_key).await {
-            Ok(meta_val) => {
-                if let Ok(mut meta) = serde_json::from_str::<Value>(&meta_val.value) {
-                    if let Some(obj) = meta.as_object_mut() {
-                        obj.insert("updated_at".to_string(), json!(now));
-                        if let Ok(s) = serde_json::to_string(&meta) {
-                            let _ = client.set(&meta_key, &s).await;
-                        }
-                    }
-                }
-            }
-            Err(SystemConfigError::KeyNotFound(_)) => {
-                let meta = json!({"name": session_id, "created_at": now, "updated_at": now});
-                let _ = client.set(&meta_key, &meta.to_string()).await;
-            }
-            Err(_) => {}
-        }
-
-        Ok(json!({
-            "session_id": session_id,
-            "state_key": state_key,
-        }))
-    }
-
-    /// Delete a state key entirely, or delete a sub-path within a state value.
-    async fn desktop_state_delete(
-        &self,
-        userid: &str,
-        session_id: &str,
-        state_key: &str,
-        json_path: Option<&str>,
-    ) -> Result<Value, String> {
-        let runtime = get_buckyos_api_runtime().map_err(|e| format!("get runtime: {}", e))?;
-        let client = runtime
-            .get_system_config_client()
-            .await
-            .map_err(|e| format!("get config client: {}", e))?;
-
-        let key = desktop_state_key(userid, session_id, state_key);
-
-        if let Some(path) = json_path {
-            // Partial delete: load existing value, remove at path
-            let existing = match client.get(&key).await {
-                Ok(v) => serde_json::from_str::<Value>(&v.value).unwrap_or(json!({})),
-                Err(_) => return Err("state key not found".to_string()),
-            };
-            let mut root = existing;
-            json_path_delete(&mut root, path)?;
-
-            let serialized =
-                serde_json::to_string(&root).map_err(|e| format!("serialize state: {}", e))?;
-            client
-                .set(&key, &serialized)
-                .await
-                .map_err(|e| format!("set state: {}", e))?;
-        } else {
-            // Delete the entire state key
-            client
-                .delete(&key)
-                .await
-                .map_err(|e| format!("delete state: {}", e))?;
-        }
-
-        Ok(json!({
-            "session_id": session_id,
-            "state_key": state_key,
-        }))
-    }
-
     // ── Helpers ──────────────────────────────────────────────────────────
 
     fn desktop_json_response(
@@ -819,9 +692,538 @@ impl ControlPanelServer {
     }
 }
 
+fn state_record(
+    session_id: &str,
+    state_key: &str,
+    current: Option<&(String, u64)>,
+    json_path: Option<&str>,
+) -> Value {
+    let Some((raw, revision)) = current else {
+        return json!({
+            "session_id": session_id,
+            "state_key": state_key,
+            "value": Value::Null,
+            "version": Value::Null,
+            "revision": "0",
+            "exists": false,
+        });
+    };
+    let parsed: Value = serde_json::from_str(raw).unwrap_or(Value::String(raw.clone()));
+    let value = match json_path {
+        Some(path) => json_path_get(&parsed, path).unwrap_or(Value::Null),
+        None => parsed,
+    };
+    json!({
+        "session_id": session_id,
+        "state_key": state_key,
+        "value": value,
+        "version": revision,
+        "revision": revision.to_string(),
+        "exists": true,
+    })
+}
+
+async fn read_state(
+    kv: &dyn AgentKv,
+    userid: &str,
+    session_id: &str,
+    state_key: &str,
+    json_path: Option<&str>,
+) -> Result<Value, String> {
+    let key = desktop_state_key(userid, session_id, state_key);
+    let current = kv
+        .get(&key)
+        .await
+        .map_err(|error| format!("get state: {}", error))?;
+    Ok(state_record(
+        session_id,
+        state_key,
+        current.as_ref(),
+        json_path,
+    ))
+}
+
+async fn session_meta_action(kv: &dyn AgentKv, userid: &str, session_id: &str) -> Option<KVAction> {
+    let now = chrono::Utc::now().to_rfc3339();
+    match kv.get(&desktop_session_meta_key(userid, session_id)).await {
+        Ok(Some((raw, _))) => {
+            let mut meta = serde_json::from_str::<Value>(&raw).ok()?;
+            meta.as_object_mut()?
+                .insert("updated_at".to_string(), json!(now));
+            Some(KVAction::Update(meta.to_string()))
+        }
+        Ok(None) => Some(KVAction::Update(
+            json!({"name": session_id, "created_at": now, "updated_at": now}).to_string(),
+        )),
+        Err(_) => None,
+    }
+}
+
+fn edited_state(
+    edit: &StateEdit,
+    current: Option<&(String, u64)>,
+) -> Result<Option<Value>, DesktopError> {
+    let stored = || -> Result<Option<Value>, DesktopError> {
+        match current {
+            Some((raw, _)) => serde_json::from_str::<Value>(raw).map(Some).map_err(|error| {
+                DesktopError::Failed(format!("stored state is not JSON: {}", error))
+            }),
+            None => Ok(None),
+        }
+    };
+    match edit {
+        StateEdit::Replace(value) => Ok(Some(value.clone())),
+        StateEdit::Delete => Ok(None),
+        StateEdit::SetPath(path, value) => {
+            let mut root = stored()?.unwrap_or_else(|| json!({}));
+            json_path_set(&mut root, path, value.clone()).map_err(DesktopError::Refused)?;
+            Ok(Some(root))
+        }
+        StateEdit::DeletePath(path) => {
+            let mut root = stored()?
+                .ok_or_else(|| DesktopError::Refused("state key not found".to_string()))?;
+            json_path_delete(&mut root, path).map_err(DesktopError::Refused)?;
+            Ok(Some(root))
+        }
+    }
+}
+
+async fn write_state(
+    kv: &dyn AgentKv,
+    userid: &str,
+    session_id: &str,
+    state_key: &str,
+    edit: StateEdit,
+    if_revision: Option<u64>,
+) -> Result<Value, DesktopError> {
+    let key = desktop_state_key(userid, session_id, state_key);
+    let record =
+        |current: Option<&(String, u64)>| state_record(session_id, state_key, current, None);
+    let reads_first =
+        if_revision.is_some() || matches!(edit, StateEdit::SetPath(..) | StateEdit::DeletePath(..));
+
+    for _ in 0..PARTIAL_WRITE_ATTEMPTS {
+        let current = if reads_first {
+            Some(
+                kv.get(&key)
+                    .await
+                    .map_err(|error| DesktopError::Failed(format!("get state: {}", error)))?,
+            )
+        } else {
+            None
+        };
+        if let (Some(expected), Some(current)) = (if_revision, current.as_ref()) {
+            if current.as_ref().map_or(0, |(_, revision)| *revision) != expected {
+                return Err(DesktopError::Conflict(record(current.as_ref())));
+            }
+        }
+
+        let next = edited_state(&edit, current.as_ref().and_then(|value| value.as_ref()))?;
+        let serialized = match &next {
+            Some(value) => Some(
+                serde_json::to_string(value)
+                    .map_err(|error| DesktopError::Failed(format!("serialize state: {}", error)))?,
+            ),
+            None => None,
+        };
+        if serialized
+            .as_ref()
+            .is_some_and(|text| text.len() > MAX_STATE_BYTES)
+        {
+            return Err(DesktopError::Refused(format!(
+                "state value is larger than {} bytes",
+                MAX_STATE_BYTES
+            )));
+        }
+
+        let mut actions = HashMap::new();
+        let mut main_key = None;
+        match (&serialized, &current) {
+            (None, Some(None)) => return Ok(record(None)),
+            (None, Some(Some((_, revision)))) => {
+                actions.insert(key.clone(), KVAction::Remove);
+                main_key = Some((key.clone(), *revision));
+            }
+            (None, None) => {
+                actions.insert(key.clone(), KVAction::Remove);
+            }
+            (Some(text), Some(Some((_, revision)))) => {
+                actions.insert(key.clone(), KVAction::Update(text.clone()));
+                main_key = Some((key.clone(), *revision));
+            }
+            (Some(text), Some(None)) => {
+                actions.insert(key.clone(), KVAction::Create(text.clone()));
+            }
+            (Some(text), None) => {
+                actions.insert(key.clone(), KVAction::Update(text.clone()));
+            }
+        }
+        if serialized.is_some() {
+            if let Some(meta) = session_meta_action(kv, userid, session_id).await {
+                actions.insert(desktop_session_meta_key(userid, session_id), meta);
+            }
+        }
+
+        let failure = match kv.exec_tx(actions, main_key).await {
+            Ok(()) => None,
+            Err(error) => Some(error.to_string()),
+        };
+        let latest = match (kv.get(&key).await, &failure) {
+            (Ok(latest), _) => latest,
+            (Err(error), None) => {
+                return Err(DesktopError::Failed(format!("read back state: {}", error)))
+            }
+            (Err(_), Some(error)) => {
+                return Err(DesktopError::Failed(format!("set state: {}", error)))
+            }
+        };
+        let Some(error) = failure else {
+            return Ok(record(latest.as_ref()));
+        };
+        if latest.as_ref().map(|(raw, _)| raw) == serialized.as_ref() {
+            return Ok(record(latest.as_ref()));
+        }
+        let moved = match current.as_ref() {
+            Some(read) => {
+                read.as_ref().map(|(_, revision)| *revision)
+                    != latest.as_ref().map(|(_, revision)| *revision)
+            }
+            None => false,
+        };
+        if !moved {
+            return Err(DesktopError::Failed(format!("set state: {}", error)));
+        }
+        if if_revision.is_some() {
+            return Err(DesktopError::Conflict(record(latest.as_ref())));
+        }
+    }
+    Err(DesktopError::Failed(
+        "set state: the value kept changing".to_string(),
+    ))
+}
+
+async fn delete_session(
+    kv: &dyn AgentKv,
+    userid: &str,
+    session_id: &str,
+) -> Result<Value, String> {
+    let prefix = desktop_session_key(userid, session_id);
+    let children = kv
+        .list(&prefix)
+        .await
+        .map_err(|error| format!("list session keys: {}", error))?;
+    let actions: HashMap<String, KVAction> = children
+        .iter()
+        .map(|child| {
+            let name = child.rsplit('/').next().unwrap_or(child);
+            (format!("{}/{}", prefix, name), KVAction::Remove)
+        })
+        .collect();
+    let deleted = actions.len();
+    if deleted > 0 {
+        kv.exec_tx(actions, None)
+            .await
+            .map_err(|error| format!("delete session keys: {}", error))?;
+    }
+    let left = kv
+        .list(&prefix)
+        .await
+        .map_err(|error| format!("check session keys: {}", error))?;
+    if !left.is_empty() {
+        return Err(format!(
+            "session {} still has {} keys after delete",
+            session_id,
+            left.len()
+        ));
+    }
+    log::info!(
+        "desktop: deleted session {} for user {} ({} keys removed)",
+        session_id,
+        userid,
+        deleted
+    );
+    Ok(json!({
+        "session_id": session_id,
+        "deleted_keys": deleted,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use async_trait::async_trait;
+    use kRPC::RPCErrors;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct StateKv {
+        data: Mutex<HashMap<String, String>>,
+        revisions: Mutex<HashMap<String, u64>>,
+        unreadable: Mutex<Option<String>>,
+        keeps: Mutex<Option<String>>,
+    }
+
+    impl StateKv {
+        fn raw(&self, key: &str) -> Option<String> {
+            self.data.lock().unwrap().get(key).cloned()
+        }
+
+        fn put(&self, key: &str, value: &str) {
+            self.data
+                .lock()
+                .unwrap()
+                .insert(key.to_string(), value.to_string());
+            *self
+                .revisions
+                .lock()
+                .unwrap()
+                .entry(key.to_string())
+                .or_insert(0) += 1;
+        }
+    }
+
+    #[async_trait]
+    impl AgentKv for StateKv {
+        async fn get(&self, key: &str) -> Result<Option<(String, u64)>, RPCErrors> {
+            if self.unreadable.lock().unwrap().as_deref() == Some(key) {
+                return Err(RPCErrors::ReasonError("store offline".to_string()));
+            }
+            let revision = self.revisions.lock().unwrap().get(key).copied().unwrap_or(0);
+            Ok(self.raw(key).map(|value| (value, revision)))
+        }
+
+        async fn list(&self, key: &str) -> Result<Vec<String>, RPCErrors> {
+            let prefix = format!("{key}/");
+            let mut children = self
+                .data
+                .lock()
+                .unwrap()
+                .keys()
+                .filter_map(|item| item.strip_prefix(&prefix))
+                .map(|rest| rest.split('/').next().unwrap().to_string())
+                .collect::<Vec<_>>();
+            children.sort();
+            children.dedup();
+            Ok(children)
+        }
+
+        async fn exec_tx(
+            &self,
+            actions: HashMap<String, KVAction>,
+            main_key: Option<(String, u64)>,
+        ) -> Result<(), RPCErrors> {
+            let mut data = self.data.lock().unwrap();
+            let mut revisions = self.revisions.lock().unwrap();
+            if let Some((key, expected)) = main_key {
+                if revisions.get(&key).copied().unwrap_or(0) != expected {
+                    return Err(RPCErrors::ReasonError("revision mismatch".to_string()));
+                }
+            }
+            for (key, action) in &actions {
+                if matches!(action, KVAction::Create(_)) && data.contains_key(key) {
+                    return Err(RPCErrors::ReasonError(format!("{key} exists")));
+                }
+            }
+            let keeps = self.keeps.lock().unwrap().clone();
+            for (key, action) in actions {
+                *revisions.entry(key.clone()).or_insert(0) += 1;
+                match action {
+                    KVAction::Create(value) | KVAction::Update(value) => {
+                        data.insert(key, value);
+                    }
+                    KVAction::Remove => {
+                        if keeps.as_deref() != Some(key.as_str()) {
+                            data.remove(&key);
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            Ok(())
+        }
+    }
+
+    async fn set(
+        kv: &StateKv,
+        session: &str,
+        key: &str,
+        edit: StateEdit,
+        if_revision: Option<u64>,
+    ) -> Result<Value, DesktopError> {
+        write_state(kv, "alice", session, key, edit, if_revision).await
+    }
+
+    fn conflict(result: Result<Value, DesktopError>) -> Value {
+        match result {
+            Err(DesktopError::Conflict(latest)) => latest,
+            Ok(value) => panic!("written: {value}"),
+            Err(DesktopError::Refused(error)) | Err(DesktopError::Failed(error)) => {
+                panic!("failed: {error}")
+            }
+        }
+    }
+
+    fn failed(result: Result<Value, DesktopError>) -> String {
+        match result {
+            Err(DesktopError::Failed(error)) => error,
+            Ok(value) => panic!("written: {value}"),
+            Err(DesktopError::Refused(error)) => panic!("refused: {error}"),
+            Err(DesktopError::Conflict(latest)) => panic!("conflict: {latest}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_state_is_created_once_and_updated_at_a_known_revision() {
+        let kv = StateKv::default();
+        let absent = read_state(&kv, "alice", "pad", "layout", None).await.unwrap();
+        assert_eq!(absent["exists"], json!(false));
+        assert_eq!(absent["revision"], json!("0"));
+
+        let created = set(&kv, "pad", "layout", StateEdit::Replace(json!({"v": 1})), Some(0))
+            .await
+            .ok()
+            .unwrap();
+        assert_eq!(created["revision"], json!("1"));
+        assert_eq!(created["value"], json!({"v": 1}));
+        let meta: Value =
+            serde_json::from_str(&kv.raw("users/alice/desktop/pad/_meta").unwrap()).unwrap();
+        assert_eq!(meta["name"], json!("pad"));
+
+        let second = conflict(
+            set(&kv, "pad", "layout", StateEdit::Replace(json!({"v": 2})), Some(0)).await,
+        );
+        assert_eq!(second["value"], json!({"v": 1}));
+        assert_eq!(second["revision"], json!("1"));
+
+        let updated = set(&kv, "pad", "layout", StateEdit::Replace(json!({"v": 3})), Some(1))
+            .await
+            .ok()
+            .unwrap();
+        assert_eq!(updated["revision"], json!("2"));
+        let stale = conflict(
+            set(&kv, "pad", "layout", StateEdit::Replace(json!({"v": 4})), Some(1)).await,
+        );
+        assert_eq!(stale["value"], json!({"v": 3}));
+        assert_eq!(
+            read_state(&kv, "alice", "pad", "layout", None).await.unwrap()["value"],
+            json!({"v": 3})
+        );
+        assert!(kv.raw("users/bob/desktop/pad/layout").is_none());
+    }
+
+    #[tokio::test]
+    async fn an_unconditional_write_still_replaces_the_value() {
+        let kv = StateKv::default();
+        set(&kv, "default", "client_home", StateEdit::Replace(json!({"a": 1})), None)
+            .await
+            .ok()
+            .unwrap();
+        let written = set(&kv, "default", "client_home", StateEdit::Replace(json!({"a": 2})), None)
+            .await
+            .ok()
+            .unwrap();
+        assert_eq!(written["value"], json!({"a": 2}));
+        assert_eq!(written["revision"], json!("2"));
+        let custom = "3f2b9c1e-7d1a-4c55-9a0e-1b2c3d4e5f60";
+        set(&kv, custom, "window_layout", StateEdit::Replace(json!([1])), None)
+            .await
+            .ok()
+            .unwrap();
+        assert_eq!(
+            read_state(&kv, "alice", custom, "window_layout", None).await.unwrap()["value"],
+            json!([1])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_partial_write_keeps_other_fields_and_stops_when_the_value_cannot_be_read() {
+        let kv = StateKv::default();
+        let key = "users/alice/desktop/default/appearance";
+        set(&kv, "default", "appearance", StateEdit::SetPath("theme".into(), json!("dark")), None)
+            .await
+            .ok()
+            .unwrap();
+        assert_eq!(kv.raw(key).unwrap(), r#"{"theme":"dark"}"#);
+
+        kv.put(key, r#"{"theme":"dark","accent":null,"wallpaper":{"fit":"fill"}}"#);
+        let written = set(
+            &kv,
+            "default",
+            "appearance",
+            StateEdit::SetPath("locale".into(), Value::Null),
+            None,
+        )
+        .await
+        .ok()
+        .unwrap();
+        assert_eq!(
+            written["value"],
+            json!({"theme": "dark", "accent": null, "locale": null, "wallpaper": {"fit": "fill"}})
+        );
+
+        *kv.unreadable.lock().unwrap() = Some(key.to_string());
+        let before = kv.raw(key);
+        failed(
+            set(&kv, "default", "appearance", StateEdit::SetPath("theme".into(), json!("light")), None)
+                .await,
+        );
+        assert_eq!(kv.raw(key), before);
+        *kv.unreadable.lock().unwrap() = None;
+
+        kv.put(key, "not json");
+        failed(
+            set(&kv, "default", "appearance", StateEdit::SetPath("theme".into(), json!("light")), None)
+                .await,
+        );
+        assert_eq!(kv.raw(key).unwrap(), "not json");
+    }
+
+    #[tokio::test]
+    async fn deleting_a_session_removes_its_keys_and_an_old_write_cannot_bring_it_back() {
+        let kv = StateKv::default();
+        for session in ["default", "pad"] {
+            for key in ["layout", "taskbar", "appearance"] {
+                set(&kv, session, key, StateEdit::Replace(json!({"of": session})), None)
+                    .await
+                    .ok()
+                    .unwrap();
+            }
+        }
+        let deleted = delete_session(&kv, "alice", "pad").await.unwrap();
+        assert_eq!(deleted["deleted_keys"], json!(4));
+        assert!(kv.list("users/alice/desktop/pad").await.unwrap().is_empty());
+        assert_eq!(kv.list("users/alice/desktop/default").await.unwrap().len(), 4);
+
+        let late = conflict(
+            set(&kv, "pad", "layout", StateEdit::Replace(json!({"old": true})), Some(1)).await,
+        );
+        assert_eq!(late["exists"], json!(false));
+        assert!(kv.raw("users/alice/desktop/pad/layout").is_none());
+        assert!(kv.raw("users/alice/desktop/pad/_meta").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_session_delete_that_leaves_keys_behind_is_reported() {
+        let kv = StateKv::default();
+        set(&kv, "pc", "layout", StateEdit::Replace(json!({})), None)
+            .await
+            .ok()
+            .unwrap();
+        *kv.keeps.lock().unwrap() = Some("users/alice/desktop/pc/layout".to_string());
+        let error = delete_session(&kv, "alice", "pc").await.unwrap_err();
+        assert!(error.contains("still has 1 keys"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_value_over_the_size_limit_is_refused() {
+        let kv = StateKv::default();
+        let big = json!({"text": "x".repeat(MAX_STATE_BYTES)});
+        assert!(matches!(
+            set(&kv, "pc", "layout", StateEdit::Replace(big), Some(0)).await,
+            Err(DesktopError::Refused(_))
+        ));
+        assert!(kv.raw("users/alice/desktop/pc/layout").is_none());
+    }
 
     #[test]
     fn session_ids_and_state_keys_are_single_segments() {

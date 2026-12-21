@@ -29,6 +29,7 @@ import { useWallpaperSnapshot, wallpaperStore } from '../../../desktop/wallpaper
 import { WallpaperImageLayers } from '../../../desktop/wallpaper/WallpaperImageLayers'
 import type { DesktopWallpaper } from '../../../models/ui'
 import { useFormFactor } from '../../../models/DesktopUIDataModel'
+import { OwnLook } from './OwnLook'
 import { Section } from './shared/Section'
 
 const fitText: Record<WallpaperFit, { label: string; hint: string }> = {
@@ -319,6 +320,7 @@ export function WallpaperSection({ pageCount }: { pageCount: number }) {
       testId="settings-wallpaper"
     >
       <div className="flex flex-col gap-3">
+        <OwnLook field="wallpaper" />
         <div
           className="-m-2 grid w-[calc(100%+1rem)] max-w-[436px] items-start gap-3 rounded-xl p-2"
           style={{

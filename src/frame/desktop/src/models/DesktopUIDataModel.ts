@@ -77,7 +77,7 @@ import { getBootIdentity } from '../sso/identity'
 import { WorkspaceDirectory } from './workspaceDirectory'
 import { isWorkspaceTargetQuery, workspaceAppId, workspaceTarget } from '../shared/workspaceApps'
 import { workspaceLinkForLocale, workspaceOriginOn, workspacePageUrl } from '../app/aiworkspace/links'
-import { isLauncherApp } from './ui'
+import { isLauncherApp, supportsFormFactor } from './ui'
 import type {
   AppDefinition,
   AppearanceSettings,
@@ -110,24 +110,25 @@ import {
   deadZoneStorageKey,
   findNearestFittingRect,
   invalidatePositions,
+  keepUnshownPositions,
   layoutStorageKey,
   readDeviceDeadZone,
   readJson,
   readWindowAppearancePreferences,
-  refreshSlotIndexes,
   resolveLayout,
   debugRuntimeContainerKey,
   sameWindowGeometry,
   sanitizeWindowGeometryMap,
   windowAppearanceStorageKey,
-  desktopTaskbarAppsStorageKey,
-  desktopTaskbarPinnedStorageKey,
   windowGeometryStorageKey,
   writeJson,
   type GridRect,
   type ScanOrder,
   type WindowGeometryMap,
 } from './layout'
+import { legacyLayout, legacyLayoutSeed } from '../desktop/session/legacy'
+import { SESSION_FORMAT, arrangementOf, arrangementPositions, type SessionStateKey } from '../desktop/session/model'
+import { desktopSession } from '../desktop/session/store'
 
 // ---------------------------------------------------------------------------
 // Snapshot shape
@@ -159,6 +160,8 @@ export interface DesktopRuntimeState {
   contextMenu: ContextMenuState | null
   /** 正在调整大小的小部件（显示锚点），失去焦点后清空 */
   resizingItemId: string | null
+  removingItemId: string | null
+  desktopFolder: DesktopFolderState
   /** 当前网格列数（由容器宽度计算） */
   gridCols: number
   /** 当前网格行数（由容器高度计算） */
@@ -166,6 +169,8 @@ export interface DesktopRuntimeState {
   /** 当前网格行高（由容器高度计算） */
   gridRowHeight: number
 }
+
+export type DesktopFolderState = 'ready' | 'cached' | 'temporary'
 
 /** What the Jarvis guide item shows: its linked Agent's name and avatar, or a creation status mark. */
 export interface AgentGuidePresentation {
@@ -179,11 +184,12 @@ const AGENT_GUIDE_LABEL_KEY = 'apps.agentGuide'
 /** What the taskbar holds before the user pins or unpins anything. */
 const defaultTaskbarAppIds = ['messagehub', 'aiworkspace', 'homestation', 'ai-center']
 
-function readTaskbarAppIds(): string[] {
-  const stored = readJson<unknown>(desktopTaskbarAppsStorageKey)
-  return Array.isArray(stored) && stored.every((id) => typeof id === 'string')
-    ? stored
-    : defaultTaskbarAppIds
+const KEPT_FOLDER_LIMIT = 256 * 1024
+
+type FolderListing = DesktopFolderListing & { unavailable?: boolean; cached?: boolean }
+
+function accountKey(prefix: string, zone: string, user: string) {
+  return `${prefix}.${encodeURIComponent(zone)}.${encodeURIComponent(user)}`
 }
 
 /** The state a window comes back to from `minimized`. */
@@ -414,15 +420,10 @@ export class DesktopUIStore {
   private desktopFolderWriteQueue: Promise<void> = Promise.resolve()
   /** A queued write failed: the folder is read again once every queued write has ended. */
   private desktopFolderWriteFailed = false
+  private desktopFolderRecreated = false
   private static readonly DESKTOP_FOLDER_REFRESH_INTERVAL = 4000
+  private static readonly SESSION_WAIT = 1500
 
-  /**
-   * Resize reflow debounce timer.
-   * Reflow (invalidation + tail-append) only happens after resize stops,
-   * not on every frame. During resize we only do "pure resize" (geometry update).
-   */
-  private resizeReflowTimer: ReturnType<typeof setTimeout> | null = null
-  private static readonly RESIZE_REFLOW_DELAY = 200
   /** Last workspace bounds the view reported — lets non-React callers open windows. */
   private lastViewportBounds: ReturnType<typeof getDesktopWindowWorkspaceBounds> | null = null
 
@@ -507,25 +508,24 @@ export class DesktopUIStore {
         activityLog: [],
         failure: null,
         isSystemSidebarOpen: false,
-        isTaskbarPinned: readJson<boolean>(desktopTaskbarPinnedStorageKey) === true,
-        taskbarAppIds: readTaskbarAppIds(),
+        isTaskbarPinned: false,
+        taskbarAppIds: defaultTaskbarAppIds,
         taskbarAppOrder: [],
         selectedItemId: null,
         viewportProgress: 0,
         contextMenu: null,
         resizingItemId: null,
+        removingItemId: null,
+        desktopFolder: 'ready',
         gridCols: 10,
         gridRows: 8,
         gridRowHeight: 78,
       },
     }
 
-    this.windowGeometryByApp = sanitizeWindowGeometryMap(
-      readJson(windowGeometryStorageKey),
-    )
-
     // Make sure a coalesced geometry write is not lost when the page goes away.
     window.addEventListener('pagehide', () => this.flushGeometryWrite())
+    desktopSession.onChange((key) => this.sessionChanged(key))
   }
 
   // ---- useSyncExternalStore protocol --------------------------------------
@@ -636,7 +636,7 @@ export class DesktopUIStore {
     const { gridCols, gridRows } = snapshot.runtime
     if (!layoutState) return null
     const scanOrder: ScanOrder = formFactor === 'mobile' ? 'row-major' : 'col-major'
-    return resolveLayout(layoutState, gridCols, gridRows, scanOrder)
+    return resolveLayout(invalidatePositions(layoutState, gridCols, gridRows), gridCols, gridRows, scanOrder)
   }
 
   // ========================================================================
@@ -653,6 +653,7 @@ export class DesktopUIStore {
     this.standalone = null
     const zone = currentZoneHost()
     if (accountChanged || this.accountZone !== zone) {
+      this.flushGeometryWrite()
       this.accountZone = zone
       this.accountVersion++
       this.desktopFolderWriteFailed = false
@@ -687,11 +688,42 @@ export class DesktopUIStore {
   }
 
   /**
-   * Re-init when form factor changes (e.g. responsive breakpoint).
+   * The screen crossed the breakpoint: the same account's desktop in the other layout. Open windows stay as they are.
    */
   async switchFormFactor(formFactor: FormFactor) {
+    const { status, scenario } = this.snapshot
+    if (this.standalone || status !== 'success') {
+      await this.init(formFactor, scenario)
+      return
+    }
     if (formFactor === this.snapshot.formFactor) return
-    await this.init(formFactor, this.snapshot.scenario)
+    const seq = ++this.initSeq
+    const defaults = buildDesktopPayload(formFactor).layout
+    const definitions = this.snapshot.syncData.appItemConfig.apps
+    const apps = this.composeApps(definitions, formFactor)
+    const stored = scenario === 'normal' ? this.savedPositions(formFactor, defaults) : null
+    const layoutState = this.layoutFromFolder(apps, formFactor, stored, stored?.deadZone ?? defaults.deadZone)
+    this.update({
+      formFactor,
+      apps,
+      layoutState,
+      appearance: { deadZone: layoutState.deadZone },
+      runtime: { isSystemSidebarOpen: false, viewportProgress: 0, contextMenu: null, selectedItemId: null, resizingItemId: null },
+    })
+    try {
+      const payload = await fetchDesktopPayload({ formFactor, scenario })
+      if (this.isStaleInit(seq)) return
+      if (isMockRuntime()) {
+        const catalog = withAccountBuiltins(payload.apps, { agentGuide: this.agentGuideAllowed })
+        this.defaultPayload = { ...payload, apps: catalog }
+        this.publishApps(catalog)
+      } else {
+        this.defaultPayload = payload
+        await this.refreshApps()
+      }
+    } catch (error) {
+      console.warn('desktop: the app catalog for this layout is unavailable', error)
+    }
   }
 
   /**
@@ -720,16 +752,15 @@ export class DesktopUIStore {
       if (this.isStaleInit(seq)) return
       this.layoutUserId = account.userId
       this.agentGuideAllowed = account.agentGuideAllowed
+      await this.openSession(true)
+      if (this.isStaleInit(seq)) return
       const payload = { ...rawPayload, apps: withAccountBuiltins(rawPayload.apps, { agentGuide: this.agentGuideAllowed }) }
       this.defaultPayload = payload
       const apps = this.resolveApps(payload.apps, formFactor)
-      this.acceptFolder(folder)
-      const stored = scenario === 'normal' ? this.readLayout(formFactor, payload.layout) : null
-      let layoutState = this.layoutFromFolder(apps, formFactor, stored, stored?.deadZone ?? payload.layout.deadZone)
-
-      // Validate positions against current grid (init-time reflow)
-      const { gridCols, gridRows } = this.snapshot.runtime
-      layoutState = invalidatePositions(layoutState, gridCols, gridRows)
+      this.acceptFolder(this.keptFolderFor(folder))
+      this.markFolderRecreated()
+      const stored = scenario === 'normal' ? this.savedPositions(formFactor, payload.layout) : null
+      const layoutState = this.layoutFromFolder(apps, formFactor, stored, stored?.deadZone ?? payload.layout.deadZone)
 
       this.update({
         status: 'success',
@@ -783,17 +814,18 @@ export class DesktopUIStore {
 
       this.layoutUserId = account.userId
       this.agentGuideAllowed = account.agentGuideAllowed
+      await this.openSession(true)
+      if (this.isStaleInit(seq)) return
       const authorizedDefinitions = withAccountBuiltins(
         buildAuthorizedAppDefinitions(payload.apps, appsResult.data.apps, this.backendAppMapperOptions()),
         { agentGuide: this.agentGuideAllowed },
       )
       this.defaultPayload = payload
       const apps = this.resolveApps(authorizedDefinitions, formFactor)
-      this.acceptFolder(folder)
-      const stored = this.readLayout(formFactor, payload.layout)
-      let layoutState = this.layoutFromFolder(apps, formFactor, stored, stored.deadZone)
-      const { gridCols, gridRows } = this.snapshot.runtime
-      layoutState = invalidatePositions(layoutState, gridCols, gridRows)
+      this.acceptFolder(this.keptFolderFor(folder))
+      this.markFolderRecreated()
+      const stored = this.savedPositions(formFactor, payload.layout)
+      const layoutState = this.layoutFromFolder(apps, formFactor, stored, stored.deadZone)
 
       this.update({
         status: 'success',
@@ -830,7 +862,13 @@ export class DesktopUIStore {
     const app = findDesktopAppById(apps, page.appId)
     const identity = getBootIdentity()
     this.layoutUserId = identity.kind === 'account' ? identity.user_id : undefined
-    const layoutState = this.readLayout(formFactor, payload.layout)
+    this.accountZone = currentZoneHost()
+    this.desktopEntries = []
+    this.desktopFolderPath = ''
+    this.desktopFolderAvailable = false
+    void this.openSession(false)
+    const stored = this.savedPositions(formFactor, payload.layout)
+    const layoutState = this.layoutFromFolder(apps, formFactor, stored, stored.deadZone)
     this.update({
       status: 'success',
       error: null,
@@ -862,11 +900,86 @@ export class DesktopUIStore {
   // Desktop folder (models/desktopFolder.ts)
   // ========================================================================
 
+  private async openSession(wait: boolean) {
+    const user = this.layoutUserId
+    desktopSession.setAccount(user ? { zone: this.accountZone, user } : null, {
+      seed: { layout: (scope) => legacyLayoutSeed(scope.user) },
+    })
+    this.windowGeometryByApp = sanitizeWindowGeometryMap(user ? readJson(this.windowGeometryKey()) : null)
+    this.readTaskbar()
+    if (!wait || !user || desktopSession.known('layout')) return
+    await Promise.race([
+      desktopSession.refresh(true).catch(() => {}),
+      new Promise((resolve) => window.setTimeout(resolve, DesktopUIStore.SESSION_WAIT)),
+    ])
+    this.readTaskbar()
+  }
+
+  private windowGeometryKey() {
+    return accountKey(windowGeometryStorageKey, this.accountZone, this.layoutUserId ?? '')
+  }
+
+  private keptFolderKey() {
+    return this.layoutUserId ? accountKey('buckyos.desktop.folder.v1', this.accountZone, this.layoutUserId) : null
+  }
+
+  private savedPositions(formFactor: FormFactor, defaults: LayoutState): LayoutState {
+    const deadZone = readDeviceDeadZone(formFactor) ?? defaults.deadZone
+    const saved = desktopSession.known('layout')
+      ? arrangementPositions(desktopSession.value('layout')[formFactor], formFactor, deadZone)
+      : this.layoutUserId ? legacyLayout(formFactor, this.layoutUserId) : null
+    return { ...(saved ?? defaults), deadZone }
+  }
+
+  private readTaskbar() {
+    const taskbar = desktopSession.value('taskbar')
+    const isTaskbarPinned = taskbar.pinned ?? false
+    const taskbarAppIds = taskbar.apps ?? defaultTaskbarAppIds
+    const { runtime } = this.snapshot
+    if (runtime.isTaskbarPinned === isTaskbarPinned && JSON.stringify(runtime.taskbarAppIds) === JSON.stringify(taskbarAppIds)) return false
+    this.update({ runtime: { isTaskbarPinned, taskbarAppIds } })
+    return true
+  }
+
+  private sessionChanged(key: SessionStateKey | null) {
+    const { status, scenario, formFactor, layoutState } = this.snapshot
+    if (status !== 'success') return
+    if (key === null) this.windowGeometryByApp = sanitizeWindowGeometryMap(this.layoutUserId ? readJson(this.windowGeometryKey()) : null)
+    if ((key === null || key === 'taskbar') && this.readTaskbar() && formFactor === 'desktop') {
+      this.normalizeOpenWindowsForViewport({ width: window.innerWidth, height: window.innerHeight })
+    }
+    if ((key === null || key === 'layout') && scenario === 'normal' && layoutState) {
+      this.relayoutFromFolder()
+      if (!this.standalone) void this.refreshDesktopFolder({ force: true })
+    }
+  }
+
+  private commitArrangement() {
+    const { layoutState, formFactor } = this.snapshot
+    if (!layoutState || !this.canArrangeDesktop() || layoutState.formFactor !== formFactor) return
+    const current = desktopSession.value('layout')
+    const listed = new Set(this.desktopEntries.map((entry) => entry.name))
+    const reliable = this.snapshot.runtime.desktopFolder === 'ready'
+    desktopSession.change('layout', {
+      ...current,
+      [formFactor]: arrangementOf(layoutState, current[formFactor], (id) => !reliable || listed.has(id)),
+    })
+  }
+
+  private markFolderRecreated() {
+    if (!this.desktopFolderRecreated) return
+    this.desktopFolderRecreated = false
+    const current = desktopSession.value('layout')
+    if (current.desktop?.length || current.mobile?.length) {
+      desktopSession.change('layout', { v: SESSION_FORMAT, reset: current.reset + 1, why: 'folder' })
+    }
+  }
+
   /**
    * Lists the Desktop folder (creating it with the default items for a new account). When it cannot be listed
    * — an older control panel, a network error — the default items are shown without being saved.
    */
-  private async listFolder(): Promise<DesktopFolderListing & { unavailable?: boolean }> {
+  private async listFolder(): Promise<FolderListing> {
     const seed = desktopSeed(translateNow)
     try {
       return await listDesktopFolder(seed)
@@ -881,16 +994,36 @@ export class DesktopUIStore {
     }
   }
 
+  private keptFolderFor(folder: FolderListing | null): FolderListing | null {
+    const key = this.keptFolderKey()
+    if (!folder?.unavailable || !key) return folder
+    const kept = readJson<Pick<DesktopFolderListing, 'path' | 'items'>>(key)
+    if (!kept || typeof kept.path !== 'string' || !Array.isArray(kept.items)) return folder
+    return { path: kept.path, items: kept.items, created: false, unavailable: true, cached: true }
+  }
+
   /** Takes a listing in; null means no folder (the empty mock scenario). */
-  private acceptFolder(folder: (DesktopFolderListing & { unavailable?: boolean }) | null) {
+  private acceptFolder(folder: FolderListing | null) {
     if (folder?.created && this.layoutUserId) {
       window.localStorage.removeItem(layoutStorageKey('desktop', this.layoutUserId))
       window.localStorage.removeItem(layoutStorageKey('mobile', this.layoutUserId))
+      this.desktopFolderRecreated = true
     }
     this.desktopEntries = folder ? folder.items.map(parseDesktopEntry) : []
     this.desktopFolderPath = folder?.path ?? ''
     this.desktopFolderAvailable = Boolean(folder && !folder.unavailable)
     this.lastDesktopFolderRefresh = Date.now()
+    const desktopFolder: DesktopFolderState = !folder?.unavailable ? 'ready' : folder.cached ? 'cached' : 'temporary'
+    if (desktopFolder !== this.snapshot.runtime.desktopFolder) this.update({ runtime: { desktopFolder } })
+    const key = this.keptFolderKey()
+    if (!key || !folder || folder.unavailable) return
+    try {
+      const kept = JSON.stringify({ path: folder.path, items: folder.items })
+      if (kept.length <= KEPT_FOLDER_LIMIT) window.localStorage.setItem(key, kept)
+      else window.localStorage.removeItem(key)
+    } catch (error) {
+      console.warn('desktop: the Desktop folder listing was not kept for offline use', error)
+    }
   }
 
   /** The folder's entries as a layout, placed where `positions` has them (or by default when it is null). */
@@ -912,17 +1045,23 @@ export class DesktopUIStore {
     })
   }
 
-  /** Rebuilds the layout from the current entries and apps, keeping every item where it is shown now. */
-  private relayoutFromFolder(positionsOverride?: LayoutState | null) {
-    const { layoutState, resolvedLayout, formFactor, apps } = this.snapshot
+  /**
+   * Rebuilds the layout from the current entries and apps. Every item sits where the user put it on this kind of
+   * device (or where `positions` says); with nothing saved the default items take their default place.
+   */
+  private relayoutFromFolder(positions: LayoutState | null = this.savedArrangement()) {
+    const { layoutState, formFactor, apps } = this.snapshot
     if (!layoutState) return
-    const positions = positionsOverride === undefined ? (resolvedLayout ?? layoutState) : positionsOverride
-    const { gridCols, gridRows } = this.snapshot.runtime
-    let next = this.layoutFromFolder(apps, formFactor, positions, layoutState.deadZone)
-    next = invalidatePositions(next, gridCols, gridRows)
-    if (positions !== null && JSON.stringify(next.pages) === JSON.stringify(layoutState.pages)) return
+    const next = this.layoutFromFolder(apps, formFactor, positions, layoutState.deadZone)
+    if (JSON.stringify(next.pages) === JSON.stringify(layoutState.pages)) return
     this.update({ layoutState: next })
-    this.persistLayout()
+  }
+
+  private savedArrangement(): LayoutState | null {
+    const { layoutState, formFactor } = this.snapshot
+    if (!layoutState) return null
+    const saved = this.savedPositions(formFactor, { ...layoutState, pages: [] })
+    return saved.pages.length ? saved : null
   }
 
   /** The Desktop folder as Files shows it (`/home/{user}/Desktop`); empty when it is unavailable. */
@@ -930,38 +1069,33 @@ export class DesktopUIStore {
     return this.desktopFolderPath
   }
 
-  getLayoutStorageKey(formFactor = this.snapshot.formFactor) {
-    return this.layoutUserId ? layoutStorageKey(formFactor, this.layoutUserId) : null
-  }
-
   /**
    * Picks up changes made elsewhere (Files, another device). Coalesced and rate-limited, so callers can ask
    * on every focus; `force` skips the rate limit (after a local change in Files).
    */
-  async refreshDesktopFolder(options: { force?: boolean; restoreLayout?: boolean } = {}): Promise<void> {
+  async refreshDesktopFolder(options: { force?: boolean } = {}): Promise<void> {
     const seq = this.initSeq
-    if (options.restoreLayout) {
-      await this.desktopFolderWriteQueue
-      await this.desktopFolderRefresh
-      if (this.isStaleInit(seq)) return
-    }
-    if (!this.canEditDesktop() || this.desktopFolderWrites > 0) return
+    const { status, scenario } = this.snapshot
+    if (status !== 'success' || scenario !== 'normal' || this.desktopFolderWrites > 0) return
     if (this.desktopFolderRefresh) return this.desktopFolderRefresh
-    if (!options.force && !options.restoreLayout && Date.now() - this.lastDesktopFolderRefresh < DesktopUIStore.DESKTOP_FOLDER_REFRESH_INTERVAL) return
+    if (!options.force && Date.now() - this.lastDesktopFolderRefresh < DesktopUIStore.DESKTOP_FOLDER_REFRESH_INTERVAL) return
     this.lastDesktopFolderRefresh = Date.now()
     this.desktopFolderRefresh = (async () => {
       const folder = await this.listFolder()
       if (seq !== this.initSeq || folder.unavailable || this.desktopFolderWrites > 0) return
-      if (folder.path !== this.desktopFolderPath) {
+      const recovered = !this.desktopFolderAvailable
+      if (!recovered && !this.standalone && folder.path !== this.desktopFolderPath) {
         await this.init(this.snapshot.formFactor, this.snapshot.scenario, true)
         return
       }
       const entries = folder.items.map(parseDesktopEntry)
-      const reset = folder.created || options.restoreLayout
-      if (!reset && sameDesktopEntries(entries, this.desktopEntries)) return
+      if (!recovered && !folder.created && sameDesktopEntries(entries, this.desktopEntries)) return
       this.acceptFolder(folder)
+      if (recovered && !this.standalone && !isMockRuntime()) await this.refreshApps().catch(() => {})
+      if (seq !== this.initSeq) return
       // A folder created again (the user deleted it) starts over with the default arrangement.
-      this.relayoutFromFolder(reset ? null : undefined)
+      this.markFolderRecreated()
+      this.relayoutFromFolder()
     })().finally(() => {
       this.desktopFolderRefresh = null
     })
@@ -971,6 +1105,11 @@ export class DesktopUIStore {
   /** True when the Desktop folder was listed, so the desktop can change it. */
   canEditDesktop(): boolean {
     return this.snapshot.status === 'success' && this.snapshot.scenario === 'normal' && this.desktopFolderAvailable
+  }
+
+  canArrangeDesktop(): boolean {
+    const { status, scenario, runtime } = this.snapshot
+    return status === 'success' && scenario === 'normal' && !this.standalone && runtime.desktopFolder !== 'temporary'
   }
 
   /**
@@ -1027,12 +1166,13 @@ export class DesktopUIStore {
   }
 
   /**
-   * The layout as shown, with `item` on the page it is added on: in the free spot nearest the cell asked for, else
+   * The saved layout, with `item` on the page it is added on: in the free spot nearest the cell asked for, else
    * after the page's items (on a later page when this one is full).
    */
   private positionsWithNewItem(item: LayoutItem, placement: DesktopPlacement | undefined): LayoutState | undefined {
-    const shown = this.snapshot.resolvedLayout ?? this.snapshot.layoutState
-    if (!placement || !shown || shown.pages.length === 0) return undefined
+    const { layoutState } = this.snapshot
+    const shown = this.snapshot.resolvedLayout ?? layoutState
+    if (!placement || !layoutState || !shown || shown.pages.length === 0) return undefined
     const pageIndex = clamp(placement.pageIndex, 0, shown.pages.length - 1)
     const { gridCols: cols, gridRows: rows } = this.snapshot.runtime
     const order: ScanOrder = this.snapshot.formFactor === 'mobile' ? 'row-major' : 'col-major'
@@ -1053,8 +1193,11 @@ export class DesktopUIStore {
       ? { ...item, x: spot.x, y: spot.y, slotIndex: coordToSlot(spot.x, spot.y, cols, rows, order), preferredPage: pageIndex, placementType: 'manual' }
       : { ...item, x: undefined, y: undefined, slotIndex: undefined, preferredPage: pageIndex, placementType: 'auto' }
     return {
-      ...shown,
-      pages: shown.pages.map((page, index) => (index === pageIndex ? { ...page, items: [...page.items, placed] } : page)),
+      ...layoutState,
+      pages: shown.pages.map((page, index) => {
+        const items = layoutState.pages[index]?.items ?? []
+        return { id: page.id, items: index === pageIndex ? [...items, placed] : items }
+      }),
     }
   }
 
@@ -1070,7 +1213,9 @@ export class DesktopUIStore {
     const name = uniqueFileName(fileNameStem(label, appId), SHORTCUT_EXTENSION, taken)
     const ref = shortcutRefForApp(app)
     this.desktopEntries = [...this.desktopEntries, { name, kind: 'app', app: ref, raw: { app: ref } }]
-    this.relayoutFromFolder(this.positionsWithNewItem({ id: name, type: 'app', appId, w: 1, h: 1 }, placement))
+    const positions = this.positionsWithNewItem({ id: name, type: 'app', appId, w: 1, h: 1 }, placement)
+    this.relayoutFromFolder(positions)
+    if (positions) this.commitArrangement()
     void this.writeFolder(() => writeDesktopItem(name, shortcutText(ref), { create: true }))
     return name
   }
@@ -1084,11 +1229,17 @@ export class DesktopUIStore {
     const name = uniqueFileName(fileNameStem(label, definition.label), WIDGET_EXTENSION, taken)
     const raw = { widget: widgetType }
     this.desktopEntries = [...this.desktopEntries, { name, kind: 'widget', widget: widgetType, raw }]
-    this.relayoutFromFolder(
-      this.positionsWithNewItem({ id: name, type: 'widget', widgetType, config: {}, ...defaultWidgetSize(widgetType) }, placement),
-    )
+    const positions = this.positionsWithNewItem({ id: name, type: 'widget', widgetType, config: {}, ...defaultWidgetSize(widgetType) }, placement)
+    this.relayoutFromFolder(positions)
+    if (positions) this.commitArrangement()
     void this.writeFolder(() => writeDesktopItem(name, widgetText(raw), { create: true }))
     return name
+  }
+
+  askRemoveDesktopItem(itemId: string | null) {
+    const entry = itemId ? this.getDesktopEntry(itemId) : undefined
+    const removingItemId = entry && isDesktopObject(entry) && this.canEditDesktop() ? entry.name : null
+    this.update({ runtime: { removingItemId, contextMenu: null } })
   }
 
   /** Removes a shortcut or widget from the desktop (deletes its file). Documents and folders stay. */
@@ -1096,7 +1247,7 @@ export class DesktopUIStore {
     const entry = this.getDesktopEntry(itemId)
     if (!entry || !isDesktopObject(entry) || !this.canEditDesktop()) return
     this.desktopEntries = this.desktopEntries.filter((other) => other !== entry)
-    this.update({ runtime: { contextMenu: null, selectedItemId: null, resizingItemId: null } })
+    this.update({ runtime: { contextMenu: null, selectedItemId: null, resizingItemId: null, removingItemId: null } })
     this.relayoutFromFolder()
     await this.writeFolder(() => deleteDesktopItem(entry.name))
   }
@@ -1105,15 +1256,7 @@ export class DesktopUIStore {
   // Grid spec (driven by container resize observer in the view)
   // ========================================================================
 
-  /**
-   * Update grid geometry.
-   *
-   * **Pure resize** (during resize): only update cols/rows/rowHeight so
-   * the grid re-renders at the new size. No invalidation or reflow.
-   *
-   * **Reflow resize** (after resize settles): debounced — invalidates
-   * out-of-bounds items and runs tail-append placement, then persists.
-   */
+  /** Update grid geometry. The displayed layout follows it; a saved position a smaller grid cannot show is kept. */
   setGridSpec(cols: number, rows: number, rowHeight: number) {
     const { runtime } = this.snapshot
     if (
@@ -1124,40 +1267,9 @@ export class DesktopUIStore {
       return
     }
 
-    // Phase 1: pure resize — only update geometry, no invalidation
     this.update({
       runtime: { gridCols: cols, gridRows: rows, gridRowHeight: rowHeight },
     })
-
-    // Phase 2: debounced reflow — runs after resize stops
-    if (this.resizeReflowTimer) {
-      clearTimeout(this.resizeReflowTimer)
-    }
-    this.resizeReflowTimer = setTimeout(() => {
-      this.resizeReflowTimer = null
-      this.executeReflow(cols, rows)
-    }, DesktopUIStore.RESIZE_REFLOW_DELAY)
-  }
-
-  /**
-   * Execute a reflow: invalidate out-of-bounds items, then recompute layout.
-   * Called after resize settles (debounced) or on init.
-   */
-  private executeReflow(cols: number, rows: number) {
-    let { layoutState } = this.snapshot
-    // While a form-factor switch loads, the layout still is the other form factor's.
-    if (!layoutState || this.snapshot.status !== 'success') return
-
-    const before = layoutState
-    layoutState = invalidatePositions(layoutState, cols, rows)
-
-    // Slot indexes are grid-relative; keep them in step with the new grid.
-    layoutState = refreshSlotIndexes(layoutState, cols, rows)
-
-    if (layoutState !== before) {
-      this.update({ layoutState })
-      this.persistLayout()
-    }
   }
 
   // ========================================================================
@@ -1335,8 +1447,8 @@ export class DesktopUIStore {
     return this.openAppWindow(id, payload === undefined ? {} : { launch: { requestId: crypto.randomUUID(), payload } })
   }
 
-  private publishApps(definitions = this.snapshot.syncData.appItemConfig.apps) {
-    const { formFactor, apps: previous, runtime } = this.snapshot
+  private composeApps(definitions: AppDefinition[], formFactor: FormFactor): DesktopAppItem[] {
+    const { apps: previous, runtime } = this.snapshot
     const workspaces = this.workspaces.definitions(definitions)
     const ids = new Set(workspaces.map(app => app.id))
     const running = new Set(runtime.windows.map(w => w.appId))
@@ -1346,7 +1458,16 @@ export class DesktopUIStore {
     for (const app of revoked) {
       apps.push({ ...app, workspace: { workspaceId: app.workspace!.workspaceId, zoneHost: app.workspace!.zoneHost }, text: undefined, iconUrl: undefined, workspaceRevoked: true, manifest: { ...app.manifest, showInLauncher: false } })
     }
-    this.update({ apps, appItemApps: definitions })
+    const known = new Set(apps.map(app => app.id))
+    for (const app of previous) {
+      if (!running.has(app.id) || known.has(app.id) || app.workspace || supportsFormFactor(app, formFactor)) continue
+      apps.push({ ...app, manifest: { ...app.manifest, showInLauncher: false } })
+    }
+    return apps
+  }
+
+  private publishApps(definitions = this.snapshot.syncData.appItemConfig.apps) {
+    this.update({ apps: this.composeApps(definitions, this.snapshot.formFactor), appItemApps: definitions })
     if (!this.standalone) this.relayoutFromFolder()
   }
 
@@ -1689,13 +1810,16 @@ export class DesktopUIStore {
     // contents used to drop those (they were stored on the target page but
     // displayed elsewhere), together with their config such as note text.
     // Auto-placed items keep `placementType: 'auto'`, so a later resize may
-    // still reflow them.
-    const pages = resolvedLayout.pages.map((page, index) =>
-      index === resolvedPageIndex ? nextPage : page,
+    // still reflow them. An item this grid cannot show where it was saved
+    // keeps that saved place unless the drop moved it.
+    const pages = keepUnshownPositions(
+      layoutState,
+      resolvedLayout,
+      resolvedLayout.pages.map((page, index) => (index === resolvedPageIndex ? nextPage : page)),
     )
 
     this.update({ layoutState: { ...layoutState, pages } })
-    this.persistLayout()
+    this.commitArrangement()
   }
 
   moveItemBetweenPages(itemId: string, direction: -1 | 1) {
@@ -1751,7 +1875,25 @@ export class DesktopUIStore {
       layoutState: { ...layoutState, pages: nextPages },
       runtime: { contextMenu: null, resizingItemId: null },
     })
-    this.persistLayout()
+    const placed = this.snapshot.resolvedLayout?.pages.flatMap((page, pageIndex) =>
+      page.items.flatMap((entry) => (entry.id === itemId ? [{ pageIndex, entry }] : [])),
+    )[0]
+    const moved = this.snapshot.layoutState
+    if (placed && moved) {
+      this.update({
+        layoutState: {
+          ...moved,
+          pages: this.snapshot.resolvedLayout!.pages.map((page, pageIndex) => ({
+            id: page.id,
+            items: [
+              ...(moved.pages[pageIndex]?.items.filter((entry) => entry.id !== itemId) ?? []),
+              ...(pageIndex === placed.pageIndex ? [placed.entry] : []),
+            ],
+          })),
+        },
+      })
+    }
+    this.commitArrangement()
   }
 
   /**
@@ -1797,36 +1939,46 @@ export class DesktopUIStore {
   }
 
   /**
-   * Puts this device's desktop items back in the default arrangement (Settings → Appearance, or the empty desktop).
-   * The default items the Desktop folder no longer has (by what they open, not by name) are written back first;
-   * other items stay and follow them. Open windows are left alone.
+   * Puts the desktop of this kind of device back in the default arrangement. The Desktop folder, the desktops of the
+   * other kinds and open windows are left alone.
    */
-  async restoreDefaults() {
-    if (!this.defaultPayload) return false
+  restoreLayout(): boolean {
+    if (!desktopSession.scope || this.snapshot.scenario !== 'normal') return false
+    const current = desktopSession.value('layout')
+    desktopSession.change('layout', { v: SESSION_FORMAT, reset: current.reset + 1, why: 'restore' })
+    this.relayoutFromFolder()
+    return true
+  }
+
+  /**
+   * Writes back the default items the Desktop folder no longer has (by what they open, not by name). Returns how
+   * many were added, or null when the folder could not be read or written.
+   */
+  async restoreMissingItems(): Promise<number | null> {
+    if (!this.defaultPayload) return null
     const seq = this.initSeq
-    if (this.standalone || (!this.desktopFolderAvailable && this.snapshot.scenario === 'normal')) {
+    if (!this.desktopFolderAvailable && this.snapshot.scenario === 'normal') {
       const folder = await this.listFolder()
-      if (this.isStaleInit(seq)) return false
+      if (this.isStaleInit(seq)) return null
       if (folder.unavailable) {
         this.setFailure(translateNow('desktop.folder.saveFailed'))
-        return false
+        return null
       }
       this.acceptFolder(folder)
     }
+    if (!this.canEditDesktop()) return null
 
     const missing: DesktopSeedItem[] = []
-    if (this.canEditDesktop()) {
-      const present = new Set(this.desktopEntries.map(desktopEntryTarget))
-      const taken = new Set(this.desktopEntries.map((entry) => entry.name))
-      for (const item of desktopSeed(translateNow)) {
-        const entry = parseDesktopEntry({ name: item.name, kind: 'file', size: 0, mtime: 0, text: item.text })
-        if (present.has(desktopEntryTarget(entry))) continue
-        const dot = item.name.lastIndexOf('.')
-        const name = uniqueFileName(item.name.slice(0, dot), item.name.slice(dot), taken)
-        taken.add(name)
-        missing.push({ name, text: item.text })
-        this.desktopEntries = [...this.desktopEntries, { ...entry, name }]
-      }
+    const present = new Set(this.desktopEntries.map(desktopEntryTarget))
+    const taken = new Set(this.desktopEntries.map((entry) => entry.name))
+    for (const item of desktopSeed(translateNow)) {
+      const entry = parseDesktopEntry({ name: item.name, kind: 'file', size: 0, mtime: 0, text: item.text })
+      if (present.has(desktopEntryTarget(entry))) continue
+      const dot = item.name.lastIndexOf('.')
+      const name = uniqueFileName(item.name.slice(0, dot), item.name.slice(dot), taken)
+      taken.add(name)
+      missing.push({ name, text: item.text })
+      this.desktopEntries = [...this.desktopEntries, { ...entry, name }]
     }
     if (missing.length) {
       let saved = false
@@ -1834,21 +1986,23 @@ export class DesktopUIStore {
         for (const item of missing) await writeDesktopItem(item.name, item.text, { create: true })
         saved = true
       })
-      if (!saved || this.isStaleInit(seq)) return false
+      if (!saved || this.isStaleInit(seq)) return null
     }
-    if (this.standalone) {
-      this.update({ layoutState: { ...this.defaultPayload.layout, deadZone: this.getResolvedDeadZone() } })
-      this.persistLayout()
-      const key = this.getLayoutStorageKey()
-      if (key && typeof BroadcastChannel !== 'undefined') {
-        const channel = new BroadcastChannel(key)
-        channel.postMessage('restore')
-        channel.close()
-      }
-    } else {
-      this.relayoutFromFolder(null)
-    }
-    return true
+    this.relayoutFromFolder()
+    return missing.length
+  }
+
+  async restoreDefaults() {
+    return (await this.restoreMissingItems()) !== null && this.restoreLayout()
+  }
+
+  async loadDesktopFolder() {
+    if (!this.standalone || this.desktopFolderAvailable) return
+    const seq = this.initSeq
+    const folder = await this.listFolder()
+    if (this.isStaleInit(seq) || folder.unavailable) return
+    this.acceptFolder(folder)
+    this.relayoutFromFolder()
   }
 
   // ========================================================================
@@ -1953,7 +2107,7 @@ export class DesktopUIStore {
    */
   setTaskbarPinned(pinned: boolean, viewportSize: { width: number; height: number }) {
     if (pinned === this.snapshot.runtime.isTaskbarPinned) return
-    writeJson(desktopTaskbarPinnedStorageKey, pinned)
+    desktopSession.change('taskbar', { ...desktopSession.value('taskbar'), pinned })
     this.update({ runtime: { isTaskbarPinned: pinned, isSystemSidebarOpen: true } })
     this.normalizeOpenWindowsForViewport(viewportSize)
   }
@@ -1963,7 +2117,7 @@ export class DesktopUIStore {
     const current = this.snapshot.runtime.taskbarAppIds
     if (current.includes(appId) === pinned) return
     const next = pinned ? [...current, appId] : current.filter((id) => id !== appId)
-    writeJson(desktopTaskbarAppsStorageKey, next)
+    desktopSession.change('taskbar', { ...desktopSession.value('taskbar'), apps: next })
     this.update({ runtime: { taskbarAppIds: next } })
   }
 
@@ -1984,7 +2138,9 @@ export class DesktopUIStore {
       ...order.filter((id) => pinned.includes(id)),
       ...pinned.filter((id) => !order.includes(id)),
     ]
-    writeJson(desktopTaskbarAppsStorageKey, taskbarAppIds)
+    if (JSON.stringify(taskbarAppIds) !== JSON.stringify(pinned)) {
+      desktopSession.change('taskbar', { ...desktopSession.value('taskbar'), apps: taskbarAppIds })
+    }
     this.update({ runtime: { taskbarAppIds, taskbarAppOrder: order } })
   }
 
@@ -2103,20 +2259,7 @@ export class DesktopUIStore {
     if (this.geometryWriteTimer === null) return
     window.clearTimeout(this.geometryWriteTimer)
     this.geometryWriteTimer = null
-    writeJson(windowGeometryStorageKey, this.windowGeometryByApp)
-  }
-
-  private readLayout(formFactor: FormFactor, defaults: LayoutState): LayoutState {
-    const key = this.getLayoutStorageKey(formFactor)
-    const stored = key ? readJson<LayoutState>(key) : null
-    return { ...(stored ?? defaults), deadZone: readDeviceDeadZone(formFactor) ?? defaults.deadZone }
-  }
-
-  private persistLayout() {
-    const { layoutState, formFactor, scenario, status } = this.snapshot
-    if (!layoutState || scenario !== 'normal' || status !== 'success' || layoutState.formFactor !== formFactor) return
-    const key = this.getLayoutStorageKey()
-    if (key) writeJson(key, layoutState)
+    if (this.layoutUserId) writeJson(this.windowGeometryKey(), this.windowGeometryByApp)
   }
 
   private normalizeWindowGeometry(

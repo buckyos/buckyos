@@ -10,6 +10,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { useZoneReachable } from '../../api/useZoneReachable'
 import { signOutToLogin } from '../../auth/signOut'
 import { AccountAppearanceSync } from '../../desktop/appearance/AccountAppearanceSync'
+import { DesktopSessionSync } from '../../desktop/session/DesktopSessionSync'
 import { MobileAppHeader } from '../../desktop/MobileAppHeader'
 import { MobileTaskbar } from '../../desktop/MobileTaskbar'
 import { ShellFailureDialog } from '../../desktop/ShellFailureDialog'
@@ -61,7 +62,7 @@ function usePage() {
 function PageAppearance({ editsAppearance = false }: { editsAppearance?: boolean }) {
   const user = useCurrentUser()
   return !standaloneFrame.inClient || editsAppearance
-    ? user ? <AccountAppearanceSync key={user.userId} userId={user.userId} /> : null
+    ? user ? <><AccountAppearanceSync key={user.userId} userId={user.userId} /><DesktopSessionSync /></> : null
     : null
 }
 

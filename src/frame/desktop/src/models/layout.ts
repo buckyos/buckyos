@@ -631,6 +631,36 @@ export function resolveLayout(
   return { ...layout, pages: resolvedPages }
 }
 
+export function keepUnshownPositions(
+  saved: LayoutState,
+  before: LayoutState,
+  after: DesktopPageState[],
+): DesktopPageState[] {
+  const rect = (item: LayoutItem, page: number) => `${page}:${item.x}:${item.y}:${item.w}:${item.h}`
+  const shown = new Map<string, string>()
+  before.pages.forEach((page, index) => page.items.forEach((item) => shown.set(item.id, rect(item, index))))
+  const kept = new Map<string, { page: number; item: LayoutItem }>()
+  saved.pages.forEach((page, index) => {
+    for (const item of page.items) {
+      if (item.x === undefined || item.y === undefined) continue
+      if (shown.get(item.id) !== rect(item, index)) kept.set(item.id, { page: index, item })
+    }
+  })
+  const pages = after.map((page) => ({ ...page, items: [] as LayoutItem[] }))
+  after.forEach((page, index) => {
+    for (const item of page.items) {
+      const keep = kept.get(item.id)
+      if (!keep || shown.get(item.id) !== rect(item, index)) {
+        pages[index].items.push(item)
+        continue
+      }
+      while (pages.length <= keep.page) pages.push({ id: `${saved.formFactor}-page-${pages.length + 1}`, items: [] })
+      pages[keep.page].items.push({ ...item, x: keep.item.x, y: keep.item.y, slotIndex: keep.item.slotIndex, preferredPage: keep.item.preferredPage, placementType: keep.item.placementType })
+    }
+  })
+  return pages
+}
+
 // ---------------------------------------------------------------------------
 // Drag collision helpers
 // ---------------------------------------------------------------------------

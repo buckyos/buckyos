@@ -227,6 +227,9 @@ Deno.test('only the newest pictures stay in the bucket, and never the one shown'
   ]
   assertEquals(wallpapersToPrune(items, 'new', 3), ['d', 'a'], 'the two newest besides it are kept')
   assertEquals(wallpapersToPrune(items, 'a', 3), ['c', 'd'], 'the current picture is kept even when older')
+  assertEquals(wallpapersToPrune(items, 'new', 3, ['a']), ['d'], 'a picture the account or a kind of device still shows is kept')
+  assertEquals(wallpapersToPrune(items, 'new', 3, ['a', 'd', 'gone']), [], 'however old')
+  assertEquals(wallpapersToPrune(items, 'new', 3, ['b']), ['d', 'a'], 'and a kept one does not make room for another')
 })
 
 Deno.test('a bucket picture refused as a plain load (no usable cookie) is fetched with the token instead', async () => {

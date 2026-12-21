@@ -41,7 +41,7 @@
 | 能力 | 位置 | 和本文的关系 |
 |---|---|---|
 | 系统对话框入口 `useSystemDialog().open(path, params)`，已登记 `sysdlg/app_installer`、`sysdlg/share`、`sysdlg/entity_info` | [sysdlg/index.tsx](../../src/frame/desktop/src/sysdlg/index.tsx) | `sysdlg/select` 登记在这里 |
-| 按窗口呈现的对话框层（`DesktopWindowContainer`、`MobileWindowSheet` 各包一层 `WindowDialogProvider`） | [dialogs.tsx](../../src/frame/desktop/src/desktop/windows/dialogs.tsx) | 选择器画在调用方的窗口里，不盖住别的窗口 |
+| 按窗口呈现的对话框层（`DesktopWindowContainer` 包一层 `WindowDialogProvider`，电脑和手机的窗口都是它） | [dialogs.tsx](../../src/frame/desktop/src/desktop/windows/dialogs.tsx) | 选择器画在调用方的窗口里，不盖住别的窗口 |
 | App Frame Protocol（`buckyos.app-frame`）：Shell 与桌面窗口内跨源 App 之间的消息协议 | `buckyos-websdk/src/app-frame.ts`，Shell 侧在 [WebAppFramePanel.tsx](../../src/frame/desktop/src/app/web-frame/WebAppFramePanel.tsx) | 第三方 App 经它请求选择器。先例是 `content.open target:"chooser"`：App 发请求，Shell 画“打开方式”选择器 |
 | Preview 嵌入（`buckyos.preview-embed`）：App 在自己页面里嵌入系统组件页 `/embed/preview` | 同上，页面在 [PreviewEmbedApp.tsx](../../src/frame/desktop/src/app/preview/embed/PreviewEmbedApp.tsx) | 独立标签页里的 App 照这个写法嵌入选择器 |
 | 内容引用 `TransferableContentRef`（`cyfs:///…` 路径或对象 ID）、`ContentHints`（name / mime / size）、`ContentSelector` 与 `matchSelector` | `buckyos-websdk/src/content.ts` | 选择器的起始位置、过滤条件和返回值都用这些类型 |

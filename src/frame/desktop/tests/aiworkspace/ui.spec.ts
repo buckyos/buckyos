@@ -1000,7 +1000,7 @@ test('a shared workspace can be pinned and added from its taskbar, losing access
   const appId = 'aiws-' + workspace_id.slice(3)
   const shared = await api.rpc(BOB, 'acl.set', { workspace_id, changes: [{ subject: 'alice', allow: ['read'] }] })
   expect(shared.ok).toBe(true)
-  await page.addInitScript(() => localStorage.setItem('buckyos.desktop.taskbar-pinned.v1', 'true'))
+  await page.addInitScript(() => { for (const type of ['phone', 'pad', 'pc']) localStorage.setItem(`buckyos.mock.desktop-state.${type}/taskbar`, JSON.stringify({ v: 1, pinned: true })) })
   await openCanvas(page, ALICE, workspace_id)
   const task = page.getByTestId('taskbar-app-' + appId)
   await expect(page.getByTestId('taskbar-app-running-' + appId)).toBeVisible()

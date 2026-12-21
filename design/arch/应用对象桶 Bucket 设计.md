@@ -921,7 +921,9 @@ S3 面没有标准配额 API（AWS 自己也没有），不映射；`HeadBucket`
 
 ## 11. 事件通知
 
-绑定 / 解绑 / 版本变化发到 kmsg 主题 `bucket.<bucket_id>`，消息体 `{event: object_created|object_removed|object_expired, key, obj_id, version, etag, size, actor}`。Agent 用它做"有新上传就处理"；S3 兼容面的 Bucket Notification 配置映射到同一机制。事件是尽力投递，不是事务一部分。
+按 §20 的实际落点，NFS 在绑定事务提交后通过 KEvent 发送 `/bucket/<bucket_id>` 变化提示，内容包括事件类型、键、可选对象 ID、版本、ETag、大小和操作者。事件仅尽力投递，应用应通过已授权的桶接口回读。当前权限边界见[访问控制](../../doc/zh_CN/flow-kevent-kmsg.md#访问控制)。
+
+发布与订阅分别授权、离线删除保护、跨桶文档版本、固定分享和临时任务回收的后续提案见 [NFS 与应用对象桶的整体设计](../nfs_server/nfs-bucket-design.md)。
 
 ## 12. 接口
 

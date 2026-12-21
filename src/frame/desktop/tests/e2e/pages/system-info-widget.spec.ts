@@ -1,6 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { layoutStorageKey } from '../../../src/models/layout'
-import { MOCK_DESKTOP_FOLDER_KEY, seedDesktopFolder, openFromAllApps } from '../fixtures/desktop'
+import { MOCK_DESKTOP_FOLDER_KEY, SESSION_RECORD_PREFIX, seedDesktopFolder, openFromAllApps } from '../fixtures/desktop'
 
 const accountKey = 'buckyos.mock.control-panel.v1'
 const defaultsKey = 'buckyos.mock.desktop-state.system-info-widget'
@@ -239,8 +238,9 @@ test('removing a card deletes its descriptor and does not add it back on reload'
   await expect(page.getByTestId('system-info-fields')).toContainText('0.7.0')
   await page.getByTestId('system-info-widget').click({ button: 'right' })
   await page.getByRole('menuitem', { name: 'Remove from desktop' }).click()
+  await page.getByTestId('desktop-remove-confirm').click()
   await expect(page.getByTestId('system-info-widget')).toHaveCount(0)
-  await page.evaluate((key) => localStorage.removeItem(key), layoutStorageKey('desktop', 'alice'))
+  await page.evaluate((prefix) => Object.keys(localStorage).filter((key) => key.startsWith(prefix) || /desktop-state\.[a-z]+\/layout$/.test(key)).forEach((key) => localStorage.removeItem(key)), SESSION_RECORD_PREFIX)
   await page.reload()
   await expect(page.getByTestId('system-info-widget')).toHaveCount(0)
   await openFromAllApps(page, 'settings')
@@ -320,6 +320,7 @@ test('restoring the card while its removal is still saving keeps one saved card'
   })
   await page.getByTestId('system-info-widget').click({ button: 'right' })
   await page.getByRole('menuitem', { name: 'Remove from desktop' }).click()
+  await page.getByTestId('desktop-remove-confirm').click()
   await expect(page.getByTestId('system-info-widget')).toHaveCount(0)
   await openFromAllApps(page, 'settings')
   await page.getByTestId('window-settings').getByRole('button', { name: 'Appearance', exact: true }).click()

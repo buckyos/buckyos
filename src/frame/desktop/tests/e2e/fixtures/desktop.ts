@@ -1,4 +1,4 @@
-import { expect, type BrowserContext, type Locator, type Page } from '@playwright/test'
+import { expect, type Browser, type BrowserContext, type Locator, type Page } from '@playwright/test'
 import { basename, join } from 'node:path'
 import { dictionaries } from '../../../src/i18n/dictionaries'
 import { desktopSeed } from '../../../src/models/desktopFolder'
@@ -102,13 +102,137 @@ export async function seedDefaultDesktopWith(page: Page, shortcuts: Record<strin
   await seedDesktopFolder(page, shortcuts, defaults)
 }
 
-/** The taskbar's pinned apps before the first page load (instead of the defaults). */
-export async function pinTaskbarApps(page: Page, appIds: string[]) {
-  await page.addInitScript((ids) => {
-    if (window.localStorage.getItem('buckyos.desktop.taskbar-apps.v2') === null) {
-      window.localStorage.setItem('buckyos.desktop.taskbar-apps.v2', JSON.stringify(ids))
+const DEVICE_TYPES = ['phone', 'pad', 'pc'] as const
+const MOCK_STATE_PREFIX = 'buckyos.mock.desktop-state.'
+export const SESSION_RECORD_PREFIX = 'buckyos.desktop.session.v1.'
+
+/** What the account holds for every kind of device before the first page load: one desktop state, part by part. */
+export async function seedDeviceState(page: Page, stateKey: 'layout' | 'taskbar' | 'appearance', parts: Record<string, unknown>) {
+  await page.addInitScript(([types, prefix, key, value]) => {
+    const mark = `seeded-device-state.${key}.${Object.keys(value).join(',')}`
+    if (window.sessionStorage.getItem(mark)) return
+    window.sessionStorage.setItem(mark, '1')
+    for (const type of types) {
+      const name = `${prefix}${type}/${key}`
+      const current = JSON.parse(window.localStorage.getItem(name) ?? 'null') as Record<string, unknown> | null
+      window.localStorage.setItem(name, JSON.stringify({ v: 1, ...(key === 'layout' ? { reset: 0 } : {}), ...current, ...value }))
     }
-  }, appIds)
+  }, [DEVICE_TYPES, MOCK_STATE_PREFIX, stateKey, parts] as const)
+}
+
+/** The taskbar's pinned apps before the first page load (instead of the defaults). */
+export const pinTaskbarApps = (page: Page, appIds: string[]) => seedDeviceState(page, 'taskbar', { apps: appIds })
+
+/** The desktop state this page shows for its kind of device: what it changed and has not sent yet, else what the account holds. */
+export async function deviceState<T = Record<string, unknown>>(page: Page, stateKey: 'layout' | 'taskbar' | 'appearance'): Promise<T | null> {
+  return page.evaluate(([prefix, key]) => {
+    const type = document.querySelector('[data-device-type]')?.getAttribute('data-device-type')
+    const names = Object.keys(window.localStorage).filter((name) => name.startsWith(prefix) && name.endsWith(`.${key}`) && (!type || name.endsWith(`.${type}.${key}`)))
+    for (const name of names) {
+      const record = JSON.parse(window.localStorage.getItem(name) ?? 'null') as { pending?: unknown; confirmed?: { exists: boolean; value: unknown } } | null
+      const value = record?.pending ?? (record?.confirmed?.exists ? record.confirmed.value : null)
+      if (value) return value
+    }
+    return null
+  }, [SESSION_RECORD_PREFIX, stateKey] as const) as Promise<T | null>
+}
+
+/** Where the user put an item on this kind of device: page index and cells (a widget's size with them). */
+export async function savedCells(page: Page, formFactor: 'desktop' | 'mobile', itemId: string) {
+  const layout = await deviceState<Record<string, Array<{ id: string; page: number; x?: number; y?: number; w?: number; h?: number }>>>(page, 'layout')
+  const item = layout?.[formFactor]?.find((entry) => entry.id === itemId)
+  return item ? { page: item.page, x: item.x, y: item.y, ...(item.w === undefined ? {} : { w: item.w, h: item.h }) } : null
+}
+
+/** What the mock control panel holds for a kind of device. */
+export async function accountDeviceState<T = Record<string, unknown>>(page: Page, type: 'phone' | 'pad' | 'pc', stateKey: string): Promise<T | null> {
+  return page.evaluate((name) => JSON.parse(window.localStorage.getItem(name) ?? 'null'), `${MOCK_STATE_PREFIX}${type}/${stateKey}`) as Promise<T | null>
+}
+
+const MOCK_ZONE_PREFIX = 'buckyos.mock.'
+const MOCK_STATE_REVISIONS_KEY = 'buckyos.mock.desktop-state-revisions'
+const MOCK_STATE_MODE_KEY = 'buckyos.mock.desktop-state-mode'
+
+/** What another device of the account saved: parts of one desktop state (null: the state deleted), put into the Zone past this page. */
+export async function otherDeviceWrites(
+  page: Page,
+  type: 'phone' | 'pad' | 'pc',
+  stateKey: 'layout' | 'taskbar' | 'appearance',
+  parts: Record<string, unknown> | null,
+  whole = false,
+) {
+  await page.evaluate(([name, revisionsKey, value, replace]) => {
+    const revisions = JSON.parse(window.localStorage.getItem(revisionsKey) ?? '{}') as Record<string, number>
+    const current = JSON.parse(window.localStorage.getItem(name) ?? 'null') as Record<string, unknown> | null
+    revisions[name] = Math.max(current ? (revisions[name] ?? 1) : 0, revisions[name] ?? 0) + 1
+    window.localStorage.setItem(revisionsKey, JSON.stringify(revisions))
+    if (value) window.localStorage.setItem(name, JSON.stringify({ v: 1, ...(replace ? null : current), ...value }))
+    else window.localStorage.removeItem(name)
+  }, [`${MOCK_STATE_PREFIX}${type}/${stateKey}`, MOCK_STATE_REVISIONS_KEY, parts, whole] as const)
+}
+
+/** How often the Zone's copy of a desktop state was written. */
+export async function stateWrites(page: Page, type: 'phone' | 'pad' | 'pc', stateKey: string): Promise<number> {
+  return page.evaluate(([name, revisionsKey]) => {
+    const revisions = JSON.parse(window.localStorage.getItem(revisionsKey) ?? '{}') as Record<string, number>
+    return revisions[name] ?? (window.localStorage.getItem(name) === null ? 0 : 1)
+  }, [`${MOCK_STATE_PREFIX}${type}/${stateKey}`, MOCK_STATE_REVISIONS_KEY] as const)
+}
+
+/** The Zone's desktop states cannot be reached (`offline`), or come from a system without versions (`legacy`); null: as usual. */
+export async function setZoneStates(page: Page, mode: 'offline' | 'legacy' | null) {
+  await page.evaluate(([key, value]) => {
+    if (value) window.localStorage.setItem(key, value)
+    else window.localStorage.removeItem(key)
+  }, [MOCK_STATE_MODE_KEY, mode] as const)
+}
+
+/** The network is back: what the page waits for to read the Zone again. */
+export const backOnline = (page: Page) => page.evaluate(() => { window.dispatchEvent(new Event('online')) })
+
+export const DEVICES = {
+  phone: {
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
+    viewport: { width: 390, height: 844 },
+  },
+  car: {
+    userAgent: 'Mozilla/5.0 (X11; GNU/Linux) AppleWebKit/537.36 (KHTML, like Gecko) Chromium/109.0.5414.120 Chrome/109.0.5414.120 Safari/537.36 Tesla/2024.44.25',
+    viewport: { width: 1180, height: 919 },
+    hasTouch: true,
+  },
+  tabletAsDesktop: {
+    userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
+    viewport: { width: 1024, height: 768 },
+    hasTouch: true,
+  },
+  pc: { viewport: { width: 1440, height: 900 } },
+} as const
+
+async function zoneOf(page: Page): Promise<Record<string, string>> {
+  return page.evaluate(([prefix, mode]) => Object.fromEntries(Object.entries(window.localStorage).filter(([key]) => key.startsWith(prefix) && key !== mode)), [MOCK_ZONE_PREFIX, MOCK_STATE_MODE_KEY] as const)
+}
+
+/** Another device signed in to the Zone `from` shows: a browser of its own, with nothing kept from before. */
+export async function anotherDevice(browser: Browser, from: Page, device: (typeof DEVICES)[keyof typeof DEVICES]): Promise<Page> {
+  const zone = await zoneOf(from)
+  const context = await browser.newContext(device)
+  await context.addInitScript(([entries, fingers]) => {
+    if (fingers) Object.defineProperty(Navigator.prototype, 'maxTouchPoints', { get: () => fingers })
+    if (window.localStorage.getItem('zone-carried')) return
+    window.localStorage.setItem('zone-carried', '1')
+    for (const [key, value] of Object.entries(entries)) window.localStorage.setItem(key, value)
+  }, [zone, 'hasTouch' in device ? 5 : 0] as const)
+  return context.newPage()
+}
+
+/** What the Zone holds, as `from` sees it, reaches `to` (each test browser has a mock Zone of its own). */
+export async function carryZone(from: Page, to: Page) {
+  const zone = await zoneOf(from)
+  await to.evaluate(([entries, prefix, mode]) => {
+    for (const key of Object.keys(window.localStorage)) if (key.startsWith(prefix) && key !== mode && !(key in entries)) window.localStorage.removeItem(key)
+    for (const [key, value] of Object.entries(entries)) window.localStorage.setItem(key, value)
+    window.dispatchEvent(new Event('online'))
+  }, [zone, MOCK_ZONE_PREFIX, MOCK_STATE_MODE_KEY] as const)
 }
 
 export const MOCK_APP_LAUNCH_KEY = 'buckyos.mock.app-launch'

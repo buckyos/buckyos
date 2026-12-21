@@ -3,9 +3,12 @@
  * that only loses the page's own caches) finds them again. Shapes follow ui_session_mgr.rs and the bucket. */
 
 import { bucket } from 'buckyos'
-import { WALLPAPER_APP_ID, WALLPAPER_BUCKET, wallpaperKey, wallpapersToPrune, type DesktopStateRead } from './desktop_state'
+import { mockCurrentAccount } from './control_panel_mock'
+import { DESKTOP_SESSION_ID, DesktopApiError, DesktopStateConflict, KEPT_WALLPAPERS, WALLPAPER_APP_ID, WALLPAPER_BUCKET, referencedWallpapers, wallpaperKey, wallpapersToPrune, type DesktopStateRead } from './desktop_state'
 
 const STATE_PREFIX = 'buckyos.mock.desktop-state.'
+const REVISIONS_KEY = 'buckyos.mock.desktop-state-revisions'
+export const MOCK_DESKTOP_STATE_MODE_KEY = 'buckyos.mock.desktop-state-mode'
 const DB_NAME = 'buckyos-desktop-wallpaper'
 const DB_STORE = 'assets'
 const MOCK_USER = 'alice'
@@ -19,15 +22,50 @@ function readJson(key: string): unknown {
   }
 }
 
-export function readMockDesktopState<T>(stateKey: string): DesktopStateRead<T> {
-  const value = readJson(STATE_PREFIX + stateKey) as T | null
-  return { value, exists: value !== null }
+export function mockDesktopStateKey(stateKey: string, sessionId = DESKTOP_SESSION_ID) {
+  if (sessionId === DESKTOP_SESSION_ID) return STATE_PREFIX + stateKey
+  const user = mockCurrentAccount()?.user_id ?? MOCK_USER
+  return `${STATE_PREFIX}${user === MOCK_USER ? '' : `${user}~`}${sessionId}/${stateKey}`
 }
 
-export function writeMockDesktopState(stateKey: string, value: unknown, jsonPath?: string) {
+function mode() {
+  const value = window.localStorage.getItem(MOCK_DESKTOP_STATE_MODE_KEY)
+  if (value === 'offline') throw new DesktopApiError(0, 'mock: offline')
+  return value
+}
+
+function revisions(): Record<string, number> {
+  const stored = readJson(REVISIONS_KEY)
+  return stored && typeof stored === 'object' ? (stored as Record<string, number>) : {}
+}
+
+function revisionOf(key: string): number {
+  return window.localStorage.getItem(key) === null ? 0 : (revisions()[key] ?? 1)
+}
+
+function store(key: string, value: unknown) {
+  const next = Math.max(revisionOf(key), revisions()[key] ?? 0) + 1
+  window.localStorage.setItem(key, JSON.stringify(value))
+  window.localStorage.setItem(REVISIONS_KEY, JSON.stringify({ ...revisions(), [key]: next }))
+}
+
+function stored<T>(key: string): DesktopStateRead<T> {
+  const value = readJson(key) as T | null
+  return { value, exists: value !== null, revision: String(revisionOf(key)) }
+}
+
+export function readMockDesktopState<T>(stateKey: string, sessionId = DESKTOP_SESSION_ID): DesktopStateRead<T> {
+  const legacy = mode() === 'legacy'
+  const { revision, ...read } = stored<T>(mockDesktopStateKey(stateKey, sessionId))
+  return legacy ? read : { ...read, revision }
+}
+
+export function writeMockDesktopState(stateKey: string, value: unknown, jsonPath?: string, sessionId = DESKTOP_SESSION_ID) {
+  mode()
+  const key = mockDesktopStateKey(stateKey, sessionId)
   let root: unknown = value
   if (jsonPath) {
-    const current = readJson(STATE_PREFIX + stateKey)
+    const current = readJson(key)
     const next: Record<string, unknown> = current && typeof current === 'object' ? { ...(current as Record<string, unknown>) } : {}
     const parts = jsonPath.split('.').filter(Boolean)
     let cursor = next
@@ -39,7 +77,16 @@ export function writeMockDesktopState(stateKey: string, value: unknown, jsonPath
     cursor[parts[parts.length - 1]] = value
     root = next
   }
-  window.localStorage.setItem(STATE_PREFIX + stateKey, JSON.stringify(root))
+  store(key, root)
+}
+
+export function writeMockDesktopStateAt<T>(sessionId: string, stateKey: string, value: T, revision: string): DesktopStateRead<T> {
+  mode()
+  const key = mockDesktopStateKey(stateKey, sessionId)
+  const current = stored<T>(key)
+  if (current.revision !== revision) throw new DesktopStateConflict(current)
+  store(key, value)
+  return stored<T>(key)
 }
 
 function openDatabase(): Promise<IDBDatabase> {
@@ -78,7 +125,10 @@ export async function uploadMockWallpaper(blob: Blob): Promise<string> {
       return { key: String(item), created_at: (value as { createdAt?: number } | undefined)?.createdAt ?? 0 }
     }),
   )
-  for (const stale of wallpapersToPrune(entries, key)) await inStore('readwrite', (store) => store.delete(stale))
+  const referenced = await referencedWallpapers().catch(() => null)
+  if (referenced) {
+    for (const stale of wallpapersToPrune(entries, key, KEPT_WALLPAPERS, referenced)) await inStore('readwrite', (store) => store.delete(stale))
+  }
   return bucket.bucketObjUrl(mockWallpaperBucket(), key)
 }
 

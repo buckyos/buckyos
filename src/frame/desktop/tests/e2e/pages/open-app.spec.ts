@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
-import { openFromAllApps, routeAppHost, routeAppSdk } from '../fixtures/desktop'
+import { MOCK_APP_LAUNCH_COUNT_KEY } from '../../../src/api/app_launch_mock'
+import { openFromAllApps, routeAppHost, routeAppSdk, seedDefaultDesktopWith } from '../fixtures/desktop'
 
 // The notes App as the desktop frames it: it shows its address and opens other apps when told to.
 const FIXTURE = `<!doctype html><title>Notes</title><output id="href"></output><output id="hash"></output><pre id="init"></pre><pre id="reply"></pre><input id="draft"><script type="module">
@@ -330,4 +331,177 @@ test('a joined workspace opens at its own Zone without using a same-id local win
   await expect(remote).toHaveURL(/^https:\/\/aiws-2612a0b3\.other\.example\/travel-plan\?lang=[a-zA-Z-]+$/)
   await expect(page.getByTestId('window-aiws-2612a0b3')).toHaveCount(0)
   expect(new Set(calls)).toEqual(new Set(['ws.list']))
+})
+
+const WIDE = { width: 1024, height: 768 }
+const NARROW = { width: 768, height: 1024 }
+const ALMOST_NARROW = { width: 769, height: 1024 }
+type Viewport = typeof WIDE
+
+async function markPage(page: Page) {
+  await page.evaluate(() => {
+    const marks = window as unknown as { desktopMark?: string; frameMark?: Element | null }
+    marks.desktopMark = 'desktop'
+    marks.frameMark = document.querySelector('[data-testid="web-app-frame"]')
+  })
+  await frame(page).locator('body').evaluate(() => { (window as unknown as { appMark?: string }).appMark = 'app' })
+}
+
+async function expectSamePage(page: Page, callbacks: string[], launches: string | null) {
+  expect(await page.evaluate(() => {
+    const marks = window as unknown as { desktopMark?: string; frameMark?: Element | null }
+    const frames = document.querySelectorAll('[data-testid="web-app-frame"]')
+    return { desktop: marks.desktopMark, frames: frames.length, same: frames[0] === marks.frameMark }
+  })).toEqual({ desktop: 'desktop', frames: 1, same: true })
+  expect(await frame(page).locator('body').evaluate(() => (window as unknown as { appMark?: string }).appMark)).toBe('app')
+  expect(callbacks).toHaveLength(1)
+  expect(await page.evaluate((key) => sessionStorage.getItem(key), MOCK_APP_LAUNCH_COUNT_KEY)).toBe(launches)
+}
+
+const launchCount = (page: Page) => page.evaluate((key) => sessionStorage.getItem(key), MOCK_APP_LAUNCH_COUNT_KEY)
+
+async function minimizeNotes(page: Page) {
+  if (await page.getByTestId('mobile-taskbar').count()) await page.getByTestId('mobile-header-minimize').click()
+  else await page.getByTestId('window-notes-fixture').getByRole('button', { name: 'Minimize' }).click()
+  await expect(page.getByTestId('web-app-frame')).toBeHidden()
+}
+
+async function startNotes(page: Page, viewport: Viewport, declaration: object = {}) {
+  await page.setViewportSize(viewport)
+  const callbacks = await routeAppHost(page, /http:\/\/notes-fixture\.localhost:4173\//, FIXTURE)
+  await routeAppSdk(page)
+  await seedDefaultDesktopWith(page, { Notes: 'notes-fixture' })
+  const window = { instance: 'single', mobile_browser_open: 'desktop', ...declaration }
+  await page.goto(`/?scenario=normal&contentApps=${encodeURIComponent(JSON.stringify({ window }))}`)
+  await page.getByTestId('desktop-app-notes-fixture').click()
+  await expect(frame(page).locator('#init')).toContainText('"windowId"')
+  await frame(page).locator('#draft').fill('move 17')
+  await markPage(page)
+  return callbacks
+}
+
+const viewportRuns: Array<{ name: string; sizes: Viewport[] }> = [
+  { name: 'a fixed 768 px screen', sizes: [NARROW] },
+  { name: 'a fixed 1024 px screen', sizes: [WIDE] },
+  { name: '1024 → 769 → 1024', sizes: [WIDE, ALMOST_NARROW, WIDE] },
+  { name: '1024 → 768 → 1024', sizes: [WIDE, NARROW, WIDE] },
+  { name: '768 → 1024 → 768', sizes: [NARROW, WIDE, NARROW] },
+]
+
+for (const run of viewportRuns) {
+  test(`a minimized Web App keeps its page and draft on ${run.name}`, async ({ page, context }) => {
+    const callbacks = await startNotes(page, run.sizes[0])
+    const launches = await launchCount(page)
+    for (const size of run.sizes.slice(1)) {
+      await minimizeNotes(page)
+      await page.setViewportSize(size)
+      await expect(page.getByTestId('desktop-workspace')).toHaveAttribute('data-form-factor', size.width <= 768 ? 'mobile' : 'desktop')
+      await expectSamePage(page, callbacks, launches)
+      await page.getByTestId('desktop-app-notes-fixture').click()
+      await expect(page.getByTestId('web-app-frame')).toBeVisible()
+      await expect(frame(page).locator('#draft')).toHaveValue('move 17')
+      await expectSamePage(page, callbacks, launches)
+    }
+    await minimizeNotes(page)
+    await page.getByTestId('desktop-app-notes-fixture').click()
+    await expect(page.getByTestId('web-app-frame')).toBeVisible()
+    await expect(frame(page).locator('#draft')).toHaveValue('move 17')
+    await expectSamePage(page, callbacks, launches)
+    expect(context.pages()).toHaveLength(1)
+  })
+}
+
+test('the window in front keeps its page while the screen is turned again and again', async ({ page }) => {
+  const callbacks = await startNotes(page, WIDE)
+  const launches = await launchCount(page)
+  for (const size of [NARROW, WIDE, NARROW, WIDE, { width: 600, height: 960 }, WIDE]) {
+    await page.setViewportSize(size)
+    await expect(page.getByTestId('desktop-workspace')).toHaveAttribute('data-form-factor', size.width <= 768 ? 'mobile' : 'desktop')
+    await expect(page.getByTestId('web-app-frame')).toBeVisible()
+    await expect(frame(page).locator('#draft')).toHaveValue('move 17')
+    await expectSamePage(page, callbacks, launches)
+  }
+  const box = (await page.getByTestId('window-notes-fixture').boundingBox())!
+  expect(box.x + box.width).toBeLessThanOrEqual(WIDE.width)
+  await expect(page.getByTestId('window-drag-notes-fixture')).toBeVisible()
+})
+
+test('windows behind and minimized ones stay as they are across the breakpoint, and the taskbar brings them back', async ({ page }) => {
+  const callbacks = await startNotes(page, WIDE)
+  const launches = await launchCount(page)
+  await openFromAllApps(page, 'settings')
+  await openFromAllApps(page, 'files')
+  await page.getByTestId('window-settings').getByRole('button', { name: 'Minimize' }).click()
+  const ids = () => page.locator('[data-window-id]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-window-id')))
+  const before = await ids()
+  expect(before).toHaveLength(3)
+
+  await page.setViewportSize(NARROW)
+  await expect(page.getByTestId('mobile-taskbar')).toBeAttached()
+  expect(await ids()).toEqual(before)
+  await expect(page.locator('[data-window-id]:visible')).toHaveAttribute('data-window-id', /\|files\|/)
+  await expectSamePage(page, callbacks, launches)
+
+  await page.getByTestId('mobile-header-avatar').click()
+  await page.getByTestId('mobile-taskbar').getByTestId('taskbar-app-notes-fixture').click()
+  await expect(page.getByTestId('web-app-frame')).toBeVisible()
+  await expect(frame(page).locator('#draft')).toHaveValue('move 17')
+  await expect(page.locator('[data-window-id]:visible')).toHaveCount(1)
+
+  await page.setViewportSize(WIDE)
+  await expect(page.getByTestId('desktop-taskbar')).toBeAttached()
+  expect(await ids()).toEqual(before)
+  await expect(page.getByTestId('window-settings')).toBeHidden()
+  await expect(page.getByTestId('window-files')).toBeVisible()
+  await expectSamePage(page, callbacks, launches)
+})
+
+test('after the screen narrows an App keeps to its close guard, then closes and opens anew', async ({ page }) => {
+  const callbacks = await startNotes(page, WIDE)
+  await page.setViewportSize(NARROW)
+  await page.getByTestId('mobile-header-avatar').click()
+  const task = page.getByTestId('mobile-taskbar').getByTestId('taskbar-app-notes-fixture')
+  await task.click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Close window' }).click()
+  await expect(frame(page).locator('body')).toHaveAttribute('data-decision', 'deny')
+  await expect(page.getByTestId('web-app-frame')).toHaveCount(1)
+  await frame(page).locator('#draft').fill('')
+  await task.click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Close window' }).click()
+  await expect(page.getByTestId('web-app-frame')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await openFromAllApps(page, 'notes-fixture')
+  await expect(frame(page).locator('#init')).toContainText('"formFactor":"mobile"')
+  expect(callbacks).toHaveLength(2)
+})
+
+test('an App that opens in a tab of its own on a phone stays in the desktop once it runs there', async ({ page, context }) => {
+  const callbacks = await startNotes(page, WIDE, { mobile_browser_open: 'tab' })
+  const launches = await launchCount(page)
+  await minimizeNotes(page)
+  await page.setViewportSize(NARROW)
+  await page.getByTestId('desktop-app-notes-fixture').click()
+  await expect(page.getByTestId('web-app-frame')).toBeVisible()
+  await expect(frame(page).locator('#draft')).toHaveValue('move 17')
+  await expectSamePage(page, callbacks, launches)
+  expect(context.pages()).toHaveLength(1)
+})
+
+test('a multi-window App keeps every window across the breakpoint and an explicit page still navigates', async ({ page }) => {
+  const callbacks = await startNotes(page, WIDE, { instance: 'multi' })
+  await openFrom(page, { app: 'notes-fixture', window: 'note-1', path: '/1' })
+  await expect(page.getByTestId('window-notes-fixture')).toHaveCount(2)
+  await expect.poll(() => callbacks.length).toBe(2)
+  await page.setViewportSize(NARROW)
+  await expect(page.getByTestId('mobile-taskbar')).toBeAttached()
+  await expect(page.getByTestId('web-app-frame')).toHaveCount(2)
+  await expect(page.locator('[data-window-id]:visible')).toHaveCount(1)
+  expect(callbacks).toHaveLength(2)
+  const main = page.frames().find((f) => f.url().includes('notes-fixture') && new URL(f.url()).pathname === '/')!
+  expect(await main.locator('#draft').inputValue()).toBe('move 17')
+  await main.locator('#draft').evaluate((input) => { (input as HTMLInputElement).value = '' })
+  await main.evaluate(() => (window as unknown as { openApp: (request: object) => void }).openApp({ app: 'notes-fixture', path: '/play/42' }))
+  await expect.poll(() => page.frames().some((f) => f.url().includes('notes-fixture') && new URL(f.url()).pathname === '/play/42')).toBe(true)
+  expect(callbacks).toHaveLength(3)
+  await expect(page.getByTestId('web-app-frame')).toHaveCount(2)
 })

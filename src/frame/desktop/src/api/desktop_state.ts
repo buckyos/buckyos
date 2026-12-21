@@ -6,11 +6,12 @@
 
 import { bucket, buckyos } from 'buckyos'
 import { bucketObjectUrl } from '../components/preview/bucketSource'
+import { deviceTypes } from '../desktop/session/deviceType.ts'
 import { isMockRuntime } from '../runtime'
 import * as state from '../shared/controlPanel/desktopState.ts'
 import { shellChannel } from './channel.ts'
 
-export { DESKTOP_API, DESKTOP_SESSION_ID, DesktopApiError, type DesktopStateRead } from '../shared/controlPanel/desktopState.ts'
+export { DESKTOP_API, DESKTOP_SESSION_ID, DesktopApiError, DesktopStateConflict, type DesktopStateRead } from '../shared/controlPanel/desktopState.ts'
 
 export const WALLPAPER_APP_ID = 'control-panel'
 export const WALLPAPER_BUCKET = 'wallpapers'
@@ -19,22 +20,30 @@ export const KEPT_WALLPAPERS = 3
 
 export const sendDesktopApi = <T>(url: string, init: RequestInit) => state.sendDesktopApi<T>(shellChannel, url, init)
 
-export async function readDesktopState<T>(stateKey: string): Promise<state.DesktopStateRead<T>> {
+export async function readDesktopState<T>(stateKey: string, sessionId = state.DESKTOP_SESSION_ID): Promise<state.DesktopStateRead<T>> {
   if (isMockRuntime()) {
     const { readMockDesktopState } = await import('./desktop_state_mock')
-    return readMockDesktopState<T>(stateKey)
+    return readMockDesktopState<T>(stateKey, sessionId)
   }
-  return state.readDesktopState<T>(shellChannel, stateKey)
+  return state.readDesktopState<T>(shellChannel, stateKey, sessionId)
 }
 
 /** Writes the whole state, or with `jsonPath` (dot-separated) one field of it, leaving the rest as stored. */
-export async function writeDesktopState(stateKey: string, value: unknown, jsonPath?: string): Promise<void> {
+export async function writeDesktopState(stateKey: string, value: unknown, jsonPath?: string, sessionId = state.DESKTOP_SESSION_ID): Promise<void> {
   if (isMockRuntime()) {
     const { writeMockDesktopState } = await import('./desktop_state_mock')
-    writeMockDesktopState(stateKey, value, jsonPath)
+    writeMockDesktopState(stateKey, value, jsonPath, sessionId)
     return
   }
-  await state.writeDesktopState(shellChannel, stateKey, value, jsonPath)
+  await state.writeDesktopState(shellChannel, stateKey, value, jsonPath, sessionId)
+}
+
+export async function writeDesktopStateAt<T>(sessionId: string, stateKey: string, value: T, revision: string): Promise<state.DesktopStateRead<T>> {
+  if (isMockRuntime()) {
+    const { writeMockDesktopStateAt } = await import('./desktop_state_mock')
+    return writeMockDesktopStateAt(sessionId, stateKey, value, revision)
+  }
+  return state.writeDesktopStateAt(shellChannel, sessionId, stateKey, value, revision)
 }
 
 const wallpaperExtensions: Record<string, string> = {
@@ -52,13 +61,30 @@ export async function wallpaperKey(blob: Blob): Promise<string> {
   return `${hash}.${wallpaperExtensions[blob.type] ?? 'jpg'}`
 }
 
-/** Keys to unbind: all but the newest `keep` pictures, never `current`. */
-export function wallpapersToPrune(items: readonly { key: string; created_at: number }[], current: string, keep = KEPT_WALLPAPERS): string[] {
+/** Keys to unbind: all but the newest `keep` pictures, never `current` nor one a desktop still names (`referenced`). */
+export function wallpapersToPrune(
+  items: readonly { key: string; created_at: number }[],
+  current: string,
+  keep = KEPT_WALLPAPERS,
+  referenced: readonly string[] = [],
+): string[] {
   return [...items]
     .sort((a, b) => b.created_at - a.created_at || a.key.localeCompare(b.key))
     .filter((item) => item.key !== current)
     .slice(Math.max(0, keep - 1))
+    .filter((item) => !referenced.includes(item.key))
     .map((item) => item.key)
+}
+
+export async function referencedWallpapers(): Promise<string[]> {
+  const reads = await Promise.all(
+    [state.DESKTOP_SESSION_ID, ...deviceTypes].map((session) => readDesktopState<{ wallpaper?: { image?: { ref?: unknown } } }>('appearance', session)),
+  )
+  return reads.flatMap((read) => {
+    const ref = read.value?.wallpaper?.image?.ref
+    const key = typeof ref === 'string' ? bucket.parseBucketObjUrl(ref)?.key : undefined
+    return key ? [key] : []
+  })
 }
 
 async function accountWallpaperBucket(): Promise<string> {
@@ -68,8 +94,9 @@ async function accountWallpaperBucket(): Promise<string> {
 }
 
 async function pruneWallpapers(client: bucket.BucketClient, bucketId: string, current: string) {
+  const referenced = await referencedWallpapers()
   const { items } = await client.listObjects(bucketId, { limit: 1000 })
-  for (const key of wallpapersToPrune(items, current)) await client.delete(bucketId, key)
+  for (const key of wallpapersToPrune(items, current, KEPT_WALLPAPERS, referenced)) await client.delete(bucketId, key)
 }
 
 /** Stores a picture in the account's wallpapers bucket; answers its `obj://bucket/...` reference. */

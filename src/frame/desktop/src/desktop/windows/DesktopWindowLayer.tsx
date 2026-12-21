@@ -1,7 +1,9 @@
+import clsx from 'clsx'
 import {
   memo,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
@@ -14,7 +16,7 @@ import type {
 import { AppContentRenderer } from '../../app/registry'
 import { WindowAppPath } from './WindowAppPath'
 import { MobileWindowScope } from './MobileNavContext'
-import { DesktopWindowContainer } from './DesktopWindowContainer'
+import { DesktopWindowContainer, type MobileWindowPresentation } from './DesktopWindowContainer'
 import {
   desktopWindowTransform,
   getDesktopWindowPositionBounds,
@@ -188,6 +190,7 @@ interface WindowSlotProps {
   layoutState: LayoutState
   leftInset: number
   locale: string
+  mobile?: MobileWindowPresentation
   onClose: (windowId: string) => void
   onDragPointerDown: (
     windowItem: DesktopWindowDataModel,
@@ -224,6 +227,7 @@ const DesktopWindowSlot = memo(function DesktopWindowSlot({
   layoutState,
   leftInset,
   locale,
+  mobile,
   onClose,
   onDragPointerDown,
   onFocus,
@@ -241,9 +245,6 @@ const DesktopWindowSlot = memo(function DesktopWindowSlot({
   workspaceSize,
 }: WindowSlotProps) {
   const isMaximized = windowItem.state === 'maximized'
-  // Minimized windows stay mounted (an iframe app would otherwise reload on
-  // restore); they are only hidden from layout and from assistive technology.
-  const isMinimized = windowItem.state === 'minimized'
   const windowId = windowItem.id
   const registerNode = useCallback(
     (node: HTMLDivElement | null) => onRegisterNode(windowId, node),
@@ -251,9 +252,11 @@ const DesktopWindowSlot = memo(function DesktopWindowSlot({
   )
 
   return (
+    <MobileWindowScope windowId={windowId}>
     <DesktopWindowContainer
       ref={registerNode}
       isFront={isFront}
+      mobile={mobile}
       onClose={() => onClose(windowId)}
       onDragPointerDown={(event) => onDragPointerDown(windowItem, event)}
       onFocus={() => onFocus(windowId)}
@@ -262,7 +265,6 @@ const DesktopWindowSlot = memo(function DesktopWindowSlot({
       onResizePointerDown={(direction) => (event) =>
         onResizePointerDown(windowItem, direction, event)}
       style={{
-        display: isMinimized ? 'none' : undefined,
         zIndex: windowItem.zIndex,
         transform: desktopWindowTransform(
           isMaximized ? safeArea.left + leftInset : windowItem.x,
@@ -279,23 +281,22 @@ const DesktopWindowSlot = memo(function DesktopWindowSlot({
       uiModel={windowItem}
       windowAppearance={windowAppearance}
     >
-      <MobileWindowScope windowId={windowId}>
-        <WindowAppPath windowId={windowId} launchId={windowItem.launch?.requestId}>
-          <AppContentRenderer
-            activityLog={activityLog}
-            app={windowItem.app}
-            windowId={windowId}
-            launch={windowItem.launch}
-            layoutState={layoutState}
-            locale={locale}
-            onSaveSettings={onSaveSettings}
-            runtimeContainer={runtimeContainer}
-            themeMode={themeMode}
-            windowAppearance={windowAppearance}
-          />
-        </WindowAppPath>
-      </MobileWindowScope>
+      <WindowAppPath windowId={windowId} launchId={windowItem.launch?.requestId}>
+        <AppContentRenderer
+          activityLog={activityLog}
+          app={windowItem.app}
+          windowId={windowId}
+          launch={windowItem.launch}
+          layoutState={layoutState}
+          locale={locale}
+          onSaveSettings={onSaveSettings}
+          runtimeContainer={runtimeContainer}
+          themeMode={themeMode}
+          windowAppearance={windowAppearance}
+        />
+      </WindowAppPath>
     </DesktopWindowContainer>
+    </MobileWindowScope>
   )
 })
 
@@ -308,6 +309,7 @@ export function DesktopWindowLayer({
   layoutState,
   leftInset = 0,
   locale,
+  mobile,
   onClose,
   onGeometryChange,
   onFocus,
@@ -327,6 +329,7 @@ export function DesktopWindowLayer({
   /** Width of a pinned taskbar; maximized windows start right of it. */
   leftInset?: number
   locale: string
+  mobile?: Omit<MobileWindowPresentation, 'hidden'>
   onClose: (windowId: string) => void
   onGeometryChange: (
     windowId: string,
@@ -346,6 +349,14 @@ export function DesktopWindowLayer({
 }) {
   const windows = uiModel.windows
   const topZIndex = uiModel.topWindow?.zIndex ?? 0
+  const topWindowId = uiModel.topWindow?.id
+  const mobileSafeTop = mobile?.safeTop
+  const mobileBottom = mobile?.bottom
+  const shownMobile = useMemo(
+    () => (mobileSafeTop === undefined || mobileBottom === undefined ? undefined : { hidden: false, safeTop: mobileSafeTop, bottom: mobileBottom }),
+    [mobileSafeTop, mobileBottom],
+  )
+  const hiddenMobile = useMemo(() => shownMobile && { ...shownMobile, hidden: true }, [shownMobile])
   const layerRef = useRef<HTMLDivElement | null>(null)
   const nodesRef = useRef(new Map<string, HTMLDivElement>())
   const sessionRef = useRef<PointerSession | null>(null)
@@ -500,7 +511,7 @@ export function DesktopWindowLayer({
   }, [])
 
   return (
-    <div ref={layerRef} className="pointer-events-none absolute inset-0 z-30">
+    <div ref={layerRef} className={clsx('pointer-events-none absolute inset-0', mobile ? 'z-40' : 'z-30')}>
       {windows.map((windowItem) => (
         <DesktopWindowSlot
           key={windowItem.id}
@@ -509,6 +520,7 @@ export function DesktopWindowLayer({
           layoutState={layoutState}
           leftInset={leftInset}
           locale={locale}
+          mobile={windowItem.id === topWindowId ? shownMobile : hiddenMobile}
           onClose={onClose}
           onDragPointerDown={handlePointerDown}
           onFocus={onFocus}

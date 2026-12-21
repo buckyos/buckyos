@@ -19,7 +19,7 @@ pnpm run build
 
 ## 手机上的标题行与底部 Tab
 
-手机（壳的 `formFactor === 'mobile'`，即 `max-width: 768px`）上一屏只有一条标题行，由宿主画：浏览器里是 Desktop 的移动壳（`src/desktop/MobileAppHeader.tsx`，窗口用 `MobileWindowSheet`，独立页用 `StandalonePage`），BuckyOS 客户端里是它的移动容器。规格与决定见 [移动版 App Frame TODO](../../../proposals/mobile-app-frame/TODO.md) §2–§4。App 不在自己的内容里画顶部标题条或工具条，而用下面的接口把内容交给宿主；这是进程内 App 接入手机标题行的唯一方式（iframe 与第三方 App 用 `buckyos/app-frame` 的 `setHeader`，见 websdk `SDK.md`“移动端的 Header”）。
+手机（壳的 `formFactor === 'mobile'`，即 `max-width: 768px`）上一屏只有一条标题行，由宿主画：浏览器里是 Desktop 的移动壳（`src/desktop/MobileAppHeader.tsx`，窗口和电脑上一样由 `DesktopWindowLayer` / `DesktopWindowContainer` 承载，只是全屏呈现，独立页用 `StandalonePage`），BuckyOS 客户端里是它的移动容器。规格与决定见 [移动版 App Frame TODO](../../../proposals/mobile-app-frame/TODO.md) §2–§4。App 不在自己的内容里画顶部标题条或工具条，而用下面的接口把内容交给宿主；这是进程内 App 接入手机标题行的唯一方式（iframe 与第三方 App 用 `buckyos/app-frame` 的 `setHeader`，见 websdk `SDK.md`“移动端的 Header”）。
 
 | 接口（`src/desktop/windows/MobileNavContext.tsx`） | 作用 |
 | --- | --- |
@@ -75,11 +75,39 @@ git diff -- public/open-source/
 
 AI Workspace 仍是列表入口。桌面另外从 `ws.list` 和已加入的外区目录异步加载工作区，使用[共享的启动标识](src/shared/workspaceApps.ts)。例如本区 `ws_2612a0b3` 的快捷方式内容为 `{"app":"aiws-2612a0b3"}`，同号外区工作区使用 `{"app":"aiws-2612a0b3.other.example"}`。工作区只进入[运行时应用目录](src/models/workspaceDirectory.ts)，不写入默认桌面、AppService 或 `system-apps.json`。工作区条目沿用 AI Workspace 面板，每个本区工作区独占一个可复用的窗口。
 
-已有桌面可以在 **设置 → 外观 → 桌面 → 恢复默认桌面** 确认恢复。恢复只重排本机当前形态（手机或电脑）的桌面，补回删掉的默认项，保留自加的快捷方式、小部件、文件和已打开的窗口。桌面为空时的“恢复默认”按钮也调用 `DesktopUIStore.restoreDefaults`。
+桌面文件夹读不出来时（Zone 连不上、旧版 Control Panel）桌面仍然显示，并在顶部说明：本机留有上次的文件夹列表（`buckyos.desktop.folder.v1.<zone>.<user>`）时显示它，可以调整摆放，不能添加或移除项目；没有时显示默认项目，改动不保存。提示里的“重试”和恢复联网都会重新读取。
 
-同一浏览器按登录账号分别保存电脑和手机的图标位置。创建或重建 Desktop 文件夹时，当前账号从默认布局开始。旧版浏览器缓存没有记录图标位置属于哪个账号，升级后只沿用设备安全区设置。桌面文件和便笺内容保留。
+## 按设备类型的桌面
 
-客户端独立设置页会先读取桌面文件夹，补齐缺少的项目后再通知同一账号、同一设备形态的首页。首页根据当前账号可见的应用和实际屏幕尺寸重新排列，首页未打开时会在下次打开时应用默认布局。
+同一个用户在一个 Zone 里有三套桌面：手机、Pad、PC。同类设备共用一套，新手机登录后直接得到手机桌面，iPad 和车机共用 Pad 桌面。设计见 [Desktop Session Manager 提案](../../../proposals/desktop-session-mgr/proposal.md)，接口和存储格式见 [Control Panel 说明](../../../design/control_panel/Control_Panel_Service.md) 的“桌面 UI Session 状态层”。
+
+数据分四层：
+
+| 范围 | 内容 | 存放 |
+| --- | --- | --- |
+| 账号通用 | 主题、语言、主题色、窗口透明度、默认的图标大小和壁纸 | 会话 `default` 的 `appearance` |
+| 桌面内容 | 桌面上有哪些快捷方式、小部件和文件 | `/home/<user_id>/Desktop/` |
+| 设备类型 | 图标和小部件的位置、分页、小部件尺寸，任务栏固定的应用和顺序、任务栏是否固定，这类设备单独设置的图标大小和壁纸 | 会话 `phone` / `pad` / `pc` 的 `layout`、`taskbar`、`appearance` |
+| 仅本机 | 手动选的设备类型、安全区、窗口的位置和大小、缓存、还没送出的修改 | 浏览器 `localStorage` |
+
+设备类型（[deviceType.ts](src/desktop/session/deviceType.ts)）和宽窄布局是两件事。类型决定用哪一套桌面：BuckyOS 桌面客户端是 PC；手机客户端和 Android 按屏幕短边（小于 600 为手机，否则为 Pad）；iPhone 是手机；iPad（含自称 Macintosh 的触屏 Safari）和 Tesla 车机是 Pad；其余有鼠标的是 PC，只有触摸的按短边。用户可以在 **设置 → 外观 → 桌面** 把“这台设备使用的桌面”改成自动 / 手机 / Pad / PC，选择只记在本机。布局仍只有 `mobile` 和 `desktop` 两种，由 `max-width: 768px` 决定；每套桌面里两种布局各存一份摆放，所以 Pad 转屏或分屏跨过断点时换的是布局，用的还是 Pad 桌面。
+
+跨过断点时壳只换布局（`DesktopUIStore.switchFormFactor`），不重建运行状态：打开的窗口、最小化的窗口和它们里面的页面都留着，手机布局下只显示最前面的一个窗口，其余保持加载。窗口的位置和大小是电脑布局的本机设置，回到宽屏时恢复。
+
+只有用户动过的摆放才保存（拖动、跨页移动、调整小部件、固定任务栏、恢复默认布局）。没有保存过时，各设备按自己的屏幕显示默认摆放；屏幕放不下而临时挪开的项目不改动保存的位置。保存的是“文件名 → 位置”，文件夹里暂时读不到的项目，位置也留着。
+
+同步在 [sync.ts](src/desktop/session/sync.ts)：修改先记在本机，约 0.6 秒后带着上次读到的版本写到 Zone，断网或写失败时留在本机，按 2、5、15、30、60 秒重试，回到前台、恢复联网时重新读取。另一台同类设备先写了，就把两边的修改按部分合并（`layout` 的 `desktop` 与 `mobile`，`taskbar` 的固定与应用列表，`appearance` 的图标大小与壁纸）；同一部分两边都改了，桌面顶部和设置里出现“使用远端 / 保留本机”，选之前什么都不覆盖。设置里的状态有三种：已同步、仅保存在本机、需要处理冲突。Zone 是不支持按版本写的旧系统，或读到更新格式的值时，只读不写，修改留在本机。本机记录按 Zone、账号、设备类型分开，换账号不会把上一个账号没送出的修改写到新账号下。
+
+**设置 → 外观 → 桌面** 里恢复默认有两个动作，范围不同：
+
+- **恢复{类型}的默认布局**：把这类设备的图标和小部件放回默认位置，每一台同类设备都跟着变；别的设备类型、桌面上的项目和打开的窗口不变。
+- **补回缺少的默认桌面项目**：把删掉的默认快捷方式和小部件写回 Desktop 文件夹，所有设备的桌面都会出现；自己添加的不动。
+
+桌面为空时的“恢复默认”按钮两个都做（`DesktopUIStore.restoreDefaults`）。从桌面移除快捷方式或小部件前会说明它会从所有设备的桌面上消失。图标大小和壁纸默认所有设备共用，打开“只用于{类型}设备”后这类设备单独保存；壁纸图片只要还被任何一套桌面引用就不会被清理。
+
+升级前的版本把摆放按账号存在浏览器里（`buckyos.desktop.layout.v4.*`）。升级后第一次同步时，如果 Zone 上这类设备还没有摆放，就用本机的这份作为起点，只做一次；Zone 上已有时以 Zone 为准。更早的、没有记录账号的缓存不上传。Desktop 文件夹被整个删掉后重建时，发现重建的那台设备所属的类型回到默认布局；新账号第一次创建文件夹不写任何摆放。
+
+客户端的设置是独立页面：在那里恢复默认布局或补回项目，首页从本机记录和桌面文件夹的变化得知并重新排列；首页未打开时下次打开时生效。
 
 便笺点一下就进入编辑，失去焦点（或页面被切到后台）时自动保存，没有保存按钮和字数提示；Control Panel 对单个 `.widget` 文件的 64 KiB 上限仍在，超出时保存失败并提示。
 
@@ -91,7 +119,7 @@ AI Workspace 仍是列表入口。桌面另外从 `ws.list` 和已加入的外�
 
 卡片显示系统版本、构建号、当前登录用户 ID、账号类型、Zone 名称和域名；详情包含 Zone DID、发布渠道和平台。身份来自当前 SDK 登录会话，版本来自 `system.buckyos_info.get`，Zone 来自 `zone.presentation.get`，不把 Zone 所有者当作当前用户，也不使用前端编译版本冒充运行系统版本。每分钟、页面重新可见及身份资料变更时刷新，也可手动刷新。读取失败的部分显示暂不可用，复制结果中对应部分为 `null`；复制只包含选定的诊断字段和采集时间，不包含会话令牌。
 
-添加操作通过现有 Desktop 文件接口保存 `{ "widget": "system-info" }` 描述文件到当前用户的 `/home/<user_id>/Desktop/`，位置沿用本设备的桌面布局保存机制。描述文件不保存用户或 Zone 身份。Desktop 文件夹的写入（添加、移除、便笺保存等）按发起顺序逐个执行，所以移除尚在保存时点“添加系统信息到桌面”，会等删除完成后再创建；任一写入失败时，等全部写入结束后再重新读取文件夹。实现入口为 [SystemInfoWidget.tsx](src/desktop/widgets/SystemInfoWidget.tsx)。这是 Desktop 内置小组件，需要更新 Desktop Web 产物，不是独立 App 安装包。
+添加操作通过现有 Desktop 文件接口保存 `{ "widget": "system-info" }` 描述文件到当前用户的 `/home/<user_id>/Desktop/`，位置和其它项目一样按设备类型保存。描述文件不保存用户或 Zone 身份。Desktop 文件夹的写入（添加、移除、便笺保存等）按发起顺序逐个执行，所以移除尚在保存时点“添加系统信息到桌面”，会等删除完成后再创建；任一写入失败时，等全部写入结束后再重新读取文件夹。实现入口为 [SystemInfoWidget.tsx](src/desktop/widgets/SystemInfoWidget.tsx)。这是 Desktop 内置小组件，需要更新 Desktop Web 产物，不是独立 App 安装包。
 
 浏览器回归用例位于 [system-info-widget.spec.ts](tests/e2e/pages/system-info-widget.spec.ts)，覆盖添加、重载、移除、移除尚在保存时恢复、跨页移动、同名文件、写入失败、多用户、部分服务失败、复制字段、中英文及窄屏/深色布局。它使用 Mock 数据；真实 Zone 试用时仍需核对管理员和普通用户的读取权限、版本与 Settings → General 一致、刷新后描述文件保留及另一台 Zone 显示自身信息。
 

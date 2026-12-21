@@ -1,22 +1,9 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { layoutStorageKey } from '../../../src/models/layout'
-import { MOCK_DESKTOP_FOLDER_KEY, seedDesktopFolder, TILE_HOLD_MS } from '../fixtures/desktop'
+import { MOCK_DESKTOP_FOLDER_KEY, savedCells, seedDesktopFolder, TILE_HOLD_MS } from '../fixtures/desktop'
 
 /** The mock Desktop folder (api/desktop_items_mock.ts): file name → entry. */
 async function folderEntries(page: Page): Promise<Record<string, { kind: string; text?: string }>> {
   return page.evaluate((key) => JSON.parse(window.localStorage.getItem(key) ?? '{"entries":{}}').entries, MOCK_DESKTOP_FOLDER_KEY)
-}
-
-/** Where this device keeps an item (models/layout.ts `layoutStorageKey`): page index and cells. */
-async function savedCells(page: Page, formFactor: 'desktop' | 'mobile', itemId: string) {
-  return page.evaluate(([key, id]) => {
-    const layout = JSON.parse(window.localStorage.getItem(key) ?? 'null') as { pages: Array<{ items: Array<{ id: string; x?: number; y?: number; w: number; h: number }> }> } | null
-    for (const [pageIndex, page] of (layout?.pages ?? []).entries()) {
-      const item = page.items.find((entry) => entry.id === id)
-      if (item) return { page: pageIndex, x: item.x, y: item.y, w: item.w, h: item.h }
-    }
-    return null
-  }, [layoutStorageKey(formFactor, 'alice'), itemId] as const)
 }
 
 const widgetText = (widget: string) => JSON.stringify({ widget })
@@ -202,8 +189,7 @@ test.describe('desktop menu and widgets', () => {
     await page.goto('/?scenario=normal')
     const clock = page.getByTestId('desktop-item-Clock.widget')
     await expect(clock).toBeVisible()
-    const files = await savedCells(page, 'desktop', 'Files.lnk')
-    expect(files).not.toBeNull()
+    expect(await savedCells(page, 'desktop', 'Files.lnk')).toBeNull()
 
     // Put Files right of the clock, then grow the clock over it.
     const right = await cellPoint(page, 2, 0)

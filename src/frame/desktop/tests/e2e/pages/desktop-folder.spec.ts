@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { layoutStorageKey } from '../../../src/models/layout'
-import { MOCK_DESKTOP_FOLDER_KEY, openFromAllApps, seedDesktopFolder } from '../fixtures/desktop'
+import { DEVICES, MOCK_DESKTOP_FOLDER_KEY, accountDeviceState, anotherDevice, backOnline, carryZone, openFromAllApps, otherDeviceWrites, savedCells, seedDefaultDesktopWith, seedDesktopFolder, seedDeviceState, setZoneStates, stateWrites } from '../fixtures/desktop'
+import { pickLocal } from '../fixtures/selectDialog'
 
 /** The mock Desktop folder (api/desktop_items_mock.ts): file name → entry. */
 async function folderEntries(page: Page): Promise<Record<string, { kind: string; text?: string }>> {
@@ -54,6 +55,18 @@ async function expectDefaultShortcuts(page: Page, formFactor: 'desktop' | 'mobil
     const clock = await page.locator('[data-widget-type="clock"]').boundingBox()
     expect(columns[0]).toBeGreaterThan(clock!.x + clock!.width)
   }
+}
+
+const LAYOUT_RESTORED = 'The PC desktop is back in the default arrangement.'
+
+async function restoreFromSettings(page: Page) {
+  await page.getByTestId('settings-restore-items').click()
+  await expect(page.getByTestId('settings-restore-items-dialog')).toContainText('They appear on the desktop of all your devices.')
+  await page.getByTestId('settings-restore-items-confirm').click()
+  await expect(page.getByTestId('settings-restore-items-note')).toHaveText(/^Added back \d+ default items\.$/)
+  await page.getByTestId('settings-restore-desktop').click()
+  await page.getByTestId('settings-restore-desktop-confirm').click()
+  await expect(page.getByTestId('settings-restore-desktop-note')).toHaveText(LAYOUT_RESTORED)
 }
 
 test.describe('Desktop folder', () => {
@@ -118,7 +131,7 @@ test.describe('Desktop folder', () => {
       await settings.goto('/app/settings/appearance')
       await settings.getByTestId('settings-restore-desktop').click()
       await settings.getByTestId('settings-restore-desktop-confirm').click()
-      await expect(settings.getByTestId('settings-restore-desktop-note')).toHaveText('The desktop is back in the default arrangement.')
+      await expect(settings.getByTestId('settings-restore-desktop-note')).toHaveText(LAYOUT_RESTORED)
       await settings.close()
       await moved()
       await page.reload()
@@ -189,6 +202,7 @@ test.describe('Desktop folder', () => {
 
     await page.getByTestId('desktop-app-files').click({ button: 'right' })
     await page.getByTestId('desktop-menu-remove').click()
+    await page.getByTestId('desktop-remove-confirm').click()
     await expect(page.getByTestId('desktop-app-files')).toHaveCount(0)
     await expect.poll(async () => Object.keys(await folderEntries(page))).not.toContain('Files.lnk')
 
@@ -270,6 +284,7 @@ test.describe('Desktop folder', () => {
     await page.goto('/?scenario=normal')
     await page.getByTestId('desktop-app-agent-browser').click({ button: 'right' })
     await page.getByTestId('desktop-menu-remove').click()
+    await page.getByTestId('desktop-remove-confirm').click()
     await expect(page.getByTestId('desktop-app-agent-browser')).toHaveCount(0)
     const desktopItems = await itemIds(page)
 
@@ -310,9 +325,7 @@ test.describe('Desktop folder', () => {
     await page.goto('/?scenario=normal')
     await page.getByTestId('desktop-app-settings').click()
     await page.getByTestId('window-settings').getByRole('button', { name: 'Appearance', exact: true }).click()
-    await page.getByTestId('settings-restore-desktop').click()
-    await page.getByTestId('settings-restore-desktop-confirm').click()
-    await expect(page.getByTestId('settings-restore-desktop-note')).toHaveText('The desktop is back in the default arrangement.')
+    await restoreFromSettings(page)
     await expect(() => expectDefaultShortcuts(page)).toPass({ timeout: 5000 })
     await page.reload()
     await expectDefaultShortcuts(page)
@@ -372,14 +385,12 @@ test.describe('Desktop folder', () => {
     const settings = page.getByTestId('settings-appearance-page')
     await settings.getByTestId('settings-restore-desktop').click()
     const dialog = page.getByTestId('settings-restore-desktop-dialog')
-    await expect(dialog).toContainText('Other devices keep their arrangement')
+    await expect(dialog).toContainText('Other kinds of devices, the items on the desktop and open windows stay as they are.')
     await dialog.getByRole('button', { name: 'Cancel' }).click()
     await expect(dialog).toBeHidden()
     expect(await slideOf('desktop-app-agent-browser')).toBe(1)
 
-    await settings.getByTestId('settings-restore-desktop').click()
-    await page.getByTestId('settings-restore-desktop-confirm').click()
-    await expect(settings.getByTestId('settings-restore-desktop-note')).toHaveText('The desktop is back in the default arrangement.')
+    await restoreFromSettings(page)
     await expect(settings).toBeVisible()
 
     // One screen: Agent Browser on it, the deleted default added back, nothing the account had removed.
@@ -413,9 +424,7 @@ test.describe('Desktop folder', () => {
     const settings = await context.newPage()
     await settings.setViewportSize({ width: 390, height: 844 })
     await settings.goto('/app/settings/appearance')
-    await settings.getByTestId('settings-restore-desktop').click()
-    await settings.getByTestId('settings-restore-desktop-confirm').click()
-    await expect(settings.getByTestId('settings-restore-desktop-note')).toHaveText('The desktop is back in the default arrangement.')
+    await restoreFromSettings(settings)
     await expect(settings.getByTestId('shell-failure-dialog')).toHaveCount(0)
     await page.bringToFront()
     await expect(page.getByTestId('desktop-app-homestation')).toBeInViewport()
@@ -436,10 +445,10 @@ test.describe('Desktop folder', () => {
         export async function writeDesktopItem() { throw new Error('permission denied') }`,
     }))
     await page.goto('/app/settings/appearance')
-    await page.getByTestId('settings-restore-desktop').click()
-    await page.getByTestId('settings-restore-desktop-confirm').click()
+    await page.getByTestId('settings-restore-items').click()
+    await page.getByTestId('settings-restore-items-confirm').click()
     await expect(page.getByTestId('shell-failure-dialog')).toContainText('The Desktop folder could not be changed.')
-    await expect(page.getByTestId('settings-restore-desktop-note')).not.toHaveText('The desktop is back in the default arrangement.')
+    await expect(page.getByTestId('settings-restore-items-note')).not.toHaveText(/Added back|already/)
     expect(Object.keys(await folderEntries(page))).toEqual(['Preferences.lnk'])
   })
 })
@@ -541,6 +550,7 @@ test.describe('AI workspace shortcuts', () => {
     await page.getByTestId('shell-failure-dialog').getByRole('button').click()
     await missing.click({ button: 'right' })
     await page.getByTestId('desktop-menu-remove').click()
+    await page.getByTestId('desktop-remove-confirm').click()
     await expect.poll(async () => Object.keys(await folderEntries(page))).toEqual(['Files.lnk'])
     expect(data.info).toBe(0)
   })
@@ -579,5 +589,571 @@ test.describe('AI workspace shortcuts', () => {
     await expect(page.getByTestId('aiws-home-card-menu')).toBeVisible()
     await expect(page.getByTestId('aiws-home-add-desktop')).toHaveCount(0)
     expect(await folderEntries(page)).toEqual({})
+  })
+})
+
+test.describe('One desktop for each kind of device', () => {
+  test.use({ viewport: { width: 1440, height: 900 } })
+
+  const deviceType = (page: Page) => page.getByTestId('desktop-workspace').getAttribute('data-device-type')
+  const syncState = (page: Page) => page.getByTestId('settings-desktop-sync')
+
+  async function drag(page: Page, testId: string, to: { x: number; y: number }) {
+    const from = await center(page, testId)
+    await page.mouse.move(from.x, from.y)
+    await page.mouse.down()
+    await page.mouse.move(to.x, to.y, { steps: 10 })
+    await page.mouse.up()
+  }
+
+  async function openAppearance(page: Page) {
+    await openFromAllApps(page, 'settings')
+    await page.getByTestId('window-settings').getByRole('button', { name: 'Appearance', exact: true }).click()
+    await expect(page.getByTestId('settings-device-type')).toBeVisible()
+  }
+
+  test('two phones share how the desktop is arranged, the PC keeps its own, and all three show the same note', async ({ page, browser }) => {
+    await page.goto('/?scenario=normal')
+    await expect(() => expectDefaultShortcuts(page)).toPass({ timeout: 5000 })
+    expect(await deviceType(page)).toBe('pc')
+    const pcPlace = await center(page, 'desktop-app-messagehub')
+
+    const phoneA = await anotherDevice(browser, page, DEVICES.phone)
+    await phoneA.goto('/?scenario=normal')
+    await expect(() => expectDefaultShortcuts(phoneA, 'mobile')).toPass({ timeout: 5000 })
+    expect(await deviceType(phoneA)).toBe('phone')
+
+    const lastColumn = await center(phoneA, 'desktop-app-my-network')
+    const lastRow = await center(phoneA, 'desktop-app-users-agents')
+    await drag(phoneA, 'desktop-app-messagehub', { x: lastColumn.x, y: lastRow.y })
+    await expect.poll(async () => (await center(phoneA, 'desktop-app-messagehub')).y).toBeCloseTo(lastRow.y, 0)
+    const clock = phoneA.getByTestId('desktop-item-Clock.widget')
+    const clockBefore = (await clock.boundingBox())!
+    await clock.click({ button: 'right' })
+    await phoneA.getByTestId('desktop-menu-resize').click()
+    await expect(phoneA.locator('[data-testid^="desktop-menu-"]')).toHaveCount(0)
+    const handle = (await phoneA.getByTestId('desktop-resize-handle-s').boundingBox())!
+    await phoneA.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2)
+    await phoneA.mouse.down()
+    await phoneA.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2 + clockBefore.height + 2, { steps: 6 })
+    await phoneA.mouse.up()
+    await expect.poll(() => savedCells(phoneA, 'mobile', 'Clock.widget')).toMatchObject({ w: 2, h: 2 })
+    await phoneA.mouse.click(lastColumn.x, 700)
+    await phoneA.getByRole('button', { name: 'BuckyOS', exact: true }).first().click()
+    await expect(phoneA.getByTestId('mobile-taskbar')).toHaveAttribute('data-open', 'true')
+    await phoneA.getByTestId('taskbar-app-homestation').click({ button: 'right' })
+    await phoneA.getByRole('menuitem', { name: 'Unpin from taskbar' }).click()
+    await expect(phoneA.getByTestId('taskbar-app-homestation')).toHaveCount(0)
+    await phoneA.getByTestId('taskbar-show-desktop').click()
+    const note = phoneA.getByTestId('notepad-preview-Getting Started.widget')
+    await note.click()
+    const editor = phoneA.getByTestId('notepad-editor-Getting Started.widget')
+    await editor.fill('Bring the charger')
+    await editor.blur()
+    await expect.poll(() => accountDeviceState(phoneA, 'phone', 'layout')).toMatchObject({ mobile: expect.arrayContaining([expect.objectContaining({ id: 'MessageHub.lnk' })]) })
+    await expect.poll(async () => (await accountDeviceState<{ apps: string[] }>(phoneA, 'phone', 'taskbar'))?.apps).toEqual(['messagehub', 'aiworkspace', 'ai-center'])
+    expect(await accountDeviceState(phoneA, 'pc', 'layout')).toBeNull()
+    const placeOnA = await center(phoneA, 'desktop-app-messagehub')
+    const clockOnA = (await clock.boundingBox())!
+
+    const phoneB = await anotherDevice(browser, phoneA, DEVICES.phone)
+    await phoneB.goto('/?scenario=normal')
+    await expect.poll(async () => (await center(phoneB, 'desktop-app-messagehub')).y).toBeCloseTo(placeOnA.y, 0)
+    expect((await center(phoneB, 'desktop-app-messagehub')).x).toBeCloseTo(placeOnA.x, 0)
+    expect((await phoneB.getByTestId('desktop-item-Clock.widget').boundingBox())!.height).toBeCloseTo(clockOnA.height, 0)
+    await expect(phoneB.getByTestId('taskbar-app-messagehub')).toBeAttached()
+    await expect(phoneB.getByTestId('taskbar-app-homestation')).toHaveCount(0)
+    await expect(phoneB.getByTestId('notepad-preview-Getting Started.widget')).toContainText('Bring the charger')
+
+    await carryZone(phoneA, page)
+    await expect(page.getByTestId('notepad-preview-Getting Started.widget')).toContainText('Bring the charger')
+    await expect(() => expectDefaultShortcuts(page)).toPass({ timeout: 5000 })
+    expect(await center(page, 'desktop-app-messagehub')).toEqual(pcPlace)
+    await expect(page.getByTestId('taskbar-app-homestation')).toBeAttached()
+    expect(await accountDeviceState(page, 'pc', 'taskbar')).toBeNull()
+    await phoneA.context().close()
+    await phoneB.context().close()
+  })
+
+  type Arranged = { id: string; type: string; page: number; x?: number; y?: number; w?: number; h?: number }
+  const arranged = async (page: Page, type: 'phone' | 'pad' | 'pc') => (await accountDeviceState<{ desktop?: Arranged[]; reset?: number }>(page, type, 'layout'))
+  const slideOf = (page: Page, testId: string) => page.locator('.swiper-slide')
+    .filter({ has: page.getByTestId(testId) })
+    .evaluate((slide) => [...slide.parentElement!.children].indexOf(slide))
+
+  async function pinTaskbar(page: Page) {
+    await page.getByTestId('desktop-taskbar-avatar').click()
+    await page.getByTestId('desktop-taskbar').click({ button: 'right', position: { x: 30, y: 600 } })
+    await page.getByTestId('taskbar-pin').click()
+    await expect(page.getByTestId('desktop-taskbar')).toHaveAttribute('data-pinned', 'true')
+  }
+
+  test('a tablet and a car screen share the Pad desktop; a narrow window rearranges nothing and a new arrangement closes no window', async ({ page, browser }) => {
+    await page.goto('/?scenario=normal')
+    await expect(() => expectDefaultShortcuts(page)).toPass({ timeout: 5000 })
+
+    const tablet = await anotherDevice(browser, page, DEVICES.tabletAsDesktop)
+    await tablet.goto('/?scenario=normal')
+    await expect(tablet.getByTestId('desktop-app-messagehub')).toBeVisible()
+    expect(await deviceType(tablet)).toBe('pad')
+    const lastColumn = await center(tablet, 'desktop-app-my-network')
+    const lastRow = await center(tablet, 'desktop-app-users-agents')
+    await drag(tablet, 'desktop-app-messagehub', { x: lastColumn.x, y: lastRow.y })
+    await expect.poll(async () => (await arranged(tablet, 'pad'))?.desktop?.some((item) => item.id === 'MessageHub.lnk')).toBe(true)
+    const onTablet = await savedCells(tablet, 'desktop', 'MessageHub.lnk')
+    expect(await arranged(tablet, 'pc')).toBeNull()
+
+    const car = await anotherDevice(browser, tablet, DEVICES.car)
+    await car.goto('/?scenario=normal')
+    await expect(car.getByTestId('desktop-app-messagehub')).toBeVisible()
+    expect(await deviceType(car)).toBe('pad')
+    await expect.poll(() => savedCells(car, 'desktop', 'MessageHub.lnk')).toEqual(onTablet)
+    const shown = await itemIds(car)
+    const saved = await arranged(car, 'pad')
+    const writes = await stateWrites(car, 'pad', 'layout')
+
+    await openFromAllApps(car, 'settings')
+    const settings = car.getByTestId('window-settings')
+    await settings.evaluate((element) => element.setAttribute('data-kept', '1'))
+    await car.setViewportSize({ width: 700, height: 919 })
+    await expect(car.getByTestId('mobile-taskbar')).toBeAttached()
+    await car.setViewportSize({ width: 919, height: 560 })
+    await expect(car.getByTestId('desktop-taskbar')).toBeAttached()
+    await car.setViewportSize(DEVICES.car.viewport)
+    await expect(settings).toHaveAttribute('data-kept', '1')
+    expect(await deviceType(car)).toBe('pad')
+    await settings.getByRole('button', { name: 'Minimize' }).click()
+    await expect.poll(() => itemIds(car)).toEqual(shown)
+    expect(await arranged(car, 'pad')).toEqual(saved)
+    expect(await stateWrites(car, 'pad', 'layout')).toBe(writes)
+
+    const firstColumn = await center(tablet, 'desktop-app-agent-guide')
+    await drag(tablet, 'desktop-app-files', { x: firstColumn.x, y: lastRow.y + (lastRow.y - (await center(tablet, 'desktop-app-files')).y) / 2 })
+    await expect.poll(() => stateWrites(tablet, 'pad', 'layout')).toBeGreaterThan(writes)
+    const filesOnTablet = await savedCells(tablet, 'desktop', 'Files.lnk')
+    await carryZone(tablet, car)
+    await expect.poll(() => savedCells(car, 'desktop', 'Files.lnk')).toEqual(filesOnTablet)
+    await expect(settings).toHaveAttribute('data-kept', '1')
+    await tablet.context().close()
+    await car.context().close()
+  })
+
+  test('a change made without the network survives a reload and joins what another device changed meanwhile', async ({ page }) => {
+    await page.goto('/?scenario=normal')
+    await expect(() => expectDefaultShortcuts(page)).toPass({ timeout: 5000 })
+    await setZoneStates(page, 'offline')
+    await pinTaskbar(page)
+    await openAppearance(page)
+    await expect(syncState(page)).toHaveAttribute('data-state', 'local')
+    await expect(syncState(page)).toContainText('Saved on this device only')
+    expect(await accountDeviceState(page, 'pc', 'taskbar')).toBeNull()
+
+    await page.reload()
+    await expect(page.getByTestId('desktop-taskbar')).toHaveAttribute('data-pinned', 'true')
+    await otherDeviceWrites(page, 'pc', 'taskbar', { apps: ['files', 'settings'] })
+    await setZoneStates(page, null)
+    await backOnline(page)
+    await expect.poll(() => accountDeviceState(page, 'pc', 'taskbar')).toEqual({ v: 1, apps: ['files', 'settings'], pinned: true })
+    await expect(page.getByTestId('taskbar-app-files')).toBeVisible()
+    await expect(page.getByTestId('desktop-taskbar')).toHaveAttribute('data-pinned', 'true')
+
+    const writes = await stateWrites(page, 'pc', 'taskbar')
+    await page.reload()
+    await expect(page.getByTestId('taskbar-app-files')).toBeVisible()
+    await backOnline(page)
+    await openAppearance(page)
+    await expect(syncState(page)).toHaveAttribute('data-state', 'synced')
+    await expect(syncState(page)).toContainText('Synced')
+    expect(await stateWrites(page, 'pc', 'taskbar')).toBe(writes)
+  })
+
+  test('two tabs of one browser change the desktop at once: each shows what the other did and nothing is sent twice', async ({ page, context }) => {
+    await page.goto('/?scenario=normal')
+    await expect(() => expectDefaultShortcuts(page)).toPass({ timeout: 5000 })
+    const other = await context.newPage()
+    await other.goto('/?scenario=normal')
+    await expect(() => expectDefaultShortcuts(other)).toPass({ timeout: 5000 })
+    const sameIn = async (testId: string) => {
+      const [here, there] = [await center(page, testId), await center(other, testId)]
+      return Math.abs(here.x - there.x) < 1 && Math.abs(here.y - there.y) < 1
+    }
+
+    await setZoneStates(page, 'offline')
+    const firstColumn = await center(page, 'desktop-app-settings')
+    const lastColumn = await center(page, 'desktop-app-my-network')
+    const secondRow = await center(page, 'desktop-app-files')
+    const lastRow = await center(page, 'desktop-app-users-agents')
+    await drag(page, 'desktop-app-messagehub', { x: lastColumn.x, y: lastRow.y })
+    await expect.poll(async () => (await center(other, 'desktop-app-messagehub')).y).toBeCloseTo(lastRow.y, 0)
+    await drag(other, 'desktop-app-files', { x: firstColumn.x, y: lastRow.y + (lastRow.y - secondRow.y) })
+    await expect.poll(async () => (await center(page, 'desktop-app-files')).y).toBeGreaterThan(lastRow.y)
+    await pinTaskbar(other)
+    await expect(page.getByTestId('desktop-taskbar')).toHaveAttribute('data-pinned', 'true')
+    expect(await arranged(page, 'pc')).toBeNull()
+
+    await setZoneStates(page, null)
+    await Promise.all([backOnline(page), backOnline(other)])
+    await expect.poll(() => accountDeviceState(page, 'pc', 'taskbar')).toMatchObject({ pinned: true })
+    await expect.poll(async () => (await arranged(page, 'pc'))?.desktop?.length).toBeGreaterThan(0)
+    const saved = (await arranged(page, 'pc'))!.desktop!
+    const files = saved.find((item) => item.id === 'Files.lnk')!
+    const messages = saved.find((item) => item.id === 'MessageHub.lnk')!
+    expect(messages.y).toBe(files.y! - 1)
+    expect(messages.x).toBeGreaterThan(files.x!)
+    for (const testId of ['desktop-app-messagehub', 'desktop-app-files', 'desktop-app-settings']) await expect.poll(() => sameIn(testId)).toBe(true)
+    for (const tab of [page, other]) await expect(tab.locator('[data-testid^="desktop-session-conflict-"]')).toHaveCount(0)
+    await openAppearance(other)
+    await expect(syncState(other)).toHaveAttribute('data-state', 'synced')
+    expect(await stateWrites(page, 'pc', 'layout')).toBe(1)
+    expect(await stateWrites(page, 'pc', 'taskbar')).toBe(1)
+  })
+
+  test('the same icon moved on two devices is a choice to make, and either choice holds', async ({ page }) => {
+    await page.goto('/?scenario=normal')
+    await expect(() => expectDefaultShortcuts(page)).toPass({ timeout: 5000 })
+    const first = await center(page, 'desktop-app-messagehub')
+    const lastColumn = await center(page, 'desktop-app-my-network')
+    const lastRow = await center(page, 'desktop-app-users-agents')
+    await drag(page, 'desktop-app-messagehub', { x: lastColumn.x, y: lastRow.y })
+    await expect.poll(async () => (await arranged(page, 'pc'))?.desktop?.length).toBeGreaterThan(0)
+    const base = (await arranged(page, 'pc'))!.desktop!
+    const elsewhere = (id: string, x: number) => base.map((item) => (item.id === id ? { ...item, page: 1, x, y: 0 } : item))
+
+    await setZoneStates(page, 'offline')
+    await drag(page, 'desktop-app-messagehub', first)
+    await expect.poll(async () => (await center(page, 'desktop-app-messagehub')).x).toBeCloseTo(first.x, 0)
+    await otherDeviceWrites(page, 'pc', 'layout', { desktop: elsewhere('MessageHub.lnk', 0) })
+    await setZoneStates(page, null)
+    await backOnline(page)
+    const notice = page.getByTestId('desktop-session-conflict-layout')
+    await expect(notice).toContainText('Another device of this kind also rearranged the desktop.')
+    expect((await center(page, 'desktop-app-messagehub')).x).toBeCloseTo(first.x, 0)
+    expect((await arranged(page, 'pc'))!.desktop!.find((item) => item.id === 'MessageHub.lnk')).toMatchObject({ page: 1, x: 0, y: 0 })
+    await openAppearance(page)
+    await expect(syncState(page)).toHaveAttribute('data-state', 'conflict')
+    await expect(syncState(page)).toContainText('Needs your choice')
+    await syncState(page).getByTestId('desktop-session-use-remote').click()
+    await expect(page.getByTestId('desktop-session-conflict-layout')).toHaveCount(0)
+    await expect(syncState(page)).toHaveAttribute('data-state', 'synced')
+    await page.getByTestId('window-settings').getByRole('button', { name: 'Close' }).click()
+    await expect.poll(() => slideOf(page, 'desktop-app-messagehub')).toBe(1)
+    expect((await arranged(page, 'pc'))!.desktop!.find((item) => item.id === 'MessageHub.lnk')).toMatchObject({ page: 1, x: 0, y: 0 })
+
+    await setZoneStates(page, 'offline')
+    await drag(page, 'desktop-app-files', { x: lastColumn.x, y: lastRow.y })
+    await expect.poll(async () => (await center(page, 'desktop-app-files')).y).toBeCloseTo(lastRow.y, 0)
+    const kept = await savedCells(page, 'desktop', 'Files.lnk')
+    await otherDeviceWrites(page, 'pc', 'layout', { desktop: elsewhere('MessageHub.lnk', 0).map((item) => (item.id === 'Files.lnk' ? { ...item, page: 1, x: 1, y: 0 } : item)) })
+    await setZoneStates(page, null)
+    await backOnline(page)
+    await expect(notice).toBeVisible()
+    await notice.getByTestId('desktop-session-keep-local').click()
+    await expect(notice).toHaveCount(0)
+    await expect.poll(async () => (await arranged(page, 'pc'))!.desktop!.find((item) => item.id === 'Files.lnk')).toMatchObject(kept!)
+    expect((await center(page, 'desktop-app-files')).y).toBeCloseTo(lastRow.y, 0)
+    await page.reload()
+    await expect.poll(async () => (await center(page, 'desktop-app-files')).y).toBeCloseTo(lastRow.y, 0)
+    await expect(notice).toHaveCount(0)
+  })
+
+  async function picture(page: Page, name: string, color: string) {
+    const base64 = await page.evaluate((fill) => {
+      const canvas = document.createElement('canvas')
+      canvas.width = 640
+      canvas.height = 400
+      const context = canvas.getContext('2d')!
+      context.fillStyle = fill
+      context.fillRect(0, 0, 640, 400)
+      return canvas.toDataURL('image/png').split(',')[1]
+    }, color)
+    return { name, mimeType: 'image/png', buffer: Buffer.from(base64, 'base64') }
+  }
+
+  async function choosePicture(page: Page, name: string, color: string) {
+    await page.getByTestId('settings-wallpaper-choose').click()
+    await pickLocal(page, await picture(page, name, color))
+    await expect(page.getByTestId('settings-wallpaper-status')).toContainText(name)
+    await expect(page.getByTestId('desktop-background').locator('.desktop-wallpaper-image')).toHaveCSS('background-image', /^url\("blob:/)
+  }
+
+  const ownSwitch = (page: Page, field: 'wallpaper' | 'iconSize') => page.getByTestId(`settings-own-${field}`).locator('input')
+  const pictureOf = async (page: Page, type: 'phone' | 'pad' | 'pc') =>
+    (await accountDeviceState<{ wallpaper?: { image?: { name?: string } } }>(page, type, 'appearance'))?.wallpaper?.image?.name
+
+  test('each kind of device can have a picture and icon size of its own, and every picture still in use is kept', async ({ page }) => {
+    await page.goto('/?scenario=normal')
+    await expect(() => expectDefaultShortcuts(page)).toPass({ timeout: 5000 })
+    await openAppearance(page)
+    const accountPicture = () => page.evaluate(() => JSON.parse(localStorage.getItem('buckyos.mock.desktop-state.appearance') ?? '{}').wallpaper?.image?.name)
+    await choosePicture(page, 'everywhere.png', '#224466')
+    await expect.poll(accountPicture).toBe('everywhere.png')
+    expect(await accountDeviceState(page, 'pc', 'appearance')).toBeNull()
+
+    for (const [type, color] of [['pc', '#662244'], ['pad', '#446622'], ['phone', '#664422']] as const) {
+      await page.getByTestId('settings-device-type').selectOption(type)
+      await expect(page.getByTestId('desktop-workspace')).toHaveAttribute('data-device-type', type)
+      await expect(page.getByTestId('settings-wallpaper-status')).toContainText('everywhere.png')
+      await expect(ownSwitch(page, 'wallpaper')).not.toBeChecked()
+      await ownSwitch(page, 'wallpaper').check()
+      await choosePicture(page, `${type}.png`, color)
+      await expect.poll(() => pictureOf(page, type)).toBe(`${type}.png`)
+    }
+    expect(await accountPicture()).toBe('everywhere.png')
+
+    await choosePicture(page, 'phone-2.png', '#111111')
+    await choosePicture(page, 'phone-3.png', '#222222')
+    await choosePicture(page, 'phone-4.png', '#333333')
+    await expect.poll(() => pictureOf(page, 'phone')).toBe('phone-4.png')
+
+    await page.evaluate(() => {
+      for (const key of Object.keys(localStorage)) if (!key.startsWith('buckyos.mock.')) localStorage.removeItem(key)
+    })
+    await page.reload()
+    await expect(page.getByTestId('desktop-background').locator('.desktop-wallpaper-image')).toHaveCSS('background-image', /^url\("blob:/)
+    await openAppearance(page)
+    await expect(page.getByTestId('settings-wallpaper-status')).toContainText('pc.png')
+    for (const type of ['pad', 'phone'] as const) {
+      await page.getByTestId('settings-device-type').selectOption(type)
+      await expect(page.getByTestId('settings-wallpaper-status')).toContainText(type === 'phone' ? 'phone-4.png' : 'pad.png')
+      await expect(page.getByTestId('desktop-background').locator('.desktop-wallpaper-image')).toHaveCSS('background-image', /^url\("blob:/)
+      await expect(ownSwitch(page, 'wallpaper')).toBeChecked()
+    }
+
+    await ownSwitch(page, 'wallpaper').uncheck()
+    await expect(page.getByTestId('settings-wallpaper-status')).toContainText('everywhere.png')
+    await expect(page.getByTestId('desktop-background').locator('.desktop-wallpaper-image')).toHaveCSS('background-image', /^url\("blob:/)
+    await expect.poll(() => pictureOf(page, 'phone')).toBeUndefined()
+    expect(await pictureOf(page, 'pad')).toBe('pad.png')
+
+    await expect(ownSwitch(page, 'iconSize')).not.toBeChecked()
+    await ownSwitch(page, 'iconSize').check()
+    await page.getByTestId('settings-icon-size').selectOption('large')
+    await expect.poll(async () => (await accountDeviceState<{ iconSize?: string }>(page, 'phone', 'appearance'))?.iconSize).toBe('large')
+    expect(await page.evaluate(() => JSON.parse(localStorage.getItem('buckyos.mock.desktop-state.appearance') ?? '{}').iconSize)).not.toBe('large')
+    await page.getByTestId('settings-device-type').selectOption('auto')
+    await expect(page.getByTestId('settings-icon-size')).not.toHaveValue('large')
+    await expect(page.getByTestId('settings-wallpaper-status')).toContainText('pc.png')
+  })
+
+  test('restoring the layout and adding back default items are two things, and a reset stays when an older device comes back', async ({ page }) => {
+    await page.goto('/?scenario=normal')
+    await expect(() => expectDefaultShortcuts(page)).toPass({ timeout: 5000 })
+    const lastColumn = await center(page, 'desktop-app-my-network')
+    const lastRow = await center(page, 'desktop-app-users-agents')
+    await page.getByTestId('desktop-app-agent-browser').click({ button: 'right' })
+    await page.getByTestId('desktop-menu-remove').click()
+    await expect(page.getByTestId('desktop-remove-dialog')).toContainText('It is removed from the desktop of all your devices. The app itself stays.')
+    await page.getByTestId('desktop-remove-confirm').click()
+    await expect(page.getByTestId('desktop-app-agent-browser')).toHaveCount(0)
+    await expect(page.getByTestId('desktop-remove-dialog')).toHaveCount(0)
+    await drag(page, 'desktop-app-messagehub', { x: lastColumn.x, y: lastRow.y })
+    await expect.poll(async () => (await arranged(page, 'pc'))?.desktop?.length).toBeGreaterThan(0)
+    await otherDeviceWrites(page, 'pad', 'layout', { reset: 0, desktop: [{ id: 'Files.lnk', type: 'app', page: 0, x: 3, y: 3 }] })
+
+    await openAppearance(page)
+    await page.getByTestId('settings-restore-desktop').click()
+    const dialog = page.getByTestId('settings-restore-desktop-dialog')
+    await expect(dialog).toContainText('Restore the default PC layout?')
+    await expect(dialog).toContainText('on every PC you use')
+    await page.getByTestId('settings-restore-desktop-confirm').click()
+    await expect(page.getByTestId('settings-restore-desktop-note')).toHaveText(LAYOUT_RESTORED)
+    await expect.poll(() => arranged(page, 'pc')).toEqual({ v: 1, reset: 1, why: 'restore' })
+    expect((await arranged(page, 'pad'))?.desktop).toEqual([{ id: 'Files.lnk', type: 'app', page: 0, x: 3, y: 3 }])
+    await expect(page.getByTestId('desktop-app-agent-browser')).toHaveCount(0)
+    expect(Object.keys(await folderEntries(page))).not.toContain('Agent Browser.lnk')
+    await expect(page.getByTestId('window-settings')).toBeVisible()
+
+    await page.getByTestId('settings-restore-items').click()
+    await expect(page.getByTestId('settings-restore-items-dialog')).toContainText('Nothing you added is removed.')
+    await page.getByTestId('settings-restore-items-confirm').click()
+    await expect(page.getByTestId('settings-restore-items-note')).toHaveText('Added back 1 default items.')
+    await expect(page.getByTestId('desktop-app-agent-browser')).toBeAttached()
+    await page.getByTestId('settings-restore-items').click()
+    await page.getByTestId('settings-restore-items-confirm').click()
+    await expect(page.getByTestId('settings-restore-items-note')).toHaveText('All default items are on the desktop already.')
+    await page.getByTestId('window-settings').getByRole('button', { name: 'Close' }).click()
+    await expect(() => expectDefaultShortcuts(page)).toPass({ timeout: 5000 })
+
+    await drag(page, 'desktop-app-messagehub', { x: lastColumn.x, y: lastRow.y })
+    await expect.poll(async () => (await arranged(page, 'pc'))?.desktop?.length).toBeGreaterThan(0)
+    await setZoneStates(page, 'offline')
+    const filesBefore = await savedCells(page, 'desktop', 'Files.lnk')
+    await drag(page, 'desktop-app-files', { x: lastColumn.x, y: (await center(page, 'desktop-app-agent-guide')).y })
+    await expect.poll(() => savedCells(page, 'desktop', 'Files.lnk')).not.toEqual(filesBefore)
+    await otherDeviceWrites(page, 'pc', 'layout', { reset: 2, why: 'restore' }, true)
+    await setZoneStates(page, null)
+    await backOnline(page)
+    await expect(() => expectDefaultShortcuts(page)).toPass({ timeout: 5000 })
+    expect(await arranged(page, 'pc')).toEqual({ v: 1, reset: 2, why: 'restore' })
+    await expect(page.getByTestId('desktop-session-conflict-layout')).toHaveCount(0)
+    await page.reload()
+    await expect(() => expectDefaultShortcuts(page)).toPass({ timeout: 5000 })
+    expect(await arranged(page, 'pc')).toEqual({ v: 1, reset: 2, why: 'restore' })
+  })
+
+  test('another kind of device shows its own desktop; a change not sent yet goes to the kind it was made for', async ({ page, context }) => {
+    await page.goto('/?scenario=normal')
+    await expect(() => expectDefaultShortcuts(page)).toPass({ timeout: 5000 })
+    await otherDeviceWrites(page, 'pad', 'taskbar', { apps: ['files', 'diagnostics'] })
+    await setZoneStates(page, 'offline')
+    await pinTaskbar(page)
+    await openAppearance(page)
+    const settings = page.getByTestId('window-settings')
+    await settings.evaluate((element) => element.setAttribute('data-kept', '1'))
+    await expect(page.getByTestId('settings-device-desktop')).toContainText('Detected as a PC.')
+    await setZoneStates(page, null)
+
+    await page.getByTestId('settings-device-type').selectOption('pad')
+    await expect(page.getByTestId('desktop-workspace')).toHaveAttribute('data-device-type', 'pad')
+    await expect(page.getByTestId('settings-device-desktop')).toContainText('You chose Pad. Only this device remembers it.')
+    await expect(settings).toHaveAttribute('data-kept', '1')
+    await expect(page.getByTestId('taskbar-app-diagnostics')).toBeAttached()
+    await expect(page.getByTestId('desktop-taskbar')).toHaveAttribute('data-pinned', 'false')
+    await expect.poll(() => accountDeviceState(page, 'pc', 'taskbar')).toEqual({ v: 1, pinned: true })
+    expect(await accountDeviceState(page, 'pad', 'taskbar')).toEqual({ v: 1, apps: ['files', 'diagnostics'] })
+    await expect(syncState(page)).toHaveAttribute('data-state', 'synced')
+
+    await page.reload()
+    await expect(page.getByTestId('desktop-workspace')).toHaveAttribute('data-device-type', 'pad')
+    await expect(page.getByTestId('taskbar-app-diagnostics')).toBeAttached()
+    expect(await page.evaluate(() => Object.keys(localStorage).filter((key) => key.startsWith('buckyos.mock.') && key.includes('device-type')))).toEqual([])
+
+    const standalone = await context.newPage()
+    await standalone.goto('/app/settings/appearance')
+    await expect(standalone.getByTestId('settings-device-type')).toHaveValue('pad')
+    await standalone.getByTestId('settings-restore-desktop').click()
+    await expect(standalone.getByTestId('settings-restore-desktop-dialog')).toContainText('Restore the default Pad layout?')
+    await standalone.getByTestId('settings-restore-desktop-confirm').click()
+    await expect(standalone.getByTestId('settings-restore-desktop-note')).toHaveText('The Pad desktop is back in the default arrangement.')
+    await expect.poll(() => arranged(standalone, 'pad')).toEqual({ v: 1, reset: 1, why: 'restore' })
+    expect(await arranged(standalone, 'pc')).toBeNull()
+
+    await standalone.getByTestId('settings-device-type').selectOption('auto')
+    await expect(page.getByTestId('desktop-workspace')).toHaveAttribute('data-device-type', 'pc')
+    await expect(page.getByTestId('desktop-taskbar')).toHaveAttribute('data-pinned', 'true')
+    await expect(page.getByTestId('taskbar-app-diagnostics')).toHaveCount(0)
+  })
+
+  const oldLayout = (x: number, y: number) => JSON.stringify({
+    version: 1, formFactor: 'desktop',
+    pages: [{ id: 'desktop-page-1', items: [{ id: 'MessageHub.lnk', type: 'app', appId: 'messagehub', x, y, w: 1, h: 1 }] }],
+  })
+
+  test('an arrangement this browser kept before desktops followed the account starts the desktop of its kind, once', async ({ page, browser }) => {
+    await page.addInitScript(([key, layout]) => {
+      if (window.localStorage.getItem(key) === null && !window.localStorage.getItem('old-layout-set')) window.localStorage.setItem(key, layout)
+      window.localStorage.setItem('old-layout-set', '1')
+    }, [layoutStorageKey('desktop', 'alice'), oldLayout(8, 4)] as const)
+    await seedDefaultDesktopWith(page, {})
+    await page.goto('/?scenario=normal')
+    await expect(page.getByTestId('desktop-app-messagehub')).toBeVisible()
+    await expect.poll(async () => (await arranged(page, 'pc'))?.desktop?.find((item) => item.id === 'MessageHub.lnk')).toMatchObject({ page: 0, x: 8, y: 4 })
+    await expect.poll(() => savedCells(page, 'desktop', 'MessageHub.lnk')).toMatchObject({ x: 8, y: 4 })
+    expect(await page.evaluate((key) => window.localStorage.getItem(key), layoutStorageKey('desktop', 'alice'))).not.toBeNull()
+    expect(await arranged(page, 'pad')).toBeNull()
+    const writes = await stateWrites(page, 'pc', 'layout')
+
+    const second = await anotherDevice(browser, page, DEVICES.pc)
+    await second.addInitScript(([key, layout]) => window.localStorage.setItem(key, layout), [layoutStorageKey('desktop', 'alice'), oldLayout(5, 2)] as const)
+    await second.goto('/?scenario=normal')
+    await expect.poll(() => savedCells(second, 'desktop', 'MessageHub.lnk')).toMatchObject({ x: 8, y: 4 })
+    await second.reload()
+    await expect.poll(() => savedCells(second, 'desktop', 'MessageHub.lnk')).toMatchObject({ x: 8, y: 4 })
+    expect(await stateWrites(second, 'pc', 'layout')).toBe(writes)
+    await second.context().close()
+  })
+
+  test('a Zone on an older system is read but not written; the change waits on this device', async ({ page }) => {
+    await page.addInitScript(() => {
+      if (window.sessionStorage.getItem('old-zone-set')) return
+      window.sessionStorage.setItem('old-zone-set', '1')
+      window.localStorage.setItem('buckyos.mock.desktop-state-mode', 'legacy')
+    })
+    await page.goto('/?scenario=normal')
+    await expect(() => expectDefaultShortcuts(page)).toPass({ timeout: 5000 })
+    await pinTaskbar(page)
+    await openAppearance(page)
+    await expect(syncState(page)).toHaveAttribute('data-state', 'local')
+    await expect(syncState(page)).toContainText('This Zone runs an older system that cannot sync the desktop yet.')
+    expect(await accountDeviceState(page, 'pc', 'taskbar')).toBeNull()
+    await page.reload()
+    await expect(page.getByTestId('desktop-taskbar')).toHaveAttribute('data-pinned', 'true')
+    expect(await accountDeviceState(page, 'pc', 'taskbar')).toBeNull()
+
+    await setZoneStates(page, null)
+    await backOnline(page)
+    await expect.poll(() => accountDeviceState(page, 'pc', 'taskbar')).toEqual({ v: 1, pinned: true })
+    await openAppearance(page)
+    await expect(syncState(page)).toHaveAttribute('data-state', 'synced')
+  })
+
+  test('a Desktop folder that cannot be read comes back without a reload, and what stood in for it is not saved', async ({ page }) => {
+    await page.route(/\/src\/api\/desktop_items\.ts$/, (route) => route.fulfill({
+      contentType: 'text/javascript',
+      body: `export * from '/src/api/desktop_items.ts?folder-original'
+        import { listDesktopFolder as original } from '/src/api/desktop_items.ts?folder-original'
+        export async function listDesktopFolder(seed) {
+          if (window.localStorage.getItem('test.desktop-folder-down')) throw new Error('network')
+          return original(seed)
+        }`,
+    }))
+    await seedDesktopFolder(page, { Files: 'files', Preferences: 'settings', Gone: 'not-installed-any-more' })
+    await seedDeviceState(page, 'layout', { desktop: [{ id: 'Gone.lnk', type: 'app', page: 0, x: 6, y: 3 }, { id: 'Files.lnk', type: 'app', page: 0, x: 2, y: 2 }] })
+    await page.addInitScript(() => {
+      if (window.sessionStorage.getItem('folder-down-set')) return
+      window.sessionStorage.setItem('folder-down-set', '1')
+      window.localStorage.setItem('test.desktop-folder-down', '1')
+    })
+    const personal = ['Files.lnk', 'Gone.lnk', 'Preferences.lnk']
+    const savedAtFirst = await (async () => {
+      await page.goto('/?scenario=normal')
+      return arranged(page, 'pc')
+    })()
+
+    const notice = page.getByTestId('desktop-folder-notice')
+    await expect(notice).toHaveAttribute('data-state', 'temporary')
+    await expect(notice).toContainText('These are the default items, and what you change here is not saved.')
+    await expect(page.getByTestId('desktop-app-messagehub')).toBeVisible()
+    const lastColumn = await center(page, 'desktop-app-my-network')
+    const lastRow = await center(page, 'desktop-app-users-agents')
+    await drag(page, 'desktop-app-messagehub', { x: lastColumn.x, y: lastRow.y })
+    await page.getByTestId('desktop-app-files').click({ button: 'right' })
+    await expect(page.getByTestId('desktop-menu-remove')).toHaveAttribute('aria-disabled', 'true')
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(900)
+    expect(await arranged(page, 'pc')).toEqual(savedAtFirst)
+    expect(Object.keys(await folderEntries(page)).sort()).toEqual(personal)
+
+    await page.evaluate(() => window.localStorage.removeItem('test.desktop-folder-down'))
+    await notice.getByTestId('desktop-folder-retry').click()
+    await expect(notice).toHaveCount(0)
+    await expect.poll(() => itemIds(page)).toEqual(['Files.lnk', 'Preferences.lnk'])
+    expect(await savedCells(page, 'desktop', 'Files.lnk')).toMatchObject({ x: 2, y: 2 })
+    expect(await arranged(page, 'pc')).toEqual(savedAtFirst)
+
+    const target = await center(page, 'desktop-app-settings')
+    await drag(page, 'desktop-app-files', { x: target.x + 300, y: target.y + 200 })
+    await expect.poll(() => stateWrites(page, 'pc', 'layout')).toBeGreaterThan(1)
+    expect((await arranged(page, 'pc'))!.desktop!.find((item) => item.id === 'Gone.lnk')).toEqual({ id: 'Gone.lnk', type: 'app', page: 0, x: 6, y: 3 })
+    const moved = await savedCells(page, 'desktop', 'Files.lnk')
+
+    await page.evaluate(() => window.localStorage.setItem('test.desktop-folder-down', '1'))
+    await page.reload()
+    await expect(notice).toHaveAttribute('data-state', 'cached')
+    await expect(notice).toContainText('This is the desktop as it was last time')
+    await expect.poll(() => itemIds(page)).toEqual(['Files.lnk', 'Preferences.lnk'])
+    expect(await savedCells(page, 'desktop', 'Files.lnk')).toEqual(moved)
+    await page.getByTestId('desktop-app-files').click({ button: 'right' })
+    await expect(page.getByTestId('desktop-menu-remove')).toHaveAttribute('aria-disabled', 'true')
+    await page.keyboard.press('Escape')
+    await expect(page.locator('[data-testid^="desktop-menu-"]')).toHaveCount(0)
+    await drag(page, 'desktop-app-settings', { x: target.x + 500, y: target.y + 300 })
+    await expect.poll(async () => (await arranged(page, 'pc'))!.desktop!.some((item) => item.id === 'Preferences.lnk' && item.x !== undefined)).toBe(true)
+    expect((await arranged(page, 'pc'))!.desktop!.find((item) => item.id === 'Gone.lnk')).toEqual({ id: 'Gone.lnk', type: 'app', page: 0, x: 6, y: 3 })
+
+    await page.evaluate(() => window.localStorage.removeItem('test.desktop-folder-down'))
+    await backOnline(page)
+    await expect(notice).toHaveCount(0)
+    expect(Object.keys(await folderEntries(page)).sort()).toEqual(personal)
   })
 })

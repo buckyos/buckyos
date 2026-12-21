@@ -1,5 +1,5 @@
 import { Button, Dialog, DialogActions, DialogContent, DialogTitle, Slider, TextField } from '@mui/material'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useI18n } from '../../../i18n/provider'
 import { useSettingsSnapshot, useSettingsStore } from '../hooks/use-settings-store'
 import { Section } from '../components/shared/Section'
@@ -11,6 +11,12 @@ import type { AppContentLoaderProps } from '../../types'
 import type { GridDensity } from '../../../models/layout'
 import type { SupportedLocale, SystemPreferencesInput, ThemeMode } from '../../../models/ui'
 import { useDesktopUIStore, useDesktopUISnapshot } from '../../../models/DesktopUIDataModel'
+import { SessionConflict } from '../../../desktop/session/DesktopNotices'
+import { deviceTypes, useDeviceType, type DeviceTypeChoice } from '../../../desktop/session/deviceType'
+import { deviceTypeStore, useDesktopSession } from '../../../desktop/session/store'
+import type { HeldReason } from '../../../desktop/session/sync'
+import { OwnLook } from '../components/OwnLook'
+import { deviceTypeNames, useDeviceTypeName } from '../../../desktop/session/typeName'
 
 const mobileFeedLabels: Record<MobileFeed, string> = { homestation: 'HomeStation', activity: 'All activity' }
 
@@ -73,45 +79,142 @@ function OpacitySlider({
   )
 }
 
-/** Puts this device's desktop items back in the default arrangement, after a confirmation (it replaces the arrangement). */
-function RestoreDesktop() {
+const heldText: Record<HeldReason, [string, string]> = {
+  server: ['settings.desktop.sync.server', 'This Zone runs an older system that cannot sync the desktop yet.'],
+  format: ['settings.desktop.sync.format', 'Another device saved this with a newer version. Update this device to sync again.'],
+  size: ['settings.desktop.sync.size', 'There are too many items on the desktop to sync their arrangement.'],
+}
+
+function DeviceDesktop() {
   const { t } = useI18n()
-  const desktop = useDesktopUIStore()
+  const { choice, source, remembered } = useDeviceType(deviceTypeStore)
+  const type = useDeviceTypeName()
+  const { scope, status } = useDesktopSession()
+  const sourceText = !remembered
+    ? t('settings.desktop.device.notKept', 'This browser could not remember your choice; it lasts until the page is closed.')
+    : source === 'manual'
+      ? t('settings.desktop.device.manual', 'You chose {{type}}. Only this device remembers it.', { type })
+      : source === 'host'
+        ? t('settings.desktop.device.host', 'The BuckyOS app says this is a {{type}}.', { type })
+        : t('settings.desktop.device.detected', 'Detected as a {{type}}.', { type })
+  return (
+    <div className="mb-4 space-y-2" data-testid="settings-device-desktop" data-device-type={deviceTypeStore.getSnapshot().type}>
+      <TextField
+        select
+        size="small"
+        className="w-full sm:w-1/2"
+        label={t('settings.desktop.device', 'This device uses the desktop of')}
+        helperText={`${sourceText} ${t('settings.desktop.device.shared', 'Devices of one kind share how the desktop is arranged.')}`}
+        value={choice}
+        onChange={(event) => deviceTypeStore.choose(event.target.value as DeviceTypeChoice)}
+        SelectProps={{ native: true }}
+        inputProps={{ 'data-testid': 'settings-device-type' }}
+      >
+        <option value="auto">{t('settings.desktop.device.auto', 'Automatic')}</option>
+        {deviceTypes.map((value) => (
+          <option key={value} value={value}>{t(`settings.desktop.device.${value}`, deviceTypeNames[value])}</option>
+        ))}
+      </TextField>
+      {scope ? (
+        <div className="space-y-1 text-sm leading-6" data-testid="settings-desktop-sync" data-state={status.state}>
+          <p style={{ color: status.state === 'synced' ? 'var(--cp-muted)' : 'var(--cp-text)' }} role="status">
+            {status.state === 'synced'
+              ? t('settings.desktop.sync.synced', 'Synced')
+              : status.state === 'conflict'
+                ? t('settings.desktop.sync.conflict', 'Needs your choice')
+                : t('settings.desktop.sync.local', 'Saved on this device only')}
+            {status.state === 'local' ? ` · ${status.held ? t(...heldText[status.held]) : t('settings.desktop.sync.later', 'It is sent as soon as the Zone can be reached.')}` : ''}
+          </p>
+          {status.stored ? null : (
+            <p style={{ color: 'var(--cp-warning)' }} role="alert">
+              {t('settings.desktop.sync.storage', 'This browser could not keep the change. Leave this page open until it is synced.')}
+            </p>
+          )}
+          {status.conflicts.map((key) => <SessionConflict key={key} stateKey={key} />)}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function ConfirmedAction({ testId, label, hint, title, detail, action, run }: {
+  testId: string
+  label: string
+  hint: string
+  title: string
+  detail: string
+  action: string
+  run: () => Promise<string | null>
+}) {
+  const { t } = useI18n()
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [restored, setRestored] = useState(false)
-  const restore = async () => {
+  const [done, setDone] = useState<string | null>(null)
+  const confirm = async () => {
     setBusy(true)
-    const restored = await desktop.restoreDefaults()
+    const result = await run()
     setBusy(false)
     setConfirming(false)
-    setRestored(restored)
+    setDone(result)
   }
   return (
     <div className="mt-4 space-y-2">
-      <Button size="small" variant="outlined" disabled={busy} onClick={() => setConfirming(true)} data-testid="settings-restore-desktop">
-        {t('settings.appearance.restoreDesktop', 'Restore default desktop')}
+      <Button size="small" variant="outlined" disabled={busy} onClick={() => setConfirming(true)} data-testid={testId}>
+        {label}
       </Button>
-      <p className="text-xs leading-5" style={{ color: 'var(--cp-muted)' }} role={restored ? 'status' : undefined} data-testid="settings-restore-desktop-note">
-        {restored
-          ? t('settings.appearance.restoreDesktopDone', 'The desktop is back in the default arrangement.')
-          : t('settings.appearance.restoreDesktopHint', 'Puts the icons and widgets on this device back in the default arrangement and adds back the default ones you removed. Nothing you added is removed.')}
+      <p className="text-xs leading-5" style={{ color: 'var(--cp-muted)' }} role={done ? 'status' : undefined} data-testid={`${testId}-note`}>
+        {done ?? hint}
       </p>
-      <Dialog open={confirming} onClose={busy ? undefined : () => setConfirming(false)} fullWidth maxWidth="xs" data-testid="settings-restore-desktop-dialog">
-        <DialogTitle>{t('settings.appearance.restoreDesktopConfirm', 'Restore the default desktop?')}</DialogTitle>
+      <Dialog open={confirming} onClose={busy ? undefined : () => setConfirming(false)} fullWidth maxWidth="xs" data-testid={`${testId}-dialog`}>
+        <DialogTitle>{title}</DialogTitle>
         <DialogContent>
-          <p className="text-sm leading-6" style={{ color: 'var(--cp-muted)' }}>
-            {t('settings.appearance.restoreDesktopDetail', 'The way you arranged the desktop on this device will be replaced. Other devices keep their arrangement.')}
-          </p>
+          <p className="text-sm leading-6" style={{ color: 'var(--cp-muted)' }}>{detail}</p>
         </DialogContent>
         <DialogActions>
           <Button variant="text" disabled={busy} onClick={() => setConfirming(false)}>{t('common.cancel', 'Cancel')}</Button>
-          <Button variant="contained" disabled={busy} onClick={() => void restore()} data-testid="settings-restore-desktop-confirm">
-            {t('settings.appearance.restoreDesktopAction', 'Restore')}
+          <Button variant="contained" disabled={busy} onClick={() => void confirm()} data-testid={`${testId}-confirm`}>
+            {action}
           </Button>
         </DialogActions>
       </Dialog>
     </div>
+  )
+}
+
+function RestoreDesktop() {
+  const { t } = useI18n()
+  const desktop = useDesktopUIStore()
+  const type = useDeviceTypeName()
+  const { scope } = useDesktopSession()
+  return (
+    <>
+      {scope ? (
+        <ConfirmedAction
+          testId="settings-restore-desktop"
+          label={t('settings.desktop.restoreLayout', 'Restore the default {{type}} layout', { type })}
+          hint={t('settings.desktop.restoreLayoutHint', 'Puts the icons and widgets of your {{type}} desktop back in the default arrangement, on every {{type}} you use. Other kinds of devices, the items on the desktop and open windows stay as they are.', { type })}
+          title={t('settings.desktop.restoreLayoutConfirm', 'Restore the default {{type}} layout?', { type })}
+          detail={t('settings.desktop.restoreLayoutHint', 'Puts the icons and widgets of your {{type}} desktop back in the default arrangement, on every {{type}} you use. Other kinds of devices, the items on the desktop and open windows stay as they are.', { type })}
+          action={t('settings.appearance.restoreDesktopAction', 'Restore')}
+          run={async () => (desktop.restoreLayout() ? t('settings.desktop.restoreLayoutDone', 'The {{type}} desktop is back in the default arrangement.', { type }) : null)}
+        />
+      ) : null}
+      <ConfirmedAction
+        testId="settings-restore-items"
+        label={t('settings.desktop.restoreItems', 'Add back missing default items')}
+        hint={t('settings.desktop.restoreItemsHint', 'Puts the default shortcuts and widgets you removed back into the Desktop folder. They appear on the desktop of all your devices. Nothing you added is removed.')}
+        title={t('settings.desktop.restoreItemsConfirm', 'Add back the missing default items?')}
+        detail={t('settings.desktop.restoreItemsHint', 'Puts the default shortcuts and widgets you removed back into the Desktop folder. They appear on the desktop of all your devices. Nothing you added is removed.')}
+        action={t('settings.desktop.restoreItemsAction', 'Add back')}
+        run={async () => {
+          const added = await desktop.restoreMissingItems()
+          if (added === null) return null
+          return added
+            ? t('settings.desktop.restoreItemsDone', 'Added back {{count}} default items.', { count: added })
+            : t('settings.desktop.restoreItemsNone', 'All default items are on the desktop already.')
+        }}
+      />
+    </>
   )
 }
 
@@ -123,6 +226,9 @@ export function AppearancePage({ appProps }: AppearancePageProps) {
   const { layoutState } = useDesktopUISnapshot()
   const hasSystemInfo = layoutState?.pages.some((page) => page.items.some((item) => item.type === 'widget' && item.widgetType === 'system-info'))
   const save = (patch: Partial<SystemPreferencesInput>) => appProps.onSaveSettings({ ...currentPreferences(appProps, preferredLocale), ...patch })
+  useEffect(() => {
+    void desktop.loadDesktopFolder()
+  }, [desktop])
 
   return (
     <div className="space-y-4" data-testid="settings-appearance-page">
@@ -164,6 +270,7 @@ export function AppearancePage({ appProps }: AppearancePageProps) {
       <WallpaperSection pageCount={appProps.layoutState.pages.length} />
 
       <Section title={t('settings.appearance.desktop', 'Desktop')}>
+        <DeviceDesktop />
         <div className="mb-4 space-y-2">
           <Button
             size="small"
@@ -194,6 +301,9 @@ export function AppearancePage({ appProps }: AppearancePageProps) {
             </option>
           ))}
         </TextField>
+        <div className="mt-2">
+          <OwnLook field="iconSize" />
+        </div>
         <RestoreDesktop />
       </Section>
 

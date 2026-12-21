@@ -37,7 +37,7 @@ system-config KV（不另开 RDB Instance）：记录里只存 ObjId 或 `(bucke
 
 | bucket_id | kind / data_policy | key | 值 | 谁 pin / 何时解绑 |
 | --- | --- | --- | --- | --- |
-| `user/control-panel/{user}/wallpapers` | `data` / `app_data`，`quota_mib` 128 | `{sha256[..32]}.{jpg\|png\|gif\|webp\|avif}` | 图片 FileObject（浏览器 `PUT /bucket/v1/...` 直传） | 桶绑定；Desktop 上传后只留最新 3 张（含当前），其余由前端 `bucket.delete` |
+| `user/control-panel/{user}/wallpapers` | `data` / `app_data`，`quota_mib` 128 | `{sha256[..32]}.{jpg\|png\|gif\|webp\|avif}` | 图片 FileObject（浏览器 `PUT /bucket/v1/...` 直传） | 桶绑定；Desktop 上传后只留最新 3 张（含当前）和仍被某类设备的桌面引用的，其余由前端 `bucket.delete` |
 | `zone/control-panel/_/agent_templates` | `data` / `app_data` | `{owner}/{app_id}/{pikg_digest}.pikg` | 模板 PIKG FileObject（从 staging 绑定，不复制字节） | 桶绑定；新版本登记成功后解绑旧 key |
 | `zone/control-panel/_/packages` | `data` / `app_data` | `{owner}/{app_id}/{version}/{content_id}` | 包 payload：包裹 content chunk / ChunkList 的 FileObject（名为 `{sub_pkg}.tar.gz`），或 payload 本身就是 FileObject | 桶绑定；Acquire 结束绑定已下载内容，Prepare 物化 PIKG 后绑定全部；升级 Activate 成功后解绑其它版本；卸载解绑全部 |
 | `zone/control-panel/_/package_objects` | `object` / `app_data` | `{owner}/{app_id}/{version}/{obj_id}` | AppDoc（在库时）与 Package Meta 对象 | 同上 |

@@ -148,7 +148,13 @@ export function WebAppFramePanel({ app, windowId, launch: requested, themeMode, 
       unregister(); appFrames.delete(windowId); frame.dispose(); transfer.dispose(); host.current = undefined; setHeader({})
     }
   }, [origin, frameUrl, windowId, app.id, app.appInstanceId, app.isStaticWeb, nonce, payload?.handlerKey, chromeStore, retry])
-  useEffect(() => { if (formFactor === 'mobile') host.current?.setInsets(windowInsets) }, [formFactor, windowInsets])
+  const toldInsets = useRef(false)
+  useEffect(() => {
+    host.current?.update({ formFactor })
+    if (formFactor !== 'mobile' && !toldInsets.current) return
+    toldInsets.current = formFactor === 'mobile'
+    host.current?.setInsets(windowInsets)
+  }, [formFactor, windowInsets])
   useEffect(() => { host.current?.update({ theme: { mode: themeMode, accent }, locale }); host.current?.send('frame.themeChanged', { mode: themeMode, accent }); host.current?.send('frame.localeChanged', { locale }) }, [themeMode, accent, locale])
   // A click inside the (cross-origin) iframe never reaches the shell document, so the window
   // container's pointer handling cannot raise this window. What the shell does observe is that
