@@ -6979,6 +6979,7 @@
   "usersAgents.userStatus.pending-invitation": "待ち受け中の招待",
   "usersAgents.userStatus.suspended": "停止",
   "webFrame.forceClose": "アプリが応答していません。強制的に終了しますか？",
+  "webFrame.reopen": "アプリを開き直す",
   "webFrame.unableToOpen": "{{app}}を開けません",
   "widgets.clock": "時計",
   "widgets.editNote": "ノートの編集",

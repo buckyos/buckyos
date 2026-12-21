@@ -118,6 +118,7 @@ const messages = {
   "studio.manifest": ["Manifest", "清单"],
   "studio.rule": ["Rule", "规则"],
   "webFrame.forceClose": ["App is not responding. Force close?", "应用无响应，是否强制关闭？"],
+  "webFrame.reopen": ["Reopen app", "重新打开应用"],
   "webFrame.unableToOpen": ["Unable to open {{app}}", "无法打开 {{app}}"],
 }
 

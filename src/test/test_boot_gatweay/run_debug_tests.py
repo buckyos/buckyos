@@ -27,6 +27,28 @@ AUTH_REJECTION_TOKENS = {
 }
 ROUTE_REJECTION_CASES = ("mixed_fields", "missing_owner", "mismatched_instance")
 SSO_SERVICE_PATHS = ("/sso_refresh", "/sso_logout", "/sso/did_callback")
+OLD_SCRIPT = "/assets/index-YBaQ49Va.js"
+API_PATH = "/kapi/control-panel/ping"
+STATIC_UPGRADE_CASES = (
+    ("public_entry", "node_gateway", "staticweb", "GET", OLD_SCRIPT, "public_static_app"),
+    ("public_query", "public_static_app", "staticweb", "GET", OLD_SCRIPT + "?v=1", "__static_public"),
+    ("public_head", "public_static_app", "staticweb", "HEAD", OLD_SCRIPT, "__static_public"),
+    ("public_post", "public_static_app", "staticweb", "POST", OLD_SCRIPT, "current"),
+    ("public_root", "public_static_app", "staticweb", "GET", "/", "current"),
+    ("public_new", "public_static_app", "staticweb", "GET", "/assets/index-HSGSPBTM.js", "current"),
+    ("public_disabled", "public_static_app", "staticweb", "GET", "/assets/disabled-AbCd1234.css", "current"),
+    ("public_suffix", "public_static_app", "staticweb", "GET", OLD_SCRIPT + ".map", "current"),
+    ("public_encoded", "public_static_app", "staticweb", "GET", OLD_SCRIPT.replace("Y", "%59"), "current"),
+    ("public_api", "node_gateway", "staticweb", "GET", API_PATH, "control-panel"),
+    ("other_instance", "public_static_app", "other", "GET", OLD_SCRIPT, "current"),
+    ("private_get", "node_gateway", "filebrowser", "GET", OLD_SCRIPT, "__static_private"),
+    ("private_head", "node_gateway", "filebrowser", "HEAD", OLD_SCRIPT, "__static_private"),
+    ("private_miss", "node_gateway", "filebrowser", "GET", "/assets/config.js", "current"),
+    ("private_post", "node_gateway", "filebrowser", "POST", OLD_SCRIPT, "current"),
+    ("private_no_cookie", "node_gateway", "filebrowser", "GET", OLD_SCRIPT, "login"),
+    ("private_wrong_owner", "node_gateway", "filebrowser", "GET", OLD_SCRIPT, "login"),
+    ("private_public_entry", "public_static_app", "filebrowser", "GET", OLD_SCRIPT, "reject"),
+)
 
 
 def resolve_buckyos_root() -> Path:
@@ -309,6 +331,58 @@ def run_sso_service_route_case(binary: Path, config: Path, path: str) -> bool:
     return True
 
 
+def run_static_upgrade_case(
+    binary: Path, config: Path, name: str, server: str, host: str, method: str, uri: str, expected: str
+) -> bool:
+    info = build_typical_node_gateway_info(remote_app=False)
+    apps = info["app_info"]
+    apps["other"] = {
+        **apps["staticweb"],
+        "app_instance_id": "staticweb@bob",
+        "app_owner_user_id": "bob",
+    }
+    del apps["filebrowser"]["node_id"], apps["filebrowser"]["port"]
+    apps["filebrowser"]["dir_pkg_id"] = "all.web.filebrowser.test.buckyos.io"
+    for app in (apps["staticweb"], apps["filebrowser"]):
+        app["static_server"] = "__web_" + app["access_mode"]
+        app["previous_static"] = {
+            "server": "__static_" + app["access_mode"],
+            "paths": {OLD_SCRIPT: True, "/assets/disabled-AbCd1234.css": False, API_PATH: True},
+        }
+
+    req = {
+        "method": method,
+        "host": f"{host}.test.buckyos.io",
+        "path": uri.partition("?")[0],
+        "uri": uri,
+    }
+    if name == "private_wrong_owner":
+        req["Cookie"] = f"buckyos_session_token={AUTH_REJECTION_TOKENS['wrong_owner']}"
+    elif host == "filebrowser" and name != "private_no_cookie":
+        authenticated = json.loads((SCRIPT_DIR / "req_app_local_ok.json").read_text(encoding="utf-8"))
+        req["Cookie"] = authenticated["input"]["REQ"]["Cookie"]
+    request = {"id": f"server:{server}:main", "input": {"REQ": req}}
+    with tempfile.TemporaryDirectory(prefix="boot-gateway-static-req-") as request_dir:
+        req_file = Path(request_dir) / f"req_static_{name}.json"
+        req_file.write_text(json.dumps(request), encoding="utf-8")
+        result = run_debug(binary, config, info, req_file)
+    if expected == "login":
+        check = control_matches({"return"}, expected_substring="/login?redirect_url=")
+    elif expected == "reject":
+        check = control_matches({"exit"}, exact_value="reject")
+    elif expected == "control-panel":
+        check = control_matches({"return", "exit"}, expected_substring="tcp:///127.0.0.1:10262")
+    else:
+        target = apps[host].get("static_server", apps[host]["dir_pkg_id"]) if expected == "current" else expected
+        check = control_matches({"return"}, exact_value=f"server {target}")
+    passed, message = check(result)
+    if not passed:
+        print(f"  FAIL req_static_{name}: {message}")
+        return False
+    print(f"  PASS req_static_{name}")
+    return True
+
+
 def build_node_gateway_info_for_case(case_name: str) -> dict:
     if case_name == "req_app_remote_via_routes_ok":
         info = build_typical_node_gateway_info(remote_app=True)
@@ -557,7 +631,12 @@ def main():
 
     print(f"Binary: {args.binary}")
     print(f"Config: {args.config}")
-    extra_cases = len(AUTH_REJECTION_TOKENS) + len(ROUTE_REJECTION_CASES) + len(SSO_SERVICE_PATHS)
+    extra_cases = (
+        len(AUTH_REJECTION_TOKENS)
+        + len(ROUTE_REJECTION_CASES)
+        + len(SSO_SERVICE_PATHS)
+        + len(STATIC_UPGRADE_CASES)
+    )
     print(f"Test cases: {len(req_files) + extra_cases}")
     print()
 
@@ -584,6 +663,12 @@ def main():
 
     for path in SSO_SERVICE_PATHS:
         if run_sso_service_route_case(args.binary, args.config, path):
+            passed += 1
+        else:
+            failed += 1
+
+    for case in STATIC_UPGRADE_CASES:
+        if run_static_upgrade_case(args.binary, args.config, *case):
             passed += 1
         else:
             failed += 1

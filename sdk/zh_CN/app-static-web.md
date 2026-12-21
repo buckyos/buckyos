@@ -264,6 +264,10 @@ npx buckyos --profile dv --session-token-file ./.dv-session-token --non-interact
 
 先加 `--dry-run` 可以确认这次是升级（`plan_use` 为 `UPGRADE`）。升级保留安装设置、主机名和数据。新版本声明了新权限时，要加 `--grant-new-permissions` 才会一并批准。
 
+建议保留 Vite 默认的带内容哈希的输出文件名，例如 `/assets/index-YBaQ49Va.js`。部署切换后，新打开的页面直接使用新版。已经取到旧首页的浏览器有约 5 分钟继续加载上一版的入口脚本、依赖分块和样式。网关只为同一主机入口、应用实例、访问模式和包名保留这项能力，且只覆盖 `assets/` 下能识别构建指纹、在新版中已不存在的 `.js`、`.mjs` 和 `.css` 文件。固定名称的 `main.js` 和 `sw.js` 不在范围内。
+
+如果旧脚本已不可用，可以在电脑窗口标题栏点击“重新打开应用”，在手机浏览器的 Desktop 中从“更多”菜单选择这项操作。重开会重新申请登录回调，保留浏览器已保存的草稿。应用有未保存的编辑时，可以通过关闭确认阻止重开。
+
 版本规则：
 
 - 同一版本、同样内容的包：视为已经装好，什么也不做；
@@ -294,7 +298,9 @@ npx buckyos --profile dv --session-token-file ./.dv-session-token --non-interact
 - `src/frame/control_panel/src/app_install_deployer.rs`：静态网页应用默认开放的 `www` 入口，安装参数合成运行配置
 - `src/kernel/buckyos-api/src/app_schema.rs`：主机名分配
 - `src/kernel/buckyos-api/src/app_doc.rs`：AppDoc 与 `service_config_tips` 的结构
-- `src/kernel/scheduler/src/system_config_agent.rs`：静态网页应用的网关入口（目录服务，没有路由回退）
+- `src/kernel/scheduler/src/system_config_agent.rs`：静态网页应用的网关入口
+- `src/kernel/node_daemon/src/static_web.rs`：升级时可继续加载的上一版资源
+- `src/frame/desktop/src/app/web-frame/WebAppFramePanel.tsx`：重新打开应用与关闭确认
 - `src/kernel/scheduler/src/install_plan_executor.rs`：保留主机名、初始访问范围
 - `src/kernel/buckyos-api/src/app_availability.rs`：访问范围的判断规则
 - `src/frame/control_panel/src/app_install_frontdoor.rs`：谁能安装，`PLAN_REQUIRED`

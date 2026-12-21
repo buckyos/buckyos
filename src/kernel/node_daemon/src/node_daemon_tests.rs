@@ -433,6 +433,211 @@ async fn test_ensure_node_gateway_dir_pkgs_installed_does_not_accept_friendly_di
     }
 }
 
+fn static_web_release(bin: &Path, version: &str, hash: &str) -> (Value, PathBuf) {
+    std::fs::create_dir_all(bin.join("pkgs")).unwrap();
+    let (package, id) = index_test_pkg(bin, "portal-web", version);
+    let root = bin
+        .join("pkgs")
+        .join(package)
+        .join(ObjId::new(&id).unwrap().to_filename());
+    std::fs::create_dir_all(root.join("assets/js")).unwrap();
+    std::fs::create_dir_all(bin.join("portal-web")).unwrap();
+    std::fs::write(
+        root.join("index.html"),
+        format!(
+            r#"<div id="root"></div><script type="module" src="/assets/index-{hash}.js"></script>"#
+        ),
+    )
+    .unwrap();
+    let script = format!(
+        r#"import {{value}} from "./js/chunk-{hash}.mjs"; document.getElementById("root").textContent=value"#
+    );
+    std::fs::write(root.join(format!("assets/index-{hash}.js")), script).unwrap();
+    std::fs::write(
+        root.join(format!("assets/js/chunk-{hash}.mjs")),
+        format!("export const value='{version}'"),
+    )
+    .unwrap();
+    std::fs::write(root.join(format!("assets/index-{hash}.css")), "body{}").unwrap();
+    std::fs::write(root.join("assets/shared-12345678.js"), version).unwrap();
+    let info = json!({"app_info": {"portal": {
+        "app_id": "portal.alice.bns.did",
+        "app_instance_id": "portal.alice.bns.did@alice",
+        "app_owner_user_id": "alice",
+        "access_mode": "public",
+        "dir_pkg_id": "portal-web",
+        "dir_pkg_objid": id
+    }}});
+    (info, root)
+}
+
+async fn static_web_config(
+    routes: &StaticWebRoutes,
+    bin: &Path,
+    info: &mut Value,
+    now: Instant,
+) -> (StaticWebRoutes, Value) {
+    let (_, roots) = ensure_node_gateway_dir_pkgs_installed_in_env(bin, info).await;
+    let next = routes.prepare(info, &roots.unwrap(), now);
+    let mut config =
+        json!({"servers": {"portal-web": {"type": "dir", "root_path": "../bin/portal-web/"}}});
+    next.configure(&mut config);
+    (next, config)
+}
+
+#[tokio::test]
+async fn static_web_cutover_retains_only_missing_fingerprinted_files_until_expiry() {
+    use std::time::Duration;
+    let temp = tempfile::tempdir().unwrap();
+    let bin = temp.path();
+    let (mut a, old) = static_web_release(bin, "1.0.0", "YBaQ49Va");
+    let (mut b, current) = static_web_release(bin, "1.1.0", "HSGSPBTM");
+    for path in [
+        "config.js",
+        "assets/plain.js",
+        "assets/index-settings.js",
+        "assets/index-YBaQ49Va.js.map",
+        "assets/users-12345678.json",
+    ] {
+        std::fs::write(old.join(path), "ignored").unwrap();
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("../config.js", old.join("assets/link-12345678.js")).unwrap();
+        std::os::unix::fs::symlink("js", old.join("assets/linked")).unwrap();
+    }
+    let now = Instant::now();
+    let (a_routes, a_config) =
+        static_web_config(&StaticWebRoutes::default(), bin, &mut a, now).await;
+    let (b_routes, b_config) = static_web_config(&a_routes, bin, &mut b, now).await;
+    let entry = &b["app_info"]["portal"];
+    let server = entry["static_server"].as_str().unwrap();
+    let previous = &entry["previous_static"];
+    let alias = previous["server"].as_str().unwrap().to_owned();
+    assert_eq!(
+        previous["paths"],
+        json!({
+            "/assets/index-YBaQ49Va.js": true,
+            "/assets/js/chunk-YBaQ49Va.mjs": true,
+            "/assets/index-YBaQ49Va.css": true,
+        })
+    );
+    assert_eq!(a_config["servers"][server]["root_path"], json!(old));
+    assert_eq!(b_config["servers"][server]["root_path"], json!(current));
+    for config in [&a_config, &b_config] {
+        assert_eq!(config["servers"][&alias]["root_path"], json!(old));
+        assert_eq!(config["servers"][&alias]["cache_control"], "no-store");
+    }
+    let (mut refreshed, config) =
+        static_web_config(&b_routes, bin, &mut b, now + Duration::from_secs(299)).await;
+    assert_eq!(config, b_config);
+    let local_info = bin.join("node_gateway_info.json");
+    std::fs::write(&local_info, b.to_string()).unwrap();
+    assert!(refreshed
+        .expire(&local_info, now + Duration::from_secs(299))
+        .unwrap()
+        .is_none());
+    assert!(refreshed
+        .expire(&local_info, now + Duration::from_secs(300))
+        .unwrap()
+        .is_some());
+    let offline: Value = serde_json::from_slice(&std::fs::read(local_info).unwrap()).unwrap();
+    assert!(offline["app_info"]["portal"]
+        .get("previous_static")
+        .is_none());
+    let (_, expired) =
+        static_web_config(&refreshed, bin, &mut b, now + Duration::from_secs(300)).await;
+    assert!(b["app_info"]["portal"].get("previous_static").is_none());
+    assert_eq!(offline, b);
+    assert!(expired["servers"].get(&alias).is_none());
+    assert!(old.join("assets/index-YBaQ49Va.js").is_file());
+}
+
+#[tokio::test]
+async fn static_web_history_follows_only_the_same_host_instance_and_access_mode() {
+    let temp = tempfile::tempdir().unwrap();
+    let bin = temp.path();
+    let (mut a, old) = static_web_release(bin, "1.0.0", "YBaQ49Va");
+    let (b, current) = static_web_release(bin, "1.1.0", "HSGSPBTM");
+    let now = Instant::now();
+    let (first, _) = static_web_config(&StaticWebRoutes::default(), bin, &mut a, now).await;
+    let mut moved = b.clone();
+    moved["node_info"] = json!({"this_zone_host": "other.example"});
+    static_web_config(&first, bin, &mut moved, now).await;
+    assert!(moved["app_info"]["portal"].get("previous_static").is_none());
+    let mut info = b.clone();
+    info["app_info"]["other"] = a["app_info"]["portal"].clone();
+    info["app_info"]["other"]["app_instance_id"] = json!("portal.alice.bns.did@bob");
+    info["app_info"]["other"]["app_owner_user_id"] = json!("bob");
+    let (second, config) = static_web_config(&first, bin, &mut info, now).await;
+    let apps = &info["app_info"];
+    for (host, root) in [("portal", &current), ("other", &old)] {
+        let id = apps[host]["static_server"].as_str().unwrap();
+        assert_eq!(config["servers"][id]["root_path"], json!(root));
+    }
+    assert!(apps["other"].get("previous_static").is_none());
+    let (_, rollback) = static_web_config(&second, bin, &mut a, now).await;
+    let restored = &a["app_info"]["portal"];
+    assert_eq!(
+        rollback["servers"][restored["static_server"].as_str().unwrap()]["root_path"],
+        json!(old)
+    );
+    assert_eq!(
+        restored["previous_static"]["paths"]["/assets/index-HSGSPBTM.js"],
+        true
+    );
+    assert!(restored["previous_static"]["paths"]
+        .get("/assets/index-YBaQ49Va.js")
+        .is_none());
+    let mut removed = json!({"app_info": {}});
+    let (empty, _) = static_web_config(&first, bin, &mut removed, now).await;
+    for (routes, owner, mode) in [
+        (&first, "alice", "private"),
+        (&first, "bob", "public"),
+        (&empty, "alice", "public"),
+    ] {
+        let mut changed = b.clone();
+        let app = &mut changed["app_info"]["portal"];
+        app["app_owner_user_id"] = json!(owner);
+        app["app_instance_id"] = json!(format!("portal.alice.bns.did@{owner}"));
+        app["access_mode"] = json!(mode);
+        app["previous_static"] = json!({"server":"forged"});
+        static_web_config(routes, bin, &mut changed, now).await;
+        assert!(changed["app_info"]["portal"]
+            .get("previous_static")
+            .is_none());
+    }
+}
+
+#[tokio::test]
+async fn static_web_private_upgrade_retains_one_deployment_and_drops_collected_files() {
+    let bin = tempfile::tempdir().unwrap();
+    let mut routes = StaticWebRoutes::default();
+    let now = Instant::now();
+    let mut previous = None;
+    for (version, hash) in [
+        ("1.0.0", "YBaQ49Va"),
+        ("1.1.0", "Hs-9B_Tm"),
+        ("1.2.0", "0123456789abcdef"),
+    ] {
+        let (mut info, root) = static_web_release(bin.path(), version, hash);
+        info["app_info"]["portal"]["access_mode"] = json!("private");
+        let (next, _) = static_web_config(&routes, bin.path(), &mut info, now).await;
+        let paths = &info["app_info"]["portal"]["previous_static"]["paths"];
+        if let Some((old_hash, old_root)) = previous {
+            assert_eq!(paths.as_object().unwrap().len(), 3);
+            assert_eq!(paths[format!("/assets/index-{old_hash}.js")], true);
+            if version == "1.2.0" {
+                std::fs::remove_dir_all(old_root).unwrap();
+                static_web_config(&next, bin.path(), &mut info, now).await;
+                assert!(info["app_info"]["portal"].get("previous_static").is_none());
+            }
+        }
+        previous = Some((hash, root));
+        routes = next;
+    }
+}
+
 #[test]
 fn only_a_missing_identity_leads_to_activation() {
     let dir = tempfile::tempdir().unwrap();

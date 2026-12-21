@@ -7004,6 +7004,7 @@
   "usersAgents.userStatus.pending-invitation": "초대 대기 중",
   "usersAgents.userStatus.suspended": "중단됨",
   "webFrame.forceClose": "응답이 없습니다. 강제로 닫으시겠습니까?",
+  "webFrame.reopen": "앱 다시 열기",
   "webFrame.unableToOpen": "{{app}} 를 열 수 없습니다",
   "widgets.clock": "시계",
   "widgets.editNote": "노트 편집",

@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { X } from 'lucide-react'
+import { RotateCw, X } from 'lucide-react'
 import type {
   CSSProperties,
   PointerEvent as ReactPointerEvent,
@@ -15,6 +15,7 @@ import {
   resolveWindowDialogPermissions,
 } from './dialogs'
 import type { DesktopWindowDataModel, ResizeDirection } from './types'
+import { useWindowChrome } from './MobileNavContext'
 
 function WindowMinimizeIcon() {
   return (
@@ -69,11 +70,13 @@ function WindowRestoreIcon() {
 
 function WindowChromeButton({
   ariaLabel,
+  title,
   children,
   className,
   onClick,
 }: {
   ariaLabel: string
+  title?: string
   children: ReactNode
   className?: string
   onClick: () => void
@@ -82,6 +85,7 @@ function WindowChromeButton({
     <button
       type="button"
       aria-label={ariaLabel}
+      title={title}
       className={clsx(
         'flex h-6 w-6 items-center justify-center rounded-[6px] border-0 bg-transparent text-[color:var(--cp-muted)] transition-colors duration-150 hover:bg-[color:color-mix(in_srgb,var(--cp-text)_8%,transparent)] hover:text-[color:var(--cp-text)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[color:var(--cp-accent)]',
         className,
@@ -152,6 +156,7 @@ export function DesktopWindowContainer({
   const { t } = useI18n()
   const appText = useAppText()
   const { app } = uiModel
+  const { reopen } = useWindowChrome(uiModel.id)
   const isMaximized = uiModel.state === 'maximized'
   const hasFullBleedContent = app.manifest.contentPadding === 'none'
   const titleBarOpacity = clampOpacityPercent(windowAppearance.titleBarOpacity)
@@ -214,8 +219,9 @@ export function DesktopWindowContainer({
         >
           <div
             className={clsx(
-              'absolute inset-y-0 right-20 flex min-w-0 items-center gap-2',
-              isMaximized ? 'left-20 justify-center' : 'left-3 justify-start',
+              'absolute inset-y-0 flex min-w-0 items-center gap-2',
+              reopen ? 'right-28' : 'right-20',
+              isMaximized ? [reopen ? 'left-28' : 'left-20', 'justify-center'] : 'left-3 justify-start',
             )}
           >
             <span
@@ -243,6 +249,15 @@ export function DesktopWindowContainer({
             className="relative flex items-center gap-px"
             onPointerDown={(event) => event.stopPropagation()}
           >
+            {reopen && (
+              <WindowChromeButton
+                ariaLabel={t('webFrame.reopen')}
+                title={t('webFrame.reopen')}
+                onClick={reopen}
+              >
+                <RotateCw className="size-[13px]" />
+              </WindowChromeButton>
+            )}
             {app.manifest.allowMinimize ? (
               <WindowChromeButton
                 ariaLabel={t('common.minimize')}

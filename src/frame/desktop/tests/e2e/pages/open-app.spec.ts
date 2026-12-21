@@ -10,7 +10,11 @@ const FIXTURE = `<!doctype html><title>Notes</title><output id="href"></output><
     shellOrigin: 'http://127.0.0.1:4173',
     onInit: init => { document.querySelector('#init').textContent = JSON.stringify(init) },
     onBack: () => { client.setHeader({ back: false }); return true },
-    onBeforeClose: () => document.querySelector('#draft').value ? 'deny' : 'allow',
+    onBeforeClose: () => {
+      const decision = document.querySelector('#draft').value ? 'deny' : 'allow';
+      document.body.dataset.decision = decision;
+      return decision;
+    },
   });
   window.showBack = () => client.setHeader({ back: true });
   window.openApp = request => { void client.openApp(request).then(reply => { document.querySelector('#reply').textContent = JSON.stringify(reply) }) };
@@ -25,6 +29,59 @@ async function openNotes(page: Page, query = '', window?: object) {
   await routeAppSdk(page)
   await page.goto(`/?scenario=normal&contentApps=${encodeURIComponent(window ? JSON.stringify({ window }) : '1')}&open-app=notes-fixture${query}`)
   await expect(frame(page).locator('#init')).toContainText('"windowId"')
+}
+
+for (const phone of [false, true]) {
+  test(`${phone ? 'phone' : 'desktop'}: reopen a static App after its old entry script returned 404`, async ({ page }) => {
+    await page.setViewportSize(phone ? { width: 375, height: 812 } : { width: 1440, height: 900 })
+    const origin = 'http://notes-fixture.localhost:4173'
+    const callbacks = await routeAppHost(page, origin + '/**', FIXTURE)
+    await routeAppSdk(page)
+    const asset = origin + '/assets/index-YBaQ49Va.js'
+    await page.route(asset, route => route.fulfill({ status: 404 }))
+    await page.route(origin + '/notes/42', route => route.fulfill({
+      contentType: 'text/html', body: `<div id="root"></div><script type="module" src="${asset}"></script>`,
+    }), { times: 1 })
+    const missing = page.waitForResponse(asset)
+    const apps = encodeURIComponent(JSON.stringify({ window: { mobile_browser_open: 'desktop' } }))
+    await page.goto(`/?scenario=normal&contentApps=${apps}&open-app=notes-fixture&path=%2Fnotes%2F42`)
+    expect((await missing).status()).toBe(404)
+    const app = frame(page)
+    await expect(app.locator('#root')).toBeEmpty()
+    const draft = (write: boolean) => app.locator('body').evaluate((_, save) => new Promise((resolve, reject) => {
+      const db = indexedDB.open('offline-notes', 1)
+      db.onupgradeneeded = () => db.result.createObjectStore('drafts')
+      db.onerror = () => reject(db.error)
+      db.onsuccess = () => {
+        const tx = db.result.transaction('drafts', 'readwrite')
+        const store = tx.objectStore('drafts')
+        if (save) store.put('local edit', 42)
+        const note = store.get(42)
+        tx.oncomplete = () => { db.result.close(); resolve(note.result) }
+        tx.onabort = () => reject(tx.error)
+      }
+    }), write)
+    await draft(true)
+    const reopen = async () => {
+      if (phone) await page.getByTestId('mobile-header-more').click()
+      await page.getByRole(phone ? 'menuitem' : 'button', { name: 'Reopen app' }).click()
+    }
+    expect(callbacks).toHaveLength(1)
+    await reopen()
+    await expect(app.locator('#init')).toContainText('"windowId"')
+    await expect(app.locator('#href')).toHaveText('/notes/42')
+    expect(callbacks).toHaveLength(2)
+    expect(callbacks[0]).not.toBe(callbacks[1])
+    expect(await draft(false)).toBe('local edit')
+    await app.locator('#draft').fill('unsaved')
+    await reopen()
+    await expect(app.locator('body')).toHaveAttribute('data-decision', 'deny')
+    await expect(app.locator('#draft')).toHaveValue('unsaved')
+    expect(callbacks).toHaveLength(2)
+    await app.locator('#draft').fill('')
+    await reopen()
+    await expect.poll(() => callbacks.length).toBe(3)
+  })
 }
 
 test('phone: a desktop Web App keeps its page across the taskbar, minimize and relaunch', async ({ page, context }) => {

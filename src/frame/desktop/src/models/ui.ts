@@ -162,6 +162,7 @@ export interface AppDefinition {
   ownerUserId?: string
   /** Gateway Web hosts from the authoritative AppSpec, in launch preference order. */
   webHosts?: string[]
+  isStaticWeb?: boolean
   iconKey: string
   /** Image shown instead of the built-in icon (e.g. an Agent avatar); the icon is the fallback. */
   iconUrl?: string

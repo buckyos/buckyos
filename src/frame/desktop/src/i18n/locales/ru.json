@@ -7004,6 +7004,7 @@
   "usersAgents.userStatus.pending-invitation": "В ожидании приглашения",
   "usersAgents.userStatus.suspended": "Приостановлено",
   "webFrame.forceClose": "Приложение не отвечает. Принудительно закрыть?",
+  "webFrame.reopen": "Открыть приложение заново",
   "webFrame.unableToOpen": "Невозможно открыть {{app}}",
   "widgets.clock": "Часы",
   "widgets.editNote": "Редактирование записей",

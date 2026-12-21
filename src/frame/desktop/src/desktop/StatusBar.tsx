@@ -82,10 +82,11 @@ export function MobileWindowHeader({
   const transfer = useFrontWindowTransferCommands()
   const systemItems = useMemo<HeaderSystemItem[]>(
     () => [
+      ...(chrome.reopen ? [{ id: 'reopen', label: t('webFrame.reopen'), run: chrome.reopen }] : []),
       ...(onOpenTab ? [{ id: 'open-tab', label: t('filebrowser.menu.openNewTab'), run: onOpenTab }] : []),
       ...transfer.map((command) => ({ id: `transfer.${command.key}`, label: t(command.labelKey), run: command.run })),
     ],
-    [transfer, t, onOpenTab],
+    [transfer, t, onOpenTab, chrome.reopen],
   )
   const model = headerModel({ ...chrome.header, menu: chrome.menu }, {
     kind: headerKind(app.manifest.mobileStatusBarMode),

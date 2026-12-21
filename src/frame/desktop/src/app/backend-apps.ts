@@ -116,6 +116,7 @@ export function createBackendAppDefinitionMapper(catalog: AppDefinition[], optio
       ...(Object.keys(text).length > 0 ? { text } : {}),
       ...(iconUrl ? { iconUrl } : {}),
       webHosts,
+      isStaticWeb: summary.runtime_type === 'web',
       ...(webHosts.length > 0
         ? {
           tier: 'sdk' as const,

@@ -22,6 +22,7 @@ interface Slot<T> { id: symbol; seq: number; value: T }
 interface HeaderSlot { state: HeaderState; onEvent?: HeaderEventHandler; cover?: boolean; keepTitle?: boolean }
 
 interface WindowSlots {
+  reopen?: () => void
   back: Array<Slot<(() => void) | null>>
   header: Array<Slot<HeaderSlot>>
   menu: Array<Slot<{ items: HeaderMenuItem[]; onSelect: (id: string) => void }>>
@@ -29,6 +30,7 @@ interface WindowSlots {
 }
 
 export interface WindowChromeSnapshot {
+  reopen?: () => void
   canGoBack: boolean
   /** Every header registration of the window, merged in mount order (a later one overrides what it sets). */
   header: HeaderState
@@ -110,6 +112,11 @@ export class WindowChromeStore {
     this.changed(windowId)
   }
 
+  setReopen(windowId: string, reopen: (() => void) | undefined) {
+    this.slots(windowId).reopen = reopen
+    this.changed(windowId)
+  }
+
   setScroller(windowId: string, element: Element | null) {
     const slots = this.slots(windowId)
     if (slots.scroller === element) return
@@ -159,6 +166,7 @@ export class WindowChromeStore {
       header = { ...definedFields({ title: under.title, subtitle: under.subtitle }), ...header }
     }
     const snapshot: WindowChromeSnapshot = {
+      reopen: from ? undefined : own?.reopen,
       canGoBack: back.some((slot) => slot.value !== null),
       header,
       menu: (own?.menu ?? []).filter((slot) => slot.seq > from).flatMap((slot) => slot.value.items),

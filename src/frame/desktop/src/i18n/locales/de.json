@@ -7004,6 +7004,7 @@
   "usersAgents.userStatus.pending-invitation": "In Bearbeitung der Einladung",
   "usersAgents.userStatus.suspended": "Inaktiv",
   "webFrame.forceClose": "Die App reagiert nicht. Schließen erzwingen?",
+  "webFrame.reopen": "App erneut öffnen",
   "webFrame.unableToOpen": "{{app}} kann nicht geöffnet werden",
   "widgets.clock": "Uhr",
   "widgets.editNote": "Bearbeiten der Notizen",

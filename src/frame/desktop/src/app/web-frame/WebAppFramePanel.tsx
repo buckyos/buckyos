@@ -51,9 +51,9 @@ export function WebAppFramePanel({ app, windowId, launch: requested, themeMode, 
       return url.href
     } catch { return undefined }
   }, [origin, nonce, request, launch])
-  const appLaunch = useAppLaunch(app.appInstanceId ?? app.id, src, `${nonce}/${launch?.requestId ?? ''}`)
-  const frameUrl = appLaunch.outcome?.kind === 'ready' ? appLaunch.outcome.url : undefined
-  const unopenable = !src || appLaunch.outcome?.kind === 'invalid_target'
+  const { outcome, retry } = useAppLaunch(app.appInstanceId ?? app.id, src, `${nonce}/${launch?.requestId ?? ''}`)
+  const frameUrl = outcome?.kind === 'ready' ? outcome.url : undefined
+  const unopenable = !src || outcome?.kind === 'invalid_target'
   const systemDialog = useSystemDialog()
   const zoneDid = useZonePresentation().did
   const accent = useZoneAccent()
@@ -129,12 +129,25 @@ export function WebAppFramePanel({ app, windowId, launch: requested, themeMode, 
     })
     transfer.bind(frame)
     host.current = frame; appFrames.set(windowId, { host: frame, handlerKey: payload?.handlerKey })
-    const unregister = desktopUIStore.registerCloseGuard(windowId, async (reason = 'user') => {
+    const canLeave = async (reason: 'user' | 'logout' | 'shell' = 'user') => {
       try { return await frame.beforeClose(reason) === 'allow' }
       catch { return window.confirm(latest.current.t('webFrame.forceClose')) }
-    })
-    return () => { unregister(); appFrames.delete(windowId); frame.dispose(); transfer.dispose(); host.current = undefined; setHeader({}) }
-  }, [origin, frameUrl, windowId, app.id, app.appInstanceId, nonce, payload?.handlerKey, chromeStore])
+    }
+    const unregister = desktopUIStore.registerCloseGuard(windowId, canLeave)
+    if (app.isStaticWeb) {
+      let reopening = false
+      chromeStore?.setReopen(windowId, async () => {
+        if (reopening) return
+        reopening = true
+        if (await canLeave() && host.current === frame) retry()
+        else reopening = false
+      })
+    }
+    return () => {
+      if (app.isStaticWeb) chromeStore?.setReopen(windowId, undefined)
+      unregister(); appFrames.delete(windowId); frame.dispose(); transfer.dispose(); host.current = undefined; setHeader({})
+    }
+  }, [origin, frameUrl, windowId, app.id, app.appInstanceId, app.isStaticWeb, nonce, payload?.handlerKey, chromeStore, retry])
   useEffect(() => { if (formFactor === 'mobile') host.current?.setInsets(windowInsets) }, [formFactor, windowInsets])
   useEffect(() => { host.current?.update({ theme: { mode: themeMode, accent }, locale }); host.current?.send('frame.themeChanged', { mode: themeMode, accent }); host.current?.send('frame.localeChanged', { locale }) }, [themeMode, accent, locale])
   // A click inside the (cross-origin) iframe never reaches the shell document, so the window
@@ -154,6 +167,6 @@ export function WebAppFramePanel({ app, windowId, launch: requested, themeMode, 
     void host.current?.back().then(handled => { if (!handled && windowId) desktopUIStore.closeWindow(windowId) }).catch(() => { if (windowId) desktopUIStore.closeWindow(windowId) })
   } : null)
   if (!src) return <p>{t('webFrame.unableToOpen', undefined, { app: title })}</p>
-  if (!frameUrl) return <AppLaunchStatus outcome={appLaunch.outcome} title={title} app={app.appInstanceId ?? app.id} onRetry={appLaunch.retry} />
+  if (!frameUrl) return <AppLaunchStatus outcome={outcome} title={title} app={app.appInstanceId ?? app.id} onRetry={retry} />
   return <iframe ref={iframe} name={appFrameName(nonce)} className="block h-full w-full border-0" data-testid="web-app-frame" src={frameUrl} title={title} allow="clipboard-read; clipboard-write; fullscreen" onError={() => { if (request) openPreview({ source: request.source, session: request.session }) }} />
 }

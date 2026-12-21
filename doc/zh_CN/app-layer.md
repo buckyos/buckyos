@@ -72,6 +72,8 @@ AppDoc 的 `app_type` 还有一个取值 `service`，表示系统内置服务的
 
 网关直接提供文件的静态应用无需等待后端启动。实例在 Control Panel 所在节点上时，Control Panel 向网关转发的同一个本机端口发一个 HTTP 请求，收到任何应答就算就绪（端口转发在容器里的服务监听之前就接受连接，只看端口是否打开不够）。实例在其他节点上时，以节点上报的运行状态为准。应用还在启动时，桌面显示“正在启动”，退避重试，最多等 30 秒，等待期间不签发会话。部署失败、启动失败、应用已停止或等待超时时，桌面说明原因并提供“重试”和“查看诊断”（打开应用服务里这个应用的详情）。
 
+如果升级时静态网页应用的旧脚本已经失效，窗口可能一片空白。点击电脑窗口标题栏的“重新打开应用”，或在手机浏览器的 Desktop 窗口中从“更多”菜单选择同一项。Desktop 会为这个窗口重新申请一次登录回调，打开原来的启动地址，保留浏览器中已保存的草稿。已接入关闭确认的应用可以拒绝重开以保护未保存的编辑。
+
 桌面会话失效时，Desktop 尝试刷新会话。刷新失败时需要重新登录。刷新后仍无法确认身份、没有访问权限或目标无效时，Desktop 提示原因并停止跳转。
 
 升级不自动回滚。系统保留上一个版本的包，`buckyos app rollback` 可以回到上一个版本，数据不回退。
@@ -160,6 +162,7 @@ AppDoc 里声明应用需要的额外权限（`permissions`）。目前由系统
 - `src/frame/control_panel/src/pre_install_reconciler.rs`：预装
 - `src/frame/control_panel/src/sys_auth_backend.rs`：打开应用前的就绪检查 `app_launch_wait`
 - `src/frame/desktop/src/app/web-frame/launch.ts`：桌面打开应用时的等待与超时
+- `src/frame/desktop/src/app/web-frame/WebAppFramePanel.tsx`：静态网页应用的重新打开与关闭确认
 - `src/frame/control_panel/src/agent_mgr.rs`：Agent 模板与 Agent 的构造
 - `src/kernel/scheduler/src/app.rs`：运行方式的决定 `app_run_mode`
 - `src/kernel/scheduler/src/system_config_agent.rs`：静态网页应用的网关条目、应用与 Agent 的权限策略

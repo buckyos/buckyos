@@ -7004,6 +7004,7 @@
   "usersAgents.userStatus.pending-invitation": "Invitation en attente",
   "usersAgents.userStatus.suspended": "Suspendu",
   "webFrame.forceClose": "L'application ne répond pas.",
+  "webFrame.reopen": "Rouvrir l’application",
   "webFrame.unableToOpen": "Impossible d'ouvrir {{app}}",
   "widgets.clock": "Horloge",
   "widgets.editNote": "Modifier la note",

@@ -7004,6 +7004,7 @@
   "usersAgents.userStatus.pending-invitation": "في انتظار الدعوة",
   "usersAgents.userStatus.suspended": "معلّق",
   "webFrame.forceClose": "التطبيق لا يستجيب - إغلاق بالقوة؟",
+  "webFrame.reopen": "إعادة فتح التطبيق",
   "webFrame.unableToOpen": "غير قادر على فتح {{app}}",
   "widgets.clock": "الساعة",
   "widgets.editNote": "تحرير ملاحظة",

@@ -509,7 +509,7 @@ servers:
               #echo "forward_to_app block";
               if match-include $TARGET_APP_INFO "dir_pkg_id" then
                 eq $TARGET_APP_INFO.access_mode "public" && call-server "public_static_app";
-                call-server $TARGET_APP_INFO.dir_pkg_id;
+                exec serve_static_app;
               else
                 eq $TARGET_APP_INFO.node_id $THIS_NODE_ID && forward "tcp:///127.0.0.1:${TARGET_APP_INFO.port}";
                 if match-include $ROUTES $TARGET_APP_INFO.node_id then
@@ -528,6 +528,17 @@ servers:
                   forward "${NODE_ROUTE_MAP[$TARGET_APP_INFO.node_id]}:${TARGET_APP_INFO.port}";
                 end
               end
+
+          serve_static_app: &serve_static_app
+            priority: 165
+            block: |
+              if match-include $TARGET_APP_INFO "previous_static" then
+                if oneof $REQ.method "GET" "HEAD" then
+                  match-include $TARGET_APP_INFO.previous_static.paths $REQ.path "true" && call-server $TARGET_APP_INFO.previous_static.server;
+                end
+              end
+              match-include $TARGET_APP_INFO "static_server" && call-server $TARGET_APP_INFO.static_server;
+              call-server $TARGET_APP_INFO.dir_pkg_id;
 
           forward_to_public:
             priority: 170
@@ -569,5 +580,6 @@ servers:
               eq $(exec get_app_info_from_req) true || reject;
               eq $TARGET_APP_INFO.access_mode "public" || reject;
               match-include $TARGET_APP_INFO "dir_pkg_id" || reject;
-              call-server $TARGET_APP_INFO.dir_pkg_id;
+              exec serve_static_app;
           get_app_info_from_req: *get_app_info_from_req
+          serve_static_app: *serve_static_app
