@@ -1,36 +1,103 @@
 /* ── Object icons: the first loadable candidate image, else the kind's default ── */
 
 import clsx from 'clsx'
-import { useState, type CSSProperties, type ReactNode } from 'react'
+import { useEffect, useState, type CSSProperties, type ReactNode } from 'react'
 import { initialOf } from './model'
 
-/** Renders the first candidate that has not failed to load; a new URL gets a fresh try. */
-export function ObjectImage({
-  icons,
-  alt = '',
-  className,
-  style,
-  fallback,
-}: {
+const RETRY_DELAYS_MS = [2_000, 8_000, 30_000]
+const pendingRetries = new Map<string, ReturnType<typeof createRetryQueue>>()
+
+function createRetryQueue(src: string) {
+  const listeners = new Set<() => void>()
+  const controller = new AbortController()
+  const { signal } = controller
+  let timer: number | undefined
+  let readyAt = Infinity
+
+  function cancel() {
+    if (signal.aborted) return
+    controller.abort()
+    window.clearTimeout(timer)
+    pendingRetries.delete(src)
+  }
+
+  function run() {
+    if (signal.aborted || document.hidden || !navigator.onLine) return
+    cancel()
+    for (const retry of listeners) retry()
+  }
+
+  function resume() {
+    if (Date.now() >= readyAt) run()
+  }
+
+  window.addEventListener('online', resume, { signal })
+  window.addEventListener('focus', resume, { signal })
+  document.addEventListener('visibilitychange', resume, { signal })
+
+  function subscribe(attempt: number, retry: () => void) {
+    const delay = RETRY_DELAYS_MS[attempt]
+    if (timer === undefined && delay !== undefined) timer = window.setTimeout(run, delay)
+    const cooldown = attempt > RETRY_DELAYS_MS.length ? 30_000 : 2_000
+    readyAt = Math.min(readyAt, attempt === 0 ? 0 : Date.now() + cooldown)
+    listeners.add(retry)
+    return () => {
+      listeners.delete(retry)
+      if (!listeners.size) cancel()
+    }
+  }
+
+  pendingRetries.set(src, subscribe)
+  return subscribe
+}
+
+interface ObjectImageProps {
   icons: readonly (string | null | undefined)[]
   alt?: string
   className?: string
   style?: CSSProperties
   fallback: ReactNode
-}) {
-  const [failed, setFailed] = useState<readonly string[]>([])
-  const src = icons.find((icon): icon is string => Boolean(icon) && !failed.includes(icon as string))
-  if (!src) return <>{fallback}</>
+}
+
+function ImageCandidate({
+  src, alt = '', className, style, fallback,
+}: Omit<ObjectImageProps, 'icons'> & { src: string }) {
+  const [failed, setFailed] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+
+  useEffect(() => {
+    if (!failed || /^(data|blob):/i.test(src)) return
+    const subscribe = pendingRetries.get(src) ?? createRetryQueue(src)
+    return subscribe(attempt, () => {
+      setAttempt(attempt + 1)
+      setFailed(false)
+    })
+  }, [src, failed, attempt])
+
+  const retrying = attempt > 0
   return (
-    <img
-      key={src}
-      src={src}
-      alt={alt}
-      draggable={false}
-      className={className}
-      style={style}
-      onError={() => setFailed((previous) => [...previous, src])}
-    />
+    <>
+      {!failed && (
+        <img
+          src={src}
+          alt={alt}
+          draggable={false}
+          className={className}
+          style={retrying ? { display: 'none' } : style}
+          onError={() => setFailed(true)}
+          onLoad={retrying ? () => setAttempt(0) : undefined}
+        />
+      )}
+      {(failed || retrying) && fallback}
+    </>
+  )
+}
+
+export function ObjectImage({ icons, fallback, ...props }: ObjectImageProps) {
+  const candidates = new Set(icons.filter((icon): icon is string => Boolean(icon)))
+  return [...candidates].reduceRight<ReactNode>(
+    (next, src) => <ImageCandidate key={src} src={src} {...props} fallback={next} />,
+    fallback,
   )
 }
 
