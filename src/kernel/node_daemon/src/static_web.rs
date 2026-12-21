@@ -39,8 +39,14 @@ struct Route {
 
 #[derive(Clone)]
 struct Directory {
-    server: String,
+    object_id: ObjId,
     root: PathBuf,
+}
+
+impl Directory {
+    fn server(&self) -> String {
+        format!("__static_{}", self.object_id.to_base32())
+    }
 }
 
 #[derive(Clone)]
@@ -120,7 +126,7 @@ impl StaticWebRoutes {
             );
             app.insert("static_server".into(), json!(server));
             let current = Directory {
-                server: format!("__static_{}", obj.to_base32()),
+                object_id: obj,
                 root: root.clone(),
             };
             let previous = self
@@ -132,7 +138,7 @@ impl StaticWebRoutes {
                 app.insert(
                     "previous_static".into(),
                     json!({
-                        "server": old.directory.server,
+                        "server": old.directory.server(),
                         "paths": old.paths,
                     }),
                 );
@@ -161,13 +167,23 @@ impl StaticWebRoutes {
             if service["type"] != "dir" {
                 continue;
             }
+            let public = route.scope.access_mode == "public";
+            let policy = if public {
+                "no-cache"
+            } else {
+                "private, no-cache"
+            };
             service["root_path"] = json!(route.current.root);
+            service["etag_namespace"] = json!(route.current.object_id.to_base32());
+            service["html_cache_control"] = json!(policy);
+            service["cache_control"] = json!(policy);
+            service["immutable_assets"] = json!(public);
             servers.insert(route.server.clone(), service);
             for dir in
                 std::iter::once(&route.current).chain(route.previous.iter().map(|p| &p.directory))
             {
                 servers.insert(
-                    dir.server.clone(),
+                    dir.server(),
                     json!({
                         "type": "dir",
                         "root_path": dir.root,
@@ -181,7 +197,7 @@ impl StaticWebRoutes {
 
 impl Route {
     fn previous_for(&self, current: &Directory, now: Instant) -> Option<Previous> {
-        if self.current.server == current.server {
+        if self.current.object_id == current.object_id {
             return self
                 .previous
                 .as_ref()

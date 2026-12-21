@@ -51,6 +51,10 @@ BuckyOS 把这些问题集中交给 cyfs-gateway：
 
 静态网页应用升级时，浏览器可能已经拿到旧首页，还没请求它引用的脚本。node-daemon 按应用实例和访问模式生成当前目录服务（`static_server`），把它指向该版本 Web 包的对象目录。每个在用的包还按对象 ID 注册一个目录服务。这样即使网关已读到新的路由表、尚未重载目录服务，旧脚本也仍能找到。重载后，新导航从新目录取首页，包括复用同一条 HTTP/2 连接的请求。
 
+node-daemon 在同一份目录服务配置中写入实际包目录和包对象 ID（`etag_namespace`）。目录服务用该标识、目录内的实际文件路径和文件大小生成弱 ETag，原文、gzip 和 Brotli 共用这个标签。可复现构建常把文件时间归零，因此包目录省略 `Last-Modified`，也不接受仅按日期命中的条件请求。包目录必须保持只读，更新文件要发布新包并切换标识。重启和回滚到同一包时，原标签仍有效。
+
+固定网址默认返回 `Cache-Control: no-cache`。浏览器可以保留正文，下次 GET 或 HEAD 带上 `If-None-Match`，匹配时网关返回 304 和原缓存策略。私有应用每次先鉴权，使用 `private, no-cache`。只有公开应用开启 `immutable_assets`，对符合[静态应用文件命名约定](../../sdk/zh_CN/app-static-web.md)的资源核对内容摘要，匹配时允许缓存一年。校验结果只在当前目录服务实例中复用。
+
 只有主机入口、实例、公开或私有模式和包名都没变时，节点才为上一个版本生成 `previous_static` 清单。清单只含旧包 `assets/` 下带构建指纹、新包中已不存在的 JS、MJS 和 CSS 普通文件。网关在访问检查通过后按完整路径匹配 GET 和 HEAD，请求参数不参与匹配。命中的旧资源返回 `Cache-Control: no-store`。同名文件、普通 404 和系统 API 沿用原有处理。
 
 清单只在节点本地生成。5 分钟到期后 node-daemon 在下一轮主循环撤下清单，即使暂时连不上 system-config 也会清理。再次切版只保留刚切走的一版。入口移除、访问模式变化或 node-daemon 重启后不再沿用原清单。清理不会删除用于回滚的包。
@@ -198,7 +202,8 @@ node-daemon 在主循环里（约每 5 秒一轮）拉取这两份配置：`gate
 - `src/kernel/scheduler/src/zone_route_builder.rs`：按出发节点生成路径候选与 `did_ip_hints`
 - `src/kernel/scheduler/src/scheduler.rs`：服务实例存活判断与服务信息刷新间隔
 - `src/kernel/node_daemon/src/node_daemon.rs`：拉取并落地网关配置、重新加载与重启网关
-- `src/kernel/node_daemon/src/static_web.rs`：按实例绑定 Web 包的目录，生成和回收上版资源清单
+- `src/kernel/node_daemon/src/static_web.rs` 绑定 Web 包目录、缓存策略与包对象 ID，生成和回收上版资源清单
+- buckyos-base 的 `src/buckyos-http-server/src/dir_server.rs` 和 cyfs-gateway 的 `src/components/cyfs-gateway-lib/src/server/dir_server.rs` 负责条件请求和静态资源缓存
 - `src/kernel/node_daemon/src/boot.rs`：启动期的路由表、长期隧道目标、名字解析例外名单、跨 Zone 出口凭据
 - `src/kernel/node_daemon/src/gateway_name_provider.rs`：把 3180 注册为网关的名字解析来源
 - `src/kernel/node_daemon/src/gateway_tunnel_probe.rs`：经控制接口查询隧道状态

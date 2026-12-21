@@ -486,6 +486,45 @@ async fn static_web_config(
 }
 
 #[tokio::test]
+async fn static_web_cache_policy_follows_the_package_and_access_mode_across_restarts() {
+    let bin = tempfile::tempdir().unwrap();
+    let (mut info, root) = static_web_release(bin.path(), "1.0.0", "YBaQ49Va");
+    std::fs::File::options()
+        .write(true)
+        .open(root.join("index.html"))
+        .unwrap()
+        .set_modified(UNIX_EPOCH)
+        .unwrap();
+    let apps = &mut info["app_info"];
+    apps["private"] = apps["portal"].clone();
+    apps["private"]["app_owner_user_id"] = json!("bob");
+    apps["private"]["app_instance_id"] = json!("portal.alice.bns.did@bob");
+    apps["private"]["access_mode"] = json!("private");
+    let object = ObjId::new(apps["portal"]["dir_pkg_objid"].as_str().unwrap()).unwrap();
+    let now = Instant::now();
+    let (_, config) =
+        static_web_config(&StaticWebRoutes::default(), bin.path(), &mut info, now).await;
+    let (_, restarted) =
+        static_web_config(&StaticWebRoutes::default(), bin.path(), &mut info, now).await;
+    assert_eq!(config, restarted);
+    for (host, policy, immutable) in [
+        ("portal", "no-cache", true),
+        ("private", "private, no-cache", false),
+    ] {
+        let id = info["app_info"][host]["static_server"].as_str().unwrap();
+        let service = &config["servers"][id];
+        assert_eq!(service["root_path"], json!(root));
+        assert_eq!(service["etag_namespace"], object.to_base32());
+        assert_eq!(service["html_cache_control"], policy);
+        assert_eq!(service["cache_control"], policy);
+        assert_eq!(service["immutable_assets"], immutable);
+    }
+    let fallback = &config["servers"]["portal-web"];
+    assert!(fallback.get("etag_namespace").is_none());
+    assert!(fallback.get("immutable_assets").is_none());
+}
+
+#[tokio::test]
 async fn static_web_cutover_retains_only_missing_fingerprinted_files_until_expiry() {
     use std::time::Duration;
     let temp = tempfile::tempdir().unwrap();
@@ -527,6 +566,7 @@ async fn static_web_cutover_retains_only_missing_fingerprinted_files_until_expir
     for config in [&a_config, &b_config] {
         assert_eq!(config["servers"][&alias]["root_path"], json!(old));
         assert_eq!(config["servers"][&alias]["cache_control"], "no-store");
+        assert!(config["servers"][&alias].get("immutable_assets").is_none());
     }
     let (mut refreshed, config) =
         static_web_config(&b_routes, bin, &mut b, now + Duration::from_secs(299)).await;
@@ -560,7 +600,7 @@ async fn static_web_history_follows_only_the_same_host_instance_and_access_mode(
     let (mut a, old) = static_web_release(bin, "1.0.0", "YBaQ49Va");
     let (b, current) = static_web_release(bin, "1.1.0", "HSGSPBTM");
     let now = Instant::now();
-    let (first, _) = static_web_config(&StaticWebRoutes::default(), bin, &mut a, now).await;
+    let (first, initial) = static_web_config(&StaticWebRoutes::default(), bin, &mut a, now).await;
     let mut moved = b.clone();
     moved["node_info"] = json!({"this_zone_host": "other.example"});
     static_web_config(&first, bin, &mut moved, now).await;
@@ -573,14 +613,19 @@ async fn static_web_history_follows_only_the_same_host_instance_and_access_mode(
     let apps = &info["app_info"];
     for (host, root) in [("portal", &current), ("other", &old)] {
         let id = apps[host]["static_server"].as_str().unwrap();
+        let object = ObjId::new(apps[host]["dir_pkg_objid"].as_str().unwrap()).unwrap();
         assert_eq!(config["servers"][id]["root_path"], json!(root));
+        assert_eq!(config["servers"][id]["etag_namespace"], object.to_base32());
     }
     assert!(apps["other"].get("previous_static").is_none());
     let (_, rollback) = static_web_config(&second, bin, &mut a, now).await;
     let restored = &a["app_info"]["portal"];
-    assert_eq!(
-        rollback["servers"][restored["static_server"].as_str().unwrap()]["root_path"],
-        json!(old)
+    let id = restored["static_server"].as_str().unwrap();
+    assert_eq!(rollback["servers"][id]["root_path"], json!(old));
+    assert_eq!(rollback["servers"][id], initial["servers"][id]);
+    assert_ne!(
+        rollback["servers"][id]["etag_namespace"],
+        config["servers"][id]["etag_namespace"]
     );
     assert_eq!(
         restored["previous_static"]["paths"]["/assets/index-HSGSPBTM.js"],

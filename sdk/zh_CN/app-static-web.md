@@ -239,6 +239,14 @@ npx buckyos --profile dv --session-token-file ./.dv-session-token \
 
 页面允许访客访问时，网关会根据浏览器的 `Accept-Encoding` 对至少 256 字节的 HTML、CSS、JS 和 MJS 文件使用 Brotli 或 gzip。打包时只需提供原始文件。仅接受 `identity` 的客户端会收到原文。
 
+### 浏览器如何复用资源
+
+浏览器可以缓存首页、脚本和图片，无需应用注册 Service Worker。固定地址（例如 `/art/home.png`）默认使用 `Cache-Control: no-cache`，每次复用前带上 ETag 向网关校验。同一 Web 包内，网关返回 304，浏览器继续用本地正文。升级到另一个包时，即使同名文件大小相同，网关也会发回新内容。私有应用使用 `private, no-cache`，每次校验都要通过登录检查。
+
+公开应用可让浏览器直接复用带内容摘要的资源，最多缓存一年。构建时先生成文件的最终内容，再用原始字节计算 SHA-256，把完整的 64 个小写十六进制字符放在扩展名前。例如，将图片命名为 `assets/home.<摘要>.png` 或 `assets/home-<摘要>.png`，同步更新页面引用，每次文件变化都生成新地址。网关会核对文件内容。短指纹、仅带版本查询参数的地址和摘要不符的文件仍需重新验证。
+
+这项长期缓存适用于 `assets/` 下的常用图片、字体、音视频、CSS、JS、MJS 和 WASM。把首页和 Worker 入口保留在固定地址，如 `/index.html` 和 `/sw.js`。只给可以长期公开的文件使用这种命名。应用以后改为私有或卸载，已发出的公开缓存仍可能在有效期内被浏览器复用。
+
 ### 谁能打开
 
 静态网页应用的页面文件默认对访客开放：任何人知道地址都能打开页面，但不登录就拿不到会话令牌，也调不了系统服务。所以页面里不要放任何密钥，敏感数据只通过系统服务读取。
@@ -299,7 +307,8 @@ npx buckyos --profile dv --session-token-file ./.dv-session-token --non-interact
 - `src/kernel/buckyos-api/src/app_schema.rs`：主机名分配
 - `src/kernel/buckyos-api/src/app_doc.rs`：AppDoc 与 `service_config_tips` 的结构
 - `src/kernel/scheduler/src/system_config_agent.rs`：静态网页应用的网关入口
-- `src/kernel/node_daemon/src/static_web.rs`：升级时可继续加载的上一版资源
+- `src/kernel/node_daemon/src/static_web.rs` 设置静态文件缓存策略和升级时可继续加载的上一版资源
+- buckyos-base 的 `src/buckyos-http-server/src/dir_server.rs` 负责 ETag 和文件名摘要校验
 - `src/frame/desktop/src/app/web-frame/WebAppFramePanel.tsx`：重新打开应用与关闭确认
 - `src/kernel/scheduler/src/install_plan_executor.rs`：保留主机名、初始访问范围
 - `src/kernel/buckyos-api/src/app_availability.rs`：访问范围的判断规则
