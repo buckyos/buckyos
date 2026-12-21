@@ -47,6 +47,8 @@ BuckyOS 把这些问题集中交给 cyfs-gateway：
 
 `/kapi/kevent/*` 在其它所有检查之前就转发给本机的 kevent，kevent 的 HTTP 入口也不要求会话令牌（见[内核流程：kevent 与 kmsg](flow-kevent-kmsg.md)）。对应用页面，网关先做登录检查：公开应用直接放行；其它应用要求 Cookie 里的 `buckyos_session_token` 由 verify-hub 签发、是用户会话、目标正是这个应用实例，否则重定向到 `https://sys.<Zone 主机名>/login`。转发前，网关删除客户端自带的 `X-Cyfs-Rtcp-Device`、`X-Cyfs-Rtcp-Trust` 等头，再按 rtcp 握手的结果重新填写，服务因此可以相信这个头里的设备身份；同时写入 `X-Forwarded-Proto` 和 `X-Forwarded-Host`。服务路径的权限判断在服务内完成，见[权限与隐私](permission-and-privacy.md)。
 
+对于允许访客访问且有 `dir_pkg_id` 的静态网页应用，`node_gateway` 通过 `public_static_app` 调用应用的目录服务。这个 HTTP 服务根据 `Accept-Encoding` 对至少 256 字节的 HTML、CSS 和 JavaScript 响应启用 Brotli 或 gzip。私有应用、动态应用、登录和 API 请求沿用原有转发路径。
+
 NodeGateway 还提供几个本机入口：
 
 | 端口 | 用途 |

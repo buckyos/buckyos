@@ -28,6 +28,7 @@ uv run src/test/test_boot_gatweay/run_debug_tests.py --binary ~/cyfs-gateway/src
 - `node_gateway_info.json` 由 runner 在测试时直接构造，不依赖运行态 `src/rootfs/etc/node_gateway_info.json`
 - 目前覆盖：
   - public app 未登录直接转发
+  - 公开静态应用经 `public_static_app` 转到对应的目录服务。这里验证两段路由，压缩后的响应体需用 HTTP GET 验证。
   - 未登录访问 App 根路径时，登录回跳 URL 不会产生双斜杠
   - 本地 app 转发
   - 远端 app 转发（NODE_ROUTE_MAP 回退路径）

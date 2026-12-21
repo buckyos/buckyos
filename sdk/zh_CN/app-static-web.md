@@ -237,6 +237,8 @@ npx buckyos --profile dv --session-token-file ./.dv-session-token \
 
 网关直接从包里的文件目录发送页面，没有单页应用的路由回退：访问一个不存在的路径（例如 `/notes/42`）返回 404，不会退回 `index.html`。需要前端路由时用 hash 路由（`/#/notes/42`），或者让每个路由都有对应的文件。
 
+页面允许访客访问时，网关会根据浏览器的 `Accept-Encoding` 对至少 256 字节的 HTML、CSS、JS 和 MJS 文件使用 Brotli 或 gzip。打包时只需提供原始文件。仅接受 `identity` 的客户端会收到原文。
+
 ### 谁能打开
 
 静态网页应用的页面文件默认对访客开放：任何人知道地址都能打开页面，但不登录就拿不到会话令牌，也调不了系统服务。所以页面里不要放任何密钥，敏感数据只通过系统服务读取。
@@ -296,7 +298,7 @@ npx buckyos --profile dv --session-token-file ./.dv-session-token --non-interact
 - `src/kernel/scheduler/src/install_plan_executor.rs`：保留主机名、初始访问范围
 - `src/kernel/buckyos-api/src/app_availability.rs`：访问范围的判断规则
 - `src/frame/control_panel/src/app_install_frontdoor.rs`：谁能安装，`PLAN_REQUIRED`
-- `src/rootfs/etc/boot_gateway.yaml`：网关接管的系统路径、登录检查与重定向
+- `src/rootfs/etc/boot_gateway.yaml`：网关接管的系统路径、登录检查与重定向、公开静态文件的压缩
 - `src/frame/desktop/src/app/app-service/pages/InstallWizard.tsx`：桌面里的安装向导
 - `src/frame/desktop/src/app/app-service/availability.ts`：桌面里“访问范围”的几种预设
 - `src/apps/text_editor/`：一个真实的静态网页应用，用到了登录、对象桶和设置

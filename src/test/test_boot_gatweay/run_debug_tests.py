@@ -73,6 +73,13 @@ def build_typical_node_gateway_info(*, remote_app: bool) -> dict:
             "cross_zone_relay": "",
         },
         "app_info": {
+            "staticweb": {
+                "app_id": "staticweb",
+                "app_instance_id": "staticweb@alice",
+                "app_owner_user_id": "alice",
+                "access_mode": "public",
+                "dir_pkg_id": "all.web.staticweb.test.buckyos.io",
+            },
             "publicview": {
                 "app_id": "publicview",
                 "app_instance_id": "publicview@alice",
@@ -393,6 +400,10 @@ def assertions_for_case(case_name: str):
         return [control_matches({"return", "exit"}, expected_substring="tcp:///127.0.0.1:10032")]
     if case_name == "req_app_public_no_cookie_ok":
         return [control_matches({"return", "exit"}, expected_substring="tcp:///127.0.0.1:10161")]
+    if case_name == "req_app_static_public_ok":
+        return [control_matches({"return"}, exact_value="server public_static_app")]
+    if case_name == "req_app_static_dir_ok":
+        return [control_matches({"return"}, exact_value="server all.web.staticweb.test.buckyos.io")]
     if case_name == "req_app_root_no_cookie_redirect_ok":
         return [
             control_matches(

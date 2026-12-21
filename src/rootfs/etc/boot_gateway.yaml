@@ -305,7 +305,7 @@ servers:
               echo "reject";
               reject;
 
-          get_app_info_from_req:
+          get_app_info_from_req: &get_app_info_from_req
             # 尝试通过域名解析得到appid
             # 找到会设置APP_ID和TARGET_APP_INFO
             # host 必须精确匹配 app_id.${THIS_ZONE_HOST} 或 app_id-${THIS_ZONE_HOST} 格式
@@ -508,6 +508,7 @@ servers:
             block: |
               #echo "forward_to_app block";
               if match-include $TARGET_APP_INFO "dir_pkg_id" then
+                eq $TARGET_APP_INFO.access_mode "public" && call-server "public_static_app";
                 call-server $TARGET_APP_INFO.dir_pkg_id;
               else
                 eq $TARGET_APP_INFO.node_id $THIS_NODE_ID && forward "tcp:///127.0.0.1:${TARGET_APP_INFO.port}";
@@ -544,3 +545,29 @@ servers:
             priority: 110
             block: |
               return true;
+
+  public_static_app:
+    type: http
+    gzip: true
+    gzip_vary: true
+    gzip_min_length: 256
+    gzip_types: &static_app_types
+      - text/html
+      - text/css
+      - text/javascript
+      - application/javascript
+    brotli: true
+    brotli_min_length: 256
+    brotli_types: *static_app_types
+    hook_point:
+      main:
+        blocks:
+          default:
+            priority: 1
+            block: |
+              global THIS_ZONE_HOST=$NODE_INFO.this_zone_host;
+              eq $(exec get_app_info_from_req) true || reject;
+              eq $TARGET_APP_INFO.access_mode "public" || reject;
+              match-include $TARGET_APP_INFO "dir_pkg_id" || reject;
+              call-server $TARGET_APP_INFO.dir_pkg_id;
+          get_app_info_from_req: *get_app_info_from_req
