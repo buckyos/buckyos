@@ -18,7 +18,7 @@ import {
   PROTOCOL_VERSION,
   type CollabState, type CommitEvent, type CommitOutcome, type CommitRequest, type CommitResult, type EntityEnvelope, type Json,
   type LockInfo, type Operation, type PrepareResult, type Result, type QueryPage, type QueryParams, type RunView, type Selector, type SqlParams, type SqlResult, type WorkspaceInfo,
-  type AnnotationRead, type ListAnnotationsParams, type DerivedRecord, type FreshnessInfo, type RelationsInfo,
+  type AnnotationRead, type ListAnnotationsParams, type DerivedRecord, type FreshnessInfo, type RelationsInfo, type MediaMoments,
   type Subject, type VersionInfo, type NeedsCodingReason, type WishRollbackResult, type WishRunView, type ShowLockInfo, type ServiceError, type WishClaim, type WishToolAnswer, type WishStageFiles, type Publication, type Referrer,
   type BucketBinding, type StagedAsset, type ExtBuildResult, type ExtExportResult, type ExtMigration, type ExtPackResult, type ExtAddFromTemplateResult, type TemplateThemeRequest, type TemplateThemeResult, type LibraryPackage, type TemplateSpec,
   type MapLocation, type MapLocations, type PresenceList, type WorkLogFilter, type WorkLogPage, type ExternalDataWanted,
@@ -283,6 +283,7 @@ export interface WorkspaceSession {
   /** Dependency-based freshness of results and wishes (computed by the core, phase two §7.5). */
   freshness(entityIds: string[]): Promise<FreshnessInfo[]>
   /** What an entity references / is referenced by / was generated from (phase two §6.2). */
+  mediaMoments(entityId: string): Promise<MediaMoments>
   relations(entityId: string): Promise<RelationsInfo>
   /** Addressable versions of an entity (needs the backend). */
   listVersions(entityId: string): Promise<{ versions: VersionInfo[]; content_rev: number }>
@@ -712,6 +713,10 @@ export class OnlineWorkspaceSession implements WorkspaceSession {
   async freshness(entityIds: string[]) {
     if (entityIds.length === 0) return []
     try { return unwrap(await this.client.freshness(this.ws, entityIds)).items } catch (error) { return this.fail(error) }
+  }
+
+  async mediaMoments(entityId: string) {
+    try { return unwrap(await this.client.mediaMoments(this.ws, entityId)) } catch (error) { return this.fail(error) }
   }
 
   async relations(entityId: string) {

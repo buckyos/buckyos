@@ -1,0 +1,196 @@
+// deno test src/frame/aiworkspace/video-edit
+import { ARRIVAL, CAR, dissolved, first, LENGTHS, longerLook } from './fixtures/pyramid.ts'
+import * as analysis from './analysis.ts'
+import { differences, editShots, looseEnds, mergeStory, moveShot, newStretches, numbersFor, subtract, writeStory } from './edits.ts'
+import { manifestDigest, manifestOf, manifestText, missingOf, montageInput, parseManifest, revisionOf, EditRefused, fileName } from './manifest.ts'
+import { clock, parseClock, sizeOf, type Shot, type Story } from './model.ts'
+import { asList, inOrder, shotOf, shotValues, storyOf, STORIES, type Op, type Row } from './studio.ts'
+import { blocking, eventsAt, problemsOf, timelineOf } from './timeline.ts'
+
+function equal(got: unknown, want: unknown, what = '') {
+  const [a, b] = [JSON.stringify(got), JSON.stringify(want)]
+  if (a !== b) throw new Error(`${what}\n got ${a}\nwant ${b}`)
+}
+const codes = (s: Story, lengths = LENGTHS) => problemsOf(s, lengths).map((p) => [p.code, p.shot ?? p.track ?? p.event ?? ''])
+const times = (s: Story) => timelineOf(s).shots.map((p) => [p.start_ms / 1000, p.end_ms / 1000])
+const patched = (s: Story, id: string, patch: Partial<Shot>) => editShots(s, { [id]: patch })
+
+Deno.test('the three samples of the requirement', () => {
+  equal(times(first()), [[0, 4], [4, 9], [9, 16], [16, 21], [21, 30]])
+  equal(times(longerLook()), [[0, 4], [4, 11], [11, 18], [18, 23], [23, 30]])
+  equal(times(dissolved()), [[0, 4], [4, 9], [8, 15], [15, 20], [20, 29]])
+  for (const [story, at, end] of [[first(), 9000, 30_000], [longerLook(), 11_000, 30_000], [dissolved(), 8000, 29_000]] as const) {
+    const line = timelineOf(story)
+    equal([line.duration_ms, line.tracks[0], line.events[0].start_ms], [end, { track: 'music', start_ms: at, end_ms: end }, at])
+    equal(blocking(problemsOf(story, LENGTHS)), [])
+  }
+})
+
+Deno.test('what cannot be cut is said of the shot it is about', () => {
+  const s = first()
+  equal(codes(patched(s, 'look', { out_ms: 8000 })), [['empty_range', 'look']])
+  equal(codes(patched(s, 'look', { in_ms: -1 })), [['bad_time', 'look']])
+  equal(codes(patched(s, 'back', { in_ms: 22_000, out_ms: 31_000 })), [['beyond_source', 'back']])
+  equal(codes(patched(s, 'view', { join: { type: 'dissolve', ms: 6000 } })), [['join_too_long', 'look']])
+  equal(codes(patched(s, 'car', { join: { type: 'dissolve', ms: 500 } })), [['first_dissolve', 'car']])
+  // the view is where the film first shows it: nothing may let it through before
+  equal(codes(patched(s, 'view', { reveal: true, join: { type: 'dissolve', ms: 1000 } })), [['reveals_early', 'view']])
+  equal(codes(patched(s, 'view', { reveal: true, join: { type: 'fade_black', ms: 1000 } })), [])
+  equal(codes({ ...s, shots: [] }).map((c) => c[0]), ['no_shots', 'anchor_missing', 'anchor_missing'])
+})
+
+Deno.test('music and events hang on their shot and are never moved to another', () => {
+  const gone = editShots(first(), { view: null })
+  equal(codes(gone), [['anchor_missing', 'music'], ['anchor_missing', 'tour']])
+  equal([looseEnds(gone).tracks.map((t) => t.id), looseEnds(gone).events.map((e) => e.id)], [['music'], ['tour']])
+  const late = { ...first(), events: [{ id: 'late', shot: 'view', offset_ms: 7000, target: { entity_id: 'x' } }] }
+  equal(codes(late), [['anchor_outside', 'late']])
+  // longer than its file, the music is reported and the film can still be made
+  const short = { ...first(), tracks: [{ ...first().tracks[0], duration_ms: 12_000 }] }
+  equal([codes(short), blocking(problemsOf(short, LENGTHS))], [[['track_short', 'music']], []])
+})
+
+Deno.test('in a dissolve the scene coming in answers first', () => {
+  const s = { ...dissolved(), events: [{ id: 'boy', shot: 'look', offset_ms: 0, target: { entity_id: 'a' } }, { id: 'pyramid', shot: 'view', offset_ms: 0, target: { entity_id: 'b' } }] }
+  const { events } = timelineOf(s)
+  equal([7999, 8000, 8999, 9000, 15_000].map((t) => eventsAt(events, t).map((e) => e.event)), [['boy'], ['pyramid', 'boy'], ['pyramid', 'boy'], ['pyramid'], []])
+})
+
+Deno.test('nothing is generated where only footage is allowed', () => {
+  const bridge = (s: Story): Story => ({ ...s, shots: [...s.shots.slice(0, 1), { id: 'bridge', title: '下车', kind: 'generated', in_ms: 0, out_ms: 5000, text: '', reason: '', join: { type: 'cut', ms: 0 }, sound: { mode: 'mute' }, generate: { prompt: 'x', duration_ms: 5000, purpose: 'missing' } }, ...s.shots.slice(1)] })
+  equal(codes(bridge(first())), [['footage_only', 'bridge']])
+  let refused: unknown
+  try { manifestOf(bridge(first()), LENGTHS) } catch (e) { refused = e }
+  equal(refused instanceof EditRefused && refused.problems[0].code, 'footage_only')
+  const open = bridge({ ...first(), limits: { footage_only: false, local_only: false, music_generation: false } })
+  const m = manifestOf(open, LENGTHS)
+  equal([missingOf(m).shots.map((s) => s.id), m.timeline.duration_ms], [['bridge'], 35_000])
+  equal(montageInput(m, new Map([['bridge', 'cyfile:made']])).shots[1].source, 'g5')
+  const music = { ...first(), tracks: [{ ...first().tracks[0], file: undefined, generate: { prompt: 'warm', instrumental: true, duration_ms: 21_000 } }] }
+  equal(codes(music), [['music_not_allowed', 'music']])
+})
+
+Deno.test('an edit list is exactly the story it was made from', () => {
+  const m = manifestOf(first(), LENGTHS)
+  equal(parseManifest(manifestText(m)), JSON.parse(manifestText(m)))
+  equal([m.output.width, m.output.height, m.sources.length], [1080, 1920, 4])
+  // the same original used twice is one source, two files of one name are two
+  const twin = { ...ARRIVAL, entity_id: 'day2', object_id: 'cyfile:other' }
+  equal(manifestOf(patched(first(), 'people', { source: twin }), new Map(LENGTHS).set('cyfile:other', 60_000)).sources.map((s) => s.file.member), ['车上.mp4', '到达.mp4', '到达.mp4', '返程.mp4', '配乐.m4a'])
+  // two shots of one length exchanged make another film
+  const swap = moveShot(first(), 'people', -2)
+  equal(timelineOf(swap).duration_ms, 30_000)
+  if (revisionOf(swap) === revisionOf(first()) || manifestDigest(manifestOf(swap, LENGTHS)) === manifestDigest(m)) throw new Error('the order is part of the revision')
+  const input = montageInput(m)
+  equal(input.tracks[0], { id: 'music', kind: 'music', source: 's4', in_ms: 0, start_ms: 9000, end_ms: 30_000, gain_db: -12, fade_in_ms: 500, fade_out_ms: 3000 })
+  equal([input.name, fileName('a/b:c?'), fileName('...')], ['终于看到了.mp4', 'a b c.mp4', 'film.mp4'])
+  equal(sizeOf({ shape: 'landscape', height: 1080, fps: 30, fade_out_ms: 0 }), { width: 1920, height: 1080 })
+})
+
+const rowsOf = (s: Story): Row[] => s.shots.map((shot, i) => ({ record_id: shot.id, values: JSON.parse(JSON.stringify(shotValues(shot, (i + 1) * 1000))), revs: {}, rev: 1 }))
+const rowOf = (s: Story): Row => ({ record_id: s.id, values: JSON.parse(JSON.stringify({ title: s.title, summary: s.summary, tracks: asList(s.tracks), events: asList(s.events), output: s.output, limits: s.limits })), revs: {} })
+
+Deno.test('a story is the same after it was stored, whatever order the rows come in', () => {
+  const s = first()
+  const back = storyOf(rowOf(s), rowsOf(s).reverse())
+  equal(revisionOf(back), revisionOf(s))
+  equal(shotOf(rowsOf(dissolved())[2]).join, { type: 'dissolve', ms: 1000 })
+})
+
+const written = (ops: Op[]) => ops.flatMap((o) => (o.values as { record_id: string; field_id: string }[] | undefined ?? o.records as { record_id: string }[] | undefined ?? []).map((v) => `${o.op.split('.')[1]} ${o.source_id === STORIES ? 'story' : 'shots'} ${v.record_id}${'field_id' in v ? '.' + v.field_id : ''}`))
+
+Deno.test('a local change writes the two ends that moved and nothing else', () => {
+  equal(written(writeStory(rowOf(first()), rowsOf(first()), 't', longerLook())), ['set_values shots look.out_ms', 'set_values shots back.in_ms'])
+  equal(differences(first(), longerLook()).map((d) => [d.shot, d.keys, d.before, d.after]), [['look', ['out_ms'], { out_ms: 13_000 }, { out_ms: 15_000 }], ['back', ['in_ms'], { in_ms: 12_000 }, { in_ms: 14_000 }]])
+  equal(newStretches(first(), longerLook()).map((n) => [n.file.member, n.from_ms, n.to_ms]), [['到达.mp4', 13_000, 15_000]])
+  equal(written(writeStory(rowOf(first()), rowsOf(first()), 't', moveShot(first(), 'people', -2))), ['set_values shots people.order'])
+  equal(written(writeStory(rowOf(first()), rowsOf(first()), 't', { ...first(), title: '看到了' })), ['set_values story pyramid.title'])
+  equal(written(writeStory(rowOf(first()), rowsOf(first()), 't', editShots(first(), { people: null }))), ['delete_records shots people'])
+})
+
+Deno.test('numbers of an order stay but for what moved', () => {
+  const rows = ['a', 'b', 'c', 'd'].map((id, i): Row => ({ record_id: id, values: { order: (i + 1) * 1000 }, revs: {} }))
+  equal([...numbersFor(['d', 'a', 'b', 'c'], rows)], [['d', 0], ['a', 1000], ['b', 2000], ['c', 3000]])
+  equal([...numbersFor(['a', 'x', 'y', 'b', 'c', 'd'], rows)].map(([id, n]) => [id, Math.round(n)]), [['a', 1000], ['x', 1333], ['y', 1667], ['b', 2000], ['c', 3000], ['d', 4000]])
+  const tight = [{ record_id: 'a', values: { order: 1 }, revs: {} }, { record_id: 'b', values: { order: 1 + 1e-7 }, revs: {} }]
+  equal([...numbersFor(['a', 'x', 'b'], tight)], [['a', 1000], ['x', 2000], ['b', 3000]])
+  equal(inOrder([{ record_id: 'z', values: { order: 5 }, revs: {} }, { record_id: 'b', values: {}, revs: {} }, { record_id: 'a', values: { order: 5 }, revs: {} }]).map((r) => r.record_id), ['a', 'z', 'b'])
+})
+
+Deno.test('a proposal is laid over what the person changed meanwhile', () => {
+  const base = first()
+  // the person renamed a shot and shortened the way back while the Agent made the look longer
+  const theirs = editShots(base, { car: { title: '到了没有' }, back: { in_ms: 13_000 } })
+  const clean = mergeStory(base, patched(base, 'look', { out_ms: 15_000 }), theirs)
+  equal([clean.conflicts, clean.story.shots.map((s) => [s.title, s.out_ms - s.in_ms])], [[], [['到了没有', 4000], ['他先看见了', 7000], ['顺着手指望过去', 7000], ['人有多小，金字塔就有多大', 5000], ['一起走回去', 8000]]])
+  // both cut the same end: it stays as the person has it, and both are shown
+  const clash = mergeStory(base, longerLook(), theirs)
+  equal(clash.conflicts.map((c) => [c.shot, c.key, c.base, c.mine, c.theirs]), [['back', 'in_ms', 12_000, 14_000, 13_000]])
+  equal([clash.story.shots[1].out_ms, clash.story.shots[4].in_ms], [15_000, 13_000])
+  // one side moves a shot, the other takes one out and puts one in
+  const added: Story = { ...editShots(base, { people: null }), shots: [...editShots(base, { people: null }).shots, { ...base.shots[0], id: 'last' }] }
+  equal(mergeStory(base, moveShot(base, 'back', -4), added).story.shots.map((s) => s.id), ['back', 'last', 'car', 'look', 'view'])
+  equal(mergeStory(base, patched(base, 'people', { in_ms: 32_000 }), added).conflicts.map((c) => [c.shot, c.key]), [['people', 'deleted']])
+})
+
+Deno.test('a blend has shots of its own', () => {
+  const blend = { ...first(), id: 'c', shots: [first().shots[0], longerLook().shots[1]].map((s, i) => ({ ...s, id: `c${i}` })) }
+  equal(differences(first(), blend).filter((d) => d.change === 'added').map((d) => d.shot), ['c0', 'c1'])
+  equal(revisionOf(first()), revisionOf(first()))
+})
+
+Deno.test('clocks', () => {
+  equal([0, 8100, 62_500, 3_600_000].map(clock), ['0:00', '0:08.1', '1:02.5', '1:00:00'])
+  equal(['0:08.1', '1:02.5', '62.5', '1:00:00', '250ms', 'x', '1:2:3:4'].map(parseClock), [8100, 62_500, 62_500, 3_600_000, 250, null, null])
+})
+
+// ---- what was found in the originals
+
+const frame = (index: number, time_ms: number): analysis.Frame => ({ index, time_ms, reason: 'cover', image_obj_id: `cyfile:${index}` })
+const still = (at_ms: number) => ({ file: { entity_id: 'vs-stills', member: `${at_ms}.jpg`, object_id: `cyfile:s${at_ms}` }, at_ms })
+const clip = (id: string, level: string, in_ms: number, out_ms: number, stills: number[] = []): Row => ({ record_id: id, values: { object: ARRIVAL.object_id, kind: 'shot', level, in_ms, out_ms, text: id, stills: asList(stills.map(still)) }, revs: {} })
+const line = (id: string, in_ms: number, out_ms: number, precision = 'phrase'): Row => ({ record_id: id, values: { object: ARRIVAL.object_id, kind: 'line', level: 'survey', in_ms, out_ms, text: id, precision }, revs: {} })
+
+Deno.test('an answer counts only for stills that were shown', () => {
+  const frames = [1000, 3000, 5000, 8100, 8600, 11_000].map((t, i) => frame(i + 3, t))
+  const answer = JSON.stringify({ clips: [
+    { first: 3, last: 5, key: 4, text: '小路', certainty: 'seen' }, { first: 6, last: 7, key: 99, text: '回头招手', certainty: 'seen' },
+    { first: 8, last: 8, key: 8, text: '跑开', certainty: 'seen' }, { first: 1, last: 5, key: 4, text: '没给看过', certainty: 'seen' }, { first: 5, last: 4, key: 4, text: '倒着', certainty: 'seen' }, { first: 3, last: 3, key: 3, text: ' ', certainty: 'seen' }] })
+  const read = analysis.readAnswer(answer, frames, 12_000)!
+  equal(read.dropped, 3)
+  equal(read.clips.map((c) => [c.in_ms, c.out_ms, c.certainty, c.key.time_ms]), [[1000, 6550, 'seen', 3000], [8100, 9800, 'seen', 8100], [11_000, 12_000, 'inferred', 11_000]])
+  equal(analysis.readAnswer('no', frames, 1), null)
+})
+
+Deno.test('a long video is asked about in parts that share a still', () => {
+  const frames = Array.from({ length: 100 }, (_, i) => frame(i, i * 1000))
+  const asked = analysis.parts(frames, 40)
+  equal(asked.map((p) => [p[0].index, p.at(-1)!.index]), [[0, 39], [39, 78], [78, 99]])
+  equal(analysis.parts(frames.slice(0, 40), 40).length, 1)
+  const c = (in_ms: number, out_ms: number): analysis.Clip => ({ in_ms, out_ms, text: `${in_ms}`, certainty: 'seen', key: frame(0, in_ms) })
+  equal(analysis.joinParts([[c(0, 5000), c(5000, 10_000)], [c(9000, 12_000), c(12_000, 15_000)]]).map((x) => [x.in_ms, x.out_ms]), [[0, 5000], [5000, 9000], [9000, 12_000], [12_000, 15_000]])
+})
+
+Deno.test('only what was not looked at yet is looked at, and a survey is no close look', () => {
+  const row = (level: string, from_ms: number, to_ms: number, rules = 'r', object = ARRIVAL.object_id): Row => ({ record_id: `${level}${from_ms}`, values: { object, level, rules, covered: { list: [{ from_ms, to_ms }] } }, revs: {} })
+  const rows = [row('survey', 0, 60_000), row('close', 7000, 14_000), row('close', 13_500, 20_000), row('close', 30_000, 40_000, 'old')]
+  equal(analysis.coveredBy(rows, ARRIVAL.object_id, 'close', 'r'), [{ from_ms: 7000, to_ms: 20_000 }])
+  equal(analysis.missing({ from_ms: 6000, to_ms: 22_000 }, analysis.coveredBy(rows, ARRIVAL.object_id, 'close', 'r')), [{ from_ms: 6000, to_ms: 7000 }, { from_ms: 20_000, to_ms: 22_000 }])
+  equal(analysis.coveredBy(rows, CAR.object_id, 'survey'), [])
+  // the same file name with other bytes is another original
+  equal(analysis.coveredBy([row('survey', 0, 60_000, 'r', 'cyfile:new')], ARRIVAL.object_id, 'survey'), [])
+  equal(subtract([0, 10], [[2, 3], [5, 20]]), [[0, 2], [3, 5]])
+  equal(analysis.analysisId('o', 'close', 'r', []) === analysis.analysisId('o', 'close', 'r2', []), false)
+})
+
+Deno.test('a close look stands for the survey where it was taken', () => {
+  const rows = [clip('far', 'survey', 0, 7000, [3000]), clip('look', 'survey', 7000, 14_000, [9000]), clip('turns', 'close', 7000, 10_000, [8100, 8600]), clip('waves', 'close', 10_000, 14_000, [12_000]), line('快看', 8100, 8600)]
+  equal(analysis.findings(rows, ARRIVAL.object_id).map((f) => f.id), ['far', 'turns', '快看', 'waves'])
+  equal(analysis.findings(rows, ARRIVAL.object_id, { from_ms: 0, to_ms: 7000 }).map((f) => f.id), ['far'])
+})
+
+Deno.test('a cut through a line is noticed when its times are the recogniser’s own', () => {
+  const rows = [line('快看', 8100, 8600), line('整段', 0, 60_000, 'segment')]
+  equal(analysis.cutLines(rows, ARRIVAL.object_id, 8300, 13_000).map((f) => f.id), ['快看'])
+  equal(analysis.cutLines(rows, ARRIVAL.object_id, 8000, 13_000), [])
+})

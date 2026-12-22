@@ -12,7 +12,7 @@ gen_video 'A wave rolls onto a beach at sunset, static camera' out/wave.mp4 \
   --duration 5 --aspect 16:9 --idempotency-key wave-v1 --timeout 900
 ```
 
-Use `gen_video` for generation. Get agreement and label any slideshow or still-animation substitute. Use `llm_understand_media` for description. The default `video.generate` routes by capability. Check models and prices with `ai_provider models --api-type video.generate`. Estimate cost before a multi-shot job.
+Use `gen_video` for generation. Get agreement and label any slideshow or still-animation substitute. Use `llm_understand_media` for description. A film cut from the owner's own videos in an AI Workspace, or a message starting with `[video_edit request]`, is manual `video_edit`. The default `video.generate` routes by capability. Check models and prices with `ai_provider models --api-type video.generate`. Estimate cost before a multi-shot job.
 
 Run in the selected workspace. The AICC commands work on `private` and nodes with `$BUCKYOS_ROOT/bin/agent-tools`. If the needed command is missing, check `agent-session runtime list --available` or `agent-session runtime get <id>`. Delegate generation to a private Work session with `aigc_video` and `--workspace none`. Transfer inputs by `agent-session copy` or object id. Generation needs no local media tools. For assembly, probes or image preparation, verify `ffmpeg`, `ffprobe` or `magick` on the runtime that will perform that step.
 

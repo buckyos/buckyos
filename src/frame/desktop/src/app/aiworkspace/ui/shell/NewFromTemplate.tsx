@@ -5,6 +5,7 @@ import { describeError } from '../../api/session'
 import type { LibraryPackage } from '../../api/types'
 import { useAiwsText } from '../../useAiwsText'
 import { hueOf } from '../home/model'
+import { newVideoWorkspace } from '../video/start'
 import { TemplateWizard } from './sceneWizard'
 import { workspaceTemplates, type TemplateTopic, type WorkspaceTemplate } from './workspaceTemplates'
 import './newFromTemplate.css'
@@ -61,6 +62,18 @@ const TemplateCover = memo(function TemplateCover({ item }: { item: WorkspaceTem
   )
 })
 
+/** Not a template: a Workspace that starts with choosing footage (ui/video). */
+const VideoCover = () => (
+  <span className="aiws-template-cover" style={{ '--cover-hue': 262 } as CSSProperties} aria-hidden="true">
+    <svg viewBox="0 0 128 72" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="22" y="8" width="84" height="38" rx="5" fill="var(--paper)" stroke="none" />
+      <path d="m58 18 14 9-14 9Z" fill="currentColor" />
+      <path d="M26 58h16m10 0h28m10 0h12" strokeWidth="10" opacity=".55" />
+      <path d="M47 50v16m38-16v16" />
+    </svg>
+  </span>
+)
+
 export function NewFromTemplate({ client, onlyPackage, tabs, onOpen }: {
   client: AiwsClient
   onlyPackage?: string
@@ -76,6 +89,7 @@ export function NewFromTemplate({ client, onlyPackage, tabs, onOpen }: {
   const [schema, setSchema] = useState('')
   const [query, setQuery] = useState('')
   const [chosen, setChosen] = useState<string | null>(null)
+  const [making, setMaking] = useState(false)
   const grid = useRef<HTMLDivElement>(null)
   const previous = useRef<{ index: number; top: number } | null>(null)
   useEffect(() => {
@@ -113,6 +127,16 @@ export function NewFromTemplate({ client, onlyPackage, tabs, onOpen }: {
   const search = query.trim().toLowerCase()
   const shown = matching.filter(({ template, pkgId }) => (!schema || template.data?.schema === schema)
     && (!search || [template.title, template.description, pkgId].some((s) => s?.toLowerCase().includes(search))))
+  const makeVideo = async () => {
+    setMaking(true)
+    setError(null)
+    try {
+      onOpen((await newVideoWorkspace(client, '')).workspace_id)
+    } catch (failure) {
+      setError(t('aiworkspace.shell.new.createFailed', { error: describeError(failure) }))
+      setMaking(false)
+    }
+  }
   const clear = () => { setTopic('all'); setQuery(''); setSchema('') }
 
   return (
@@ -163,6 +187,12 @@ export function NewFromTemplate({ client, onlyPackage, tabs, onOpen }: {
             </button>
           )
         })}
+        {!only && topic === 'all' && !schema && !search && (
+          <button type="button" className="aiws-template" data-testid="aiws-create-video" disabled={making} onClick={() => void makeVideo()}>
+            <VideoCover />
+            <span className="aiws-template-title"><b>{t('aiworkspace.video.startTitle')}</b><ChevronRight size={14} aria-hidden="true" /></span>
+          </button>
+        )}
         {error && <div className="aiws-error" role="alert">{error}{' '}<button type="button" onClick={() => { setError(null); setAttempt(attempt + 1) }}>{t('aiworkspace.common.retry')}</button></div>}
         {!packages && !error && <div className="aiws-muted" role="status">{t('aiworkspace.home.loading')}</div>}
         {packages && items.length > 0 && !shown.length && <div className="aiws-muted" role="status">

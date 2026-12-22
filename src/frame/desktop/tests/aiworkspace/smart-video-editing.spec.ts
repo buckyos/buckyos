@@ -1,0 +1,589 @@
+/* Smart video editing (notepads/smart-video-editing-todo.md E1–E3, C5, D4): the board and a story on a phone, against
+ * the real service. What the Agent writes is written here through the same operations it uses (@video/studio.ts); the
+ * Agent, the models and the cutting have tests of their own (src/tools/buckyos-agent/lib/video_edit, kernel/workflow). */
+
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { devices, type Page } from '@playwright/test'
+import { canvasOf, change, filmOps, FILMS, insert, JOBS, MATERIALS, PROJECTS, RAW, setFile, shotsOf, STILLS, storyOf, storyOps, studioOps, type Request, type Row } from '@video/studio.ts'
+import { DEFAULT_LIMITS, DEFAULT_OUTPUT, type Shot, type Story } from '@video/model.ts'
+import { manifestDigest, manifestText, parseManifest, revisionOf } from '@video/manifest.ts'
+import { timelineOf } from '@video/timeline.ts'
+import { asUser, expect, openWorkspacePage, test, type Api } from './fixtures'
+
+const ALICE = 'tok-alice'
+const BOB = 'tok-bob'
+const GUEST = 'gt_YWl3cy1ndWVzdC10b2tlbi1maXh0dXJlLTMyYnl0ZXM'
+const phone = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, userAgent: devices['Pixel 7'].userAgent }
+
+/** Two originals with a picture and a sound of their own: 6 s of 240×426 and of 426×240. */
+const dir = mkdtempSync(join(tmpdir(), 'aiws-video-'))
+const clip = (name: string, size: string, hz: number) => {
+  const file = join(dir, name)
+  execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', `testsrc2=s=${size}:r=15:d=6`, '-f', 'lavfi', '-i', `sine=${hz}:d=6`, '-c:v', 'libvpx', '-b:v', '300k', '-c:a', 'libopus', '-shortest', file])
+  return readFileSync(file)
+}
+const walk = clip('走路.webm', '240x426', 440)
+const pyramid = clip('金字塔.webm', '426x240', 660)
+const still = (name: string, color: string) => {
+  const file = join(dir, name)
+  execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', `color=${color}:s=180x320`, '-frames:v', '1', file])
+  return readFileSync(file)
+}
+
+type Ws = { workspace_id: string; epoch: string }
+const commit = async (api: Api, ws: Ws, operations: object[]) => {
+  const r = await api.commit(ALICE, ws, operations as never)
+  expect(r.status, JSON.stringify(r)).toBe('accepted')
+}
+const rows = async (api: Api, ws: Ws, table: string): Promise<Row[]> => (await api.rpc(ALICE, 'doc.query', { workspace_id: ws.workspace_id, sql: `SELECT _record FROM "~${table}"` })).rows.map(([r]: [string | Row]) => (typeof r === 'string' ? JSON.parse(r) : r))
+
+/** A batch of two originals with a story of three shots, as the Agent leaves it. */
+async function told(api: Api, put?: (ws: Ws) => Promise<string>) {
+  const made = await api.rpc(ALICE, 'ws.create', { title: '家庭视频' })
+  const ws: Ws = { workspace_id: made.workspace_id, epoch: made.epoch }
+  await commit(api, ws, studioOps('zh-CN'))
+  const up = async (bytes: Buffer) => (await api.uploadAsset(ALICE, ws.workspace_id, bytes)).object_id as string
+  const [a, b, s1, s2, s3] = [put ? await put(ws) : await up(walk), await up(pyramid), await up(still('1.jpg', 'teal')), await up(still('2.jpg', 'orange')), await up(still('3.jpg', 'purple'))]
+  const file = (member: string, object_id: string, entity_id = RAW) => ({ entity_id, member, object_id })
+  const shot = (id: string, title: string, source: Shot['source'], in_ms: number, out_ms: number, st: string, more: Partial<Shot> = {}): Shot => ({
+    id, title, kind: 'footage', source, in_ms, out_ms, text: `${title}的画面`, reason: `${title}放在这里的理由`, join: { type: 'cut', ms: 0 }, sound: { mode: 'keep' }, still: { file: file(`${id}.jpg`, st, STILLS), at_ms: in_ms }, ...more,
+  })
+  const story: Story = {
+    id: 's-one', title: '脚步之后', summary: '先听见脚步，再看见金字塔', limits: DEFAULT_LIMITS, output: DEFAULT_OUTPUT, tracks: [], events: [],
+    shots: [shot('steps', '脚步', file('走路.webm', a), 1000, 3000, s1), shot('reveal', '金字塔全景', file('金字塔.webm', b), 500, 4500, s2, { reveal: true }), shot('home', '回望', file('走路.webm', a), 3500, 5000, s3, { sound: { mode: 'under' } })],
+  }
+  await commit(api, ws, [
+    ...(put ? [] : [setFile(RAW, '走路.webm', a)]), setFile(RAW, '金字塔.webm', b), setFile(STILLS, 'steps.jpg', s1), setFile(STILLS, 'reveal.jpg', s2), setFile(STILLS, 'home.jpg', s3),
+    insert(PROJECTS, [{ record_id: 'p-1', values: { title: '埃及', topic: '第一次看见金字塔', limits: DEFAULT_LIMITS, created_at: '2026-12-21T08:00:00Z' } }]),
+    insert(MATERIALS, [{ record_id: 'm-1', values: { title: '走路.webm', project: 'p-1', order: 1, role: 'footage', file: file('走路.webm', a) } }, { record_id: 'm-2', values: { title: '金字塔.webm', project: 'p-1', order: 2, role: 'footage', file: file('金字塔.webm', b) } }]),
+    ...storyOps({ story, project: 'p-1', why: '把揭示留到第二镜', at: '2026-12-21T08:01:00Z', overview: [{ type: 'paragraph', attrs: { block_id: 'why' }, content: [{ type: 'text', text: '先听见脚步，再看见金字塔。' }] }] }, 'zh-CN', 'n'),
+  ])
+  return { ws, story, objects: { a, b } }
+}
+
+/** What was put into the conversation with the person's Agent. */
+const messages = (page: Page) => page.evaluate(async () => {
+  const name = 'messagehub-prototype-v1'
+  if (!(await indexedDB.databases()).some((db) => db.name === name)) return []
+  return new Promise<string[]>((resolve, reject) => {
+    const open = indexedDB.open(name)
+    open.onerror = () => reject(open.error)
+    open.onsuccess = () => {
+      const read = open.result.transaction('state').objectStore('state').get('snapshot')
+      read.onerror = () => reject(read.error)
+      read.onsuccess = () => { resolve(Object.values((read.result?.messages ?? {}) as Record<string, { content: { content?: string } }[]>).flat().map((m) => m.content.content ?? '').filter((x) => x.includes('[video_edit request]'))); open.result.close() }
+    }
+  })
+})
+
+test.describe('on a phone', () => {
+  test.use({ ...phone, actionTimeout: 15_000 })
+
+  test('choosing footage: uploads, what cannot be used, no topic — and the request reaches the Agent once', async ({ page, api }) => {
+    const made = await api.rpc(ALICE, 'ws.create', { title: '新片子' })
+    const ws: Ws = { workspace_id: made.workspace_id, epoch: made.epoch }
+    await commit(api, ws, studioOps('zh-CN'))
+    await openWorkspacePage(page, ALICE, ws.workspace_id, 'vs-home')
+    const board = page.getByTestId('aiws-video-board')
+    await expect(board.getByTestId('aiws-video-start')).toBeVisible()
+    await board.getByTestId('aiws-video-files').setInputFiles([
+      { name: '走路.webm', mimeType: 'video/webm', buffer: walk }, { name: '说明.txt', mimeType: 'text/plain', buffer: Buffer.from('x') }, { name: '金字塔.webm', mimeType: 'video/webm', buffer: pyramid },
+    ])
+    await expect(board.getByTestId('aiws-video-refused')).toContainText('说明.txt')
+    await expect(board.locator('[data-testid="aiws-video-pick-row"][data-state="here"]')).toHaveCount(2, { timeout: 30_000 })
+    await expect(board.getByTestId('aiws-video-count')).toContainText('2 个文件')
+    // the same file again is said, not added twice
+    await board.getByTestId('aiws-video-files').setInputFiles([{ name: '走路.webm', mimeType: 'video/webm', buffer: walk }])
+    await expect(board.getByTestId('aiws-video-refused')).toContainText('已经选过')
+    await expect(board.getByTestId('aiws-video-pick-row')).toHaveCount(2)
+    await expect(board.getByTestId('aiws-video-footage-only')).toBeChecked()
+    await page.screenshot({ path: test.info().outputPath('board-chosen.png') })
+    // what was chosen waits for this person until it is sent
+    await page.reload()
+    await expect(board.locator('[data-testid="aiws-video-pick-row"][data-state="here"]')).toHaveCount(2, { timeout: 30_000 })
+    await board.getByTestId('aiws-video-topic-send').tap()
+    const job = board.getByTestId('aiws-video-job')
+    await expect(job).toHaveAttribute('data-state', 'sent', { timeout: 30_000 })
+    const [row] = await rows(api, ws, JOBS)
+    const request = JSON.parse(String(row.values.request)) as Request
+    expect(request.materials?.map((m) => m.title)).toEqual(['走路.webm', '金字塔.webm'])
+    expect(request.words).toBe('')
+    expect(row.values.agent).toBeTruthy()
+    expect(row.values.parent_session).toBeTruthy()
+    const sent = await messages(page)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toContain(row.record_id)
+    expect(sent[0]).toContain(ws.workspace_id)
+    // stopping is written where the Agent looks
+    await job.getByTestId('aiws-video-stop').tap()
+    await expect(job).toHaveCount(0)
+    expect((await rows(api, ws, JOBS))[0].values.state).toBe('stopped')
+
+    // a page closed before the Agent was told: the next one of the same person tells it, nobody else's does
+    const { request: words, project, author } = row.values
+    const left = (id: string, by: unknown) => ({ record_id: id, values: { title: '没送到', kind: 'story', state: 'saved', project, request: words, author: by, created_at: '2026-12-21T08:00:00Z', updated_at: '2026-12-21T08:00:00Z' } })
+    await commit(api, ws, [insert(JOBS, [left('j-left', author), left('j-other', 'bob')])])
+    await page.reload()
+    const state = async (id: string) => (await rows(api, ws, JOBS)).find((r) => r.record_id === id)!.values.state
+    await expect.poll(() => state('j-left'), { timeout: 30_000 }).toBe('sent')
+    expect(await state('j-other')).toBe('saved')
+    expect((await messages(page)).filter((m) => m.includes('j-left'))).toHaveLength(1)
+
+    // a restart of the Agent's host broke that conversation off: what is asked for now has it go on, a pause somebody made stays
+    const paused = (by?: string | null) => page.evaluate(([id, value]) => {
+      const { conversation } = (window as unknown as { __messageHubMockAgent: { conversation(id: string): { paused: string | null } } }).__messageHubMockAgent
+      if (value !== undefined) conversation(id!).paused = value
+      return conversation(id!).paused
+    }, [String(row.values.parent_session), by] as const)
+    for (const [by, then] of [['interrupted', null], ['user', 'user']] as const) {
+      await paused(by)
+      await commit(api, ws, [insert(JOBS, [left(`j-${by}`, author)])])
+      await expect.poll(() => state(`j-${by}`), { timeout: 30_000 }).toBe('sent')
+      expect(await paused()).toBe(then)
+    }
+  })
+
+  test('a story: its shots in order, changed by hand and by words, and a film of exactly what is shown', async ({ page, api }) => {
+    const { ws, story, objects } = await told(api)
+    await openWorkspacePage(page, ALICE, ws.workspace_id, canvasOf(story.id))
+    const view = page.getByTestId('aiws-video-story')
+    const shots = view.getByTestId('aiws-video-shot')
+    await expect(shots).toHaveCount(3)
+    await expect(shots.nth(1)).toContainText('金字塔全景')
+    await expect(shots.nth(1).getByTestId('aiws-video-time')).toHaveText('0:02–0:06')
+    await expect(shots.nth(1).getByTestId('aiws-video-range')).toContainText('0:00.5–0:04.5')
+    await expect(shots.first().locator('img')).toBeVisible({ timeout: 30_000 })
+    await page.screenshot({ path: test.info().outputPath('story.png') })
+    // a page as wide as the phone, whatever is in it
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+
+    // the original plays inside the stretch, and stops at its end
+    await shots.nth(0).getByTestId('aiws-video-play').tap()
+    const video = page.getByTestId('aiws-video-element')
+    await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime), { timeout: 20_000 }).toBeGreaterThanOrEqual(1)
+    await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.paused && v.currentTime >= 2.95 && v.currentTime < 3.5), { timeout: 20_000 }).toBe(true)
+    await page.getByTestId('aiws-video-player-close').tap()
+    await expect(page.getByTestId('aiws-video-player')).toHaveCount(0)
+
+    // by hand: half a second later out of the first shot moves everything after it
+    await shots.nth(0).getByTestId('aiws-video-adjust').tap()
+    await shots.nth(0).getByTestId('aiws-video-out_ms-more').tap()
+    await expect(shots.nth(1).getByTestId('aiws-video-time')).toHaveText('0:02.5–0:06.5')
+    await page.screenshot({ path: test.info().outputPath('undo.png') })
+    await view.getByTestId('aiws-video-undo').tap()
+    await expect(shots.nth(1).getByTestId('aiws-video-time')).toHaveText('0:02–0:06')
+    await view.getByTestId('aiws-video-redo').tap()
+    await expect(shots.nth(1).getByTestId('aiws-video-time')).toHaveText('0:02.5–0:06.5')
+    await shots.nth(0).getByTestId('aiws-video-down').tap()
+    await expect(shots.first()).toHaveAttribute('data-shot', 'reveal')
+    await shots.nth(1).getByTestId('aiws-video-up').tap()
+    await expect(shots.first()).toHaveAttribute('data-shot', 'steps')
+    // the reveal may not dissolve in
+    await shots.nth(1).getByTestId('aiws-video-adjust').tap()
+    expect(await shots.nth(1).getByTestId('aiws-video-join').locator('option').allTextContents()).not.toContain('叠化')
+
+    // in words, about the shot pointed at
+    await shots.nth(1).getByTestId('aiws-video-point').tap()
+    await view.getByTestId('aiws-video-change').fill('这里多停两秒')
+    await view.getByTestId('aiws-video-change-send').tap()
+    await expect.poll(async () => (await rows(api, ws, JOBS)).length).toBe(1)
+    const asked = JSON.parse(String((await rows(api, ws, JOBS))[0].values.request)) as Request
+    expect(asked).toMatchObject({ words: '这里多停两秒', story: story.id, shots: ['reveal'] })
+
+    // the film: the edit list is what the shots say now, whatever is changed afterwards
+    const now = async () => { const [r] = (await rows(api, ws, 'vs-stories')); return storyOf(r, await rows(api, ws, shotsOf(story.id))) }
+    const before = await now()
+    expect(asked.from?.[0].revision).toBe(revisionOf(before))
+    await view.getByTestId('aiws-video-make').tap()
+    await expect.poll(async () => (await rows(api, ws, JOBS)).filter((r) => r.values.kind === 'film').length).toBe(1)
+    const film = (await rows(api, ws, JOBS)).find((r) => r.values.kind === 'film')!
+    const manifest = parseManifest(String(film.values.manifest))
+    expect(manifest.story.revision).toBe(revisionOf(before))
+    expect(manifestDigest(manifest)).toBe(film.values.digest)
+    expect(manifestText(manifest)).toBe(film.values.manifest)
+    await shots.nth(0).getByTestId('aiws-video-adjust').tap()
+    await shots.nth(0).getByTestId('aiws-video-out_ms-less').tap()
+    await expect(shots.nth(1).getByTestId('aiws-video-time')).toHaveText('0:02–0:06')
+    expect((await rows(api, ws, JOBS)).find((r) => r.values.kind === 'film')!.values.digest).toBe(film.values.digest)
+
+    // two films arrive, the later request first; the person chooses, and may choose again
+    await view.getByTestId('aiws-video-make').tap()
+    await expect.poll(async () => (await rows(api, ws, JOBS)).filter((r) => r.values.kind === 'film').length).toBe(2)
+    const jobs = (await rows(api, ws, JOBS)).filter((r) => r.values.kind === 'film').sort((x, y) => String(x.values.created_at).localeCompare(String(y.values.created_at)))
+    const deliver = async (job: Row, id: string, object_id: string) => {
+      const m = parseManifest(String(job.values.manifest))
+      const own = storyOf({ record_id: story.id, values: { title: story.title }, revs: {} }, [])
+      await commit(api, ws, filmOps(id, job, m, { name: `${id}.webm`, file: { entity_id: FILMS, member: `${id}.webm`, object_id }, duration_ms: 6000, size: 1000, media: { width: 240, height: 426 }, timeline: timelineOf({ ...own, shots: before.shots }), origin: { footage: [], generated: [], music: [] }, warnings: [], made_at: new Date().toISOString() } as never, {}))
+    }
+    await deliver(jobs[1], 'f-b', objects.b)
+    await deliver(jobs[0], 'f-a', objects.a)
+    await openWorkspacePage(page, ALICE, ws.workspace_id, 'vs-home')
+    const films = page.getByTestId('aiws-video-film')
+    await expect(films).toHaveCount(2)
+    const pick = async (id: string) => {
+      await page.locator(`[data-film="${id}"]`).getByTestId('aiws-video-choose').tap()
+      await expect(page.locator(`[data-film="${id}"]`).getByTestId('aiws-video-chosen')).toBeVisible()
+    }
+    await pick('f-b')
+    await pick('f-a')
+    await expect(page.getByTestId('aiws-video-chosen')).toHaveCount(1)
+    expect((await rows(api, ws, PROJECTS))[0].values.chosen_film).toBe('f-a')
+    expect((await rows(api, ws, JOBS)).filter((r) => r.values.kind === 'film')).toHaveLength(2)
+    await page.screenshot({ path: test.info().outputPath('films.png'), fullPage: true })
+    const saved = page.waitForEvent('download')
+    await films.first().getByTestId('aiws-video-download').tap()
+    expect((await saved).suggestedFilename()).toMatch(/^f-[ab]\.webm$/)
+  })
+
+  test('an original that is gone is said at its shots, and only the same content brings it back', async ({ page, api }) => {
+    const { ws, story, objects } = await told(api, async (ws) => { // as it comes in from the phone
+      await openWorkspacePage(page, ALICE, ws.workspace_id, 'vs-home')
+      await page.getByTestId('aiws-video-files').setInputFiles({ name: '走路.webm', mimeType: 'video/webm', buffer: walk })
+      await expect(page.locator('[data-testid="aiws-video-pick-row"][data-state="here"]')).toHaveCount(1, { timeout: 30_000 })
+      return (await api.rpc(ALICE, 'dir.list', { workspace_id: ws.workspace_id, entity_id: RAW })).members['走路.webm'].object_id
+    })
+    await openWorkspacePage(page, ALICE, ws.workspace_id, canvasOf(story.id))
+    const view = page.getByTestId('aiws-video-story')
+    const lost = view.getByTestId('aiws-video-lost')
+    const make = view.getByTestId('aiws-video-make')
+    await expect(make).toBeEnabled()
+    await expect(lost).toHaveCount(0)
+    const members = async () => (await api.rpc(ALICE, 'dir.list', { workspace_id: ws.workspace_id, entity_id: RAW })).members as Record<string, { object_id: string; rev: number }>
+    const drop = async (member: string, more: object[] = []) => commit(api, ws, [{ op: 'dir.remove_member', entity_id: RAW, name: member, expect: { rev: (await members())[member].rev } }, ...more])
+
+    // another video put in its place under its name is not it
+    await drop('走路.webm')
+    const { key_revs } = (await api.rpc(ALICE, 'doc.read', { workspace_id: ws.workspace_id, entity_id: RAW })).content as { key_revs: Record<string, number> }
+    await commit(api, ws, [setFile(RAW, '走路.webm', objects.b, key_revs['m:走路.webm'])])
+    await expect(lost).toHaveCount(2)
+    await expect(view.locator('[data-shot="reveal"]').getByTestId('aiws-video-lost')).toHaveCount(0)
+    await expect(make).toBeDisabled()
+    await page.screenshot({ path: test.info().outputPath('lost.png') })
+    await lost.first().getByTestId('aiws-video-again-file').setInputFiles({ name: '走路.webm', mimeType: 'video/webm', buffer: pyramid })
+    await expect(lost.first()).toContainText('不是这份故事用的那个文件')
+    expect(Object.keys(await members()).sort(), 'and it is not left among the footage').toEqual(['走路.webm', '金字塔.webm'])
+    await expect(make).toBeDisabled()
+    // the same file again, whatever it is called now
+    await lost.first().getByTestId('aiws-video-again-file').setInputFiles({ name: 'IMG_0007.webm', mimeType: 'video/webm', buffer: walk })
+    await expect(lost).toHaveCount(0)
+    await expect(make).toBeEnabled()
+    const [name] = Object.entries(await members()).find(([, m]) => m.object_id === objects.a)!
+    expect(name).not.toBe('走路.webm')
+    const source = async (shot: string) => (await rows(api, ws, shotsOf(story.id))).find((x) => x.record_id === shot)!.values.source
+    expect(await source('home')).toEqual({ entity_id: RAW, member: name, object_id: objects.a })
+    expect((await rows(api, ws, MATERIALS)).find((x) => x.record_id === 'm-1')!.values.file).toEqual({ entity_id: RAW, member: name, object_id: objects.a })
+
+    // moved into an album of the Workspace: taken from there when the person says so
+    await drop(name, [{ op: 'entity.create', entity_id: 'trip', type_id: 'buckyos.dir', parent_id: 'vs', order_key: 'zz', name: '旅行', payload: { members: { 'x.webm': { kind: 'file', object_id: objects.a } } } }])
+    await expect(lost.first()).toContainText('旅行')
+    await lost.first().getByTestId('aiws-video-take').tap()
+    await expect(lost).toHaveCount(0)
+    expect(await source('steps')).toEqual({ entity_id: 'trip', member: 'x.webm', object_id: objects.a })
+  })
+
+  test('more than twenty videos go with one request; a refused microphone leaves the words, and what is said goes with its request', async ({ page, api, playwright }) => {
+    const made = await api.rpc(ALICE, 'ws.create', { title: '很多素材' })
+    const ws: Ws = { workspace_id: made.workspace_id, epoch: made.epoch }
+    await commit(api, ws, studioOps('zh-CN'))
+    await openWorkspacePage(page, ALICE, ws.workspace_id, 'vs-home')
+    const board = page.getByTestId('aiws-video-board')
+    const files = Array.from({ length: 22 }, (_, i) => ({ name: `片段${i + 1}.webm`, mimeType: 'video/webm', buffer: Buffer.concat([walk, Buffer.from([i])]) }))
+    await board.getByTestId('aiws-video-files').setInputFiles(files)
+    await expect(board.locator('[data-testid="aiws-video-pick-row"][data-state="here"]')).toHaveCount(22, { timeout: 60_000 })
+    await board.getByTestId('aiws-video-topic-send').tap()
+    await expect(board.getByTestId('aiws-video-job')).toHaveAttribute('data-state', 'sent', { timeout: 30_000 })
+    const [row] = await rows(api, ws, JOBS)
+    expect((JSON.parse(String(row.values.request)) as Request).materials?.map((m) => m.title)).toEqual(files.map((f) => f.name))
+    const [told22] = await messages(page)
+    expect(told22).toContain(row.record_id)
+    expect(told22).not.toContain('片段22')
+
+    const { ws: other, story } = await told(api)
+    await page.addInitScript(() => { navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException('blocked', 'NotAllowedError')) })
+    await openWorkspacePage(page, ALICE, other.workspace_id, canvasOf(story.id))
+    const view = page.getByTestId('aiws-video-story')
+    await view.getByTestId('voice-record').tap()
+    await expect(view.getByTestId('voice-error')).toBeVisible()
+    expect(await rows(api, other, JOBS)).toHaveLength(0)
+    await view.getByTestId('aiws-video-change').fill('开头再短一点')
+    await view.getByTestId('aiws-video-change-send').tap()
+    await expect.poll(async () => (await rows(api, other, JOBS)).length).toBe(1)
+
+    // a browser whose microphone gives a sound
+    const speaker = await playwright.chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] })
+    try {
+      const context = await speaker.newContext({ ...phone, baseURL: test.info().project.use.baseURL, permissions: ['microphone'] })
+      const said = await context.newPage()
+      await openWorkspacePage(said, ALICE, other.workspace_id, canvasOf(story.id))
+      const here = said.getByTestId('aiws-video-story')
+      await here.locator('[data-shot="home"]').getByTestId('aiws-video-point').tap()
+      await here.getByTestId('voice-record').click()
+      await expect(here.getByTestId('voice-recording')).toHaveAttribute('data-phase', 'recording')
+      await said.waitForTimeout(1500)
+      await said.screenshot({ path: test.info().outputPath('recording.png') })
+      await here.getByTestId('voice-record').click()
+      await expect.poll(async () => (await rows(api, other, JOBS)).length, { timeout: 30_000 }).toBe(2)
+      const spoken = (await rows(api, other, JOBS)).map((x) => ({ id: x.record_id, request: JSON.parse(String(x.values.request)) as Request })).find((x) => x.request.voice)!
+      expect(spoken.request).toMatchObject({ words: '', story: story.id, shots: ['home'], voice: { entity_id: 'vs-made', member: expect.stringContaining(`voice/${spoken.id}.`) } })
+      const kept = (await api.rpc(ALICE, 'dir.list', { workspace_id: other.workspace_id, entity_id: 'vs-made' })).members as Record<string, { object_id: string }>
+      expect(kept[spoken.request.voice!.member].object_id).toBe(spoken.request.voice!.object_id)
+    } finally { await speaker.close() }
+  })
+
+  test('a change made elsewhere between looking and asking is said, and no film is asked for', async ({ page, api }) => {
+    const { ws, story } = await told(api)
+    await openWorkspacePage(page, ALICE, ws.workspace_id, canvasOf(story.id))
+    const view = page.getByTestId('aiws-video-story')
+    await expect(view.getByTestId('aiws-video-shot')).toHaveCount(3)
+    // the check of what is there now sees another revision than the one on the screen
+    let first = true
+    await page.route('**/kapi/aiworkspace*', async (route) => {
+      const body = route.request().postDataJSON() as { method?: string; params?: { sql?: string } } | null
+      if (first && body?.method === 'doc.query' && body.params?.sql?.includes('UNION ALL')) {
+        first = false
+        const [home] = (await rows(api, ws, shotsOf(story.id))).filter((r) => r.record_id === 'home')
+        await commit(api, ws, change(shotsOf(story.id), home, { out_ms: 4500 }))
+      }
+      await route.continue()
+    })
+    await view.getByTestId('aiws-video-make').tap()
+    await expect(view.getByTestId('aiws-video-error')).toContainText('刚刚被改过')
+    expect(await rows(api, ws, JOBS)).toHaveLength(0)
+  })
+})
+
+test('from an album: chosen videos wait on the board; a reader without rights sees films but starts nothing', async ({ page, browser, api }) => {
+  const { ws, objects } = await told(api)
+  await commit(api, ws, [{ op: 'entity.create', entity_id: 'trip', type_id: 'buckyos.dir', parent_id: 'vs', order_key: 'zz', name: '旅行', payload: { members: { 'a.webm': { kind: 'file', object_id: objects.a }, 'b.webm': { kind: 'file', object_id: objects.b } } } }])
+  await openWorkspacePage(page, ALICE, ws.workspace_id, 'vs-home')
+  await page.getByTestId('aiws-video-new').click()
+  await page.getByTestId('aiws-video-album').click()
+  const files = page.getByTestId('aiws-video-album-dialog').getByTestId('aiws-video-album-file')
+  await files.filter({ hasText: 'b.webm' }).click()
+  await files.filter({ hasText: 'a.webm' }).click()
+  await page.getByTestId('aiws-video-album-add').click()
+  await expect(page.getByTestId('aiws-video-pick-row')).toHaveCount(2)
+  await expect(page.getByTestId('aiws-video-pick-row').first()).toContainText('b.webm')
+  await page.getByTestId('aiws-video-ask-another').click()
+  await page.getByTestId('aiws-video-from').check()
+  await page.screenshot({ path: test.info().outputPath('board-wide.png') })
+  await page.getByTestId('aiws-video-another').fill('从金字塔开始')
+  await page.getByTestId('aiws-video-another-send').click()
+  await expect.poll(async () => (await rows(api, ws, JOBS)).length).toBe(1)
+  const asked = JSON.parse(String((await rows(api, ws, JOBS))[0].values.request)) as Request
+  expect(asked.from?.map((f) => f.story)).toEqual(['s-one'])
+  expect(asked.materials).toHaveLength(2)
+
+  await api.rpc(ALICE, 'acl.set', { workspace_id: ws.workspace_id, changes: [{ subject: 'bob', resource: '/', allow: ['read'] }] })
+  const other = await browser.newContext()
+  const guest = await other.newPage()
+  await openWorkspacePage(guest, BOB, ws.workspace_id, 'vs-home')
+  await expect(guest.getByTestId('aiws-video-project')).toBeVisible()
+  await expect(guest.getByTestId('aiws-video-ask-another')).toHaveCount(0)
+  await expect(guest.getByTestId('aiws-video-new')).toHaveCount(0)
+  await openWorkspacePage(guest, BOB, ws.workspace_id, canvasOf('s-one'))
+  await expect(guest.getByTestId('aiws-video-shot')).toHaveCount(3)
+  await expect(guest.getByTestId('aiws-video-make')).toHaveCount(0)
+  await other.close()
+})
+
+test('ways in: a new Workspace for a video, videos ticked in a phone album, and files chosen in a directory', async ({ page, browser, api }) => {
+  await asUser(page, ALICE)
+  await page.goto('/workspace')
+  await page.getByTestId('aiws-new').click()
+  await expect(page.getByTestId('aiws-create-video')).toBeVisible()
+  await page.screenshot({ path: test.info().outputPath('new.png') })
+  await page.getByTestId('aiws-create-video').click()
+  await expect(page.getByTestId('aiws-video-start')).toBeVisible({ timeout: 30_000 })
+
+  // an ordinary Workspace: the folder for videos is made when the first is started
+  const ws = await api.freeCanvas(ALICE, '旅行')
+  const [a, b, c] = [await api.uploadAsset(ALICE, ws.workspace_id, walk), await api.uploadAsset(ALICE, ws.workspace_id, pyramid), await api.uploadAsset(ALICE, ws.workspace_id, still('4.jpg', 'navy'))]
+  const laid = await api.rpc(ALICE, 'doc.commit', { workspace_id: ws.workspace_id, epoch: ws.epoch, protocol_version: '1.3', idempotency_key: 'album', operations: [
+    { op: 'entity.create', entity_id: 'media', type_id: 'buckyos.dir', parent_id: 'free-content', order_key: 'a', name: '照片', payload: { members: { 'a.webm': { kind: 'file', object_id: a.object_id }, 'b.webm': { kind: 'file', object_id: b.object_id }, 'c.jpg': { kind: 'file', object_id: c.object_id } } } },
+    { op: 'entity.create', entity_id: 'album', type_id: 'buckyos.cell', parent_id: 'free', order_key: 'a', placement: { x: 0, y: 0, w: 360, h: 600, viewport: { anchor: 'top-left', w: 360, h: 600, device: 'phone', fill: 'primary' } },
+      payload: { view: { type: 'directory' }, source_ref: { entity_id: 'media' }, config: { layout: 'photos', accept: 'media', mode: 'edit', mobile_album: {} } } },
+    { op: 'entity.create', entity_id: 'page-content', type_id: 'buckyos.container', parent_id: 'canvas-content', order_key: 'b', payload: { kind: 'folder', system: 'surface_content', surface_id: 'page', title: 'Page' } },
+    { op: 'entity.create', entity_id: 'page', type_id: 'buckyos.container', parent_id: 'surfaces', order_key: 'b', payload: { kind: 'surface', layout: { mode: 'flow' }, title: 'Page', content_folder_id: 'page-content' } },
+    { op: 'entity.create', entity_id: 'files', type_id: 'buckyos.cell', parent_id: 'page', order_key: 'a', payload: { view: { type: 'directory' }, source_ref: { entity_id: 'media' } } },
+    { op: 'entity.set_props', entity_id: 'free', key: 'config', props: { extend_to_edges: { entity_id: 'album' } } },
+  ] })
+  expect(laid.status, JSON.stringify(laid)).toBe('accepted')
+  const context = await browser.newContext({ ...phone, baseURL: test.info().project.use.baseURL })
+  const small = await context.newPage()
+  await openWorkspacePage(small, ALICE, ws.workspace_id, 'free')
+  const tile = (name: string) => small.getByTestId('aiws-mobile-album').locator(`[data-testid="aiws-directory-member"][data-name="${name}"]`)
+  await expect(tile('a.webm')).toBeVisible({ timeout: 30_000 })
+  await small.getByTestId('aiws-album-video').tap()
+  await expect(tile('c.jpg')).toBeDisabled()
+  await tile('b.webm').tap()
+  await tile('a.webm').tap()
+  await small.screenshot({ path: test.info().outputPath('album-choosing.png') })
+  await small.getByTestId('aiws-album-make-video').tap()
+  const picked = small.getByTestId('aiws-video-pick-row')
+  await expect(picked).toHaveCount(2, { timeout: 30_000 })
+  await expect(picked.first()).toContainText('b.webm')
+  await context.close()
+
+  // the draft follows the person to another device; a file chosen again is not added twice
+  await openWorkspacePage(page, ALICE, ws.workspace_id, 'page')
+  const files = page.getByTestId('aiws-cell-frame-files')
+  await files.locator('[data-testid="aiws-directory-member"][data-name="c.jpg"]').getByTestId('aiws-directory-row-menu').click()
+  await page.getByTestId('aiws-directory-select').click()
+  await page.getByTestId('aiws-directory-bulk-all').click()
+  await page.getByTestId('aiws-directory-bulk-video').click()
+  await expect(page.getByTestId('aiws-video-pick-row')).toHaveCount(2, { timeout: 30_000 })
+})
+
+/** A film of `seconds` seconds: what the cut of the story below comes to. */
+const filmOf = (name: string, seconds: number, hz: number) => {
+  const file = join(dir, name)
+  execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', `testsrc2=s=240x426:r=15:d=${seconds}`, '-f', 'lavfi', '-i', `sine=${hz}:d=${seconds}`, '-c:v', 'libvpx', '-b:v', '300k', '-g', '15', '-c:a', 'libopus', '-shortest', file])
+  return readFileSync(file)
+}
+
+test('a page for others: the film plays through, a pause shows each person the events they may see, and a new film is put there on purpose', async ({ page, browser, api }) => {
+  test.setTimeout(180_000)
+  const { ws, story } = await told(api)
+  const table = (id: string, name: string, key: string) => ({ op: 'entity.create', entity_id: id, type_id: 'buckyos.table-source', parent_id: 'data', order_key: key, name, payload: { fields: [{ field_id: 'title', name: '标题', type: 'text' }, { field_id: 'note', name: '备注', type: 'text' }] } })
+  await commit(api, ws, [table('diary', '旅行日志', 'wa'), table('private', '私人日志', 'wb'),
+    insert('diary', [{ record_id: 'arrive', values: { title: '抵达吉萨', note: '上午十点到的' } }]), insert('private', [{ record_id: 'letter', values: { title: '写给妈妈的信' } }])])
+
+  // two shots tied to what they belong to
+  await openWorkspacePage(page, ALICE, ws.workspace_id, canvasOf(story.id))
+  const shots = page.getByTestId('aiws-video-shot')
+  const tie = async (shot: number, from: string, record: string, title: string) => {
+    await shots.nth(shot).getByTestId('aiws-video-tie').click()
+    await page.getByTestId('aiws-video-event-table').selectOption(from)
+    await page.getByTestId('aiws-video-event-dialog').locator(`[data-record="${record}"]`).click()
+    await expect(shots.nth(shot).getByTestId('aiws-video-event')).toContainText(title)
+  }
+  await tie(1, 'diary', 'arrive', '抵达吉萨')
+  await tie(2, 'private', 'letter', '写给妈妈的信')
+
+  // the Agent's part: the film of what is shown now
+  const deliver = async (id: string, object_id: string) => {
+    const before = (await rows(api, ws, JOBS)).length
+    await openWorkspacePage(page, ALICE, ws.workspace_id, canvasOf(story.id))
+    await page.getByTestId('aiws-video-make').click()
+    await expect.poll(async () => (await rows(api, ws, JOBS)).length).toBe(before + 1)
+    const job = (await rows(api, ws, JOBS)).find((r) => r.values.kind === 'film' && r.values.state !== 'done')!
+    const m = parseManifest(String(job.values.manifest))
+    const cut = storyOf((await rows(api, ws, 'vs-stories'))[0], await rows(api, ws, shotsOf(story.id)))
+    const timeline = timelineOf(cut)
+    await commit(api, ws, filmOps(id, job, m, { name: `${id}.webm`, file: { entity_id: FILMS, member: `${id}.webm`, object_id }, duration_ms: timeline.duration_ms, size: 1000, media: { width: 240, height: 426 }, timeline, origin: { footage: [], generated: [], music: [] }, warnings: [], made_at: new Date().toISOString() } as never, {}))
+    return timeline
+  }
+  const upload = async (bytes: Buffer) => (await api.uploadAsset(ALICE, ws.workspace_id, bytes)).object_id as string
+  const [one, two] = [await upload(filmOf('一.webm', 7.5, 500)), await upload(filmOf('二.webm', 7, 700))]
+  const timeline = await deliver('f-1', one)
+  expect(timeline.events.map((e) => [e.start_ms, e.end_ms])).toEqual([[2000, 6000], [6000, 7500]])
+
+  // onto a page of its own
+  await openWorkspacePage(page, ALICE, ws.workspace_id, 'vs-home')
+  await page.locator('[data-film="f-1"]').getByTestId('aiws-video-page').click()
+  await page.getByTestId('aiws-video-page-new').click()
+  const watch = page.getByTestId('aiws-video-watch')
+  await expect(watch).toHaveAttribute('data-film', one, { timeout: 30_000 })
+  const [paged] = await rows(api, ws, 'vs-pages')
+  const id = paged.record_id
+  await page.screenshot({ path: test.info().outputPath('page-maker.png') })
+
+  /** Stand still at a moment: play, go there, pause. */
+  const stand = async (who: Page, seconds: number) => {
+    const video = who.getByTestId('aiws-video-watch').getByTestId('aiws-video-element')
+    await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.readyState), { timeout: 30_000 }).toBeGreaterThanOrEqual(1)
+    await video.evaluate(async (v: HTMLVideoElement, at) => { v.muted = true; await v.play(); v.currentTime = at }, seconds)
+    await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime), { timeout: 20_000 }).toBeGreaterThan(seconds)
+    // while it plays nothing is laid over or under it
+    await expect(who.getByTestId('aiws-video-moments')).toHaveCount(0)
+    await video.evaluate((v: HTMLVideoElement) => v.pause())
+  }
+  const cards = (who: Page) => who.getByTestId('aiws-video-moment')
+  await stand(page, 3)
+  await expect(cards(page)).toHaveText([/抵达吉萨/])
+  await stand(page, 6.3)
+  await expect(cards(page)).toHaveText([/写给妈妈的信/])
+
+  // shared as any canvas is: the page, not the footage, the story or the times
+  await page.getByTestId('aiws-share').click()
+  await expect(page.getByTestId('aiws-share-scope-canvas')).toBeChecked()
+  await page.getByTestId('aiws-share-publish').click()
+  await expect(page.getByTestId('aiws-share-public-state')).toHaveAttribute('data-scope', 'canvas')
+  const link = await page.getByTestId('aiws-share-link').inputValue()
+  const opened = (await api.rpc(ALICE, 'acl.query', { workspace_id: ws.workspace_id, by: 'all' })).entries as { subject: string; resource: { entity_id: string | null }; allow: string[] }[]
+  expect(opened.filter((e) => e.subject === '@guest' && e.allow.length).map((e) => e.resource.entity_id).sort()).toEqual([id, `${id}-content`])
+
+  const outside = await browser.newContext()
+  const guest = await outside.newPage()
+  const heard: string[] = []
+  guest.on('response', (r) => { if (r.url().includes('/kapi/aiworkspace')) void r.text().then((x) => heard.push(x)).catch(() => undefined) })
+  await asUser(guest, { guest: true })
+  await guest.goto(link)
+  await stand(guest, 3)
+  await expect.poll(() => heard.some((x) => x.includes('"moments":[]'))).toBe(true)
+  await expect(cards(guest)).toHaveCount(0)
+  // not a word of what belongs to it, of the story or of the originals in anything that was sent
+  for (const word of ['抵达吉萨', '写给妈妈的信', '走路.webm', '脚步之后的', 'vs-stories"', '"letter"', '"arrive"']) expect(heard.some((x) => x.includes(word)), word).toBe(false)
+  const { results } = await api.rpc(GUEST, 'doc.read', { workspace_id: ws.workspace_id, targets: ['vs-moments', 'vs-list', 'vs-films', 'vs-raw', 'vs-stories', 'diary'].map((entity_id) => ({ entity_id })) })
+  expect((results as { content?: unknown }[]).filter((r) => r.content)).toHaveLength(0)
+
+  // someone who may read the diary sees the one event, goes there, and comes back to the same place
+  await api.rpc(ALICE, 'acl.set', { workspace_id: ws.workspace_id, changes: [id, `${id}-content`, 'diary'].map((resource) => ({ subject: 'bob', resource, allow: ['read'] })) })
+  const home = await browser.newContext(phone)
+  const family = await home.newPage()
+  await openWorkspacePage(family, BOB, ws.workspace_id, id)
+  await stand(family, 6.3)
+  await expect(cards(family)).toHaveCount(0)
+  await stand(family, 3)
+  await expect(cards(family)).toHaveText([/抵达吉萨.*上午十点到的/])
+  await family.screenshot({ path: test.info().outputPath('page-family.png') })
+  await cards(family).tap()
+  const read = family.getByTestId('aiws-video-moment-dialog')
+  await expect(read).toContainText('上午十点到的')
+  await family.screenshot({ path: test.info().outputPath('page-family-event.png') })
+  // one step back is the film again, where it stood
+  await family.getByTestId('mobile-header-back').tap()
+  await expect(read).toHaveCount(0)
+  await expect(cards(family)).toHaveText([/抵达吉萨/])
+  expect(await family.getByTestId('aiws-video-element').evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(2.9)
+  // from there to where it is kept, and back to the page
+  await cards(family).tap()
+  await read.getByTestId('aiws-video-moment-open').tap()
+  await expect(family.getByTestId('aiws-video-watch')).toHaveCount(0)
+  await openWorkspacePage(family, BOB, ws.workspace_id, id)
+
+  // another film of the story, half a second shorter before the reveal: made, it is on no page
+  await openWorkspacePage(page, ALICE, ws.workspace_id, canvasOf(story.id))
+  await shots.nth(0).getByTestId('aiws-video-adjust').click()
+  await shots.nth(0).getByTestId('aiws-video-out_ms-less').click()
+  await expect(shots.nth(1).getByTestId('aiws-video-time')).toHaveText('0:01.5–0:05.5')
+  await deliver('f-2', two)
+  await stand(family, 3)
+  await expect(cards(family)).toHaveText([/抵达吉萨/])
+  await expect(family.getByTestId('aiws-video-newer')).toHaveCount(0)
+  // put there on purpose, it is offered to who is watching — not swapped, and no event of the one is shown on the other
+  await openWorkspacePage(page, ALICE, ws.workspace_id, 'vs-home')
+  await page.locator('[data-film="f-2"]').getByTestId('aiws-video-page').click()
+  await page.getByTestId('aiws-video-page-replace').click()
+  await expect(page.getByTestId('aiws-video-watch')).toHaveAttribute('data-film', two, { timeout: 30_000 })
+  await stand(family, 3).catch(() => undefined)
+  await expect(family.getByTestId('aiws-video-newer')).toBeVisible()
+  await expect(cards(family)).toHaveCount(0)
+  await family.getByTestId('aiws-video-newer').tap()
+  await expect(family.getByTestId('aiws-video-watch')).toHaveAttribute('data-film', two)
+  await stand(family, 1.7)
+  await expect(cards(family)).toHaveText([/抵达吉萨/])
+
+  // the right to the event goes while the page is open; then the page is closed to visitors
+  await api.rpc(ALICE, 'acl.set', { workspace_id: ws.workspace_id, changes: [{ subject: 'bob', resource: 'diary', allow: [] }] })
+  await stand(family, 2)
+  await expect(cards(family)).toHaveCount(0)
+  await api.rpc(ALICE, 'acl.set', { workspace_id: ws.workspace_id, changes: [id, `${id}-content`].map((resource) => ({ subject: '@guest', resource, allow: [] })) })
+  await expect.poll(async () => (await api.rpc(GUEST, 'media.moments', { workspace_id: ws.workspace_id, entity_id: `${id}-film` }).catch((e: Error) => ({ ok: false, e: String(e) }))).ok).toBe(false)
+  await outside.close()
+  await home.close()
+})

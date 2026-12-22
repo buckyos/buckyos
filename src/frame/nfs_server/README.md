@@ -251,7 +251,7 @@ loopback 监听且显式开启 `--debug-api`。测试仍执行 JWT 签名及标�
 `product/bucky_file/nfs_server.md` §13。回归：`cargo test -p nfs_server --test ndm`（真实 RBAC 模型 + 默认策略，
 覆盖归属、续传、终止、过期、登记校验、未授权读取与权限分离）。
 
-`bucket.grant_holdings { user_id, app_id, obj_ids }`（`obj://ndm/grant`，`obj://ndm/manage` 也行）让某个用户经某个 App 能读这些对象，给按自己的上下文判定读权的可信服务用：workflow 在 `get_run_output` 时把系统管线的产物交给已授权的请求者；msg-center（`msg.prepare_save_attachment`）和 HomeStation（`POST /home/<user>/objects/<id>/save`）把读者有权读的附件交给读者自己的会话，读者再用 NFSP `commit_object` 存进自己的文件。`obj://ndm/grant` 只能授予 holding，默认策略给 `frame` 组，不含 `manage` 的删除、GC 和任意 owner 的 pin。只覆盖列出的对象本身，不含其下的 chunk，也不为这些对象加 lease，保留由登记方负责。
+`bucket.grant_holdings { user_id, app_id, obj_ids }`（`obj://ndm/grant`，`obj://ndm/manage` 也行）让某个用户经某个 App 能读这些对象，给按自己的上下文判定读权的可信服务用：workflow 在 `get_run_output` 时把系统管线的产物交给已授权的请求者；msg-center（`msg.prepare_save_attachment`）和 HomeStation（`POST /home/<user>/objects/<id>/save`）把读者有权读的附件交给读者自己的会话，读者再用 NFSP `commit_object` 存进自己的文件。`obj://ndm/grant` 只能授予 holding，默认策略给 `frame` 组，不含 `manage` 的删除、GC 和任意 owner 的 pin。只覆盖列出的对象本身，不含其下的 chunk，也不为这些对象加 lease，保留由登记方负责。带 `tag`（1…64 个字母、数字、`-_/.`）时是借出：同一权限用 `bucket.revoke_holdings { user_id, app_id, obj_ids, tag }` 收回，只收回这个 `tag` 借出的，调用者自己上传的和别处授予的不受影响。aiworkspace 的 `asset.grant_use` 用它把剪辑的原片借给执行者的会话，Workflow 接单后即收回。
 
 浏览器使用 WebSDK `ndm.importFiles` / `ndm.importDirectory`，再等待 `ndm.ensureUploaded`；稳定 ObjId 与 `objectStatus: ready` 分开。`POST /ndm/v1/import/finalize` 接收 `{ objects: [{ obj_id, obj_data }], roots: [ObjId], qcid_links?: [{ qcid, content_id, size }] }`，在原上传用户和 canonical App/System target 下按依赖顺序登记 FileObject、ChunkList、DirObject，校验 ID、子对象读取权限及递归完整性。请求体上限 8 MiB、对象和根各最多 10000 个；根只能是 FileObject 或 DirObject。
 

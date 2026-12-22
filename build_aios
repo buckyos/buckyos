@@ -515,7 +515,7 @@ prepare_buckyos_agent_package() {
   mkdir -p "$output_dir"
   cp -R "$BUCKYOS_AGENT_TOOLS_SOURCE/." "$output_dir/"
   # shared modules the commands import from the source tree (deno.json `../../frame/…`), beside them as vendor/frame/…
-  for module in frame/aiworkspace/import-table frame/aiworkspace/import-drawio frame/aiworkspace/import-pdf frame/aiworkspace/import-office; do
+  for module in frame/aiworkspace/import-table frame/aiworkspace/import-drawio frame/aiworkspace/import-pdf frame/aiworkspace/import-office frame/aiworkspace/video-edit; do
     mkdir -p "$output_dir/vendor/$module"
     cp -R "$SRC_DIR/$module/." "$output_dir/vendor/$module/"
     find "$output_dir/vendor/$module" -name '*_test.ts' -delete
@@ -708,7 +708,7 @@ ENV AIOS_TARGET_ARCH="${TARGET_ARCH}" \
 # their providers stand for them) is on the PATH. A libopendan test keeps this
 # list equal to it.
 RUN xagent --help >/dev/null && xcall --help >/dev/null && agent_tool --help >/dev/null && \
-    for c in xcall agent_tool xagent buckyos aicc-tool ai_provider ai_provider_test ai_quota ask_user import_office import_table materialize_resource resume_aicc_task site voice caption_image detect_image edit_image edit_video enhance_audio extend_video gen_image gen_music gen_video inpaint_image ocr_image remove_bg segment_image speech_to_text text_to_speech upscale_image upscale_video; do \
+    for c in xcall agent_tool xagent buckyos aicc-tool ai_provider ai_provider_test ai_quota ask_user import_office import_table materialize_resource resume_aicc_task site video_edit voice caption_image detect_image edit_image edit_video enhance_audio extend_video gen_image gen_music gen_video inpaint_image ocr_image remove_bg segment_image speech_to_text text_to_speech upscale_image upscale_video; do \
       command -v "$c" >/dev/null || { echo "aios image: no standard command $c on PATH" >&2; exit 1; }; \
     done
 

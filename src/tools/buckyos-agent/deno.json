@@ -3,6 +3,7 @@
     "buckyos": "../../rootfs/libexec/buckyos-tool/dist/node.mjs",
     "@table/": "../../frame/aiworkspace/import-table/",
     "@office/": "../../frame/aiworkspace/import-office/",
+    "@video/": "../../frame/aiworkspace/video-edit/",
     "linkedom": "npm:linkedom@0.18.12",
     "postal-mime": "npm:postal-mime@4.2.1"
   },
@@ -31,6 +32,7 @@
     "materialize_resource": "deno run --allow-net --allow-read --allow-write --allow-env --unsafely-ignore-certificate-errors aicc-tool.ts materialize_resource",
     "import_table": "deno run --allow-net --allow-read --allow-write --allow-env --unsafely-ignore-certificate-errors aicc-tool.ts import_table",
     "import_office": "deno run --allow-net --allow-read --allow-write --allow-env --unsafely-ignore-certificate-errors aicc-tool.ts import_office",
+    "video_edit": "deno run --allow-net --allow-read --allow-write --allow-env --unsafely-ignore-certificate-errors aicc-tool.ts video_edit",
     "ask_user": "deno run --allow-net --allow-read --allow-write --allow-env --unsafely-ignore-certificate-errors aicc-tool.ts ask_user",
     "site": "deno run --allow-net --allow-read --allow-write --allow-env --allow-run=magick --unsafely-ignore-certificate-errors aicc-tool.ts site"
   },

@@ -1,8 +1,9 @@
 /* Shell dialogs (UI improvement §6.2, §10, §11): New (a full page on phones), export, import,
  * keyboard help and the leave check. On the workspace list New offers workspaces and templates. */
 
+import { canStart, startWith } from '../video/start'
 import { useEffect, useState, type ReactNode } from 'react'
-import { X } from 'lucide-react'
+import { Clapperboard, X } from 'lucide-react'
 import { useMobileBackHandler, useMobileHeader } from '../../../../desktop/windows/MobileNavContext'
 import { unwrap, type AiwsClient } from '../../api/client'
 import { describeError, uploadWorkspacePackage } from '../../api/session'
@@ -210,6 +211,7 @@ function NewCanvas({ store, folderId, onDone }: { store: WorkspaceStore; folderI
           {SURFACE_ICONS.map(({ id, label, Icon }) => <button key={id} type="button" role="option" aria-selected={icon === id} aria-label={label} title={label} onClick={() => setIcon(icon === id ? null : id)}><Icon size={18} /></button>)}
         </div>
       </fieldset>}
+      {canStart(store) && <button type="button" className="aiws-new-video" data-testid="aiws-new-video" disabled={busy} onClick={() => { setBusy(true); void startWith(store, [], onDone).catch((failure: unknown) => { setError(describeError(failure)); setBusy(false) }) }}><Clapperboard size={18} aria-hidden="true" />{t('aiworkspace.video.startTitle')}</button>}
       <div className="aiws-muted">{chosenTemplate ? t('aiworkspace.shell.new.canvas.templateNote') : t('aiworkspace.shell.new.canvas.note')}</div>
       {error && <div className="aiws-error" role="alert">{error}</div>}
       <div className="aiws-dialog-actions"><button type="submit" className="is-primary" data-testid="aiws-surface-create" disabled={busy}>{t('aiworkspace.shell.new.canvas.create')}</button></div>

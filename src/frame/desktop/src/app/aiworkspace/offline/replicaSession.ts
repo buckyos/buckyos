@@ -512,6 +512,8 @@ export class ReplicaWorkspaceSession implements WorkspaceSession {
     if (entityIds.length === 0) return Promise.resolve([])
     return this.replica.call('freshness', entityIds)
   }
+  /** Decided by the service: what this reader may not see is not in the replica either, and is not said to exist. */
+  mediaMoments(entityId: string) { return this.direct.mediaMoments(entityId) }
   relations(entityId: string) { return this.replica.call('relations', entityId) }
   /** SQL runs on the replica's own SQLite (Table 内核与扩展 TODO P0.5): it reads what this tab shows, this device's
    * unsaved changes included, online or not. */

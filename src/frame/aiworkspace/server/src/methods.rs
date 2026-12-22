@@ -116,6 +116,7 @@ pub const METHODS: &[MethodSpec] = &[
     // the directory control (目录控件 TODO §3.2–§3.5)
     m("asset.begin_upload", "experimental", &[Handler("`append` or `update` on `entity_id`; replacing a file someone else added needs `update`")]),
     m("asset.finish_upload", "experimental", &[Handler("the ticket `asset.begin_upload` gave the caller")]),
+    m("media.moments", "experimental", &[Entity(Cap::Read, "entity_id"), Handler("only the moments whose target the caller reads; the others are not mentioned")]),
     m("asset.rate", "experimental", &[Handler("a signed-in person who reads the file (the asset, or `entity_id` mounted)")]),
     m("dir.list", "experimental", &[Entity(Cap::Read, "entity_id")]),
     m("dir.query", "experimental", &[Member, Handler("only readable directories in entity_ids")]),
@@ -196,6 +197,8 @@ pub const METHODS: &[MethodSpec] = &[
     m("ext.add_from_template", "experimental", &[MayOwn, Entity(Cap::Structure, "parent_id"), OPS, Handler("`theme_only` and `migration` require `manage` on `/`; theme needs `read` and `update` on `root`, migration checks each target")]),
     m("asset.stream_url", "stable", &[SESSION_ROLE]),
     m("asset.grant_preview", "experimental", &[Handler("read access to each asset as for the asset route; only those are handed to the caller's own App session")]),
+    m("asset.grant_use", "experimental", &[Handler("`read` and `export` on the `entity_id` of each file, which holds the object now; all of them or none")]),
+    m("asset.release_use", "experimental", &[Handler("only the caller's own loans of this Workspace")]),
     m("session.create", "experimental", &[SESSION_ROLE]),
     m("session.list", "experimental", &[SESSION_ROLE]),
     m("session.list_mine", "experimental", &[SESSION_ROLE]),

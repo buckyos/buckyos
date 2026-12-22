@@ -522,7 +522,7 @@ pub(crate) async fn krpc(State(state): State<Arc<AppState>>, body: bytes::Bytes)
         show::handle(&state, &method, &params, show::Auth::Token(token)).await
     } else if method.starts_with("show.") {
         show::handle(&state, &method, &params, show::Auth::Session(caller.clone().expect("authenticated above"))).await
-    } else if method.starts_with("session.") || method == "asset.stream_url" || method == "asset.grant_preview" {
+    } else if method.starts_with("session.") || matches!(method.as_str(), "asset.stream_url" | "asset.grant_preview" | "asset.grant_use" | "asset.release_use") {
         session::handle(&state, &method, &params, caller.clone().expect("authenticated above"), link).await
     } else if method == "proc.tool" {
         let ws = params.get("workspace_id").and_then(Value::as_str).map(str::to_string);
@@ -791,6 +791,7 @@ fn dispatch(state: &Arc<AppState>, method: &str, p: &Value, caller: &Caller, ses
         })?,
         "doc.freshness" => state.with_ws(ws_id()?, |ws| ws.freshness(caller, &strings(p, "entity_ids")?))?,
         "doc.relations" => state.with_ws(ws_id()?, |ws| ws.relations(caller, s(p, "entity_id")?))?,
+        "media.moments" => state.with_ws(ws_id()?, |ws| ws.media_moments(caller, s(p, "entity_id")?))?,
         "doc.list_versions" => state.with_ws(ws_id()?, |ws| ws.list_versions(caller, s(p, "entity_id")?))?,
         "doc.restore_version" => state.with_ws(ws_id()?, |ws| {
             ws.restore_version_plan(caller, s(p, "entity_id")?, p.get("content_rev").and_then(Value::as_u64).ok_or_else(|| WsError::invalid_op("content_rev required"))?)

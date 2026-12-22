@@ -127,9 +127,14 @@ task_manager task tree
 - 同名 Definition 的多次更新形成只增不减的 version 链；运行中的 Run 永远绑定到创建时的 version。
 - Definition 的修改不会影响已存在的 Run（与 Amendment 区分：Amendment 修改的是 Run 内嵌的计划，不修改 Definition）。
 - `source` 由服务端分配：客户端 `submit_definition` 不得自报 `system`；`id` / `name` 以 `media.` / `sys.` 开头的提交被拒。
-- **系统内置 Definition**（`source: system`）：随服务发布的 JSON（`src/kernel/workflow/defs/media.*.json`：`media.understand`、`media.page`）在启动时播种，`id` 固定为 DSL id（如 `media.understand`），owner 为内建标记 `system/workflow`（不是可登录用户），只读（`archive_definition` 拒绝），播种前检查本批约束（显式 `idempotent`、`max_attempts = 1`、`fallback = abort`、executor 只能是 `/tool/media.*` 或 `service::aicc.*`、`trigger.input_schema` 不含 `content_id`），编译或分析失败则服务启动失败。
+- **系统内置 Definition**（`source: system`）：随服务发布的 JSON（`src/kernel/workflow/defs/media.*.json`：`media.understand`、`media.page`、`media.shots`、`media.speech`、`media.piece`、`media.montage`）在启动时播种，`id` 固定为 DSL id（如 `media.understand`），owner 为内建标记 `system/workflow`（不是可登录用户），只读（`archive_definition` 拒绝），播种前检查本批约束（显式 `idempotent`、`max_attempts = 1`、`fallback = abort`、executor 只能是 `/tool/media.*` 或 `service::aicc.*`、`trigger.input_schema` 不含 `content_id`），编译或分析失败则服务启动失败。
 - `media.understand` 是 `llm_understand_media` 的入口：按输入和目标模型的媒体画像分流，返回一个模型能收的文件或一个文件夹；输入输出约定、路径和节点见 [media understand entry.md](media%20understand%20entry.md)。它取代了原来的 `media.image`、`media.pdf`、`media.video`、`media.document`。
 - `media.page`（系统渲染）把一份 HTML 对象（或带 `index.html` 的 zip）输出成 PDF 或 PNG：`capabilities` 之后按输入的 `output`（`pdf` / `png`，默认 `pdf`）走 `page_to_pdf` 或 `page_snapshot` 其中一条分支，另一条保持 `pending`。输入只接受 `obj_id`，读权限按调用者自己的令牌检查；网址不是它的输入（不带 `obj_id` 的输入没有鉴权，令牌也不能进函数参数）。页面在没有网络、不带服务凭据的隔离进程里渲染，见 [media tool baseline.md §3.1](media%20tool%20baseline.md)。
+- 视频剪辑用四个定义（[智能视频剪辑 TODO](../../notepads/smart-video-editing-todo.md)），调用方是 `video_edit` 命令和 `llm_understand_media --detail`：
+  - `media.shots`：按时间取截图。`survey` 覆盖全长并在画面、声音变化处加密，`windows` 在给定的时间段里密集取；每张带请求时间、实际时间和原因，张数不够覆盖的部分列在 `gaps`。
+  - `media.speech`：把整段或给定时间段的声音切段送 AICC `audio.asr`，返回落在原片时间线上的句子，`precision` 说明时间有多准。
+  - `media.piece`：量时长，或切出要交给外部服务的那一段（首帧、尾帧、片段），不带元数据，默认不带声音。
+  - `media.montage`：按编辑清单（`sources`、`shots`、`tracks`、`output`，都是 id、整数毫秒和枚举）剪成 H.264 / AAC 的 MP4。`sources` 的每个 `obj_id` 都按调用者自己的令牌检查读权限；清单里没有路径、网址和滤镜参数，ffmpeg 的参数全部由服务构造。成片交出前整段解码一遍，并核对帧数。
 - `revision` 是不可变的定义身份：Run 固定绑定创建时的 `revision`（`WorkflowRun.definition_revision`）和 compiled 快照；`plan_version` 只是 Run 内 amendment 版本。
 - `trigger.input_schema` 声明 `create_run` 输入及默认值，`trigger.output_schema`（缺省同 input）是步骤可引用的 `${trigger.output.*}`。
 

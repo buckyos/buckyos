@@ -11,7 +11,7 @@ const SHARED = new Set(['doc.read', 'doc.query'])
  * (a run's state, the Workspace's head and the change stream are news: a read after them asks again). */
 const NEUTRAL = new Set([
   'acl.groups', 'asset.grant_preview', 'asset.stream_url', 'doc.get_collab_state', 'doc.list_annotations', 'doc.list_versions',
-  'doc.outline', 'doc.relations', 'ext.list_library', 'lock.list', 'map.locations', 'presence.heartbeat', 'presence.leave',
+  'doc.outline', 'doc.relations', 'ext.list_library', 'lock.list', 'map.locations', 'media.moments', 'presence.heartbeat', 'presence.leave',
   'presence.list', 'user.get_prefs', 'user.list', 'ws.get_user_state', 'ws.list', 'ws.list_subjects', 'ws.time',
 ])
 /** How long an answer is given again: the controls of a page mount within a second of one another. */

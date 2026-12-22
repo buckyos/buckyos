@@ -1,0 +1,618 @@
+{
+  "schema_version": "0.2.0",
+  "id": "media.montage",
+  "name": "media.montage",
+  "description": "Cut a film (H.264/AAC MP4) from stretches of several originals by an edit list: order, joins, the shots' own sound, music and voice. `sources` are objects the caller may read; the edit names them by id.",
+  "trigger": {
+    "type": "manual",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "sources",
+        "shots",
+        "output"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "sources": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 200,
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "obj_id"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9_-]+$"
+              },
+              "obj_id": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "shots": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 400,
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "source",
+              "in_ms",
+              "out_ms",
+              "join",
+              "sound",
+              "fit"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9_-]+$"
+              },
+              "source": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9_-]+$"
+              },
+              "in_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "out_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "join": {
+                "type": "object",
+                "required": [
+                  "type",
+                  "ms"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "cut",
+                      "dissolve",
+                      "fade_black",
+                      "fade_white"
+                    ]
+                  },
+                  "ms": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 10000
+                  }
+                }
+              },
+              "sound": {
+                "type": "object",
+                "required": [
+                  "mode"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "keep",
+                      "under",
+                      "mute"
+                    ]
+                  },
+                  "gain_db": {
+                    "type": "number",
+                    "minimum": -40,
+                    "maximum": 40
+                  }
+                }
+              },
+              "fit": {
+                "type": "string",
+                "enum": [
+                  "contain",
+                  "cover"
+                ]
+              }
+            }
+          }
+        },
+        "tracks": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "kind",
+              "source",
+              "in_ms",
+              "start_ms",
+              "end_ms",
+              "gain_db",
+              "fade_in_ms",
+              "fade_out_ms"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9_-]+$"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "music",
+                  "voice"
+                ]
+              },
+              "source": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9_-]+$"
+              },
+              "in_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "start_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "end_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "gain_db": {
+                "type": "number",
+                "minimum": -40,
+                "maximum": 40
+              },
+              "fade_in_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "fade_out_ms": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "default": []
+        },
+        "output": {
+          "type": "object",
+          "required": [
+            "width",
+            "height",
+            "fps",
+            "fade_out_ms"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "width": {
+              "type": "integer",
+              "minimum": 64,
+              "maximum": 3840
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 64,
+              "maximum": 3840
+            },
+            "fps": {
+              "type": "integer",
+              "minimum": 10,
+              "maximum": 60
+            },
+            "fade_out_ms": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 200,
+          "default": "film.mp4"
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "sources",
+        "shots",
+        "tracks",
+        "output",
+        "name"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "sources": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 200,
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "obj_id",
+              "content_id",
+              "size"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9_-]+$"
+              },
+              "obj_id": {
+                "type": "string"
+              },
+              "content_id": {
+                "type": "string"
+              },
+              "size": {
+                "type": "integer"
+              },
+              "name": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "shots": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 400,
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "source",
+              "in_ms",
+              "out_ms",
+              "join",
+              "sound",
+              "fit"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9_-]+$"
+              },
+              "source": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9_-]+$"
+              },
+              "in_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "out_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "join": {
+                "type": "object",
+                "required": [
+                  "type",
+                  "ms"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": [
+                      "cut",
+                      "dissolve",
+                      "fade_black",
+                      "fade_white"
+                    ]
+                  },
+                  "ms": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 10000
+                  }
+                }
+              },
+              "sound": {
+                "type": "object",
+                "required": [
+                  "mode"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "keep",
+                      "under",
+                      "mute"
+                    ]
+                  },
+                  "gain_db": {
+                    "type": "number",
+                    "minimum": -40,
+                    "maximum": 40
+                  }
+                }
+              },
+              "fit": {
+                "type": "string",
+                "enum": [
+                  "contain",
+                  "cover"
+                ]
+              }
+            }
+          }
+        },
+        "tracks": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "kind",
+              "source",
+              "in_ms",
+              "start_ms",
+              "end_ms",
+              "gain_db",
+              "fade_in_ms",
+              "fade_out_ms"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9_-]+$"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "music",
+                  "voice"
+                ]
+              },
+              "source": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9_-]+$"
+              },
+              "in_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "start_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "end_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "gain_db": {
+                "type": "number",
+                "minimum": -40,
+                "maximum": 40
+              },
+              "fade_in_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "fade_out_ms": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "default": []
+        },
+        "output": {
+          "type": "object",
+          "required": [
+            "width",
+            "height",
+            "fps",
+            "fade_out_ms"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "width": {
+              "type": "integer",
+              "minimum": 64,
+              "maximum": 3840
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 64,
+              "maximum": 3840
+            },
+            "fps": {
+              "type": "integer",
+              "minimum": 10,
+              "maximum": 60
+            },
+            "fade_out_ms": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 200,
+          "default": "film.mp4"
+        }
+      }
+    }
+  },
+  "steps": [
+    {
+      "id": "capabilities",
+      "name": "Capabilities",
+      "executor": "/tool/media.capabilities@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {},
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "revision"
+        ],
+        "properties": {
+          "revision": {
+            "type": "string"
+          },
+          "tools": {
+            "type": "object"
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    },
+    {
+      "id": "montage",
+      "name": "Cut the film",
+      "executor": "/tool/media.montage@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "sources": "${trigger.output.sources}",
+        "shots": "${trigger.output.shots}",
+        "tracks": "${trigger.output.tracks}",
+        "output": "${trigger.output.output}",
+        "name": "${trigger.output.name}"
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "film_obj_id",
+          "bytes",
+          "duration_ms",
+          "width",
+          "height",
+          "fps",
+          "shots",
+          "tracks",
+          "warnings"
+        ],
+        "properties": {
+          "film_obj_id": {
+            "type": "string"
+          },
+          "bytes": {
+            "type": "integer"
+          },
+          "duration_ms": {
+            "type": "integer"
+          },
+          "width": {
+            "type": "integer"
+          },
+          "height": {
+            "type": "integer"
+          },
+          "fps": {
+            "type": "integer"
+          },
+          "frames": {
+            "type": "integer"
+          },
+          "video_codec": {
+            "type": "string"
+          },
+          "audio_codec": {
+            "type": "string"
+          },
+          "shots": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "temp_bytes": {
+            "type": "integer"
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "7200s"
+      }
+    }
+  ],
+  "nodes": [],
+  "edges": [
+    {
+      "from": "capabilities",
+      "to": "montage"
+    },
+    {
+      "from": "montage"
+    }
+  ],
+  "guards": {
+    "max_duration": "130m"
+  }
+}

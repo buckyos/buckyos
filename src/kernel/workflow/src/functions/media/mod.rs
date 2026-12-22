@@ -3,7 +3,8 @@
 //! extract_audio, to_pdf, build_catalog, page_to_pdf, page_snapshot, and for
 //! the `media.understand` entry definition (notepads/
 //! llm-understand-media-upgrade-todo.md U5/U6) plan, split_audio,
-//! transcode_audio, transcript, result and refuse. Tool requirements derived
+//! transcode_audio, transcript, result and refuse; sample_frames, cut_audio, heard,
+//! piece and montage look at, listen to and cut the videos of smart video editing. Tool requirements derived
 //! from the registrations are the host / paios baseline (TODO T2c, §2.5).
 
 pub mod audio;
@@ -11,12 +12,14 @@ pub mod capabilities;
 pub mod catalog;
 pub mod document;
 pub mod image;
+pub mod montage;
 pub mod ocr;
 pub mod page;
 pub mod pdf;
 pub mod plan;
 pub mod probe;
 pub mod result;
+pub mod shots;
 pub mod tools;
 pub mod video;
 
@@ -53,6 +56,11 @@ pub const TRANSCODE_AUDIO: &str = "media.transcode_audio";
 pub const TRANSCRIPT: &str = "media.transcript";
 pub const RESULT: &str = "media.result";
 pub const REFUSE: &str = "media.refuse";
+pub const MONTAGE: &str = "media.montage";
+pub const SAMPLE_FRAMES: &str = "media.sample_frames";
+pub const CUT_AUDIO: &str = "media.cut_audio";
+pub const HEARD: &str = "media.heard";
+pub const PIECE: &str = "media.piece";
 
 /// Error code of a step that will not take its input (an archive, a format
 /// nobody reads, a recording without sound, a definition's own refusal). The
@@ -246,6 +254,46 @@ fn registrations() -> Vec<Registration> {
             native: Arc::new(result::Refuse),
         },
         Registration {
+            name: MONTAGE,
+            description: "Cuts a film from stretches of several originals by an edit list, with music and voice laid over it",
+            timeout: 7200,
+            tools: montage::Montage::TOOLS,
+            object: montage::function_object(),
+            native: Arc::new(montage::Montage),
+        },
+        Registration {
+            name: SAMPLE_FRAMES,
+            description: "Takes stills of a video where something may be going on, or closely over given stretches, each with its real time",
+            timeout: 3600,
+            tools: shots::SampleFrames::TOOLS,
+            object: shots::sample_frames_function_object(),
+            native: Arc::new(shots::SampleFrames),
+        },
+        Registration {
+            name: CUT_AUDIO,
+            description: "Cuts the sound of a video, whole or in given stretches, for speech recognition",
+            timeout: 1800,
+            tools: shots::CutAudio::TOOLS,
+            object: shots::cut_audio_function_object(),
+            native: Arc::new(shots::CutAudio),
+        },
+        Registration {
+            name: PIECE,
+            description: "Measures a recording, or cuts out exactly the piece of a video that may be passed on, without metadata",
+            timeout: 1200,
+            tools: shots::Piece::TOOLS,
+            object: shots::piece_function_object(),
+            native: Arc::new(shots::Piece),
+        },
+        Registration {
+            name: HEARD,
+            description: "Puts what speech recognition heard on the video's own time line, with how exact each line is",
+            timeout: 120,
+            tools: &[],
+            object: shots::heard_function_object(),
+            native: Arc::new(shots::Heard),
+        },
+        Registration {
             name: PAGE_TO_PDF,
             description: "Renders an HTML page to PDF with a headless browser",
             timeout: 300,
@@ -317,7 +365,7 @@ pub fn media_tool_baseline() -> Vec<ToolRequirement> {
                 tools::PDFTOTEXT => (Some("22.0"), "per-page PDF text extraction (poppler)"),
                 tools::PDFTOPPM => (Some("22.0"), "PDF page rendering to PNG (poppler)"),
                 tools::FFPROBE => (Some("6.0"), "video / audio stream probing"),
-                tools::FFMPEG => (Some("6.0"), "frame sampling, audio extraction and splitting, audio transcoding, exotic image decoding (needs libmp3lame)"),
+                tools::FFMPEG => (Some("6.0"), "frame sampling, audio extraction and splitting, audio transcoding, exotic image decoding (needs libmp3lame), cutting films (needs libx264, xfade)"),
                 tools::SOFFICE => (Some("7.0"), "office document to PDF conversion (headless LibreOffice with fonts and locale)"),
                 tools::TESSERACT => (Some("5.0"), "OCR of page images whose text layer is missing or garbled (with the common language data)"),
                 tools::PAGE_RENDER => (None, "HTML page to PDF / PNG rendering (ext-core: headless Chromium driven by playwright-core)"),

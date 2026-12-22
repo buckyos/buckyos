@@ -5,7 +5,7 @@ import type {
   AnnotationRead, BucketBinding, BucketDownload, ChangesPage, ClonedFrom, CollabState, CommitRequest, CommitResult, EntityEnvelope, ExportResult, AclChange, AclEntryList, AclGroup, ListAnnotationsParams, LockInfo, PrepareResult, StagedAsset,
   QueryPage, QueryParams, ReadResult, Result, RunView, SqlParams, SqlResult, Selector, WorkspaceInfo, WorkspaceSummary, Json,
   UserPrefsRead, WorkspaceListItem,
-  DerivedRecord, FreshnessInfo, Operation, RelationsInfo, Subject, VersionInfo, WishRollbackResult, WishRunView,
+  DerivedRecord, FreshnessInfo, Operation, MediaMoments, RelationsInfo, Subject, VersionInfo, WishRollbackResult, WishRunView,
   ShowCommand, ShowLockInfo, ShowNotes, ShowStart, ShowState, ShowWatch, ShareEntry, EntryJoin, WishClaim, WishToolAnswer, WishStageFiles, Publication, Referrer,
   ExtAddFromTemplateResult, TemplateThemeRequest, TemplateThemeResult, ExtBuildResult, ExtExportResult, ExtMigration, ExtPackResult, LibraryPackage, TemplateSchemaInfo, TemplateSpec,
   AclAuditItem, AclCanvasView, AclEntityView, AclExplain, AclSubjectView,
@@ -156,6 +156,8 @@ export class AiwsClient {
   sourceQuery(ws: Ws, params: QueryParams) { return this.call<Result<QueryPage>>('doc.source_query', { ...ws, ...params }) }
   getCollabState(ws: Ws, entity_id: string) { return this.call<Result<CollabState>>('doc.get_collab_state', { ...ws, entity_id }) }
   freshness(ws: Ws, entity_ids: string[]) { return this.call<Result<{ items: FreshnessInfo[]; head_seq: number }>>('doc.freshness', { ...ws, entity_ids }) }
+  /** The video a Block shows and what belongs to its moments, of what this caller may read (`media.moments`). */
+  mediaMoments(ws: Ws, entity_id: string) { return this.call<Result<MediaMoments>>('media.moments', { ...ws, entity_id }) }
   relations(ws: Ws, entity_id: string) { return this.call<Result<RelationsInfo>>('doc.relations', { ...ws, entity_id }) }
   listVersions(ws: Ws, entity_id: string) { return this.call<Result<{ versions: VersionInfo[]; content_rev: number }>>('doc.list_versions', { ...ws, entity_id }) }
   restoreVersion(ws: Ws, entity_id: string, content_rev: number) { return this.call<Result<{ operations: Operation[]; derived: DerivedRecord | null }>>('doc.restore_version', { ...ws, entity_id, content_rev }) }

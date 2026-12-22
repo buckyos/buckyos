@@ -34,6 +34,7 @@ import * as materialize_resource from "./commands/materialize_resource.ts";
 import * as resume_aicc_task from "./commands/resume_aicc_task.ts";
 import * as import_table from "./commands/import_table.ts";
 import * as import_office from "./commands/import_office.ts";
+import * as video_edit from "./commands/video_edit.ts";
 import * as ask_user from "./commands/ask_user.ts";
 import * as site from "./commands/site.ts";
 
@@ -67,6 +68,7 @@ const COMMANDS: Record<string, Command> = {
   resume_aicc_task,
   import_table,
   import_office,
+  video_edit,
   ask_user,
   site,
 };

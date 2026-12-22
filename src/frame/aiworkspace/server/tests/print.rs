@@ -132,6 +132,66 @@ async fn printing_without_a_renderer_or_without_export_is_refused() {
     assert_eq!(r["error"]["sub_code"], "PRINT_FRAME_UNUSABLE", "{r}");
 }
 
+/// `asset.grant_use` (智能视频剪辑 A2): the originals of a film are lent to the caller's App session, each judged on the
+/// directory it is used from; one that may not be used lends none; `asset.release_use` ends the loan.
+#[tokio::test(flavor = "multi_thread")]
+async fn originals_are_lent_all_or_none_and_taken_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = Srv::start(dir.path(), None).await;
+    let created = srv.call("tok-alice", "ws.create", json!({ "title": "Films" })).await;
+    let (ws, epoch) = (created["workspace_id"].as_str().unwrap().to_string(), created["epoch"].as_str().unwrap().to_string());
+    let mut objects = Vec::new();
+    for n in 1..=2u8 {
+        let put = srv.nfs.put("alice", "assets", &format!("{ws}/upload/{n}.mp4"), vec![n; 4096]).await;
+        let staged = srv.call("tok-alice", "asset.import_object", json!({ "workspace_id": ws, "bucket_id": put["bucket_id"], "key": put["key"] })).await;
+        objects.push(staged["object_id"].as_str().unwrap().to_string());
+    }
+    let commit = |key: &'static str, operations: Value| {
+        srv.call("tok-alice", "doc.commit", json!({ "protocol_version": "1.2", "workspace_id": ws, "epoch": epoch, "idempotency_key": key, "operations": operations }))
+    };
+    // the same name in two directories is two files
+    let folder = |id: &str, key: &str, object: &str| json!({ "op": "entity.create", "entity_id": id, "type_id": "buckyos.dir", "parent_id": "data", "order_key": key, "name": id,
+        "payload": { "members": { "到达.mp4": { "kind": "file", "object_id": object } } } });
+    let r = commit("dirs", json!([folder("day1", "a", &objects[0]), folder("day2", "b", &objects[1])])).await;
+    assert_eq!(r["status"], "accepted", "{r}");
+    let group = srv.call("tok-alice", "acl.set", json!({ "workspace_id": ws, "changes": [
+        { "resource": "/", "subject": "bob", "allow": ["read"] }, { "resource": "day1", "subject": "bob", "allow": ["read", "export"] }] })).await;
+    assert_eq!(group["ok"], true, "{group}");
+    let who = |user: &str| nfs_server::ndm::Principal::new(user.into(), "app:control-panel".into(), if user == "alice" { APP.into() } else { "app:control-panel@bob".into() }, None);
+    let holds = |user: &str, i: usize| nfs_server::ndm::holds(&srv.nfs.state, &who(user), &objects[i]);
+    let files = |list: &[(&str, usize)]| json!({ "workspace_id": ws, "files": list.iter().map(|(e, i)| json!({ "entity_id": e, "object_id": objects[*i] })).collect::<Vec<_>>() });
+
+    let r = srv.call("tok-alice", "asset.grant_use", files(&[("day1", 0), ("day2", 1), ("day1", 0)])).await;
+    assert_eq!((r["ok"].as_bool(), r["files"][1]["size"].as_u64()), (Some(true), Some(4096)), "{r}");
+    assert!(holds("alice", 0) && holds("alice", 1));
+    let r = srv.call("tok-alice", "asset.release_use", json!({ "workspace_id": ws, "object_ids": objects })).await;
+    assert_eq!(r["ok"], true, "{r}");
+    assert!(!holds("alice", 0) && !holds("alice", 1));
+
+    // bob may take the first, not the second: neither is lent, and he is told which, not what it is
+    let r = srv.call("tok-bob", "asset.grant_use", files(&[("day1", 0), ("day2", 1)])).await;
+    assert_eq!((&r["error"]["code"], &r["error"]["sub_code"]), (&json!("PERMISSION_DENIED"), &json!("ASSET_NOT_USABLE")), "{r}");
+    assert_eq!(r["error"]["data"]["refused"], json!([{ "index": 1, "entity_id": "day2", "reason": "export" }]));
+    assert!(!r.to_string().contains(&objects[1]) && !holds("bob", 0));
+    // an object named with a directory that does not hold it is a claim, not a right
+    let r = srv.call("tok-bob", "asset.grant_use", files(&[("day1", 1)])).await;
+    assert_eq!(r["error"]["data"]["refused"][0]["reason"], "gone", "{r}");
+    let r = srv.call("tok-bob", "asset.grant_use", files(&[("day1", 0)])).await;
+    assert_eq!(r["ok"], true, "{r}");
+    assert!(holds("bob", 0));
+    // another file under the same name later is not the one the story was written with
+    let member = srv.call("tok-alice", "doc.commit", json!({ "protocol_version": "1.2", "workspace_id": ws, "epoch": epoch, "idempotency_key": "replace", "operations": [
+        { "op": "dir.replace", "entity_id": "day1", "members": { "到达.mp4": { "kind": "file", "object_id": objects[1] } }, "expect": { "rev": 1 } }] })).await;
+    assert_eq!(member["status"], "accepted", "{member}");
+    let r = srv.call("tok-bob", "asset.grant_use", files(&[("day1", 0)])).await;
+    assert_eq!(r["error"]["data"]["refused"][0]["reason"], "gone", "{r}");
+    // his right gone, the loan he still has can be ended, and there is no new one
+    srv.call("tok-alice", "acl.set", json!({ "workspace_id": ws, "changes": [{ "resource": "day1", "subject": "bob", "allow": ["read"] }] })).await;
+    assert_eq!(srv.call("tok-bob", "asset.release_use", json!({ "workspace_id": ws, "object_ids": [objects[0]] })).await["ok"], true);
+    assert!(!holds("bob", 0));
+    assert_eq!(srv.call("tok-alice", "asset.grant_use", json!({ "workspace_id": ws, "files": [] })).await["error"]["code"], "INVALID_OPERATION");
+}
+
 /// `asset.grant_preview` (Preview 用途档 TODO 第二期): the assets the caller reads go to its App session, so that session asks
 /// nfs-server for their renditions by `obj_id`; the rest are refused, and a session without an App holds nothing.
 #[tokio::test(flavor = "multi_thread")]

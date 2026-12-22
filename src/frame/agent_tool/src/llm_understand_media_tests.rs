@@ -156,6 +156,7 @@ fn build_request_disables_web_search_for_media_side_context() {
         max_completion_tokens: DEFAULT_MAX_COMPLETION_TOKENS,
         pages: BTreeSet::new(),
         time: None,
+        detail: None,
     };
 
     let input = build_input(
@@ -415,6 +416,7 @@ fn build_request_preserves_timestamped_video_frames() {
         max_completion_tokens: DEFAULT_MAX_COMPLETION_TOKENS,
         pages: BTreeSet::new(),
         time: None,
+        detail: None,
     };
     let media_content = vec![
         AiContent::text("Frame at 1.250 seconds:"),
@@ -532,6 +534,13 @@ fn the_cli_takes_pages_and_a_stretch() {
     let o = cli(&["talk.mp4", "--time", "1:00-2:00"]).ok().unwrap();
     assert_eq!(o.time, Some((60_000, 120_000)));
     assert!(matches!(cli(&["talk.mp4", "--time", "2:00"]), Err(ParseError::Bad(_))));
+    assert!(o.detail.is_none());
+    let o = cli(&["talk.mp4", "--time", "00:08.1-00:08.9", "--detail", "close"]).ok().unwrap();
+    assert_eq!((o.time, o.detail), (Some((8_100, 8_900)), Some(stills::Detail::Close)));
+    assert!(matches!(cli(&["talk.mp4", "--detail", "deep"]), Err(ParseError::Bad(_))));
+    let tool = |detail: Value| RunOpts::from_tool_args(json!({"media": "talk.mp4", "goal": "g", "max_completion_tokens": 100, "detail": detail}));
+    assert_eq!(tool(json!("survey")).unwrap().detail, Some(stills::Detail::Survey));
+    assert!(tool(json!("all")).is_err() && tool(Value::Null).unwrap().detail.is_none());
 }
 
 #[test]

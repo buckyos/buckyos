@@ -365,6 +365,18 @@ Desktop 能导入 draw.io、PDF、Office（docx、pptx）、表格（CSV、xlsx�
 
 > **规划：** 通过 PIKG 安装导入扩展、统一的“探测、候选、向导、损失报告”导入流水线、跨工作区的对象粘贴（现在复制的 Block 只能粘贴在同一个工作区里，系统剪贴板只带文本和文件引用），以及模板实例的登记和汇总，目前都还没有实现。
 
+### 智能视频剪辑
+
+把一批视频和照片剪成一条片子，由 Agent 看素材、写故事线、出片，人在故事线上改。入口在“新建”菜单，也可以在相册或目录里选中素材后开始。
+
+1. 选素材，写想要什么（给谁看、想留住什么、多长），请 Agent 开始。Agent 先看完全部素材，再写一条或几条故事线。
+2. 故事线是一张画布：每个镜头写着用哪个文件的哪一段、画面里是什么、为什么放在这里。可以预览、改起止时间和衔接、调顺序、删镜头，也可以打字或录音让 Agent 改。Agent 改的时候，人已经改过的镜头不会被覆盖。
+3. 点“生成成片”。清单在这一刻固定，之后再改故事线不影响这次出片。成片进“成片”目录，同一条故事线可以出多次。
+4. 需要生成的空镜、过渡或配乐在故事线上标明；只有选了允许生成，并看过将要发给哪个服务的内容，才会调用。
+5. 成片可以放到一张给别人看的页面。观众只看得到这条片和页面上选定的内容，看不到原片和故事线。镜头上挂了记录时，暂停会显示观众有权看的那些。
+
+原片不会改动。素材、分析、故事线和请求都是工作区里的普通表、目录和画布，放在“视频剪辑”文件夹里，权限、讨论和历史与别的内容一样。
+
 ## 权限与资源
 
 ### 权限
@@ -488,9 +500,10 @@ Desktop 的 AiWorkspace 应用通过 WebSDK 调用服务，在浏览器里维护
 - `src/frame/desktop/src/app/aiworkspace/`：Desktop 里的 AiWorkspace 应用，其中 `executor/` 是浏览器里的许愿格执行者，`ui/extensions/` 是扩展控件的宿主
 - `src/kernel/buckyos-api/src/aiworkspace_client.rs`：服务名、端口、默认设置与客户端
 - `src/kernel/node_updater/src/readers/config.rs`：升级和恢复备份时迁移工作区配置
-- `src/kernel/workflow/src/functions/media/`：打印用的 `media.page`
+- `src/kernel/workflow/src/functions/media/`：打印用的 `media.page`，视频剪辑用的 `media.shots`、`media.speech`、`media.piece`、`media.montage`
 - `src/tools/buckyos-agent/aiws-packages/team-trip/src/creation.ts` 定义团队旅行的四步向导、Agent 任务和预订页配置
 - `src/tools/buckyos-agent/commands/import_table.ts`、`import_office.ts`：Agent 的导入命令
+- `src/frame/aiworkspace/video-edit/`、`src/frame/desktop/src/app/aiworkspace/ui/video/`、`src/tools/buckyos-agent/commands/video_edit.ts`：智能视频剪辑的数据模型、界面和 Agent 命令
 - `../buckyos-websdk/cli/modules/aiws.ts`、`aiws_place.ts`：`buckyos aiws` 命令与放置流程
 - `../buckyos-websdk/src/aiws_bind.ts`：默认绑定规则
 

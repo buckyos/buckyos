@@ -674,6 +674,51 @@ async fn a_service_grants_a_principal_exactly_the_objects_it_names() {
     assert_eq!(srv.proxy_call(&Some(frame), "remove_object", json!({"obj_id": file_id.to_string()})).await.0, StatusCode::FORBIDDEN);
 }
 
+/// A holding on loan (`tag`) ends with `bucket.revoke_holdings` of the same tag; what the caller could read before, or was
+/// given for good, stays.
+#[tokio::test]
+async fn a_loan_is_taken_back_and_nothing_else_is() {
+    let srv = start(3600).await;
+    let (alice, bob) = (user("alice"), user("bob"));
+    let aiws = token("ood1", TokenPrincipalKind::System, "system:aicc");
+    let mut ids = Vec::new();
+    for n in 1..=3u8 {
+        let data = vec![n; 3000];
+        let (id, body) = file_of(&format!("{n}.bin"), &data);
+        // the third one bob brought himself
+        let by = if n == 3 { &bob } else { &alice };
+        assert!(srv.write_chunk(by, &data).await.is_success());
+        assert_eq!(srv.proxy_call(by, "put_object", json!({"obj_id": id.to_string(), "obj_data": body})).await.0, StatusCode::NO_CONTENT);
+        ids.push(id.to_string());
+    }
+    let call = |auth: String, method: &str, ids: Vec<String>, tag: Option<&str>| {
+        let mut params = json!({"user_id": "bob", "app_id": "system:control-panel", "obj_ids": ids});
+        if let Some(tag) = tag {
+            params["tag"] = json!(tag);
+        }
+        let request = srv.http.post(format!("{}/kapi/nfs-server", srv.base)).json(&json!({"method": method, "params": params, "sys": [1, auth]})).send();
+        async move { request.await.unwrap().json::<Value>().await.unwrap() }
+    };
+    let reads = |id: String| { let (srv, bob) = (&srv, &bob); async move { srv.proxy_call(bob, "get_object", json!({"obj_id": id})).await.0 == StatusCode::OK } };
+
+    assert_eq!(call(aiws.clone(), "bucket.grant_holdings", vec![ids[1].clone()], None).await["result"]["granted"], 1);
+    assert_eq!(call(aiws.clone(), "bucket.grant_holdings", ids.clone(), Some("aiws/ws_1")).await["result"]["granted"], 3);
+    for id in &ids {
+        assert!(reads(id.clone()).await);
+    }
+    assert_eq!(call(bob.clone().unwrap(), "bucket.revoke_holdings", ids.clone(), Some("aiws/ws_1")).await["code"], "permission_denied");
+    assert_eq!(call(aiws.clone(), "bucket.revoke_holdings", ids.clone(), Some("aiws/ws_2")).await["result"]["revoked"], 0, "another's loan");
+    assert_eq!(call(aiws.clone(), "bucket.revoke_holdings", ids.clone(), Some("aiws/ws_1")).await["result"]["revoked"], 1);
+    assert_eq!((reads(ids[0].clone()).await, reads(ids[1].clone()).await, reads(ids[2].clone()).await), (false, true, true));
+    assert_eq!(call(aiws.clone(), "bucket.revoke_holdings", ids.clone(), Some("aiws/ws_1")).await["result"]["revoked"], 0, "once");
+    // Lent first and then given for good, it stays.
+    call(aiws.clone(), "bucket.grant_holdings", vec![ids[0].clone()], Some("aiws/ws_1")).await;
+    call(aiws.clone(), "bucket.grant_holdings", vec![ids[0].clone()], None).await;
+    assert_eq!(call(aiws.clone(), "bucket.revoke_holdings", ids.clone(), Some("aiws/ws_1")).await["result"]["revoked"], 0);
+    assert!(reads(ids[0].clone()).await);
+    assert_eq!(call(aiws, "bucket.grant_holdings", ids, Some("no spaces")).await["code"], "invalid_argument");
+}
+
 /// XE6: a node that does not keep the Repo's content reads a package it was served through `/ndm/proxy/v1` with
 /// `NdmClient`, as node_daemon does (`RuntimeNamedStore::remote`): nothing before repo-service grants it, then exactly
 /// the FileObject, its chunk list and its chunks, one chunk per request.

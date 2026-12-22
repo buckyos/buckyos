@@ -936,6 +936,13 @@ export interface FreshnessInfo {
 
 export interface EntityBrief { entity_id: string; type_id: string; name: string | null; title?: string | null; deleted: boolean; parent_id?: string; kind?: string; view_type?: string }
 export interface RelationLine { kind: string; selector: string; entity_id: string; target?: EntityBrief; source?: EntityBrief; readable?: boolean; missing?: boolean; external?: boolean; blocks_delete?: boolean; object_id?: string; workspace_id?: string }
+/** `media.moments`: a video on a page and what belongs to its moments, of what this reader may read. */
+export interface MediaMoments {
+  media: { object_id: string; media_type: string; size: number; file_name?: string; duration_ms?: number; poster?: string }
+  moments: { id: string; start_ms: number; end_ms: number; target: { entity_id: string; record_id?: string } }[]
+  head_seq: number
+}
+
 export interface RelationsInfo {
   entity_id: string
   entity: EntityBrief

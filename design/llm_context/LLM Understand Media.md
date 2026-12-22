@@ -132,7 +132,8 @@ agent_tool llm_understand_media --media <json | locator> [--goal <text>] [option
 | `--media <json>` | 同上的 JSON 形式：`{"kind":"named_object","obj_id":"cyfile:…","mime_hint":"image/png"}`、`{"kind":"local_file","path":"/abs/frame.png"}`、`{"url":"https://…"}` |
 | `--goal <text>` | 要了解什么；缺省时要求详细描述内容，让看不到原文件的人也能使用 |
 | `--pages <list>` | 文件夹里要一起给模型的页（`14,50,70`、`2-33`）：页文本和页图一次推理 |
-| `--time <from-to>` | 视频、录音文件夹里的一段（`04:00-06:30`）：这段的语音和帧一次推理 |
+| `--time <from-to>` | 视频、录音文件夹里的一段（`04:00-06:30`，秒可以带小数 `00:07.5-00:09.2`）：这段的语音和帧一次推理。输入直传给模型时，用一句话告诉模型只问这一段 |
+| `--detail <survey\|close>` | 视频按原片重新取截图，不用直传，也不用文件夹里已有的帧：`survey` 覆盖全长并在画面、声音变化处加密，`close` 每 0.4 秒一张，配合 `--time` 看一小段。见 §4.6.6 |
 | `--max-completion-tokens <n>` | 输出预算（含思考），默认且最低 16384：`llm.vision` 可能选中最高思考档的预设，思考也从这里扣 |
 | `--model <alias>` | AICC 逻辑模型名，覆盖 §4.4 的两个用途 |
 | `--work-dir <path>` | xllm run 目录 |
@@ -574,6 +575,17 @@ workflow 不可达属于内核服务故障，直接报告，不触发本地转�
 3. 缺对应语言包时不识别，条目记 `text_quality.ocr = lang_unavailable`；拉丁文字缺专门的包时用 `eng`（`basis.wanted` 记下本该用的语言）。没有 tesseract 时整步输出 `tools_missing`，各页保留文字层，结果不进缓存，装上以后重新识别。
 4. agent_tool 的选用规则：两份都有时，一致率低于 70%，且 OCR 的干净词比例不低于文字层或 OCR 置信度不低于 60（满页数字的页 OCR 干净词反而少），用 OCR；只有一份就用那一份。实测 30 份语料（dk10000 46 页、原生中英文与混排、中文 / 中英混排扫描件、12 种语言的扫描页、竖排中日文）语言全部选对，原生页 100% 保留文字层，dk10000 的有字页全部改用 OCR。
 5. 成本：英文约 0.4 秒一页，`chi_sim+eng` 约 1.5–2.5 秒一页；workflow 宿主上最多 4 个 tesseract 并行（CPU 数的一半）。之后走缓存。
+
+#### 4.6.6 视频按需加密（`--detail`）
+
+直传时由 provider 抽帧，文件夹里每段只有几帧，两种都看不清几秒内发生的事。`--detail` 是调用方明说“按原片再看一次”，不参与“能不能直接给”的判断（[stills.rs](src/frame/agent_tool/src/llm_understand_media/stills.rs)）：
+
+- 并行跑系统定义 `media.shots`（截图）和 `media.speech`（同一时间段的话）。`survey` 每 2 秒一张、长边 512，画面或声音变化处加密；`close` 每 0.4 秒一张、长边 768。张数上限取 240 / 120 和模型一次收得下的数量中较小的一个（`max_images`，没写时 16；再按窗口的 60% 折算）。
+- 每张图前面写它在原片里的实际时间，精确到毫秒；同一秒的两张各有自己的时间。没看到的时间段（`gaps`）写给模型，也在 `output` 里告诉调用方用 `--time` 再问。语音识别失败不影响看图，`output` 写明没有检查声音。
+- 复用键是 Run 的输入，含档位和时间段：看过全长的结果不会当成密集结果返回。决策 `details.decision.kind` 是 `stills`，`details.media_preprocess` 带 `detail`、`covered`、`gaps`、`stills`。
+- 给的是文件夹时回到它的原件重新取，不用文件夹里的帧。只用于视频，和 `--pages` 不能同时用。
+
+文件夹里的帧也按编号对应 manifest（`catalog::frame_files`），给模型的时间是 manifest 里的毫秒值；以前按整秒对应，8.1 秒和 8.6 秒的两帧会混在一起。
 
 ### 4.7 文件夹：整包一次推理或 AgentLoop
 

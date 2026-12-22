@@ -29,7 +29,7 @@ use serde_json::{json, Value};
 
 use super::catalog::{self, CatalogFile, CatalogSource, CatalogTarget, FolderTexts};
 use super::pipeline::{
-    self, choose_text, format_clock, format_ranges, image_dimensions, normalize_text, object_head, page_file_name,
+    self, choose_text, format_clock, format_ranges, format_time, image_dimensions, normalize_text, object_head, page_file_name,
     progress, read_manifest, read_object_bytes, run_pipeline, window_done_line, PageText, PipelineOutcome,
     PipelineRequest, PipelineTrace, TextSource, WindowWatch, CATALOG_WINDOW_PAGES, MAX_DOCUMENT_PAGES,
     OCR_LANG_AUTO,
@@ -352,14 +352,26 @@ pub async fn drive(
     session_id: Option<&str>,
     watch: Option<WindowWatch>,
 ) -> Result<(Product, PipelineTrace), WorkflowFailure> {
+    let (output, trace) = run_workflow(workflow, obj_id, input, session_id, watch).await?;
+    match product_of(&output) {
+        Ok(product) => Ok((product, trace)),
+        Err(message) => Err(WorkflowFailure { message: format!("workflow {workflow} (run {}): {message}", trace.run_id), trace: Some(trace), refused: false }),
+    }
+}
+
+/// One run of a system definition: what its steps gave, or what to tell the caller.
+pub async fn run_workflow(
+    workflow: &str,
+    obj_id: &str,
+    input: Value,
+    session_id: Option<&str>,
+    watch: Option<WindowWatch>,
+) -> Result<(BTreeMap<String, Value>, PipelineTrace), WorkflowFailure> {
     let mut request = PipelineRequest::new(workflow, obj_id, input);
     request.session_id = session_id.map(str::to_string);
     request.watch = watch;
     match run_pipeline(request).await {
-        Ok(PipelineOutcome::Completed { output, trace }) => match product_of(&output) {
-            Ok(product) => Ok((product, trace)),
-            Err(message) => Err(WorkflowFailure { message: format!("workflow {workflow} (run {}): {message}", trace.run_id), trace: Some(trace), refused: false }),
-        },
+        Ok(PipelineOutcome::Completed { output, trace }) => Ok((output, trace)),
         Ok(PipelineOutcome::Failed { error, trace }) => {
             let refused = error.code == pipeline::REFUSED_CODE;
             let deployment = matches!(error.code.as_str(), "tools_missing" | "environment_changed" | "function_not_found" | "interrupted");
@@ -572,10 +584,10 @@ pub fn folder_content(dir: &Path, file: &CatalogFile, texts: &FolderTexts, selec
         }
         let no_audio = catalog::segment_entries(manifest).iter().all(|e| e.status == MediaEntryStatus::Absent);
         let span = match selection.time {
-            Some((a, b)) => format!("the stretch {}-{} of ", format_clock(a), format_clock(b)),
+            Some((a, b)) => format!("the stretch {}-{} of ", format_time(a), format_time(b)),
             None => String::new(),
         };
-        let frames: Vec<(u64, String)> = catalog::frame_files_on_disk(dir).into_iter().filter(|(t, _)| *t >= from && *t < to).collect();
+        let frames: Vec<catalog::FrameFile> = catalog::frame_files(dir, manifest).into_iter().filter(|f| f.time_ms >= from && f.time_ms < to).collect();
         content.push(AiContent::text(format!(
             "{span}{}{name} ({duration} long), converted by the media workflow: {}{}",
             if video { "a video" } else { "a recording" },
@@ -594,18 +606,13 @@ pub fn folder_content(dir: &Path, file: &CatalogFile, texts: &FolderTexts, selec
                 format!("Transcript:\n{}", speech.trim_end())
             }));
         }
-        let ids: BTreeMap<u64, &String> = catalog::frame_entries(manifest)
-            .into_iter()
-            .filter_map(|e| Some((e.location.time_ms? / 1000 * 1000, e.image_obj_id.as_ref()?)))
-            .collect();
-        for (at, frame) in &frames {
-            let Some(id) = ids.get(at) else { continue };
-            add_image_weight(&mut weight, &dir.join("frames").join(frame));
-            content.push(AiContent::text(format!("Frame at {}:", format_clock(*at))));
-            content.push(AiContent::image(named_object(id)?));
+        for frame in &frames {
+            add_image_weight(&mut weight, &dir.join("frames").join(&frame.name));
+            content.push(AiContent::text(format!("Frame at {}:", format_time(frame.time_ms))));
+            content.push(AiContent::image(named_object(&frame.obj_id)?));
         }
         let reading = match selection.time {
-            Some((a, b)) => format!("{}-{} of{name}", format_clock(a), format_clock(b)),
+            Some((a, b)) => format!("{}-{} of{name}", format_time(a), format_time(b)),
             None => format!("the whole of{name} ({duration}, {} frames)", frames.len()),
         };
         return Ok((content, weight, reading));
@@ -713,6 +720,9 @@ pub async fn understand(
 ) -> (AgentToolResult, i32) {
     let alias = opts.model.clone().unwrap_or_else(|| default_model_alias(&media.mime).to_string());
     let model = route(&alias, false).await;
+    if let Some(detail) = opts.detail {
+        return super::stills::look(opts, media, detail, &model, history, llm).await;
+    }
     let facts = facts_of(media);
     let verdict = if pipeline::always_workflow() {
         Err(format!("every input goes through the workflow ({}=1)", pipeline::ALWAYS_WORKFLOW_ENV))
@@ -739,7 +749,13 @@ pub async fn understand(
     let not_direct = match verdict {
         Ok(reason) => {
             let content = match direct_content(media, &facts).await {
-                Ok(content) => content,
+                // the model has the whole of it: say which part is asked about
+                Ok(mut content) => {
+                    if let (Some((from, to)), MediaKind::Video | MediaKind::Audio) = (opts.time, facts.kind) {
+                        content.insert(0, AiContent::text(format!("The question is about {}-{} of what follows only.", format_time(from), format_time(to))));
+                    }
+                    content
+                }
                 Err(err) => return failed(opts, decision("failed", None, reason, None), err, None, CLI_EXIT_ERROR),
             };
             let prepared = Prepared {

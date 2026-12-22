@@ -219,6 +219,7 @@ skill 是 Agent 完成一类事的手册，是对应功能的交付物，不是�
 | system-config、Control Panel、身份/RBAC、scheduler/node-daemon、日志诊断、路径及版本信息、容器内 Tool 挂载与 launcher | `buckyos_admin`：设置生效、权限失败、诊断与源码版本核验、容器内 `buckyos` 可用 |
 | websdk SDK API、`buckyos-agent` 的 `commands/` 范本与 `lib/` | 引用这些源码的手册（`aigc_*`、`buckyos_admin`、`opendan_agent_dev`）：范本仍可照抄运行，派生工具示例可执行 |
 | AICC 协议、provider 能力、媒体 CLI、Task/结果/下载和消息附件 | `aigc_image`、`aigc_audio`、`aigc_video`：真实生成、长任务恢复、交付可访问 |
+| 智能视频剪辑：`src/frame/aiworkspace/video-edit/`（故事线、出片清单、`vs-*` 表和目录）、`video_edit` 命令、Workflow 的 `media.{shots,speech,piece,montage}`、`asset.grant_use` / `release_use`、`llm_understand_media` 的 `--detail` / `--time` | `video_edit`（含 `references/story.md`）、`ui_core`：故事文件示例过 `video_edit check`，`deno test -A lib/video_edit`，真实 Zone 出一条片（`uv run test/run.py -p workflow_test` 的 WF-DV-019） |
 | xllm 参数、模型路由、工具开关、上下文/behavior 协议 | `xllm`：示例调用、结构化结果、上下文与执行边界 |
 | AICC 默认逻辑树（`src/frame/aicc/driver_metadata/logical-tree/default.logical-tree.json`）的 LLM 用途：增删、改名、目的，`web_search`、`min_line`、`fallback_llm` | `behaviors/work_request_rule.inc`（work 用哪个用途）、`behaviors/plan_simple.toml`（Todo 的 `--model`）、`behaviors/analyze_intent.toml`（结果的 `work.model`）、`xllm`（单步用途、能联网的用途、兜底覆盖）、`buckyos_admin/references/providers.md`：用途名与边界和逻辑树一致；`agent_tool` 的 `NOT_A_WORK_MODEL`（`todo_tools.rs`） |
 | SDK/Tool、PIKG/AppDoc、devkit、Installer/Repo/BNS、系统/镜像发布 | `buckyos_dev_release`、`buckyos_app_dev` 及相关场景：构建、包验证、测试安装、发布回读 |

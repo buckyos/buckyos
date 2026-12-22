@@ -83,6 +83,7 @@ pub const STANDARD_TOOLS: &[BaselineTool] = &[
     tool("materialize_resource", ToolCategory::BuckyosService, AGENT_TOOLS_SOURCE),
     tool("resume_aicc_task", ToolCategory::BuckyosService, AGENT_TOOLS_SOURCE),
     tool("site", ToolCategory::BuckyosService, AGENT_TOOLS_SOURCE),
+    tool("video_edit", ToolCategory::BuckyosService, AGENT_TOOLS_SOURCE),
     tool("voice", ToolCategory::BuckyosService, AGENT_TOOLS_SOURCE),
     helper("llm_understand_media", ToolCategory::Media, AGENT_TOOL_SOURCE, "agent_tool"),
     tool("caption_image", ToolCategory::Media, AGENT_TOOLS_SOURCE),

@@ -1,0 +1,253 @@
+{
+  "schema_version": "0.2.0",
+  "id": "media.shots",
+  "name": "media.shots",
+  "description": "Take stills of a video for editing: over its whole length and where picture or sound change (`survey`), or closely over given stretches (`windows`). No model is called.",
+  "trigger": {
+    "type": "manual",
+    "input_schema": {
+      "type": "object",
+      "required": [
+        "obj_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "obj_id": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "survey",
+            "windows"
+          ],
+          "default": "survey"
+        },
+        "interval_ms": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 600000,
+          "default": 2000
+        },
+        "windows": {
+          "type": "array",
+          "maxItems": 64,
+          "default": [],
+          "items": {
+            "type": "object",
+            "required": [
+              "from_ms",
+              "to_ms"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "from_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "to_ms": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          }
+        },
+        "max_frames": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1024,
+          "default": 240
+        },
+        "frame_max_edge": {
+          "type": "integer",
+          "minimum": 64,
+          "maximum": 4096,
+          "default": 768
+        }
+      }
+    },
+    "output_schema": {
+      "type": "object",
+      "required": [
+        "obj_id",
+        "mode",
+        "interval_ms",
+        "windows",
+        "max_frames",
+        "frame_max_edge",
+        "content_id",
+        "size"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "obj_id": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "survey",
+            "windows"
+          ],
+          "default": "survey"
+        },
+        "interval_ms": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 600000,
+          "default": 2000
+        },
+        "windows": {
+          "type": "array",
+          "maxItems": 64,
+          "default": [],
+          "items": {
+            "type": "object",
+            "required": [
+              "from_ms",
+              "to_ms"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "from_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "to_ms": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          }
+        },
+        "max_frames": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1024,
+          "default": 240
+        },
+        "frame_max_edge": {
+          "type": "integer",
+          "minimum": 64,
+          "maximum": 4096,
+          "default": 768
+        },
+        "content_id": {
+          "type": "string"
+        },
+        "size": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "steps": [
+    {
+      "id": "capabilities",
+      "name": "Capabilities",
+      "executor": "/tool/media.capabilities@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {},
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "revision"
+        ],
+        "properties": {
+          "revision": {
+            "type": "string"
+          },
+          "tools": {
+            "type": "object"
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        }
+      }
+    },
+    {
+      "id": "frames",
+      "name": "Take stills",
+      "executor": "/tool/media.sample_frames@1",
+      "type": "autonomous",
+      "idempotent": true,
+      "skippable": false,
+      "input": {
+        "content_id": "${trigger.output.content_id}",
+        "mode": "${trigger.output.mode}",
+        "interval_ms": "${trigger.output.interval_ms}",
+        "windows": "${trigger.output.windows}",
+        "max_frames": "${trigger.output.max_frames}",
+        "frame_max_edge": "${trigger.output.frame_max_edge}",
+        "max_duration_ms": 14400000
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "frames",
+          "media",
+          "covered",
+          "gaps"
+        ],
+        "properties": {
+          "frames": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "media": {
+            "type": "object"
+          },
+          "covered": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "gaps": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "guards": {
+        "retry": {
+          "max_attempts": 1,
+          "fallback": "abort"
+        },
+        "timeout": "3600s"
+      }
+    }
+  ],
+  "nodes": [],
+  "edges": [
+    {
+      "from": "capabilities",
+      "to": "frames"
+    },
+    {
+      "from": "frames"
+    }
+  ],
+  "guards": {
+    "max_duration": "70m"
+  }
+}

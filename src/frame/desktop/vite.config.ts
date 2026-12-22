@@ -154,6 +154,7 @@ const OFFICE_DIR = resolve(import.meta.dirname, '../aiworkspace/import-office')
 const CONTROLS_DIR = resolve(import.meta.dirname, '../aiworkspace/controls')
 // The page model and flow pagination of printing (打印 TODO T1, T2), shared with the print renderer and Deno tests.
 const PRINT_DIR = resolve(import.meta.dirname, '../aiworkspace/print')
+const VIDEO_DIR = resolve(import.meta.dirname, '../aiworkspace/video-edit')
 // The local executor's program runner (src/app/aiworkspace/executor/program.worker.ts with the program host
 // src/frame/aiworkspace/aiws/aiws.js, the file the service runs) as one classic script text,
 // `import runner from 'virtual:aiws-program-runner'`: programHost.ts starts it from a blob inside a sandboxed iframe,
@@ -257,6 +258,7 @@ const ALIASES = [
   { find: /^@office\//, replacement: `${OFFICE_DIR}/` },
   { find: /^@controls\//, replacement: `${CONTROLS_DIR}/` },
   { find: /^@print\//, replacement: `${PRINT_DIR}/` },
+  { find: /^@video\//, replacement: `${VIDEO_DIR}/` },
 ]
 
 // NFSP dev proxy: nfs-server has no CORS (in production the zone gateway
@@ -331,7 +333,7 @@ export default defineConfig(() => {
       alias: ALIASES,
     },
     server: {
-      fs: { allow: [searchForWorkspaceRoot(process.cwd()), resolve(import.meta.dirname, '../jump'), resolve(import.meta.dirname, '../../apps/shared'), resolve(import.meta.dirname, '../../tools/buckyos-agent/site-sources'), DRAWIO_DIR, PDF_DIR, TABLE_DIR, OFFICE_DIR, CONTROLS_DIR, PRINT_DIR] },
+      fs: { allow: [searchForWorkspaceRoot(process.cwd()), resolve(import.meta.dirname, '../jump'), resolve(import.meta.dirname, '../../apps/shared'), resolve(import.meta.dirname, '../../tools/buckyos-agent/site-sources'), DRAWIO_DIR, PDF_DIR, TABLE_DIR, OFFICE_DIR, CONTROLS_DIR, PRINT_DIR, VIDEO_DIR] },
       host: '0.0.0.0',
       port: 5174,
       proxy: {

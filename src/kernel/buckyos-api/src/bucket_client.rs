@@ -323,6 +323,17 @@ impl BucketClient {
         Ok(())
     }
 
+    /// [`Self::grant_holdings`] on loan: [`Self::revoke_holdings`] with the same `tag` ends it, and only it.
+    pub async fn lend_holdings(&self, user_id: &str, app_id: &str, obj_ids: &[String], tag: &str) -> Result<(), RPCErrors> {
+        self.call("bucket.grant_holdings", json!({"user_id": user_id, "app_id": app_id, "obj_ids": obj_ids, "tag": tag})).await?;
+        Ok(())
+    }
+
+    pub async fn revoke_holdings(&self, user_id: &str, app_id: &str, obj_ids: &[String], tag: &str) -> Result<(), RPCErrors> {
+        self.call("bucket.revoke_holdings", json!({"user_id": user_id, "app_id": app_id, "obj_ids": obj_ids, "tag": tag})).await?;
+        Ok(())
+    }
+
     pub async fn check_access(&self, bucket_id: &BucketId, action: Action, key: Option<&str>, prefix: Option<&str>) -> Result<AccessCheck, RPCErrors> {
         self.call_as("bucket.check_access", json!({"bucket_id": bucket_id, "action": action, "key": key, "prefix": prefix})).await
     }

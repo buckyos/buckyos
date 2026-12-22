@@ -627,8 +627,8 @@ impl WorkflowRpcHandler {
     }
 
     /// Normalizes the run input: schema defaults, validation, server-side
-    /// resolution of `obj_id` to its content id. Callers never set
-    /// `content_id` themselves.
+    /// resolution of `obj_id`, and of the `obj_id` of each of `sources`, to
+    /// its content id. Callers never set `content_id` themselves.
     async fn resolve_trigger(
         &self,
         caller: &WorkflowCaller,
@@ -648,13 +648,50 @@ impl WorkflowRpcHandler {
         if let Err(err) = validate_json_schema(&schema, &input) {
             return Ok(Err(WorkflowError::InvalidInput(err)));
         }
-        let Some(obj_id) = input.get("obj_id").and_then(Value::as_str).map(str::to_string) else {
+        if let Some(obj_id) = input.get("obj_id").and_then(Value::as_str).map(str::to_string) {
+            let facts = match self.resolve_input_object(caller, ctx, &obj_id).await? {
+                Ok(facts) => facts,
+                Err(err) => return Ok(Err(err)),
+            };
+            input.as_object_mut().expect("validated object").extend(facts);
+        } else if input.get("sources").is_none() {
             return Ok(Ok(input));
-        };
+        }
+        // Several originals in one run: each is asked for on its own, so that the right to one never carries another.
+        if let Some(sources) = input.get_mut("sources").and_then(Value::as_array_mut) {
+            let mut known: BTreeMap<String, serde_json::Map<String, Value>> = BTreeMap::new();
+            for source in sources.iter_mut().filter_map(Value::as_object_mut) {
+                let Some(obj_id) = source.get("obj_id").and_then(Value::as_str).map(str::to_string) else {
+                    continue;
+                };
+                if !known.contains_key(&obj_id) {
+                    match self.resolve_input_object(caller, ctx, &obj_id).await? {
+                        Ok(facts) => known.insert(obj_id.clone(), facts),
+                        Err(err) => return Ok(Err(err)),
+                    };
+                }
+                source.extend(known[&obj_id].clone());
+            }
+        }
+        if let Some(output_schema) = trigger_output_schema(&definition.definition) {
+            if let Err(err) = validate_json_schema(&output_schema, &input) {
+                return Ok(Err(WorkflowError::InvalidInput(err)));
+            }
+        }
+        Ok(Ok(input))
+    }
+
+    /// What a run may know of an object its caller may read: `content_id`, `size` and `name`, from the object itself.
+    async fn resolve_input_object(
+        &self,
+        caller: &WorkflowCaller,
+        ctx: &RPCContext,
+        obj_id: &str,
+    ) -> RpcResult<std::result::Result<serde_json::Map<String, Value>, WorkflowError>> {
         self.input_authorizer
-            .authorize_read(caller, ctx.token.as_deref(), &obj_id)
+            .authorize_read(caller, ctx.token.as_deref(), obj_id)
             .await?;
-        let file = match self.object_store.get_json(&obj_id).await {
+        let file = match self.object_store.get_json(obj_id).await {
             Ok(Some(value)) => value,
             Ok(None) => {
                 return Ok(Err(WorkflowError::InvalidInput(format!(
@@ -673,23 +710,18 @@ impl WorkflowRpcHandler {
                 "input object `{obj_id}` is not a file object with content"
             ))));
         };
-        let map = input.as_object_mut().expect("validated object");
-        map.insert("content_id".to_string(), Value::String(content_id));
-        map.insert(
+        let mut facts = serde_json::Map::new();
+        facts.insert("content_id".to_string(), Value::String(content_id));
+        facts.insert(
             "size".to_string(),
             file.get("size").cloned().unwrap_or(Value::from(0u64)),
         );
         // Always there, so a step can pass it on: empty when the object has none.
-        map.insert(
+        facts.insert(
             "name".to_string(),
             file.get("name").cloned().filter(Value::is_string).unwrap_or_else(|| Value::String(String::new())),
         );
-        if let Some(output_schema) = trigger_output_schema(&definition.definition) {
-            if let Err(err) = validate_json_schema(&output_schema, &input) {
-                return Ok(Err(WorkflowError::InvalidInput(err)));
-            }
-        }
-        Ok(Ok(input))
+        Ok(Ok(facts))
     }
 
     async fn create_run(&self, params: &Value, ctx: &RPCContext) -> RpcResult<Value> {

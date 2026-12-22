@@ -117,6 +117,7 @@ export class PrintSession implements WorkspaceSession {
   async relations(entityId: string): Promise<RelationsInfo> {
     return { entity_id: entityId, outgoing: [], incoming: [], hidden_incoming: 0, shown_in: [], produced: [] } as unknown as RelationsInfo
   }
+  mediaMoments() { return this.refuse() }
   listVersions() { return this.refuse() }
   restoreVersionPlan() { return this.refuse() }
 

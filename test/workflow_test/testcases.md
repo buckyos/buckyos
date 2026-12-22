@@ -529,11 +529,12 @@ WaitingHuman；工具齐全时产出 manifest。
 
 ### 关键断言
 
-- `list_definitions {source:"system"}` 恰为 `media.understand`、`media.page`，均 `read_only:true`、
+- `list_definitions {source:"system"}` 恰为 `media.understand`、`media.page`、`media.shots`、`media.speech`、`media.piece`、
+  `media.montage`，均 `read_only:true`、
   带 `revision`。
 - `get_definition media.understand` 的 `resolved_functions` 恰 34 项、每项都是 `func:<hex>`；两个 AICC 步骤
   （`asr_route`、`asr`）不绑定函数。
-- `list_functions {prefix:"media."}` 返回 18 个；`get_function media.probe@1` 的 `published:true`。
+- `list_functions {prefix:"media."}` 返回 23 个；`get_function media.probe@1` 的 `published:true`。
 - 一个图片的 `media.understand` Run 的 `get_run_graph` 含 `revision`（等于 create_run 返回值）、
   `requested_by == "<user_id>/<app_id>"`、`executor == "workflow"`、`node_sources`。
 - `run_id` 就是 Run 的根任务 id（`t-…`）：task_manager `get_task {task_id: run_id}` 得到
@@ -651,6 +652,24 @@ LibreOffice 每次转出的 PDF 字节不同（`CreationDate`、`/ID`、`DocChec
 - `dv-image.png` 给同一个模型：`failed`，`node_errors.refuse.code == unsupported_media`，`message` 非空，`output` 没有 `result*`。
 - 输入没有 `model`、`max_pages: 9999`、带旧参数 `dpi`：都是 `invalid_input`。
 
+## WF-DV-019: 视频剪辑用的四个系统定义
+
+### 目标
+
+验收 [智能视频剪辑 TODO](../../notepads/smart-video-editing-todo.md) B2、B3、D2：按时间取截图、切出要交出去的那一段、
+把话落到原片时间线、按编辑清单剪成片，都在真实 Zone 的 workflow 里执行。
+
+### 关键断言
+
+- 五个 Run 同时发起；时间参数每轮不同，不命中上一轮的 Step cache。
+- `media.shots`：`survey` 覆盖全长；`windows`（1.2 秒、间隔 200 ms）至少 5 张，时间都在窗口里、精确到毫秒。
+- `media.piece {as: clip}`：时长与请求相差不超过 150 ms，默认没有声音。
+- `media.montage`（两个镜头，第二个叠化 500 ms）：`executed`，时长与清单相差不超过 80 ms，画面 320×180；`get_run_output` 之后请求者经
+  `/ndm/proxy/v1/read/object/open` 读到 MP4（存成报告目录的 `film.mp4`）；相同清单再跑一次来自 `cache`。
+- 出点超过原片长度：Run `failed`。源写成路径：`create_run` 被拒。
+- 第二主体拿第一主体的原片 `obj_id` 剪片被输入授权拒绝；没有第二主体时，其余验完后记 Blocked。
+- `media.speech`：Zone 的 AICC 没有 `audio.asr` 路由时，其余验完后记 Blocked。
+
 ## 建议执行顺序
 
 1. **WF-DV-001**：主路径，先打通 submit→start→人工 RPC→并行→完成的整条流。
@@ -661,7 +680,7 @@ LibreOffice 每次转出的 PDF 字节不同（`CreationDate`、`/ID`、`DocChec
 6. **WF-DV-008**：失败 / 重试 / 人工接管。
 7. **WF-DV-005**：语义链接编译保留 + 执行降级。
 8. **WF-DV-004**：标 Blocked，等 appservice adapter 注册后启用。
-9. **WF-DV-012**：系统定义 / 函数 / TaskMgr 树可观察性（先于媒体用例，确认 2 条系统定义已播种）。
+9. **WF-DV-012**：系统定义 / 函数 / TaskMgr 树可观察性（先于媒体用例，确认 6 条系统定义已播种）。
 10. **WF-DV-009**：Step cache 复用（test.echo + media.understand 图片路径）。
 11. **WF-DV-010**：并发 ensure。
 12. **WF-DV-011**：缺工具诊断 / PDF 路径。
@@ -670,6 +689,7 @@ LibreOffice 每次转出的 PDF 字节不同（`CreationDate`、`/ID`、`DocChec
 15. **WF-DV-017**：`media.page` 把 HTML 输出成 PDF（节点上要有带浏览器的 `ext-core`；未授权调用者那一项需要第二主体）。
 16. **WF-DV-018**：`media.understand` 的两端（原样返回 / `unsupported_media`）。WF-DV-014、015 也改用
     `media.understand`；014 的转写部分要 Zone 的 AICC 有 `audio.asr` 路由。
+17. **WF-DV-019**：`media.shots` / `media.speech` / `media.piece` / `media.montage`。
 
 ## DV 脚本落地建议
 

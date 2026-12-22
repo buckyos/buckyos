@@ -143,6 +143,7 @@ const DEFAULT_CASES = [
   "WF-DV-016",
   "WF-DV-017",
   "WF-DV-018",
+  "WF-DV-019",
 ];
 const WORKFLOW_DV_CASES = getEnv("WORKFLOW_DV_CASES");
 const WORKFLOW_REPORT_DIR = getEnv("WORKFLOW_REPORT_DIR") ??
@@ -153,7 +154,7 @@ const WORKFLOW_WAIT_TIMEOUT_MS = Number(
   getEnv("WORKFLOW_WAIT_TIMEOUT_MS") ?? "180000",
 );
 const UNDERSTAND = "media.understand";
-const SYSTEM_DEFINITION_IDS = [UNDERSTAND, "media.page"];
+const SYSTEM_DEFINITION_IDS = [UNDERSTAND, "media.page", "media.shots", "media.speech", "media.piece", "media.montage"];
 /** Profiles of the model `media.understand` prepares an input for. No model is called. */
 const READS_TEXT: JsonObject = {
   exact_model: "dv-text@dv",
@@ -328,6 +329,7 @@ function isAiccUnavailableText(text: string): boolean {
     lowered.includes("model_alias_not_mapped") ||
     lowered.includes("provider_unavailable") ||
     lowered.includes("no route candidate generated") ||
+    lowered.includes("no_candidate_model") ||
     lowered.includes("aicc client unavailable");
 }
 
@@ -1273,6 +1275,121 @@ async function runPageRenderCase(args: {
 }
 
 /**
+ * The four definitions video editing runs on (notepads/smart-video-editing-todo.md B2, B3, D2): stills at asked times,
+ * the exact piece, speech on the original's time line, and a film cut by an edit list. The clip is 4 s, 160x120, 10 fps.
+ */
+async function runEditVideoCase(args: {
+  workflowRpc: RpcClient;
+  runTag: string;
+  reportDir: string;
+  video: UploadedInput;
+  zoneHost: string;
+  sessionToken: string;
+}): Promise<void> {
+  const { workflowRpc, runTag, reportDir, video, zoneHost, sessionToken } = args;
+  // The step cache outlives a Zone restart: times of this round make the steps really run.
+  const shift = tagNumber(runTag, 500);
+  const results: Record<string, unknown> = { shift };
+  const finish = async (workflow: string, input: JsonObject, what: string) => {
+    const run = await createSystemRun(workflowRpc, workflow, input);
+    const done = await waitTerminal(workflowRpc, run.run_id, what);
+    await writeJsonFile(joinPath(reportDir, `${what}.json`), done.graph);
+    return { run_id: run.run_id, graph: done.graph };
+  };
+
+  const stretch = { from_ms: 1000 + shift, to_ms: 2200 + shift };
+  const edit: JsonObject = {
+    sources: [{ id: "a", obj_id: video.obj_id }],
+    shots: [
+      { id: "s1", source: "a", in_ms: 0, out_ms: 1500 + shift, join: { type: "cut", ms: 0 }, sound: { mode: "keep" }, fit: "contain" },
+      { id: "s2", source: "a", in_ms: 2000, out_ms: 3800, join: { type: "dissolve", ms: 500 }, sound: { mode: "mute" }, fit: "cover" },
+    ],
+    output: { width: 320, height: 180, fps: 25, fade_out_ms: 300 },
+    name: "dv.mp4",
+  };
+  // Different definitions of one clip: they do not wait for each other.
+  const [survey, close, clip, speech, film] = await Promise.all([
+    finish("media.shots", { obj_id: video.obj_id, interval_ms: 1000 + shift }, "survey"),
+    finish("media.shots", { obj_id: video.obj_id, mode: "windows", windows: [stretch], interval_ms: 200 }, "close"),
+    finish("media.piece", { obj_id: video.obj_id, as: "clip", ...stretch }, "clip"),
+    finish("media.speech", { obj_id: video.obj_id, windows: [stretch] }, "speech"),
+    finish("media.montage", edit, "film"),
+  ]);
+
+  const stills = (graph: GraphResponse) => (graph.output?.frames as JsonObject).frames as Array<{ time_ms: number; image_obj_id: string }>;
+  for (const [what, done] of Object.entries({ survey, close, clip, film })) {
+    assert.equal(done.graph.status, "completed", `${what}: ${JSON.stringify(done.graph.node_errors)}`);
+  }
+  assert.ok(stills(survey.graph).length >= 3, "the survey covers the whole clip");
+  const near = stills(close.graph).map((frame) => frame.time_ms);
+  assert.ok(near.length >= 5 && near.every((at) => at >= stretch.from_ms - 100 && at < stretch.to_ms), `times inside the stretch: ${near}`);
+  assert.ok(near.some((at) => at % 1000 !== 0), "times are to the millisecond");
+  const piece = clip.graph.output?.piece as JsonObject;
+  assert.ok(Math.abs(Number(piece.duration_ms) - 1200) <= 150, `the piece is what was asked: ${JSON.stringify(piece)}`);
+  // The requester reads results by the path Agents read.
+  const read = async (objId: string, what: string) => {
+    const opened = await fetch(`https://${zoneHost}/ndm/proxy/v1/read/object/open`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${sessionToken}` },
+      body: JSON.stringify({ obj_id: objId }),
+    });
+    assert.equal(opened.status, 200, `the requester opens the ${what}`);
+    return new Uint8Array(await opened.arrayBuffer());
+  };
+  const tracks = new TextDecoder("latin1").decode(await read(String(piece.obj_id), "piece"));
+  assert.ok(tracks.includes("vide") && !tracks.includes("soun"), "no sound track unless asked for");
+  results.stills = { survey: stills(survey.graph).length, close: near };
+
+  // s2 dissolves over the last 500 ms of s1.
+  const made = film.graph.output?.montage as JsonObject;
+  assert.equal(film.graph.node_sources?.montage, "executed");
+  assert.ok(Math.abs(Number(made.duration_ms) - (1500 + shift + 1800 - 500)) <= 80, JSON.stringify(made));
+  assert.deepEqual([made.width, made.height], [320, 180]);
+  results.film = made;
+
+  const filmObjId = String(made.film_obj_id);
+  const delivered = await rpcOk<{ delivery: { artifacts: string[]; hold_error?: string | null } }>(
+    workflowRpc,
+    "get_run_output",
+    { run_id: film.run_id },
+  );
+  assert.equal(delivered.delivery.hold_error ?? null, null, "the grant succeeded");
+  assert.ok(delivered.delivery.artifacts.includes(filmObjId), JSON.stringify(delivered.delivery));
+  const bytes = await read(filmObjId, "film");
+  assert.equal(new TextDecoder().decode(bytes.slice(4, 8)), "ftyp", "the artifact is an MP4");
+  await Deno.writeFile(joinPath(reportDir, "film.mp4"), bytes);
+
+  const again = await finish("media.montage", edit, "film-again");
+  assert.equal(again.graph.node_sources?.montage, "cache", "the same edit list is not cut again");
+  assert.deepEqual(again.graph.output?.montage, made);
+
+  // An edit list names its sources by id, and only in the lengths they have.
+  const shots = edit.shots as JsonObject[];
+  const beyond = await finish("media.montage", { ...edit, shots: [{ ...shots[0], out_ms: 60000 }] }, "beyond");
+  assert.equal(beyond.graph.status, "failed");
+  results.beyond = beyond.graph.node_errors?.montage;
+  results.path_as_source = await expectRejected(workflowRpc, "create_run", {
+    workflow_id: "media.montage",
+    input: { ...edit, sources: [{ id: "a", obj_id: "/etc/hostname" }] },
+  }, ["invalid_input", "rpc_error"]);
+
+  // Knowing the obj_id of an original is not a right to cut it.
+  const other = await secondPrincipal(zoneHost);
+  if (other) {
+    results.foreign_source = await expectRejected(other.rpc, "create_run", { workflow_id: "media.montage", input: edit }, ["rpc_error"]);
+  }
+  await writeJsonFile(joinPath(reportDir, "results.json"), results);
+
+  // Speech recognition needs an `audio.asr` model in this Zone's AICC.
+  const asrError = ["asr_route", "transcribe"].map((node) => speech.graph.node_errors?.[node]).find(Boolean);
+  if (speech.graph.status === "failed" && asrError && isAiccUnavailableText(JSON.stringify(asrError))) {
+    throw new BlockedError(`stills, piece and film verified; AICC has no audio.asr route: ${JSON.stringify(asrError)}`);
+  }
+  assert.equal(speech.graph.status, "completed", JSON.stringify(speech.graph.node_errors));
+  if (!other) throw new BlockedError("verified but for the unauthorized caller, which needs WORKFLOW_DV_SECOND_USER=user:password");
+}
+
+/**
  * The video path reads its input through `/ndn/` with a read token bound to one key,
  * not a temp copy (bucket design §21 N17): the token and key records prove which path
  * ran, and both are gone when the step ends. Its speech goes through AICC `audio.asr`
@@ -1622,7 +1739,7 @@ async function runObservabilityCase(args: {
     prefix: "media.",
   });
   const names = functions.functions.map((f) => (f.registration as JsonObject).name).sort();
-  assert.equal(names.length, 18, `18 media functions, got ${names.join(",")}`);
+  assert.equal(names.length, 23, `23 media functions, got ${names.join(",")}`);
   const probe = await rpcOk<{ ok: true; function: JsonObject }>(workflowRpc, "get_function", {
     name: "media.probe",
     version: "1",
@@ -2131,6 +2248,15 @@ async function runOneCase(args: {
         reportDir,
         note: await inputs.note(),
         image: await inputs.image(),
+      });
+    } else if (caseId === "WF-DV-019") {
+      await runEditVideoCase({
+        workflowRpc,
+        runTag,
+        reportDir,
+        video: await inputs.video(),
+        zoneHost,
+        sessionToken,
       });
     } else if (caseId === "WF-DV-017") {
       await runPageRenderCase({

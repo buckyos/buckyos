@@ -187,7 +187,7 @@ impl ExtractFrames {
     pub const TOOLS: &'static [&'static str] = &[tools::FFPROBE, tools::FFMPEG];
 }
 
-fn scale_filter(max_edge: u32) -> String {
+pub(crate) fn scale_filter(max_edge: u32) -> String {
     format!("scale=trunc(min(1\\,{max_edge}/max(iw\\,ih))*iw/2)*2:trunc(min(1\\,{max_edge}/max(iw\\,ih))*ih/2)*2")
 }
 

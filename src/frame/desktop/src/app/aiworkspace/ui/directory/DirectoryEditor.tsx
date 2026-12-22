@@ -11,7 +11,7 @@ import { FullscreenInsets, noFullscreenInsets } from '../canvas/fullscreen'
 import { MobileAlbum } from './MobileAlbum'
 import { ThemeContext } from '../canvas/theme'
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
-import { ArrowLeft, ChevronRight, Copy, Download, ExternalLink, Eye, FolderDown, FolderInput, FolderOpen, FolderPlus, FolderSync, Link2, Pin, ListChecks, MoreHorizontal, Pencil, Plus, Replace, Send, Trash2, Unlink, Upload, X } from 'lucide-react'
+import { ArrowLeft, ChevronRight, Clapperboard, Copy, Download, ExternalLink, Eye, FolderDown, FolderInput, FolderOpen, FolderPlus, FolderSync, Link2, Pin, ListChecks, MoreHorizontal, Pencil, Plus, Replace, Send, Trash2, Unlink, Upload, X } from 'lucide-react'
 import { canSendCopy, offersDownload, prepareSendCopy, sendPreparedCopy, useSendCopyState } from '../../../../components/delivery'
 import type { ReadOk } from '../../api/session'
 import { describeError } from '../../api/session'
@@ -25,6 +25,7 @@ import { copyRecordLink, requestRecordFocus, useRecordFocus } from '../controls/
 import { useTableBase } from '../baseDate'
 import { paramExpression, useViewParams } from '../controls/schedule/params'
 import { useProjectedRecords } from '../controls/data/records'
+import { canStart, roleOf, startWith } from '../video/start'
 import { useDirectorySaveToZone } from './saveToZone'
 import { useFilePicker } from '../shell/filePicker'
 import { usePhone, useShell } from '../shell/shellContext'
@@ -433,6 +434,12 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
     return next
   })
   const chosenEntries = entries.filter((entry) => selected.has(entry.id))
+  // videos of this directory become the footage of a new video (a mounted folder's are not Workspace files)
+  const isFootage = (e: Entry) => e.kind === 'file' && roleOf(e.member.media_type ?? '', e.name) === 'footage'
+  const canFilm = canExport && !mounted && canStart(store)
+  const makeVideo = (chosen: readonly Entry[]) => {
+    void run(async () => startWith(store, chosen.flatMap((e) => (e.kind === 'file' ? [{ entity_id: place.entityId, member: e.key, name: e.name, object_id: e.member.object_id, size: e.member.size, media_type: e.member.media_type }] : [])), ui.openEntity))
+  }
   const startSelecting = (entry?: Entry) => { setSelecting(true); setSelected(new Set(entry ? [entry.id] : [])); setPreview(null) }
 
   const select = useSelectContent()
@@ -696,6 +703,7 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
               photos={photos} listing={listing} displayName={displayName} canExport={canExport}
               rate={rate} upload={canWrite ? pickFromDevice : null} download={photo => void download([photo])}
               more={(entry,anchor) => setMenu({kind:'row',entry,anchor})}
+              makeVideo={canFilm ? makeVideo : null}
               openKey={preview?.key} clearKey={() => setPreview(null)} covered={!!(menu || links || dialog || canvas)}
               onError={setError} error={error} /> :
             <div role="status" style={{paddingTop: insets.top}}>{listed.error ?? read.error ?? t('aiworkspace.directory.loading')}</div>)}
@@ -798,6 +806,7 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
             {canWrite && chosenEntries.length>0 && allOwn(chosenEntries) && chosenEntries.every((e) => e.kind === 'file') && [false,true].map((time) =>
               <button key={String(time)} onClick={() => setLinks({entries:chosenEntries as Photo[],time})}>{label(time?'time':'location')}</button>)}
             {mayEdit && !mounted && <button type="button" data-testid="aiws-directory-bulk-move" aria-label={t('aiworkspace.directory.move.short')} title={t('aiworkspace.directory.move.short')} disabled={!canWrite || selected.size === 0 || !allOwn(chosenEntries)} onClick={() => setDialog({ kind: 'move', entries: chosenEntries })}><FolderInput size={18} aria-hidden="true" /><span>{t('aiworkspace.directory.move.short')}</span></button>}
+            {canFilm && chosenEntries.some(isFootage) && <button type="button" data-testid="aiws-directory-bulk-video" title={t('aiworkspace.video.makeOne')} aria-label={t('aiworkspace.video.makeOne')} onClick={() => makeVideo(chosenEntries)}><Clapperboard size={18} aria-hidden="true" /><span>{t('aiworkspace.video.makeOne')}</span></button>}
             {!outsider && <button type="button" data-testid="aiws-directory-bulk-save-zone" disabled={selected.size === 0 || !canExport || chosenEntries.some((e) => e.kind !== 'file')}
               aria-label={t('aiworkspace.directory.saveToZone')} title={!canExport ? t('aiworkspace.directory.needsExport') : chosenEntries.some((e) => e.kind !== 'file') ? t('aiworkspace.directory.saveToZone.filesOnly') : t('aiworkspace.directory.saveToZone')}
               onClick={() => { void saveToZone(chosenEntries) }}><FolderDown size={18} aria-hidden="true" /><span>{t('aiworkspace.directory.saveToZone')}</span></button>}

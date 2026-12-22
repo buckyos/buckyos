@@ -91,4 +91,15 @@ impl Buckets for ZoneBuckets {
         let session = self.session().await?;
         self.client(&session).grant_holdings(user_id, app_id, obj_ids).await.map_err(err)
     }
+
+    async fn lend_holdings(&self, user_id: &str, app_id: &str, obj_ids: &[String], tag: &str, give: bool) -> WsResult<()> {
+        let session = self.session().await?;
+        let client = self.client(&session);
+        if give {
+            client.lend_holdings(user_id, app_id, obj_ids, tag).await
+        } else {
+            client.revoke_holdings(user_id, app_id, obj_ids, tag).await
+        }
+        .map_err(err)
+    }
 }

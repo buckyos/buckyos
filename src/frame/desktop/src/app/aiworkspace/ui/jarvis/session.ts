@@ -6,6 +6,7 @@
 import type { DID } from 'buckyos'
 import { createSourcedSession, isSourceKnown, sourcedSessions } from '../../../../components/conversation/agentSessions'
 import { loadConversationBackend } from '../../../../components/conversation/backend'
+import { getAgentPanelSource } from '../../../messagehub/agentpanel/source'
 import { aiwsT } from '../../i18n'
 
 export const PANEL_SOURCE = 'aiworkspace'
@@ -50,7 +51,19 @@ export function panelSession(of: PanelAgent): Promise<string> {
 export async function sendToPanelSession(of: PanelAgent, text: string, task?: { workspace: string; requestId: string; check?: () => void }): Promise<void> {
   const sessionId = await panelSession(of)
   const backend = await loadConversationBackend()
-  if (!task) return backend.send(sessionId, { text })
-  task.check?.()
-  await backend.post(sessionId, { content: text, attachments: [], idempotencyKey: 'aiws:' + task.workspace + ':' + task.requestId })
+  if (!task) await backend.send(sessionId, { text })
+  else {
+    task.check?.()
+    await backend.post(sessionId, { content: text, attachments: [], idempotencyKey: 'aiws:' + task.workspace + ':' + task.requestId })
+  }
+  await goOn(of.did, backend.viewerDid(), sessionId).catch(() => undefined)
+}
+
+/** A restart of the Agent's host leaves the conversation it broke off standing until it is resumed, and what is sent
+ * meanwhile only queues. That is said in the panel, not where the request was made: who asks for something new there has
+ * it go on. A pause somebody made stays. */
+async function goOn(agent: DID, viewer: string, sessionId: string): Promise<void> {
+  const source = getAgentPanelSource()
+  const { current } = await source.conversation(agent, viewer, sessionId)
+  if (current?.paused === 'interrupted') await source.resume(agent, current.session_id)
 }

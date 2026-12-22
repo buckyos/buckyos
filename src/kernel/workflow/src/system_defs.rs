@@ -7,7 +7,8 @@
 //! llm-understand-media-upgrade-todo.md U5; contract in
 //! design/workflow/media understand entry.md). It replaced `media.image`,
 //! `media.pdf`, `media.video` and `media.document`, whose steps it holds.
-//! `media.page` stays for `llm_read_page`.
+//! `media.page` stays for `llm_read_page`. `media.shots`, `media.speech`,
+//! `media.piece` and `media.montage` serve the smart video editing of AI Workspace.
 
 use crate::analysis::{analyze_workflow, trigger_input_schema};
 use crate::compiler::compile_workflow_with;
@@ -20,8 +21,14 @@ use std::sync::Arc;
 
 pub const MEDIA_UNDERSTAND_JSON: &str = include_str!("../defs/media.understand.json");
 pub const MEDIA_PAGE_JSON: &str = include_str!("../defs/media.page.json");
+/// Smart video editing (notepads/smart-video-editing-todo.md): what a video shows, what is said in it, a piece of it, the film.
+pub const MEDIA_SHOTS_JSON: &str = include_str!("../defs/media.shots.json");
+pub const MEDIA_SPEECH_JSON: &str = include_str!("../defs/media.speech.json");
+pub const MEDIA_PIECE_JSON: &str = include_str!("../defs/media.piece.json");
+pub const MEDIA_MONTAGE_JSON: &str = include_str!("../defs/media.montage.json");
 
-pub const SYSTEM_DEFINITIONS: [&str; 2] = [MEDIA_UNDERSTAND_JSON, MEDIA_PAGE_JSON];
+pub const SYSTEM_DEFINITIONS: [&str; 6] =
+    [MEDIA_UNDERSTAND_JSON, MEDIA_PAGE_JSON, MEDIA_SHOTS_JSON, MEDIA_SPEECH_JSON, MEDIA_PIECE_JSON, MEDIA_MONTAGE_JSON];
 
 /// Services a media definition may call directly: AICC, for speech
 /// recognition and the route that names its model.
@@ -45,6 +52,7 @@ pub fn validate_media_definition(raw: &Value) -> Result<(), String> {
         .ok_or("trigger.input_schema is required")?;
     if trigger_schema
         .pointer("/properties/content_id")
+        .or_else(|| trigger_schema.pointer("/properties/sources/items/properties/content_id"))
         .is_some()
     {
         return Err("trigger.input_schema must not expose content_id".to_string());
@@ -180,7 +188,7 @@ mod tests {
         let store = DefinitionStore::new();
         let seeded = seed_system_definitions(&store, &registry).await.unwrap();
         let ids: Vec<&str> = seeded.iter().map(|r| r.definition.id.as_str()).collect();
-        assert_eq!(ids, vec!["media.understand", "media.page"]);
+        assert_eq!(ids, vec!["media.understand", "media.page", "media.shots", "media.speech", "media.piece", "media.montage"]);
     }
 
     #[test]

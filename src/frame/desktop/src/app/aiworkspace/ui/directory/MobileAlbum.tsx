@@ -1,5 +1,5 @@
 import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import { Check, ChevronRight, Grid2X2, Heart, Images, MapPin, MessageCircle, Play, Plus, Users, X } from 'lucide-react'
+import { Check, ChevronRight, Clapperboard, Grid2X2, Heart, Images, MapPin, MessageCircle, Play, Plus, Users, X } from 'lucide-react'
 import { useCurrentUser } from '../../../../presentation/currentUser'
 import { useMobileBackHandler } from '../../../../desktop/windows/MobileNavContext'
 import { describeError } from '../../api/session'
@@ -36,6 +36,8 @@ type Props = {
   upload: (() => void) | null
   download: (photo: Photo) => void
   more: (photo: Photo, anchor: AnchorRect) => void
+  /** The videos chosen here become the footage of a new video. */
+  makeVideo: ((photos: readonly Photo[]) => void) | null
   openKey?: string
   clearKey: () => void
   covered: boolean
@@ -84,7 +86,7 @@ function useAlbumScroll(view: string, top: number, layout: string) {
 }
 
 export function MobileAlbum({ directory, cellId, config, wall, reader, listing, photos, displayName, canExport, rate,
-  upload, download, more, openKey, clearKey, covered, error, onError }: Props) {
+  upload, download, more, makeVideo, openKey, clearKey, covered, error, onError }: Props) {
   const store = useStore()
   const { t } = useAiwsText()
   const person = useCurrentUser()
@@ -109,6 +111,8 @@ export function MobileAlbum({ directory, cellId, config, wall, reader, listing, 
   const mode = isWall ? 'wall' : 'all'
   const group = isWall || view.group === 'place' ? 'place' : 'day'
   const [people, setPeople] = useState<AnchorRect | null>(null)
+  /** Keys of the videos being chosen for a new video, in the order they were tapped; null when nothing is being chosen. */
+  const [footage, setFootage] = useState<readonly string[] | null>(null)
   const [selection, select] = useState<{ key: string; id: string }>()
   const [locating, locate] = useState<string>()
   const [expanded, expand] = useState(false)
@@ -156,7 +160,7 @@ export function MobileAlbum({ directory, cellId, config, wall, reader, listing, 
       if (patch) save(patch)
     } else save({ mode, ...patch })
   }, [cellId, wall.id, save])
-  useMobileBackHandler(covered ? null : people ? () => setPeople(null) : selected ? close : atStation ? () => switchMode('wall') : null)
+  useMobileBackHandler(covered ? null : people ? () => setPeople(null) : footage ? () => setFootage(null) : selected ? close : atStation ? () => switchMode('wall') : null)
 
   const scrollKey = prefKey + '/' + (isWall ? 'wall' : atStation ? 'station/' + station : group)
   const layout = JSON.stringify([banner, groups.map(g => [g.key,g.shown.length])])
@@ -276,7 +280,9 @@ export function MobileAlbum({ directory, cellId, config, wall, reader, listing, 
           })}
         </div> : <div className="aiws-album-tiles">
           {shown.map(p => <button type="button" key={p.key} data-name={p.name} data-member={p.key} data-testid="aiws-directory-member"
-            aria-label={p.name} onClick={() => open(p)}>{image(p)}
+            aria-label={p.name} aria-pressed={footage ? footage.includes(p.key) : undefined} disabled={!!footage && !isVideo(p)}
+            onClick={() => footage ? setFootage(footage.includes(p.key) ? footage.filter(k => k !== p.key) : [...footage, p.key]) : open(p)}>{image(p)}
+            {footage?.includes(p.key) && <b className="aiws-album-tick">{footage.indexOf(p.key) + 1}</b>}
             {favorites.has(p.member.object_id) && <Heart className="aiws-album-hearted" size={15} fill="currentColor"/>}
           </button>)}
         </div>}
@@ -296,7 +302,15 @@ export function MobileAlbum({ directory, cellId, config, wall, reader, listing, 
         {isWall ? <Grid2X2 size={17}/> : <Images size={17}/>}<span>{isWall ? allLabel : wallLabel}</span>
       </button>}
     </div>
-    {upload && <button type="button" className="aiws-album-upload" data-testid="aiws-directory-device"
+    {makeVideo && !footage && !isWall && files.some(isVideo) && <button type="button" className="aiws-album-upload is-video" data-testid="aiws-album-video"
+      aria-label={t('aiworkspace.video.startTitle')} title={t('aiworkspace.video.startTitle')} onClick={() => setFootage([])}><Clapperboard size={22} aria-hidden="true"/></button>}
+    {footage && <div className="aiws-album-choosing" role="toolbar" aria-label={t('aiworkspace.video.startTitle')} data-testid="aiws-album-choosing">
+      <button type="button" onClick={() => setFootage(null)}>{t('aiworkspace.common.cancel')}</button>
+      <button type="button" className="is-primary" disabled={!footage.length} data-testid="aiws-album-make-video" onClick={() => {
+        makeVideo?.(footage.flatMap(k => files.find(p => p.key === k) ?? [])); setFootage(null)
+      }}>{t('aiworkspace.video.makeOne')}{footage.length > 0 && ` (${footage.length})`}</button>
+    </div>}
+    {upload && !footage && <button type="button" className="aiws-album-upload" data-testid="aiws-directory-device"
       aria-label={t(photoLabels.upload)} onClick={upload}><Plus size={24} aria-hidden="true"/></button>}
     {people && <DirMenu anchor={people} label={t('aiworkspace.directory.album.uploader')} testId="aiws-album-uploaders" onClose={() => setPeople(null)}
       items={['', ...uploaders].map((id,i) => ({ id, label:id ? displayName(id) : t('aiworkspace.directory.album.everyone'),

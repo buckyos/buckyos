@@ -147,6 +147,8 @@ function observe(page: Page, errors: string[]) {
     if (message.location().url.endsWith('/sso_refresh') && message.text().includes('401')) return
     // the picker's save mode stats the name it was given: not found means the name is free
     if (message.location().url.endsWith('/nfs/v1/stat') && message.text().includes('404')) return
+    // a large upload first asks how much of the file is there already: not found means none of it
+    if (message.location().url.includes('/kapi/aiworkspace/upload/') && message.text().includes('404')) return
     errors.push(message.text())
   })
 }

@@ -121,6 +121,35 @@ impl Workspace {
         })
     }
 
+    /// Whether `caller` may take the file `object_id` of `entity_id` — a member of a directory, or an asset — into a work
+    /// that leaves the Workspace (智能视频剪辑 A2): `read` and `export` there, and the object is what it holds now. The
+    /// answer when not: `unreadable` (also what does not exist), `export`, `gone` (another object, or none, is there now),
+    /// `private` (a restricted directory hands nothing on).
+    pub fn usable_file(&self, caller: &Caller, entity_id: &str, object_id: &str) -> WsResult<Result<AssetInfo, &'static str>> {
+        let access = self.require_ws_any(caller)?;
+        let now = self.now();
+        let ctx = self.ctx(&now);
+        let Ok(e) = read::readable_entity(&ctx, &access, entity_id) else { return Ok(Err("unreadable")) };
+        if !e.alive() {
+            return Ok(Err("unreadable"));
+        }
+        let held = match e.type_id.as_str() {
+            TYPE_DIR => e.payload.get("members").and_then(Value::as_object).is_some_and(|m| m.values().any(|f| f["object_id"] == object_id)),
+            TYPE_ASSET => e.payload.get("object_id").and_then(Value::as_str) == Some(object_id),
+            _ => false,
+        };
+        if !access.can(&ctx, entity_id, Cap::Export)? {
+            return Ok(Err("export"));
+        }
+        if !held {
+            return Ok(Err("gone"));
+        }
+        if self.private_asset(object_id)? {
+            return Ok(Err("private"));
+        }
+        Ok(self.asset_info(object_id)?.ok_or("gone"))
+    }
+
     /// The directory `caller` adds `name` to: `append` (or `update`) on it, and replacing what holds the name now is the
     /// caller's to do (§3.1).
     pub fn dir_for_upload(&self, caller: &Caller, entity_id: &str, name: &str, replace: bool) -> WsResult<DirView> {

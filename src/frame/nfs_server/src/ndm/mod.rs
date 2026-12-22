@@ -247,30 +247,64 @@ pub async fn hold_checked(state: &AppState, store: &NamedDataMgr, p: &Principal,
 /// is read through the file, its chunks stay out of reach. No lease is taken; the
 /// granting service keeps retaining what it produced. Needs `obj://ndm/grant` (or
 /// `obj://ndm/manage`, which includes it).
-pub async fn grant_holdings(state: &SharedState, session: &Session, user_id: &str, app_id: &str, obj_ids: &[String]) -> BucketResult<Value> {
-    if crate::ndn::public::require(state, session, RES_GRANT).await.is_err() {
-        crate::ndn::public::require(state, session, RES_MANAGE).await?;
-    }
-    if user_id.is_empty() || app_id.is_empty() {
-        return Err(BucketError::InvalidArgument("user_id and app_id are required".into()));
-    }
-    let ids = obj_ids
-        .iter()
-        .map(|id| ObjId::new(id).map(|o| o.to_string()).map_err(|e| BucketError::InvalidArgument(format!("obj_ids: {e}"))))
-        .collect::<BucketResult<Vec<_>>>()?;
+///
+/// With `tag` the holding is on loan: [`revoke_holdings`] with the same tag takes it back.
+/// What the caller held before, by whatever way, is neither marked nor taken by it.
+pub async fn grant_holdings(state: &SharedState, session: &Session, user_id: &str, app_id: &str, obj_ids: &[String], tag: Option<&str>) -> BucketResult<Value> {
+    let ids = granting(state, session, user_id, app_id, obj_ids).await?;
+    let how = match tag {
+        Some(tag) => loan(tag)?,
+        None => "granted".to_string(),
+    };
     let key = holding_key(user_id, app_id);
     let now = unix_now();
     let mut conn = state.db.lock();
     let tx = conn.transaction()?;
     for id in &ids {
         tx.execute(
-            "INSERT INTO ndm_holdings(principal, obj_id, how, at) VALUES (?1, ?2, 'granted', ?3)
-             ON CONFLICT(principal, obj_id) DO UPDATE SET at=excluded.at",
-            params![key, id, now],
+            // what was on loan becomes the holder's own with a grant that has no tag
+            "INSERT INTO ndm_holdings(principal, obj_id, how, at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(principal, obj_id) DO UPDATE SET at=excluded.at,
+               how=CASE WHEN ndm_holdings.how LIKE 'loan:%' THEN excluded.how ELSE ndm_holdings.how END",
+            params![key, id, how, now],
         )?;
     }
     tx.commit()?;
     Ok(serde_json::json!({"granted": ids.len()}))
+}
+
+/// `bucket.revoke_holdings { user_id, app_id, obj_ids, tag }`: ends the loans made with this
+/// `tag`; nothing else the caller may read is touched. The rights of [`grant_holdings`].
+pub async fn revoke_holdings(state: &SharedState, session: &Session, user_id: &str, app_id: &str, obj_ids: &[String], tag: &str) -> BucketResult<Value> {
+    let ids = granting(state, session, user_id, app_id, obj_ids).await?;
+    let (key, how) = (holding_key(user_id, app_id), loan(tag)?);
+    let mut conn = state.db.lock();
+    let tx = conn.transaction()?;
+    let mut revoked = 0;
+    for id in &ids {
+        revoked += tx.execute("DELETE FROM ndm_holdings WHERE principal=?1 AND obj_id=?2 AND how=?3", params![key, id, how])?;
+    }
+    tx.commit()?;
+    Ok(serde_json::json!({"revoked": revoked}))
+}
+
+fn loan(tag: &str) -> BucketResult<String> {
+    let plain = !tag.is_empty() && tag.len() <= 64 && tag.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'/' | b'.'));
+    plain.then(|| format!("loan:{tag}")).ok_or_else(|| BucketError::InvalidArgument("tag: 1…64 letters, digits, - _ / .".into()))
+}
+
+/// The right to grant holdings, and the objects of the call.
+async fn granting(state: &SharedState, session: &Session, user_id: &str, app_id: &str, obj_ids: &[String]) -> BucketResult<Vec<String>> {
+    if crate::ndn::public::require(state, session, RES_GRANT).await.is_err() {
+        crate::ndn::public::require(state, session, RES_MANAGE).await?;
+    }
+    if user_id.is_empty() || app_id.is_empty() {
+        return Err(BucketError::InvalidArgument("user_id and app_id are required".into()));
+    }
+    obj_ids
+        .iter()
+        .map(|id| ObjId::new(id).map(|o| o.to_string()).map_err(|e| BucketError::InvalidArgument(format!("obj_ids: {e}"))))
+        .collect()
 }
 
 /// Read access to one object or chunk: the general read right, or the caller's own holding.

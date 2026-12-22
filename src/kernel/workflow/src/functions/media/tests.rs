@@ -73,12 +73,12 @@ async fn invoke(f: &dyn NativeFunction, e: &Env, params: Value) -> Result<Native
 }
 
 #[test]
-fn registry_publishes_eighteen_functions_and_baseline_lists_their_tools() {
+fn registry_publishes_its_functions_and_baseline_lists_their_tools() {
     let mut registry = FunctionRegistry::new();
     register(&mut registry).unwrap();
     let names: Vec<String> = registry.list().iter().map(|f| f.registration.name.clone()).collect();
-    assert_eq!(names.len(), 18);
-    for name in [CAPABILITIES, PROBE, FIT_IMAGE, EXTRACT_PDF_TEXT, RENDER_PDF_PAGES, OCR_PAGES, EXTRACT_FRAMES, EXTRACT_AUDIO, TO_PDF, BUILD_CATALOG, PAGE_TO_PDF, PAGE_SNAPSHOT, PLAN, SPLIT_AUDIO, TRANSCODE_AUDIO, TRANSCRIPT, RESULT, REFUSE] {
+    assert_eq!(names.len(), 23);
+    for name in [CAPABILITIES, PROBE, FIT_IMAGE, EXTRACT_PDF_TEXT, RENDER_PDF_PAGES, OCR_PAGES, EXTRACT_FRAMES, EXTRACT_AUDIO, TO_PDF, BUILD_CATALOG, PAGE_TO_PDF, PAGE_SNAPSHOT, PLAN, SPLIT_AUDIO, TRANSCODE_AUDIO, TRANSCRIPT, RESULT, REFUSE, MONTAGE, SAMPLE_FRAMES, CUT_AUDIO, HEARD, PIECE] {
         let f = registry.resolve(name, "1").expect(name);
         f.object.validate().unwrap();
         assert!(f.native.is_some());
@@ -112,7 +112,7 @@ fn registry_publishes_eighteen_functions_and_baseline_lists_their_tools() {
     assert_eq!(baseline.iter().find(|t| t.tool == "page-render").unwrap().used_by, vec![PAGE_SNAPSHOT, PAGE_TO_PDF]);
     assert_eq!(baseline.iter().find(|t| t.tool == "tesseract").unwrap().used_by, vec![OCR_PAGES]);
     let ffmpeg = baseline.iter().find(|t| t.tool == "ffmpeg").unwrap();
-    assert_eq!(ffmpeg.used_by, vec![EXTRACT_AUDIO, EXTRACT_FRAMES, FIT_IMAGE, SPLIT_AUDIO, TRANSCODE_AUDIO]);
+    assert_eq!(ffmpeg.used_by, vec![CUT_AUDIO, EXTRACT_AUDIO, EXTRACT_FRAMES, FIT_IMAGE, MONTAGE, PIECE, SAMPLE_FRAMES, SPLIT_AUDIO, TRANSCODE_AUDIO]);
     let ffprobe = baseline.iter().find(|t| t.tool == "ffprobe").unwrap();
     assert!(ffprobe.used_by.contains(&PLAN));
     let plan = registry.resolve(PLAN, "1").unwrap();
@@ -1056,7 +1056,7 @@ mod ndn_input {
                 size,
                 protocols: NDN_PROTOCOL_WHITELIST,
                 secrets: vec![self.location.clone(), TOKEN.to_string()],
-                lease: Some(ToolInputLease { key: format!("inputs/{}", request.execution_id), token_id: "t_1".into() }),
+                lease: Some(ToolInputLease { key: format!("inputs/{}/{}", request.execution_id, request.number), token_id: "t_1".into() }),
             })
         }
         async fn release_tool_input(&self, lease: &ToolInputLease) {
@@ -1719,5 +1719,547 @@ mod understand {
         assert_eq!(err.code, error_codes::RESOURCE_LIMIT);
         let split = invoke(&audio::SplitAudio, &e, json!({"content_id": clip, "segment_ms": 60000, "max_duration_ms": 60000})).await.unwrap();
         assert_eq!(split.result["segments"].as_array().unwrap().len(), 1);
+    }
+}
+
+// ---------- smart video editing: media.montage, media.sample_frames, media.cut_audio, media.heard ----------
+
+mod editing {
+    use super::*;
+    use std::path::PathBuf;
+    use crate::functions::media::montage::{self, EditList, Montage};
+    use crate::functions::media::shots::{self, CutAudio, Piece, SampleFrames, Window};
+
+    fn shot(id: &str, source: &str, from: u64, to: u64) -> Value {
+        json!({"id": id, "source": source, "in_ms": from, "out_ms": to, "join": {"type": "cut", "ms": 0}, "sound": {"mode": "keep"}, "fit": "contain"})
+    }
+
+    fn list(shots: Vec<Value>, tracks: Vec<Value>) -> Value {
+        json!({
+            "sources": [{"id": "s1", "content_id": "c1"}, {"id": "s2", "content_id": "c2"}, {"id": "s3", "content_id": "c3"}, {"id": "s4", "content_id": "c4"}],
+            "shots": shots, "tracks": tracks, "output": {"width": 180, "height": 320, "fps": 30, "fade_out_ms": 0}, "name": "终于看到了.mp4",
+        })
+    }
+
+    /// The sample of the requirement (TODO §3.2): five shots of three originals.
+    fn story(look_to: u64, back_from: u64) -> Vec<Value> {
+        vec![shot("car", "s1", 6000, 10000), shot("look", "s2", 8000, look_to), shot("view", "s2", 16000, 23000), shot("people", "s2", 31000, 36000), shot("back", "s3", back_from, 21000)]
+    }
+
+    fn film_times(params: &Value) -> Vec<(u64, u64)> {
+        EditList::parse(params).unwrap().placed().iter().map(|p| (p.start_ms / 1000, p.end_ms / 1000)).collect()
+    }
+
+    #[test]
+    fn the_three_samples_come_to_their_times() {
+        assert_eq!(film_times(&list(story(13000, 12000), vec![])), vec![(0, 4), (4, 9), (9, 16), (16, 21), (21, 30)]);
+        assert_eq!(film_times(&list(story(15000, 14000), vec![])), vec![(0, 4), (4, 11), (11, 18), (18, 23), (23, 30)]);
+        let mut shots = story(13000, 12000);
+        shots[2]["join"] = json!({"type": "dissolve", "ms": 1000});
+        assert_eq!(film_times(&list(shots.clone(), vec![])), vec![(0, 4), (4, 9), (8, 15), (15, 20), (20, 29)]);
+        // A fade through black takes no time.
+        shots[2]["join"] = json!({"type": "fade_black", "ms": 1000});
+        assert_eq!(film_times(&list(shots, vec![])).last(), Some(&(21, 30)));
+    }
+
+    #[test]
+    fn film_frames_are_counted_from_the_start_and_never_drift() {
+        // 333 ms at 30 fps is 9.99 frames: cut one by one they would lose a frame every hundred shots.
+        let shots: Vec<Value> = (0..300u64).map(|i| shot(&format!("n{i}"), "s1", 1000, 1333)).collect();
+        let placed = EditList::parse(&list(shots, vec![])).unwrap().placed();
+        assert_eq!(placed.last().unwrap().end_ms, 99_900);
+        assert_eq!(placed.last().unwrap().to, 2997);
+        assert!(placed.windows(2).all(|p| p[0].to == p[1].from));
+    }
+
+    #[test]
+    fn an_edit_list_that_cannot_be_cut_is_refused_with_the_shot_it_is_about() {
+        let refused = |change: &dyn Fn(&mut Value)| {
+            let mut params = list(story(13000, 12000), vec![]);
+            change(&mut params);
+            let err = EditList::parse(&params).unwrap_err();
+            (err.code.clone(), err.message.clone(), err.details.clone())
+        };
+        let cases: Vec<(&str, Box<dyn Fn(&mut Value)>)> = vec![
+            ("ends where it starts", Box::new(|p| p["shots"][1]["out_ms"] = json!(8000))),
+            ("not in the edit list", Box::new(|p| p["shots"][1]["source"] = json!("s9"))),
+            ("nothing to dissolve from", Box::new(|p| p["shots"][0]["join"] = json!({"type": "dissolve", "ms": 500}))),
+            ("joins take", Box::new(|p| { p["shots"][1]["join"] = json!({"type": "dissolve", "ms": 3000}); p["shots"][2]["join"] = json!({"type": "dissolve", "ms": 3000}); })),
+            ("a cut has no length", Box::new(|p| p["shots"][1]["join"] = json!({"type": "cut", "ms": 5}))),
+            ("the picture is even", Box::new(|p| p["output"]["width"] = json!(181))),
+            ("plays inside the film", Box::new(|p| p["tracks"] = json!([{"id": "m", "kind": "music", "source": "s4", "in_ms": 0, "start_ms": 9000, "end_ms": 31000, "gain_db": 0, "fade_in_ms": 0, "fade_out_ms": 0}]))),
+            // What only the renderer may decide has no place in the list.
+            ("unknown field `filter`", Box::new(|p| p["shots"][0]["filter"] = json!("movie=/etc/passwd"))),
+        ];
+        for (words, change) in cases {
+            let (code, message, _) = refused(change.as_ref());
+            assert_eq!(code, error_codes::INVALID_PARAMS, "{message}");
+            assert!(message.contains(words), "`{message}` should say `{words}`");
+        }
+        let (_, _, details) = refused(&|p| p["shots"][1]["out_ms"] = json!(8000));
+        assert_eq!(details["shot"], "look");
+    }
+
+    #[test]
+    fn an_object_id_dressed_as_a_shot_id_is_refused() {
+        // The result's object ids become the caller's to read: ids of the list must not be able to look like one.
+        let foreign = format!("cyfile:{}", "a".repeat(64));
+        for (place, what) in [("/shots/0/id", "shot"), ("/sources/0/id", "source")] {
+            let mut params = list(story(13000, 12000), vec![]);
+            *params.pointer_mut(place).unwrap() = json!(foreign);
+            assert!(EditList::parse(&params).unwrap_err().message.contains("ids are unique letters"), "{what}");
+            assert!(montage::function_object().validate_params(&params).is_err(), "{what}: the schema says so too");
+        }
+    }
+
+    #[test]
+    fn sounds_cross_in_a_dissolve_and_run_on_where_the_original_does() {
+        let mut shots = vec![shot("a", "s1", 0, 4000), shot("b", "s1", 4000, 8000), shot("c", "s2", 0, 4000), shot("d", "s2", 9000, 12000)];
+        shots[2]["join"] = json!({"type": "dissolve", "ms": 1000});
+        shots[3]["sound"] = json!({"mode": "mute"});
+        let edit = EditList::parse(&list(shots, vec![])).unwrap();
+        let sounds = montage::shot_sounds(&edit, &edit.placed());
+        let at = |i: usize| sounds[i].clone().unwrap();
+        assert_eq!((at(0).fade_out_ms, at(1).fade_in_ms), (0.0, 0.0), "one stretch cut in two is not touched");
+        assert_eq!((at(1).fade_out_ms, at(2).fade_in_ms), (1000.0, 1000.0));
+        assert_eq!(at(2).at_ms, 7000.0);
+        assert!(at(2).fade_out_ms > 0.0 && at(2).fade_out_ms < 20.0, "a hard cut only loses its click");
+        assert!(sounds[3].is_none());
+        assert_eq!(montage::shared_frames(&edit, &edit.placed()), vec![0, 0, u64::from(edit.output.fps), 0], "only a dissolve is of two shots");
+    }
+
+    #[test]
+    fn a_probe_tells_how_the_phone_was_held() {
+        let facts = montage::parse_facts(r#"{"format":{"duration":"12.480"},"streams":[
+            {"codec_type":"video","codec_name":"hevc","width":1920,"height":1080,"avg_frame_rate":"30000/1001","duration":"12.400","color_transfer":"arib-std-b67","side_data_list":[{"side_data_type":"Display Matrix","rotation":-90}]},
+            {"codec_type":"audio","codec_name":"aac"}]}"#).unwrap();
+        assert_eq!((facts.width, facts.height, facts.rotation), (1080, 1920, -90));
+        assert_eq!(facts.duration_ms, 12_400, "as long as its pictures");
+        assert!(facts.hdr && facts.audio && !facts.anamorphic);
+        assert!((facts.fps - 29.97).abs() < 0.01);
+    }
+
+    #[test]
+    fn standouts_follow_what_is_usual_in_the_material() {
+        // Still for 8 s, something happens from 8 to 9 s, still again.
+        let calm: Vec<(u64, f64)> = (0..300).map(|i| (i * 200, if (40..45).contains(&i) { 6.0 } else { 0.2 })).collect();
+        let found = shots::standouts(&calm, 1.5, 1000);
+        assert_eq!(found.first(), Some(&8000));
+        assert_eq!(found.last(), Some(&9000), "and what it led to");
+        // A shaking hand moves all the time: that is the usual, only more than it stands out.
+        let shaky: Vec<(u64, f64)> = (0..300).map(|i| (i * 200, 8.0 + (i % 5) as f64)).collect();
+        assert!(shots::standouts(&shaky, 1.5, 1000).is_empty());
+        assert_eq!(shots::parse_levels("frame:0 pts:0 pts_time:0\nlavfi.signalstats.YDIF=0.5\nframe:1 pts:1 pts_time:0.2\nlavfi.x=-inf\n"), vec![(0, 0.5), (200, -120.0)]);
+    }
+
+    #[test]
+    fn a_survey_covers_everything_and_spends_the_rest_on_what_stands_out() {
+        let targets = shots::survey_targets(60_000, 2000, &[8000, 8200, 9400], &[30_050], 240);
+        assert_eq!(targets.iter().filter(|t| t.reason == "cover").count(), 30);
+        assert!(targets.iter().any(|t| t.at_ms == 8000 && t.reason == "change"));
+        assert!(!targets.iter().any(|t| t.at_ms == 8200), "beside the one before it");
+        assert!(targets.windows(2).all(|p| p[0].at_ms < p[1].at_ms));
+        // Too long for its budget it is covered more thinly, to its end.
+        let long = shots::survey_targets(3_600_000, 2000, &(0..1000).map(|i| i * 3000 + 700).collect::<Vec<_>>(), &[], 100);
+        assert!(long.len() <= 100 && long.last().unwrap().at_ms > 3_500_000, "{}", long.len());
+    }
+
+    #[test]
+    fn windows_are_looked_at_from_end_to_end_and_the_rest_is_a_gap() {
+        let w = |from_ms, to_ms| Window { from_ms, to_ms };
+        let (targets, covered, gaps) = shots::window_targets(&[w(8000, 10_000), w(20_000, 30_000)], 500, 34, 10);
+        assert_eq!(targets[..5].iter().map(|t| t.at_ms).collect::<Vec<_>>(), vec![8000, 8500, 9000, 9500, 9966]);
+        assert_eq!(targets.len(), 10);
+        assert_eq!((covered, gaps), (vec![w(8000, 10_000), w(20_000, 22_500)], vec![w(22_500, 30_000)]));
+        let merged = shots::windows_param(&json!({"windows": [{"from_ms": 5000, "to_ms": 9000}, {"from_ms": 1000, "to_ms": 5000}, {"from_ms": 50_000, "to_ms": 70_000}, {"from_ms": 90_000, "to_ms": 95_000}]}), 60_000).unwrap();
+        assert_eq!(merged, vec![w(1000, 9000), w(50_000, 60_000)]);
+    }
+
+    #[test]
+    fn heard_lines_say_how_exact_they_are() {
+        let split = json!({"status": "ok", "duration_ms": 90_000, "segments": [
+            {"index": 1, "start_ms": 0, "end_ms": 60_000, "audio_obj_id": "cyfile:a"}, {"index": 2, "start_ms": 60_000, "end_ms": 90_000, "audio_obj_id": "cyfile:b"}]});
+        let asr = [json!({"text": "到了没有 快看", "segments": [{"id": "1", "start_seconds": 1.25, "end_seconds": 2.5, "text": "到了没有"}, {"id": "2", "start_seconds": 8.1, "end_seconds": 8.6, "text": "快看"}]}),
+                   json!({"text": "走吧", "segments": []})];
+        let out = shots::heard(&split, &asr).unwrap();
+        shots::heard_function_object().validate_result(&out).unwrap();
+        assert_eq!(out["status"], "ok");
+        assert_eq!(out["lines"][1], json!({"start_ms": 8100, "end_ms": 8600, "text": "快看", "precision": "phrase"}));
+        assert_eq!(out["lines"][2], json!({"start_ms": 60_000, "end_ms": 90_000, "text": "走吧", "precision": "segment"}));
+        assert_eq!(shots::heard(&json!({"status": "absent", "duration_ms": 5000, "segments": []}), &[]).unwrap()["status"], "absent");
+        let quiet = json!({"status": "ok", "duration_ms": 5000, "segments": [{"index": 1, "start_ms": 0, "end_ms": 5000}]});
+        assert_eq!(shots::heard(&quiet, &[json!({"text": ""})]).unwrap()["status"], "no_speech");
+    }
+
+    // ----- with the real ffmpeg -----
+
+    /// An original made here: its picture is one grey that says which original it is and steps up every second, its
+    /// sound a tone of its own frequency, on only in the first tenth of every second. So a film cut from it tells which
+    /// original, and which moment of it, is seen and heard at any time.
+    struct Made {
+        base: u32,
+        tone: Option<u32>,
+        seconds: u32,
+        size: &'static str,
+        rotate: bool,
+    }
+
+    async fn original(e: &Env, name: &str, made: &Made) -> String {
+        let ffmpeg = e.ctx.env.tool(tools::FFMPEG).unwrap().path.clone();
+        let path = e.ctx.temp_dir.join(name);
+        let picture = format!("color=c=black:s={}:r=30:d={},format=yuv420p,geq=lum='{}+floor(T)*2':cb=128:cr=128", made.size, made.seconds, made.base);
+        let mut args: Vec<String> = ["-v", "error", "-y", "-f", "lavfi", "-i"].map(String::from).to_vec();
+        args.push(picture);
+        if let Some(tone) = made.tone {
+            args.extend(["-f".into(), "lavfi".into(), "-i".into(), format!("aevalsrc='0.5*sin(2*PI*{tone}*t)*lt(mod(t,1),0.1)':s=48000:d={}", made.seconds), "-c:a".into(), "aac".into()]);
+        }
+        args.extend(["-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-g", "45"].map(String::from));
+        args.push(path.to_string_lossy().into_owned());
+        let out = e.ctx.run_tool(&ffmpeg, &args, 1024).await.unwrap();
+        assert!(out.success, "{}", out.stderr_tail);
+        let path = if made.rotate {
+            // Filmed upright: stored lying, with the turn in its metadata.
+            let turned = e.ctx.temp_dir.join(format!("turned-{name}"));
+            let args = ["-v", "error", "-y", "-display_rotation", "90", "-i", path.to_str().unwrap(), "-c", "copy", turned.to_str().unwrap()].map(String::from);
+            let out = e.ctx.run_tool(&ffmpeg, &args, 1024).await.unwrap();
+            assert!(out.success, "{}", out.stderr_tail);
+            turned
+        } else {
+            path
+        };
+        let bytes = tokio::fs::read(&path).await.unwrap();
+        e.io.add_file(name, &bytes).await.1
+    }
+
+    /// The film's brightness in the middle of the picture, a number per frame.
+    async fn greys(e: &Env, film: &Path) -> Vec<f64> {
+        let ffmpeg = e.ctx.env.tool(tools::FFMPEG).unwrap().path.clone();
+        let args = ["-v", "error", "-i", film.to_str().unwrap(), "-vf", "crop=16:16,signalstats,metadata=mode=print:key=lavfi.signalstats.YAVG:file=-", "-f", "null", "-"].map(String::from);
+        let out = e.ctx.run_tool(&ffmpeg, &args, 16 * 1024 * 1024).await.unwrap();
+        assert!(out.success, "{}", out.stderr_tail);
+        shots::parse_levels(&out.stdout_string()).into_iter().map(|(_, v)| v).collect()
+    }
+
+    /// When a tone starts in the film, in ms, to 5 ms.
+    async fn beeps(e: &Env, film: &Path, tone: u32) -> Vec<u64> {
+        let ffmpeg = e.ctx.env.tool(tools::FFMPEG).unwrap().path.clone();
+        let filter = format!("aresample=48000,aformat=channel_layouts=mono,bandpass=f={tone}:width_type=h:w=60,asetnsamples=n=240,astats=metadata=1:reset=1,ametadata=mode=print:key=lavfi.astats.Overall.RMS_level:file=-");
+        let args = ["-v", "error", "-i", film.to_str().unwrap(), "-af", &filter, "-f", "null", "-"].map(String::from);
+        let out = e.ctx.run_tool(&ffmpeg, &args, 16 * 1024 * 1024).await.unwrap();
+        assert!(out.success, "{}", out.stderr_tail);
+        let levels = shots::parse_levels(&out.stdout_string());
+        let mut starts = Vec::new();
+        let mut quiet_since = 0u64;
+        for (at, level) in levels {
+            if level > -24.0 {
+                if starts.is_empty() || at - quiet_since > 300 {
+                    starts.push(at);
+                }
+                quiet_since = at;
+            }
+        }
+        starts
+    }
+
+    async fn film(e: &Env, params: &Value) -> (Value, PathBuf) {
+        montage::function_object().validate_params(params).unwrap();
+        let out = invoke(&Montage, e, params.clone()).await.unwrap();
+        montage::function_object().validate_result(&out.result).unwrap();
+        let path = e.ctx.temp_dir.join("checked.mp4");
+        tokio::fs::write(&path, e.io.artifact_bytes(out.result["film_obj_id"].as_str().unwrap()).unwrap()).await.unwrap();
+        (out.result, path)
+    }
+
+    fn near(got: f64, want: f64) -> bool {
+        (got - want).abs() < 1.6
+    }
+
+    fn ready() -> Option<Env> {
+        let e = real_env()?;
+        has(&e, &[tools::FFPROBE, tools::FFMPEG]).then_some(e)
+    }
+
+    async fn originals(e: &Env) -> [String; 4] {
+        let make = |base, tone, seconds, size, rotate| Made { base, tone, seconds, size, rotate };
+        [
+            original(e, "car.mp4", &make(20, Some(600), 12, "320x180", false)).await,
+            // no sound, filmed upright
+            original(e, "arrival.mp4", &make(60, None, 40, "320x180", true)).await,
+            original(e, "return.mp4", &make(150, Some(1500), 24, "320x180", false)).await,
+            original(e, "music.mp4", &make(0, Some(3000), 30, "32x32", false)).await,
+        ]
+    }
+
+    fn sourced(mut params: Value, ids: &[String; 4]) -> Value {
+        for (i, id) in ids.iter().enumerate() {
+            params["sources"][i]["content_id"] = json!(id);
+        }
+        params
+    }
+
+    fn music(start_ms: u64, end_ms: u64) -> Value {
+        json!({"id": "music", "kind": "music", "source": "s4", "in_ms": 0, "start_ms": start_ms, "end_ms": end_ms, "gain_db": 0, "fade_in_ms": 0, "fade_out_ms": 1000})
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn ffmpeg_cuts_the_requirements_story_to_the_frame() {
+        let Some(e) = ready() else { return };
+        let ids = originals(&e).await;
+        for (look_to, back_from, view_at) in [(13_000, 12_000, 9u64), (15_000, 14_000, 11)] {
+            let params = sourced(list(story(look_to, back_from), vec![music(view_at * 1000, 30_000)]), &ids);
+            let (result, path) = film(&e, &params).await;
+            assert_eq!((result["frames"].as_u64(), result["width"].as_u64(), result["height"].as_u64()), (Some(900), Some(180), Some(320)), "{result}");
+            assert_eq!((result["video_codec"].as_str(), result["audio_codec"].as_str()), (Some("h264"), Some("aac")));
+            assert_eq!(result["warnings"], json!([]));
+            let greys = greys(&e, &path).await;
+            assert_eq!(greys.len(), 900);
+            // Each shot shows its own original at its own second, from its first frame to its last.
+            for (from, base, second) in [(0u64, 20.0, 6.0), (4, 60.0, 8.0), (view_at, 60.0, 16.0), (view_at + 7, 60.0, 31.0), (view_at + 12, 150.0, back_from as f64 / 1000.0)] {
+                let at = (from * 30) as usize;
+                assert!(near(greys[at], base + second * 2.0), "first frame at {from} s: {} want {}", greys[at], base + second * 2.0);
+                if at > 0 {
+                    assert!(!near(greys[at - 1], base + second * 2.0), "not a frame early at {from} s");
+                }
+            }
+            // The originals' own sound, on the picture's time; the music from the moment of the view.
+            let near_ms = |got: &[u64], want: &[u64]| got.len() == want.len() && got.iter().zip(want).all(|(g, w)| g.abs_diff(*w) <= 50);
+            let car = beeps(&e, &path, 600).await;
+            assert!(near_ms(&car, &[0, 1000, 2000, 3000]), "{car:?}");
+            let back = beeps(&e, &path, 1500).await;
+            let want: Vec<u64> = (view_at + 12..30).map(|s| s * 1000).collect();
+            assert!(near_ms(&back, &want), "{back:?}");
+            let plays = beeps(&e, &path, 3000).await;
+            assert_eq!(plays.first().map(|t| t.abs_diff(view_at * 1000) <= 50), Some(true), "{plays:?}");
+        }
+    }
+
+    /// One round in three never ended with ffmpeg 7.1 while the pads of the graph had no length of their own.
+    #[tokio::test]
+    #[ignore]
+    async fn ffmpeg_ends_the_sound_of_a_film_every_time() {
+        let Some(e) = ready() else { return };
+        let ffmpeg = e.ctx.tool_path(tools::FFMPEG).unwrap();
+        let laid = |at_ms| montage::Laid { at_ms, length_ms: 1000.0, gain_db: 0.0, fade_in_ms: 8.0, fade_out_ms: 8.0 };
+        let (graph, out) = montage::sound_graph(&[(0, laid(0.0)), (1, laid(1000.0))], &[], &[], 2000.0);
+        let (graph, out) = (graph.as_str(), format!("[{out}]"));
+        // It took files of sound, as the shots leave them; made on the fly, the same sound always ended.
+        let wav = e.ctx.temp_dir.join("shot.wav").to_string_lossy().into_owned();
+        let made = ["-v", "error", "-y", "-f", "lavfi", "-i", "sine=600:d=1:r=48000", "-ac", "2", "-c:a", "pcm_s16le", &wav].map(String::from);
+        assert!(e.ctx.run_tool(&ffmpeg, &made, 64 * 1024).await.unwrap().success);
+        let args = ["-v", "error", "-i", &wav, "-i", &wav, "-filter_complex", graph, "-map", &out, "-f", "null", "-"].map(String::from);
+        for round in 0..40 {
+            let ended = tokio::time::timeout(std::time::Duration::from_secs(20), e.ctx.run_tool(&ffmpeg, &args, 64 * 1024)).await;
+            assert!(ended.unwrap_or_else(|_| panic!("round {round} did not end")).unwrap().success);
+        }
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn ffmpeg_dissolves_fades_and_keeps_the_whole_picture() {
+        let Some(e) = ready() else { return };
+        let ids = originals(&e).await;
+        let mut shots = story(13_000, 12_000);
+        shots[2]["join"] = json!({"type": "dissolve", "ms": 1000});
+        shots[4]["join"] = json!({"type": "fade_black", "ms": 1000});
+        let mut params = sourced(list(shots, vec![music(8000, 29_000)]), &ids);
+        params["output"]["fade_out_ms"] = json!(1000);
+        let (result, path) = film(&e, &params).await;
+        assert_eq!(result["frames"], 870, "29 s");
+        let greys = greys(&e, &path).await;
+        assert!(near(greys[239], 60.0 + 11.0 * 2.0), "the look alone until 8 s: {}", greys[239]);
+        let (look, view) = (60.0 + 12.0 * 2.0, 60.0 + 16.0 * 2.0);
+        assert!(greys[255] > look && greys[255] < view + 0.5, "half way both are seen: {}", greys[255]);
+        assert!(near(greys[271], 60.0 + 17.0 * 2.0), "then the view alone: {}", greys[271]);
+        assert!(greys[600] < 30.0, "black between the people and the way back: {}", greys[600]);
+        assert!(greys[869] < 30.0, "and at the end: {}", greys[869]);
+        // An upright film of a lying original keeps all of it, with bars.
+        let ffmpeg = e.ctx.env.tool(tools::FFMPEG).unwrap().path.clone();
+        let args = ["-v", "error", "-ss", "2", "-i", path.to_str().unwrap(), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-"].map(String::from);
+        let picture = e.ctx.run_tool(&ffmpeg, &args, 180 * 320).await.unwrap().stdout;
+        let row = |y: usize| f64::from(picture[y * 180 + 90]);
+        assert!(row(5) < 4.0 && row(314) < 4.0 && row(160) > 15.0, "{} {} {}", row(5), row(160), row(314));
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn ffmpeg_strings_forty_shots_together_to_the_frame() {
+        let Some(e) = ready() else { return };
+        let ids = originals(&e).await;
+        // Half a second out of every second of the arrival, whose grey says which one it is.
+        let mut shots: Vec<Value> = (0..38).map(|i| shot(&format!("n{i}"), "s2", i * 1000 + 300, i * 1000 + 800)).collect();
+        shots.iter_mut().skip(1).step_by(3).for_each(|s| s["join"] = json!({"type": "dissolve", "ms": 200}));
+        // One that is gone as soon as it has come.
+        shots.insert(5, shot("brief", "s2", 39_300, 39_700));
+        shots[5]["join"] = json!({"type": "dissolve", "ms": 200});
+        shots[6]["join"] = json!({"type": "dissolve", "ms": 200});
+        let params = sourced(list(shots, vec![]), &ids);
+        let placed = EditList::parse(&params).unwrap().placed();
+        let (result, path) = film(&e, &params).await;
+        assert_eq!(result["frames"].as_u64().unwrap(), placed.last().unwrap().to);
+        let greys = greys(&e, &path).await;
+        for (i, p) in placed.iter().enumerate().filter(|(i, _)| *i != 5) {
+            let second = if i < 5 { i } else { i - 1 };
+            let at = p.from as usize + 7;
+            assert!(near(greys[at], 60.0 + second as f64 * 2.0), "shot {i} at frame {at}: {}", greys[at]);
+        }
+        assert!(near(greys[placed[5].from as usize + 6], 60.0 + 39.0 * 2.0), "{:?}", &greys[placed[5].from as usize..placed[5].to as usize]);
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn ffmpeg_lays_voice_over_music_and_says_what_is_missing() {
+        let Some(e) = ready() else { return };
+        let ids = originals(&e).await;
+        // The return's tone stands for a voice from 3 to 6 s; the music would have to play 40 s and has 30.
+        let shots = vec![shot("a", "s2", 0, 20_000), shot("b", "s2", 20_000, 40_000)];
+        let mut voice = music(3000, 6000);
+        voice["id"] = json!("says");
+        voice["kind"] = json!("voice");
+        voice["source"] = json!("s3");
+        voice["fade_out_ms"] = json!(0);
+        let params = sourced(list(shots.clone(), vec![music(0, 40_000), voice]), &ids);
+        let (result, path) = film(&e, &params).await;
+        assert_eq!(result["warnings"][0]["code"], "track_short", "{result}");
+        assert_eq!(result["warnings"][0]["have_ms"].as_u64().unwrap() / 1000, 30);
+        assert_eq!(beeps(&e, &path, 1500).await.iter().map(|t| (t + 50) / 1000).collect::<Vec<_>>(), vec![3, 4, 5]);
+        assert_eq!(result["frames"], 1200, "a short track does not shorten the film");
+
+        // A shot past the end of its original, and a track without sound, are named before anything is cut.
+        let mut late = shots.clone();
+        late[1] = shot("late", "s2", 30_000, 45_000);
+        let err = invoke(&Montage, &e, sourced(list(late, vec![]), &ids)).await.unwrap_err();
+        assert_eq!((err.code.as_str(), &err.details["shot"]), (error_codes::INVALID_PARAMS, &json!("late")));
+        let mut mute = music(0, 5000);
+        mute["source"] = json!("s2");
+        let err = invoke(&Montage, &e, sourced(list(shots, vec![mute]), &ids)).await.unwrap_err();
+        assert!(err.message.contains("has no sound"), "{}", err.message);
+        assert!(!e.ctx.temp_dir.join("film.mp4").exists() || result["frames"] == 1200);
+    }
+
+    /// Nothing moves for a minute but from the 8th to the 13th second, when something comes into the picture.
+    async fn short_action(e: &Env, name: &str, until: u32) -> String {
+        let ffmpeg = e.ctx.env.tool(tools::FFMPEG).unwrap().path.clone();
+        let path = e.ctx.temp_dir.join(name);
+        let picture = format!("color=c=gray:s=640x360:r=30:d=60,drawbox=x=200:y=100:w=160:h=160:color=white:t=fill:enable='between(t,8,{until})'");
+        let args = ["-v", "error", "-y", "-f", "lavfi", "-i", &picture, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", path.to_str().unwrap()].map(String::from);
+        assert!(e.ctx.run_tool(&ffmpeg, &args, 1024).await.unwrap().success);
+        e.io.add_file(name, &tokio::fs::read(&path).await.unwrap()).await.1
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn ffmpeg_finds_a_short_action_in_a_silent_minute() {
+        let Some(e) = ready() else { return };
+        for until in [13u32, 15] {
+            let id = short_action(&e, &format!("look-{until}.mp4"), until).await;
+            let out = invoke(&SampleFrames, &e, json!({"content_id": id, "mode": "survey", "interval_ms": 2000, "max_frames": 240, "frame_max_edge": 128, "max_duration_ms": 600_000})).await.unwrap();
+            shots::sample_frames_function_object().validate_result(&out.result).unwrap();
+            assert_eq!(out.result["media"]["has_audio"], false);
+            let bright = |frame: &Value| {
+                let bytes = e.io.artifact_bytes(frame["image_obj_id"].as_str().unwrap()).unwrap();
+                let picture = ::image::load_from_memory(&bytes).unwrap().to_luma8();
+                picture.get_pixel(picture.width() * 7 / 16, picture.height() / 2).0[0] > 200
+            };
+            let frames = out.result["frames"].as_array().unwrap();
+            let seen: Vec<u64> = frames.iter().filter(|f| bright(f)).map(|f| f["time_ms"].as_u64().unwrap()).collect();
+            assert!(seen.len() >= 3 && seen[0] <= 8300, "{seen:?}");
+            assert!(frames.iter().any(|f| f["reason"] == "change"), "the change itself was looked at");
+            // What a video folder takes of a minute (4 stills) passes the look by in both.
+            let usual = video::segmented_timestamps(60_000, 60_000, 4);
+            assert!(usual.iter().all(|(_, t)| !(8000..u64::from(until) * 1000).contains(t)), "{usual:?}");
+            assert!(frames.iter().all(|f| { let t = f["time_ms"].as_u64().unwrap(); bright(f) == (8000..u64::from(until) * 1000 + 34).contains(&t) }), "every still is of the moment it names");
+
+            // Looked at closely, the two tell whether the look goes on after the 13th second.
+            let close = invoke(&SampleFrames, &e, json!({"content_id": id, "mode": "windows", "interval_ms": 500, "windows": [{"from_ms": 13_000, "to_ms": 15_000}], "max_frames": 60, "frame_max_edge": 256, "max_duration_ms": 600_000})).await.unwrap();
+            let after: Vec<bool> = close.result["frames"].as_array().unwrap().iter().filter(|f| f["time_ms"].as_u64().unwrap() > 13_100).map(bright).collect();
+            assert!(after.len() >= 3 && after.iter().all(|b| *b == (until == 15)), "{until}: {after:?}");
+            // A stretch that ends with the look shows only the look: not the frame it is cut to.
+            let to_ms = u64::from(until) * 1000 + 34;
+            let look = invoke(&SampleFrames, &e, json!({"content_id": id, "mode": "windows", "interval_ms": 700, "windows": [{"from_ms": 8100, "to_ms": to_ms}], "max_frames": 60, "frame_max_edge": 256, "max_duration_ms": 600_000})).await.unwrap();
+            let stills = look.result["frames"].as_array().unwrap();
+            assert!(stills.iter().all(bright), "{until}: {stills:?}");
+            assert!((to_ms - 100..to_ms).contains(&stills.last().unwrap()["time_ms"].as_u64().unwrap()), "{until}: {stills:?}");
+        }
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn ffmpeg_takes_two_stills_within_a_second_apart() {
+        let Some(e) = ready() else { return };
+        let ffmpeg = e.ctx.env.tool(tools::FFMPEG).unwrap().path.clone();
+        let path = e.ctx.temp_dir.join("steps.mp4");
+        // The grey steps every tenth of a second: a still tells its own time.
+        let args = ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=320x180:r=30:d=12,format=yuv420p,geq=lum='16+mod(floor(T*10+0.01),100)*2':cb=128:cr=128", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "8", path.to_str().unwrap()].map(String::from);
+        assert!(e.ctx.run_tool(&ffmpeg, &args, 1024).await.unwrap().success);
+        let id = e.io.add_file("steps.mp4", &tokio::fs::read(&path).await.unwrap()).await.1;
+        let out = invoke(&SampleFrames, &e, json!({"content_id": id, "mode": "windows", "interval_ms": 500, "windows": [{"from_ms": 8100, "to_ms": 8634}], "max_frames": 60, "frame_max_edge": 128, "max_duration_ms": 600_000})).await.unwrap();
+        let frames = out.result["frames"].as_array().unwrap();
+        let times: Vec<u64> = frames.iter().map(|f| f["time_ms"].as_u64().unwrap()).collect();
+        assert_eq!(times, vec![8100, 8600], "{}", out.result);
+        for (frame, grey) in frames.iter().zip([16 + 81 * 2, 16 + 86 * 2]) {
+            let picture = ::image::load_from_memory(&e.io.artifact_bytes(frame["image_obj_id"].as_str().unwrap()).unwrap()).unwrap().to_luma8();
+            // the still is full range, the video studio range
+            let want = (f64::from(grey) - 16.0) * 255.0 / 219.0;
+            assert!((f64::from(picture.get_pixel(60, 30).0[0]) - want).abs() < 4.0, "{} want {want}", picture.get_pixel(60, 30).0[0]);
+        }
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn ffmpeg_passes_on_the_allowed_piece_and_nothing_else() {
+        let Some(e) = ready() else { return };
+        let ffmpeg = e.ctx.env.tool(tools::FFMPEG).unwrap().path.clone();
+        let plain = original(&e, "home.mp4", &Made { base: 40, tone: Some(900), seconds: 20, size: "320x180", rotate: false }).await;
+        // As a phone writes it: where, when and with what it was filmed.
+        let path = e.ctx.temp_dir.join("tagged.mp4");
+        let args = ["-v", "error", "-y", "-i", e.ctx.temp_dir.join("home.mp4").to_str().unwrap(), "-c", "copy", "-metadata", "location=+19.6925-098.8438/", "-metadata", "title=Grandma", "-metadata", "creation_time=2026-12-20T10:00:00Z", path.to_str().unwrap()].map(String::from);
+        assert!(e.ctx.run_tool(&ffmpeg, &args, 1024).await.unwrap().success);
+        let tagged = e.io.add_file("tagged.mp4", &tokio::fs::read(&path).await.unwrap()).await.1;
+        let piece = |id: &str, what: &str, sound: bool| json!({"content_id": id, "as": what, "from_ms": 8000, "to_ms": 13_000, "keep_sound": sound});
+        for (sound, beeps_heard) in [(false, 0), (true, 5)] {
+            let out = invoke(&Piece, &e, piece(&tagged, "clip", sound)).await.unwrap();
+            shots::piece_function_object().validate_result(&out.result).unwrap();
+            let bytes = e.io.artifact_bytes(out.result["obj_id"].as_str().unwrap()).unwrap();
+            let clip = e.ctx.temp_dir.join("got.mp4");
+            tokio::fs::write(&clip, &bytes).await.unwrap();
+            let greys = greys(&e, &clip).await;
+            assert!((149..=151).contains(&greys.len()), "{} frames of 5 s", greys.len());
+            assert!(near(greys[0], 40.0 + 8.0 * 2.0) && near(*greys.last().unwrap(), 40.0 + 12.0 * 2.0), "{} {}", greys[0], greys.last().unwrap());
+            for word in ["+19.69", "Grandma"] {
+                assert!(!bytes.windows(word.len()).any(|w| w == word.as_bytes()), "{word} went along");
+            }
+            if sound {
+                assert_eq!(beeps(&e, &clip, 900).await.len(), beeps_heard);
+            } else {
+                let probe = invoke(&Piece, &e, json!({"content_id": e.io.add_file("got.mp4", &bytes).await.1, "as": "length", "from_ms": 0, "to_ms": 0, "keep_sound": false})).await.unwrap();
+                assert_eq!((&probe.result["media"]["has_audio"], probe.result["obj_id"].is_null()), (&json!(false), true));
+                assert!(probe.result["duration_ms"].as_u64().unwrap().abs_diff(5000) < 50);
+            }
+        }
+        let still = invoke(&Piece, &e, piece(&plain, "last_frame", false)).await.unwrap();
+        assert_eq!(still.result["mime"], "image/jpeg");
+        assert!(invoke(&Piece, &e, json!({"content_id": plain, "as": "clip", "from_ms": 8000, "to_ms": 40_000, "keep_sound": false})).await.is_err(), "past its end");
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn ffmpeg_cuts_the_sound_of_the_stretches_asked_for() {
+        let Some(e) = ready() else { return };
+        let voiced = original(&e, "voiced.mp4", &Made { base: 40, tone: Some(900), seconds: 20, size: "64x64", rotate: false }).await;
+        let out = invoke(&CutAudio, &e, json!({"content_id": voiced, "segment_ms": 5000, "windows": [{"from_ms": 7500, "to_ms": 9000}], "max_duration_ms": 60_000})).await.unwrap();
+        shots::cut_audio_function_object().validate_result(&out.result).unwrap();
+        let segments = out.result["segments"].as_array().unwrap();
+        assert_eq!(segments.len(), 1);
+        assert_eq!((segments[0]["start_ms"].as_u64(), segments[0]["end_ms"].as_u64()), (Some(7500), Some(9000)));
+        let piece = e.ctx.temp_dir.join("piece.mp3");
+        tokio::fs::write(&piece, e.io.artifact_bytes(segments[0]["audio_obj_id"].as_str().unwrap()).unwrap()).await.unwrap();
+        let beeps = beeps(&e, &piece, 900).await;
+        // an MP3 at 16 kHz starts some 70 ms late, by the delay of the format itself
+        assert!(beeps.len() == 1 && beeps[0].abs_diff(500) < 90, "the 8th second is half a second into it: {beeps:?}");
+        let whole = invoke(&CutAudio, &e, json!({"content_id": voiced, "segment_ms": 8000, "max_duration_ms": 60_000})).await.unwrap();
+        assert_eq!(whole.result["segments"].as_array().unwrap().len(), 3);
+        let silent = original(&e, "silent.mp4", &Made { base: 40, tone: None, seconds: 3, size: "64x64", rotate: false }).await;
+        assert_eq!(invoke(&CutAudio, &e, json!({"content_id": silent, "segment_ms": 8000, "max_duration_ms": 60_000})).await.unwrap().result["status"], "absent");
     }
 }

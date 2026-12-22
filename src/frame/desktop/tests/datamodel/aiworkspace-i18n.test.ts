@@ -72,6 +72,7 @@ import * as worklog from '../../src/i18n/aiworkspace/worklog.ts'
 import * as people from '../../src/i18n/aiworkspace/people.ts'
 import * as receive from '../../src/i18n/aiworkspace/receive.ts'
 import * as reldate from '../../src/i18n/aiworkspace/reldate.ts'
+import * as video from '../../src/i18n/aiworkspace/video.ts'
 
 type Table = Record<string, string>
 interface Part { name: string; prefixes: string[]; en: Table; zh: Table }
@@ -131,6 +132,7 @@ const PARTS: Part[] = [
   { name: 'people', prefixes: ['people'], ...people },
   { name: 'reldate', prefixes: ['reldate'], ...reldate },
   { name: 'receive', prefixes: ['receive'], ...receive },
+  { name: 'video', prefixes: ['video'], ...video },
 ]
 
 /** The languages with a table of their own besides English and Simplified Chinese (src/app/aiworkspace/i18n.ts). */

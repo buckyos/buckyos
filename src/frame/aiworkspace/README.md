@@ -65,6 +65,8 @@ Directory roots and descendants become `buckyos.container` folders, and files be
 
 Table data (表格数据导入, `notepads/done/aiworkspace-table-import-todo.md`) is imported on the client: [import-table/](import-table/README.md) turns pasted HTML / TSV, CSV, xlsx and SQLite into a TableSource (header, field names, inferred types including `currency`, values in their stored form) and commits `entity.create` + `table.insert_records` (≤ 500 records / 1 MiB each) as **one Commit per import**, whatever its size: the client sends a Commit larger than one request in parts (`doc.stage`, see “Commit size” below). The service adds nothing for it: every value is checked by the usual write rules. The Desktop's wizard and the Agent command `import_table` (src/tools/buckyos-agent) run the same module.
 
+Smart video editing (`notepads/smart-video-editing-todo.md`) keeps footage, findings, stories, requests and films as ordinary tables, directories and canvases; the shared data model and rules are in [video-edit/](video-edit/README.md). The service's own part is small: `asset.grant_use` lends originals to the caller's App session for Workflow to read, `asset.release_use` gives them back, and `media.moments` answers what a viewer may see at which moment of a film.
+
 Bytes the service produces itself (Source fetches, wish results and program sources, the assets a package brings, test fixtures) are staged by `Workspace::stage_asset`: stored as the single-chunk FileObject of `canonical::file_object` and bound the same way. A workspace package is uploaded with `bind` into the importer's own `exports` bucket (an Agent's session writes its owner's buckets, and the service takes an upload bound there as the Agent's own) and imported with `ws.import { bucket_id, key, semantics, replace? }`; a successful import consumes the package (its binding goes), so the same upload cannot be replayed onto newer work. A restore journal recovers interruption between backing up the old directory and promoting the new one. Restore holds the workspace writer lock while rechecking permission, copying ACLs and replacing its state; queued writers observe the new epoch; the restored Workspace keeps its owner (whose buckets hold its objects). Final asset submission rechecks current workspace permission.
 
 ## Tests
@@ -2588,6 +2590,8 @@ browser-first execution and the three wish stages). The list is `server/src/meth
 | `session.events`, `session.watch`, `session.replay`, `session.post`, `session.list_posts`, `session.delete_post` | experimental | see “Presentation sessions” |
 | `asset.stream_url` | stable | `workspace_id`, `object_id` for a readable asset (including the caller’s staged upload) → `url` (`/kapi/aiworkspace/stream/<token>`, 6 h), `media_type`, `size`, `expires_at`. Directory downloads require `export`. Pass `entity_id` with `object_id` for a stored member or with `name` for a mounted file. Each mounted read rechecks access, file identity and version. |
 | `asset.grant_preview` | experimental | `object_ids` (at most 64; read access to each as for the asset route) → `granted` (handed to the caller's own App session in the content store, nfs-server `bucket.grant_holdings`, so that session asks nfs-server for their renditions, `repr` by `obj_id`: a still of the size shown, an inline video), `refused`, `holder` (false: the session names no App and nothing was handed over; the original stands in). Preview 用途档 TODO 第二期 |
+| `asset.grant_use`, `asset.release_use` | experimental | `files` (1…200 of `{ entity_id, object_id }`): lends the originals a work is made from to the caller's own App session in the content store (nfs-server `bucket.grant_holdings` with a `tag`), so that its Workflow run may read them (智能视频剪辑). Each is judged on the directory or asset named: `read` and `export` there, and it holds that object now. All or none: otherwise `PERMISSION_DENIED` / `ASSET_NOT_USABLE` with `data.refused` (`{ index, entity_id, reason }`, reason `unreadable`, `export`, `gone` or `private`). → `files` with `media_type` and `size`. `asset.release_use { object_ids }` ends the loan; do so as soon as the run is accepted, which reads through tokens of its own |
+| `media.moments` | experimental | `entity_id` (a Block whose `source_ref` is a video asset and whose `config.moments` names a table) → `media` (the asset as it is now) and `moments` (`id`, `start_ms`, `end_ms`, `target`), read at one state. A row counts when its `page` is the Block and its `object` the video; the table itself need not be readable. Only moments whose target the caller reads are returned, and nothing says there are others (a film on a page for others) |
 | `diag.list_unretained`, `diag.verify_refs` | internal | |
 
 How each method is authorized (权限需求 R21): dispatch enforces the generic checks (who may own, the owner, membership,
@@ -2647,6 +2651,7 @@ a capability on `/` or on a named entity) before the handler, which keeps its fi
 | `asset.import_object` | stable | update, structure or append anywhere, or comment for PNG, JPEG, WebP and GIF. The Commit that references it is judged where it writes. |
 | `asset.begin_upload` | experimental | `append` or `update` on `entity_id`; replacing a file someone else added needs `update` |
 | `asset.finish_upload` | experimental | the ticket `asset.begin_upload` gave the caller |
+| `media.moments` | experimental | `read` on `entity_id`; only the moments whose target the caller reads; the others are not mentioned |
 | `asset.rate` | experimental | a signed-in person who reads the file (the asset, or `entity_id` mounted) |
 | `dir.list` | experimental | `read` on `entity_id` |
 | `dir.query` | experimental | may enter; only readable directories in entity_ids |
@@ -2727,6 +2732,8 @@ a capability on `/` or on a named entity) before the handler, which keeps its fi
 | `ext.add_from_template` | experimental | may own (unrestricted account or service); `structure` on `parent_id`; each operation's capability on its target (`schemas/operations.json`); `theme_only` and `migration` require `manage` on `/`; theme needs `read` and `update` on `root`, migration checks each target |
 | `asset.stream_url` | stable | the session's roles and links |
 | `asset.grant_preview` | experimental | read access to each asset as for the asset route; only those are handed to the caller's own App session |
+| `asset.grant_use` | experimental | `read` and `export` on the `entity_id` of each file, which holds the object now; all of them or none |
+| `asset.release_use` | experimental | only the caller's own loans of this Workspace |
 | `session.create` | experimental | the session's roles and links |
 | `session.list` | experimental | the session's roles and links |
 | `session.list_mine` | experimental | the session's roles and links |

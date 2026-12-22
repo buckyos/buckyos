@@ -200,9 +200,15 @@ pub fn segment_file_name(index: u32) -> String {
     format!("{index:04}.txt")
 }
 
-/// `0007-03m12s.jpg`, `0007-1h03m12s.jpg`: the frame's number and its time.
+/// The number a frame goes by, in its file name too.
+fn frame_number(entry: &MediaEntry, position: usize) -> usize {
+    entry.location.index.map(|i| i as usize).unwrap_or(position + 1)
+}
+
+/// `0007-03m12s.jpg`, `0007-1h03m12s.jpg`: the frame's number and its time, to the second. The number tells two frames
+/// of one second apart; the manifest has the exact time ([`frame_files`]).
 pub fn frame_file_name(entry: &MediaEntry, position: usize, ext: &str) -> String {
-    let index = entry.location.index.map(|i| i as usize).unwrap_or(position + 1);
+    let index = frame_number(entry, position);
     let secs = entry.location.time_ms.unwrap_or(0) / 1000;
     let at = if secs >= 3600 {
         format!("{}h{:02}m{:02}s", secs / 3600, secs % 3600 / 60, secs % 60)
@@ -490,6 +496,22 @@ pub fn frame_files_on_disk(dir: &Path) -> Vec<(u64, String)> {
     frames
 }
 
+pub struct FrameFile {
+    pub time_ms: u64,
+    pub name: String,
+    pub obj_id: String,
+}
+
+/// The frames of a folder that are on disk, each with its object and its exact time.
+pub fn frame_files(dir: &Path, manifest: &MediaManifest) -> Vec<FrameFile> {
+    let names: BTreeMap<usize, String> = frame_files_on_disk(dir).into_iter().filter_map(|(_, name)| Some((name.split_once('-')?.0.parse().ok()?, name))).collect();
+    frame_entries(manifest)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, e)| Some(FrameFile { time_ms: e.location.time_ms?, name: names.get(&frame_number(e, i))?.clone(), obj_id: e.image_obj_id.clone()? }))
+        .collect()
+}
+
 fn time_of_frame_name(name: &str) -> Option<u64> {
     let stem = name.rsplit_once('.')?.0;
     let at = stem.split_once('-')?.1;
@@ -566,10 +588,8 @@ async fn write_frames(dir: &Path, manifest: &MediaManifest) -> Result<Vec<(u64, 
     if jobs.is_empty() {
         return Ok(Vec::new());
     }
-    let written = write_images(dir, "frames", jobs, None).await?;
-    let mut frames: Vec<(u64, String)> = written.into_values().filter_map(|(name, _)| Some((time_of_frame_name(&name)?, name))).collect();
-    frames.sort();
-    Ok(frames)
+    write_images(dir, "frames", jobs, None).await?;
+    Ok(frame_files(dir, manifest).into_iter().map(|f| (f.time_ms, f.name)).collect())
 }
 
 fn write_complete(dir: &Path, manifest_ids: &[String]) -> Result<(), String> {
@@ -849,6 +869,29 @@ mod tests {
         assert_eq!(time_of_frame_name("0007-1h03m12s.jpg"), Some(3_792_000));
         assert_eq!(time_of_frame_name("0007-03m12s.jpg"), Some(192_000));
         assert_eq!(speech_start("[00:01-00:02] a\n[00:03-00:04] b"), "a b");
+    }
+
+    #[test]
+    fn two_frames_of_one_second_keep_their_own_object_and_time() {
+        let mut f = timeline("video");
+        let base = f.manifest.entries[0].clone();
+        let frame = |index: Option<u32>, at: u64, id: &str| MediaEntry {
+            kind: MediaEntryKind::Frame,
+            location: MediaWhere { source: MediaSourceRef::Original, page: None, time_ms: Some(at), end_ms: None, index },
+            image_obj_id: Some(id.into()),
+            ..base.clone()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("frames")).unwrap();
+        for numbered in [true, false] {
+            let frames = [frame(numbered.then_some(1), 8_100, "cyfile:a"), frame(numbered.then_some(2), 8_600, "cyfile:b")];
+            f.manifest.entries = frames.to_vec();
+            for (i, e) in frames.iter().enumerate() {
+                std::fs::write(dir.path().join("frames").join(frame_file_name(e, i, "jpg")), b"x").unwrap();
+            }
+            let on_disk: Vec<(u64, String, String)> = frame_files(dir.path(), &f.manifest).into_iter().map(|f| (f.time_ms, f.name, f.obj_id)).collect();
+            assert_eq!(on_disk, vec![(8_100, "0001-00m08s.jpg".into(), "cyfile:a".into()), (8_600, "0002-00m08s.jpg".into(), "cyfile:b".into())]);
+        }
     }
 
     #[tokio::test]

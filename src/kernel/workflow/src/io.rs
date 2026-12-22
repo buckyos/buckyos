@@ -24,24 +24,31 @@ pub fn chunk_bytes(bytes: &[u8]) -> Result<(String, Vec<(ChunkId, Vec<u8>)>, Opt
     loop {
         let end = (offset + chunk_size).min(bytes.len());
         let piece = &bytes[offset..end];
-        let hasher = ChunkHasher::new(None).map_err(|e| internal(format!("chunk hasher: {e}")))?;
-        let method = hasher.hash_method;
-        let hash = hasher.calc_from_bytes(piece);
-        let chunk_id = ChunkId::from_mix_hash_result_by_hash_method(piece.len() as u64, &hash, method)
-            .map_err(|e| internal(format!("chunk id: {e}")))?;
-        pieces.push((chunk_id, piece.to_vec()));
+        pieces.push((chunk_id_of(piece)?, piece.to_vec()));
         offset = end;
         if offset >= bytes.len() {
             break;
         }
     }
-    if pieces.len() == 1 {
-        return Ok((pieces[0].0.to_string(), pieces, None));
+    let (content_id, list) = content_of(pieces.iter().map(|(id, _)| id.clone()).collect())?;
+    Ok((content_id, pieces, list))
+}
+
+fn chunk_id_of(piece: &[u8]) -> Result<ChunkId, ThunkExecutionError> {
+    let hasher = ChunkHasher::new(None).map_err(|e| internal(format!("chunk hasher: {e}")))?;
+    let method = hasher.hash_method;
+    let hash = hasher.calc_from_bytes(piece);
+    ChunkId::from_mix_hash_result_by_hash_method(piece.len() as u64, &hash, method).map_err(|e| internal(format!("chunk id: {e}")))
+}
+
+/// The content id of these chunks in order: the one chunk itself, else their chunk list, which has to be stored too.
+fn content_of(chunks: Vec<ChunkId>) -> Result<(String, Option<(ObjId, String)>), ThunkExecutionError> {
+    if let [only] = chunks.as_slice() {
+        return Ok((only.to_string(), None));
     }
-    let list = ChunkList::from_chunk_list(pieces.iter().map(|(id, _)| id.clone()).collect())
-        .map_err(|e| internal(format!("chunk list: {e}")))?;
+    let list = ChunkList::from_chunk_list(chunks).map_err(|e| internal(format!("chunk list: {e}")))?;
     let (list_id, list_str) = list.gen_obj_id();
-    Ok((list_id.to_string(), pieces, Some((list_id, list_str))))
+    Ok((list_id.to_string(), Some((list_id, list_str))))
 }
 
 /// Deterministic artifact FileObject: zero time fields, stable name, no owner.
@@ -358,30 +365,50 @@ impl ZoneNativeIo {
             .map_err(|e| input_unavailable(content_id, e))
     }
 
+    /// Stores what `reader` gives, a chunk of it in memory at a time, cut as [`chunk_bytes`] cuts, and binds it: a
+    /// film of gigabytes is not held whole.
     async fn bind(
         &self,
         key: &str,
         name: &str,
         content_type: &str,
-        bytes: Vec<u8>,
+        mut reader: impl tokio::io::AsyncRead + Unpin + Send,
     ) -> Result<ArtifactRef, ThunkExecutionError> {
-        let (content_id, pieces, list) = chunk_bytes(&bytes)?;
-        let size = bytes.len() as u64;
-        for (chunk_id, piece) in &pieces {
-            if !self.store.have_chunk(chunk_id).await {
+        let mut chunks: Vec<ChunkId> = Vec::new();
+        let mut size = 0u64;
+        loop {
+            let mut piece = Vec::new();
+            (&mut reader)
+                .take(ndn_lib::CHUNK_DEFAULT_SIZE as u64)
+                .read_to_end(&mut piece)
+                .await
+                .map_err(|e| internal(format!("read {name}: {e}")))?;
+            if piece.is_empty() && !chunks.is_empty() {
+                break;
+            }
+            let chunk_id = chunk_id_of(&piece)?;
+            size += piece.len() as u64;
+            if !self.store.have_chunk(&chunk_id).await {
                 self.store
-                    .put_chunk(chunk_id, piece)
+                    .put_chunk(&chunk_id, &piece)
                     .await
                     .map_err(|e| internal(format!("put chunk: {e}")))?;
             }
+            chunks.push(chunk_id);
+            if (piece.len() as u64) < ndn_lib::CHUNK_DEFAULT_SIZE as u64 {
+                break;
+            }
         }
+        let (content_id, list) = content_of(chunks)?;
         if let Some((list_id, list_str)) = list {
             self.store
                 .put_object(&list_id, &list_str)
                 .await
                 .map_err(|e| internal(format!("put chunk list: {e}")))?;
         }
-        let file = artifact_file_object(name, size, &content_id, Some(content_type), &MemoryByteSource::new(&bytes)).await;
+        let content = ObjId::new(&content_id).map_err(|e| internal(format!("content id: {e}")))?;
+        let source = named_store::NamedContentByteSource::new(&self.store, content, size);
+        let file = artifact_file_object(name, size, &content_id, Some(content_type), &source).await;
         let (obj_id, obj_str) = file.gen_obj_id();
         self.store
             .put_object(&obj_id, &obj_str)
@@ -464,8 +491,8 @@ impl NativeIo for ZoneNativeIo {
     }
 
     /// `/ndn/<file_id>?hint={"token":...}` (bucket design §21 N17). The FileObject is
-    /// bound at `inputs/<execution_id>`, which also holds it while the step runs, and
-    /// the token reads that one key until the deadline.
+    /// bound at `inputs/<execution_id>/<n>`, a key per input, which also holds it while the
+    /// step runs, and the token reads that one key until the deadline.
     async fn open_tool_input(&self, request: &ToolInputRequest<'_>) -> Result<ToolInput, ThunkExecutionError> {
         let (_, size) = self.open(request.content_id).await?;
         if size > request.max_bytes {
@@ -474,7 +501,7 @@ impl NativeIo for ZoneNativeIo {
         let file_id = self.tool_input_file(request.source_obj_id, request.content_id, size).await?;
         let client = self.bucket_client().await?;
         let scratch = buckyos_api::workflow_scratch_bucket();
-        let key = format!("inputs/{}", request.execution_id);
+        let key = format!("inputs/{}/{}", request.execution_id, request.number);
         let now = chrono::Utc::now().timestamp_millis();
         // Tokens live at most 7 days; a step's deadline is far shorter.
         let expires_at = request.expires_at_ms.clamp(now + 60_000, now + 7 * 86_400_000 - 60_000);
@@ -530,14 +557,14 @@ impl NativeIo for ZoneNativeIo {
     }
 
     async fn put_artifact(&self, key: &str, name: &str, content_type: &str, bytes: Vec<u8>) -> Result<ArtifactRef, ThunkExecutionError> {
-        self.bind(key, name, content_type, bytes).await
+        self.bind(key, name, content_type, bytes.as_slice()).await
     }
 
     async fn put_artifact_file(&self, key: &str, name: &str, content_type: &str, path: &Path) -> Result<ArtifactRef, ThunkExecutionError> {
-        let bytes = tokio::fs::read(path)
+        let file = tokio::fs::File::open(path)
             .await
             .map_err(|e| internal(format!("read {}: {e}", path.display())))?;
-        self.bind(key, name, content_type, bytes).await
+        self.bind(key, name, content_type, file).await
     }
 
     async fn put_object(&self, obj_type: &str, value: &Value) -> Result<String, ThunkExecutionError> {

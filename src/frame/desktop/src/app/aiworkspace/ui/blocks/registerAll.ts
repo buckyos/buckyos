@@ -12,6 +12,7 @@ import { blockRegistry } from './registry'
 import { testHooks } from '../../api/testHooks'
 import { registerClassroomBlocks } from '../classroom/register'
 import { registerDirectoryBlock } from '../directory/directoryBlock'
+import { registerVideoBlocks } from '../video/videoBlocks'
 
 let registered = false
 export function registerDefaultBlocks() {
@@ -28,6 +29,7 @@ export function registerDefaultBlocks() {
   registerVideoBlock()
   registerClassroomBlocks()
   registerDirectoryBlock()
+  registerVideoBlocks()
   const hooks = testHooks()
   if (hooks) hooks.blocks = blockRegistry
 }

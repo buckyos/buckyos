@@ -31,6 +31,15 @@ import-table 的部件，四个模块一起由 `_prepare_agent_tools` 与 `build
 新的流式页（富文本 Block + 图片 Block，原文件放最后），pptx → 新的自由画布（每张幻灯片一页 + 放映路径）。Deno 没有
 canvas、不连 LibreOffice：裁剪保留整图、图表 / EMF 等成占位框或略去，都写进报告。先 `--dry-run` 看计划再提交。
 
+## 智能视频剪辑 `video_edit`
+
+`commands/video_edit.ts`（逻辑在 `lib/video_edit/`）：接 AI Workspace 里的剪辑请求（表 `vs-jobs` 的一行），看素材、写故事线、
+出片。数据模型、时间线和出片清单与 Desktop 共用模块 `src/frame/aiworkspace/video-edit/`（deno.json 里的 `@video/`，随命令放在
+`vendor/frame/aiworkspace/`）。截图、切段和剪片都是 Workflow 的系统定义（`media.shots`、`media.speech`、`media.piece`、
+`media.montage`），容器里不跑 ffmpeg；看图经 AICC `helperLlmChat`。每一步先看做过没有，中断后重跑同一个 verb 接着做。
+手册是 `cmd_skills/video_edit`，参数见 `video_edit --help`。测试：`deno test -A lib/video_edit`（要先 `cargo build -p aiworkspace
+-p nfs_server`，用真实的工作区服务，Workflow 和模型是替身）。
+
 ## 向用户提问 `ask_user`
 
 `commands/ask_user.ts`（逻辑在 `lib/ask.ts`）：向 Agent 所服务的用户提一个问题，是一次标准的异步工具调用。

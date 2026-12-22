@@ -16,6 +16,7 @@ mod agent_loop;
 mod catalog;
 mod flow;
 mod pipeline;
+mod stills;
 mod zone_file;
 
 use catalog::CatalogTarget;
@@ -149,7 +150,12 @@ impl AgentTool for LlmUnderstandMediaTool {
                     },
                     "time": {
                         "type": "string",
-                        "description": "A stretch of a video or a recording to give the model, e.g. \"04:00-06:30\"."
+                        "description": "A stretch of a video or a recording to give the model, e.g. \"04:00-06:30\" or \"00:07.5-00:09.2\"."
+                    },
+                    "detail": {
+                        "type": "string",
+                        "enum": ["survey", "close"],
+                        "description": "For a video: look at stills taken from the original instead of what the model or the conversion samples. survey: over the whole length, more where picture or sound change. close: 0.4 s apart, for a short stretch given with time (a glance, a gesture, the exact moment of a cut)."
                     }
                 }
             }),
@@ -237,6 +243,8 @@ struct RunOpts {
     pages: BTreeSet<u64>,
     /// `--time`: a stretch of a video or a recording, in ms.
     time: Option<(u64, u64)>,
+    /// `--detail`: a video by stills of the original.
+    detail: Option<stills::Detail>,
 }
 
 impl RunOpts {
@@ -323,6 +331,10 @@ impl RunOpts {
             Some(raw) => Some(parse_time_range(raw).map_err(AgentToolError::InvalidArgs)?),
             None => None,
         };
+        let detail = match map.get("detail").and_then(Value::as_str).map(str::trim).filter(|d| !d.is_empty()) {
+            Some(raw) => Some(stills::Detail::parse(raw).map_err(AgentToolError::InvalidArgs)?),
+            None => None,
+        };
         Ok(Self {
             media_value,
             session_id: None,
@@ -335,12 +347,13 @@ impl RunOpts {
             max_completion_tokens,
             pages,
             time,
+            detail,
         })
     }
 }
 
 async fn run(opts: RunOpts) -> (AgentToolResult, i32) {
-    let media = match parse_media_arg(&opts.media_value) {
+    let mut media = match parse_media_arg(&opts.media_value) {
         Ok(media) => media,
         Err(err) => return (build_error_result(&opts, err), CLI_EXIT_USAGE),
     };
@@ -366,6 +379,16 @@ async fn run(opts: RunOpts) -> (AgentToolResult, i32) {
         Ok(history) => history,
         Err(err) => return (build_error_result(&opts, err), CLI_EXIT_ERROR),
     };
+
+    // A folder an earlier call made holds what was taken then; a look with more detail goes to its original.
+    if let (MediaSource::LocalFile(path), Some(_), false) = (&media.source, opts.detail, depth.nested()) {
+        if let Some(target @ CatalogTarget::Dir { .. }) = catalog::recognize(path, &catalog::catalog_root()) {
+            media = match parse_media_arg(&json!({"kind": "named_object", "obj_id": target.obj_id()})) {
+                Ok(original) => original,
+                Err(err) => return (build_error_result(&opts, err), CLI_EXIT_ERROR),
+            };
+        }
+    }
 
     // A folder an earlier call made, or a file of one that is gone.
     if let MediaSource::LocalFile(path) = &media.source {
@@ -2095,7 +2118,10 @@ Media (one of):
 Options:
   --goal <text>           What to find out (default: describe the content in detail).
   --pages <list>          Pages of a document to give the model together, e.g. 14,50,70 or 2-33.
-  --time <from-to>        A stretch of a video or a recording, e.g. 04:00-06:30.
+  --time <from-to>        A stretch of a video or a recording, e.g. 04:00-06:30 or 00:07.5-00:09.2.
+  --detail <survey|close> A video by stills taken from the original, each with its time to the millisecond:
+                          survey    over the whole length (or --time), more where picture or sound change
+                          close     0.4 s apart, for a short stretch given with --time: a glance, a gesture, a cut
   --history-file <path>   JSON Vec<AiMessage> parent history snapshot.
   --work-dir <path>       LocalLLMContext working directory.
   --model <alias>         AICC model alias; default llm.vision for images, llm.media for everything else.
@@ -2117,6 +2143,7 @@ What happens:
     llm_understand_media <dir> --goal "…"                    the whole folder again
     llm_understand_media <dir> --pages 14,50,70 --goal "…"   some pages, text and image, in one call
     llm_understand_media <dir> --time 04:00-06:30 --goal "…" one stretch, speech and frames
+    llm_understand_media <dir> --time 04:10-04:16 --detail close --goal "…"   the original again, closer
     llm_understand_media <dir>/pages/0101.png --goal "…"     one page image
   The folder may be deleted; any path into it rebuilds it from the kept conversion.
 "#;
@@ -2134,6 +2161,7 @@ struct CliOpts {
     max_completion_tokens: Option<u32>,
     pages: BTreeSet<u64>,
     time: Option<(u64, u64)>,
+    detail: Option<stills::Detail>,
 }
 
 impl CliOpts {
@@ -2164,6 +2192,7 @@ impl CliOpts {
             ),
             pages: self.pages,
             time: self.time,
+            detail: self.detail,
         })
     }
 
@@ -2176,6 +2205,7 @@ impl CliOpts {
         let mut max_completion_tokens = None;
         let mut pages = BTreeSet::new();
         let mut time = None;
+        let mut detail = None;
 
         let mut idx = 0;
         fn set_media(value: Value, media: &mut Option<Value>) -> Result<(), ParseError> {
@@ -2209,6 +2239,7 @@ impl CliOpts {
                     pages.extend(parse_pages_arg(&next_value(args, &mut idx, "--pages")?).map_err(ParseError::Bad)?);
                 }
                 "--time" => time = Some(parse_time_range(&next_value(args, &mut idx, "--time")?).map_err(ParseError::Bad)?),
+                "--detail" => detail = Some(stills::Detail::parse(&next_value(args, &mut idx, "--detail")?).map_err(ParseError::Bad)?),
                 "--max-completion-tokens" => {
                     max_completion_tokens = Some(parse_positive_u32(
                         &next_value(args, &mut idx, "--max-completion-tokens")?,
@@ -2238,6 +2269,7 @@ impl CliOpts {
             max_completion_tokens,
             pages,
             time,
+            detail,
         })
     }
 }

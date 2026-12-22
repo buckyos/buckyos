@@ -307,8 +307,8 @@ async fn system_definitions_are_seeded_bound_and_read_only() {
     let f = fixture().await;
     let listed = ok(&f, "list_definitions", json!({"source": "system"}), ALICE).await;
     let ids: Vec<&str> = listed["definitions"].as_array().unwrap().iter().map(|d| d["id"].as_str().unwrap()).collect();
-    assert_eq!(ids.len(), 2);
-    for id in ["media.understand", "media.page"] {
+    assert_eq!(ids.len(), 6);
+    for id in ["media.understand", "media.page", "media.shots", "media.speech", "media.piece", "media.montage"] {
         assert!(ids.contains(&id), "{id} missing from {ids:?}");
     }
     assert!(listed["definitions"].as_array().unwrap().iter().all(|d| d["read_only"] == true && d["source"] == "system"));
@@ -326,7 +326,7 @@ async fn system_definitions_are_seeded_bound_and_read_only() {
     assert_eq!(pdf["definition"]["revision"].as_str().unwrap().len(), 64);
 
     let functions = ok(&f, "list_functions", json!({"prefix": "media."}), ALICE).await;
-    assert_eq!(functions["functions"].as_array().unwrap().len(), 18);
+    assert_eq!(functions["functions"].as_array().unwrap().len(), 23);
     let caps = ok(&f, "get_capabilities", json!({}), ALICE).await;
     assert_eq!(caps["execution_epoch"], 1);
 
@@ -1228,4 +1228,109 @@ async fn a_cancelled_run_gives_its_ensure_slot_back() {
     assert_eq!(second["reused"], false, "{second}");
     assert_ne!(second["run_id"], first["run_id"]);
     ok(&f, "cancel_run", json!({"run_id": second["run_id"]}), ALICE).await;
+}
+
+/// Reads everything but what is on the list: the second original of somebody who was only given the first.
+struct AllBut(std::sync::Mutex<Vec<String>>);
+
+#[async_trait::async_trait]
+impl InputAuthorizer for AllBut {
+    async fn authorize_read(&self, caller: &WorkflowCaller, _: Option<&str>, obj_id: &str) -> RpcResult<()> {
+        if self.0.lock().unwrap().iter().any(|id| id == obj_id) {
+            return Err(RPCErrors::NoPermission(format!("{} cannot read `{obj_id}`", caller.principal())));
+        }
+        Ok(())
+    }
+}
+
+fn edit_of(sources: &[(&str, &str)]) -> Value {
+    json!({
+        "sources": sources.iter().map(|(id, obj_id)| json!({"id": id, "obj_id": obj_id})).collect::<Vec<_>>(),
+        "shots": sources.iter().enumerate().map(|(i, (id, _))| json!({"id": format!("shot-{i}"), "source": id, "in_ms": 0, "out_ms": 1000,
+            "join": {"type": "cut", "ms": 0}, "sound": {"mode": "keep"}, "fit": "contain"})).collect::<Vec<_>>(),
+        "output": {"width": 180, "height": 320, "fps": 30, "fade_out_ms": 0},
+    })
+}
+
+#[tokio::test]
+async fn a_film_is_cut_only_from_originals_the_caller_may_read_each_on_its_own() {
+    let hidden = Arc::new(AllBut(Default::default()));
+    let f = fixture_with(1, Arc::new(MemoryExecutionLedger::default()), hidden.clone()).await;
+    let (car, car_content) = f.io.add_file("车上.mp4", b"first original").await;
+    let (look, look_content) = f.io.add_file("到达.mp4", b"second original").await;
+    let run = |input: Value| json!({"workflow_id": "media.montage", "auto_start": true, "wait_ms": 0, "input": input});
+
+    // The contents are looked up here, for each object; one named by the caller is no input at all.
+    let created = ok(&f, "create_run", run(edit_of(&[("s1", &car), ("s2", &look), ("s3", &car)])), ALICE).await;
+    let graph = wait_status(&f, created["run_id"].as_str().unwrap(), ALICE, 10).await;
+    let sources = &graph["node_outputs"]["trigger"]["sources"];
+    assert_eq!((&sources[0]["content_id"], &sources[1]["content_id"], &sources[2]["content_id"]), (&json!(car_content), &json!(look_content), &json!(car_content)), "{graph}");
+    assert_eq!((&sources[1]["name"], &sources[1]["size"]), (&json!("到达.mp4"), &json!(15)));
+    assert_eq!(graph["node_errors"]["montage"]["code"], "tools_missing", "{graph}");
+    let mut forged = edit_of(&[("s1", &car)]);
+    forged["sources"][0]["content_id"] = json!(look_content);
+    assert_eq!(call(&f, "create_run", run(forged), ALICE).await.unwrap()["error"], "invalid_input");
+    // Neither is a path, an address or a filter.
+    for (at, value) in [("/sources/0/url", json!("file:///etc/passwd")), ("/shots/0/filter", json!("movie=x")), ("/command", json!("rm"))] {
+        let mut input = edit_of(&[("s1", &car)]);
+        let (parent, key) = at.rsplit_once('/').unwrap();
+        input.pointer_mut(parent).unwrap()[key] = value;
+        assert_eq!(call(&f, "create_run", run(input), ALICE).await.unwrap()["error"], "invalid_input", "{at}");
+    }
+
+    // The right to the first original taken as it is, the second one gone: nothing starts, nothing says what is in it.
+    hidden.0.lock().unwrap().push(look.clone());
+    let before = ok(&f, "list_runs", json!({}), ALICE).await["runs"].as_array().unwrap().len();
+    let denied = call(&f, "create_run", run(edit_of(&[("s1", &car), ("s2", &look)])), ALICE).await;
+    match &denied {
+        Err(RPCErrors::NoPermission(message)) => assert!(message.contains(&look) && !message.contains("到达") && !message.contains(&look_content), "{message}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(ok(&f, "list_runs", json!({}), ALICE).await["runs"].as_array().unwrap().len(), before);
+    assert!(ok(&f, "create_run", run(edit_of(&[("s1", &car)])), ALICE).await["run_id"].is_string());
+    let gone = call(&f, "create_run", run(edit_of(&[("s1", &format!("cyfile:{}", "0".repeat(64)))])), ALICE).await.unwrap();
+    assert_eq!(gone["error"], "invalid_input");
+}
+
+/// With the ffmpeg of this host: two originals in, one film out, and only the film becomes the caller's to read.
+#[tokio::test]
+#[ignore]
+async fn ffmpeg_a_montage_run_hands_over_the_film_and_nothing_else() {
+    let real = crate::functions::media::tools::probe_default();
+    if !real.missing_from(&["ffmpeg", "ffprobe"]).is_empty() {
+        eprintln!("skipped: no ffmpeg");
+        return;
+    }
+    let ffmpeg = real.tools["ffmpeg"].path.clone();
+    let f = fixture().await;
+    *f.environment.0.write().unwrap() = Arc::new(real);
+    let dir = tempfile::tempdir().unwrap();
+    let mut ids = Vec::new();
+    for (name, size) in [("a.mp4", "320x180"), ("b.mp4", "180x320")] {
+        let path = dir.path().join(name);
+        let status = std::process::Command::new(&ffmpeg)
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", &format!("testsrc2=s={size}:r=30:d=2"), "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        ids.push(f.io.add_file(name, &std::fs::read(&path).unwrap()).await.0);
+    }
+    let input = edit_of(&[("s1", &ids[0]), ("s2", &ids[1])]);
+    let request = json!({"workflow_id": "media.montage", "auto_start": true, "wait_ms": 0, "input": input});
+    let run_id = ok(&f, "create_run", request.clone(), ALICE).await["run_id"].as_str().unwrap().to_string();
+    let graph = wait_status(&f, &run_id, ALICE, 60).await;
+    assert_eq!(graph["status"], "completed", "{graph}");
+    let made = graph["output"]["montage"].clone();
+    assert_eq!((&made["frames"], &made["width"], &made["height"]), (&json!(60), &json!(180), &json!(320)));
+    let film = made["film_obj_id"].as_str().unwrap();
+    let output = ok(&f, "get_run_output", json!({"run_id": run_id}), ALICE).await;
+    assert_eq!(output["delivery"]["artifacts"], json!([film]));
+    assert_eq!(output["delivery"]["hold_error"], Value::Null);
+    assert_eq!(f.io.holdings_of("alice/agent-a"), vec![film.to_string()]);
+    // Asked for again, it is not cut again.
+    let again = ok(&f, "create_run", request, ALICE).await["run_id"].as_str().unwrap().to_string();
+    let graph = wait_status(&f, &again, ALICE, 60).await;
+    assert_eq!(graph["node_sources"]["montage"], "cache");
+    assert_eq!(graph["output"]["montage"]["film_obj_id"], film);
 }

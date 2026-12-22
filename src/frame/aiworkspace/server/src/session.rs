@@ -271,6 +271,8 @@ pub async fn handle(state: &Arc<AppState>, method: &str, p: &Value, caller: Call
         }
         "asset.stream_url" => return crate::stream::stream_url(state, &caller, p).await,
         "asset.grant_preview" => return crate::stream::grant_preview(state, &caller, p).await,
+        "asset.grant_use" => return crate::stream::grant_use(state, &caller, p).await,
+        "asset.release_use" => return crate::stream::release_use(state, &caller, p).await,
         _ => {}
     }
     let sid = s(p, "session_id")?.to_string();

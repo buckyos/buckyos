@@ -1178,7 +1178,7 @@ CREATE TABLE s3_multipart_parts (
 
 | 原有 | 处置 |
 | --- | --- |
-| nfs-server `ndm_holdings` + `ndm-hold:<主体>` 24h Lease、`import/finalize` 的 24h Recursive | 保留，作为"持有证明"与两段式之间的 grace；`finalize` 的 `auto_bind` 直接接力成桶绑定 |
+| nfs-server `ndm_holdings` + `ndm-hold:<主体>` 24h Lease、`import/finalize` 的 24h Recursive | 保留，作为"持有证明"与两段式之间的 grace；`finalize` 的 `auto_bind` 直接接力成桶绑定。`how` 为 `loan:<tag>` 的是借出：`bucket.grant_holdings` 带 `tag` 写入，`bucket.revoke_holdings` 用同一个 `tag` 收回，不动主体原有的持有（智能视频剪辑把工作区里的原片借给调用者的 App 会话，请求结束即收回） |
 | nfs-server `ShareMgr`（owner `share:<share_id>` + `share_retentions`） | 已迁：快照绑进 `zone/nfs-server/_/shares`，key `<share_id>`；`share_retentions` 与 `share:` owner 删除；快照构造代码仍是 §10.1 `bucket.snapshot` 的基础 |
 | msg-center `attachment_retention.rs`（owner `msg-center:<msg_id>`） | 已迁：附件 `zone/msg-center/_/attachments`（key `<session>/<msg_id>/<n>`，群展示文件 `<group>/_display/<obj_id>`）、消息对象 `zone/msg-center/_/messages`（key `<msg_id>`）；不给任何用户授权，读取仍由 msg-center 按会话成员关系代读（经由哪条消息读：调用方给出上下文，或由 msg-center 在调用者自己的邮箱里找到引用它的消息；Agent 工具只凭 obj_id 读附件走后者）；收藏 = `bucket.copy` 到 `user/msg-center/<user>/collected` |
 | HomeStation `retention.rs`（owner `homestation:<entry>`） | 已迁：`user/homestation/<user>/published`（documents）与 `entries`（object / documents），key `<命名空间>/<条目>/<版本 ObjId>[/<n>]`，撤回 = 解绑；关注预取进 `following` / `following-entries`（ambient，带 origin）；上传与网页快照进 `scratch`（temp 7 天） |

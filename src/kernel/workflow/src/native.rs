@@ -311,6 +311,9 @@ pub struct ToolInputRequest<'a> {
     /// The run's input FileObject (`ThunkExecution::source_obj_id`), when it has one.
     pub source_obj_id: Option<&'a str>,
     pub execution_id: &'a str,
+    /// The how-manieth input of the execution this is: each has a lease of its own, so that a step reading several
+    /// originals reads each through its own address.
+    pub number: usize,
     /// Milliseconds; what the execution's deadline requires.
     pub expires_at_ms: i64,
     pub max_bytes: u64,
@@ -382,12 +385,13 @@ pub struct NativeContext {
 
 #[derive(Default)]
 pub struct ToolInputs {
+    opened: std::sync::atomic::AtomicUsize,
     leases: std::sync::Mutex<Vec<ToolInputLease>>,
     secrets: std::sync::Mutex<Vec<String>>,
 }
 
 impl NativeContext {
-    /// `content_id` for ffmpeg and ffprobe: opened once per execution, released when it ends.
+    /// `content_id` for ffmpeg and ffprobe: open an input once per execution; all are released when it ends.
     pub async fn open_tool_input(&self, content_id: &str, temp_name: &str) -> Result<ToolInput, ThunkExecutionError> {
         self.check_cancelled()?;
         let now = chrono::Utc::now().timestamp();
@@ -396,6 +400,7 @@ impl NativeContext {
             content_id,
             source_obj_id: self.execution.source_obj_id.as_deref(),
             execution_id: &self.execution.execution_id,
+            number: self.tool_inputs.opened.fetch_add(1, Ordering::SeqCst),
             expires_at_ms: expires_at.saturating_mul(1000),
             max_bytes: self.limits.max_stream_bytes,
             temp_path: &self.temp_dir.join(temp_name),

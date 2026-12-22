@@ -4,7 +4,7 @@
 
 use crate::{blocking, directory, s, AppState, HTTP_PATH};
 use aiworkspace_core::value::format_utc_ms;
-use aiworkspace_core::{WsError, WsResult};
+use aiworkspace_core::{Code, WsError, WsResult};
 use aiworkspace_store::workspace::random_id;
 use aiworkspace_store::Caller;
 use axum::body::Body;
@@ -143,6 +143,73 @@ pub async fn grant_preview(state: &Arc<AppState>, caller: &Caller, p: &Value) ->
             st.svc.objects.grant_holdings(&c.principal, app, &readable)?;
         }
         Ok(json!({ "ok": true, "granted": readable, "refused": refused, "holder": true }))
+    })
+    .await
+}
+
+/// At most this many files in one `asset.grant_use`.
+pub const GRANT_USE_MAX: usize = 200;
+
+/// The loan's mark at nfs-server.
+fn use_tag(ws: &str) -> String {
+    format!("aiws/{ws}")
+}
+
+/// `asset.grant_use { workspace_id, files: [{ entity_id, object_id }] }` (智能视频剪辑 A2): lends the originals a work is
+/// made from to the caller's own App session in the content store, so that its Workflow run may read them. Each file is
+/// judged where it is used from: `read` and `export` on the directory (or asset) named, which holds exactly this object
+/// now. All or none — one that is refused lends nothing, and is named by its place in the list, without a word about
+/// what it is. `asset.release_use { workspace_id, object_ids }` ends the loan; the caller does so as soon as the run is
+/// accepted (the run reads through tokens of its own).
+pub async fn grant_use(state: &Arc<AppState>, caller: &Caller, p: &Value) -> WsResult<Value> {
+    let ws = s(p, "workspace_id")?.to_string();
+    let files: Vec<(String, String)> = p
+        .get("files")
+        .and_then(Value::as_array)
+        .filter(|list| !list.is_empty() && list.len() <= GRANT_USE_MAX)
+        .ok_or_else(|| WsError::invalid_op(format!("files: 1…{GRANT_USE_MAX} of {{ entity_id, object_id }}")))?
+        .iter()
+        .map(|f| Ok((s(f, "entity_id")?.to_string(), s(f, "object_id")?.to_string())))
+        .collect::<WsResult<_>>()?;
+    let (st, c) = (state.clone(), caller.clone());
+    blocking(move || {
+        let (found, refused) = st.with_ws(&ws, |w| {
+            let (mut found, mut refused) = (Vec::new(), Vec::new());
+            for (i, (entity, object)) in files.iter().enumerate() {
+                match w.usable_file(&c, entity, object)? {
+                    Ok(info) => found.push(json!({ "entity_id": entity, "object_id": object, "media_type": info.media_type, "size": info.size })),
+                    Err(reason) => refused.push(json!({ "index": i, "entity_id": entity, "reason": reason })),
+                }
+            }
+            Ok((found, refused))
+        })?;
+        if !refused.is_empty() {
+            return Err(WsError::sub(Code::PermissionDenied, "ASSET_NOT_USABLE", format!("{} of {} files may not be used", refused.len(), files.len())).with_data(json!({ "refused": refused })));
+        }
+        let app = c.app_id.as_deref().ok_or_else(|| WsError::denied("the session names no App to lend to"))?;
+        let mut ids: Vec<String> = files.into_iter().map(|(_, object)| object).collect();
+        ids.sort();
+        ids.dedup();
+        st.svc.objects.lend_holdings(&c.principal, app, &ids, &use_tag(&ws), true)?;
+        Ok(json!({ "ok": true, "files": found }))
+    })
+    .await
+}
+
+/// `asset.release_use`: see [`grant_use`]. Ends only loans of this Workspace to this session, so it asks for no more
+/// than entering — also by somebody whose right to the files is gone.
+pub async fn release_use(state: &Arc<AppState>, caller: &Caller, p: &Value) -> WsResult<Value> {
+    let ws = s(p, "workspace_id")?.to_string();
+    let ids = crate::strings(p, "object_ids")?;
+    if ids.len() > GRANT_USE_MAX {
+        return Err(WsError::invalid_op(format!("at most {GRANT_USE_MAX} object_ids at a time")));
+    }
+    let (st, c) = (state.clone(), caller.clone());
+    blocking(move || {
+        if let (Some(app), false) = (c.app_id.as_deref(), ids.is_empty()) {
+            st.svc.objects.lend_holdings(&c.principal, app, &ids, &use_tag(&ws), false)?;
+        }
+        Ok(json!({ "ok": true }))
     })
     .await
 }

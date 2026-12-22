@@ -52,6 +52,10 @@ pub trait Buckets: Send + Sync {
     async fn grant_holdings(&self, _user_id: &str, _app_id: &str, _obj_ids: &[String]) -> WsResult<()> {
         Ok(())
     }
+    /// The same on loan (`give`), or the end of the loan: what the session may read by any other way it keeps.
+    async fn lend_holdings(&self, _user_id: &str, _app_id: &str, _obj_ids: &[String], _tag: &str, _give: bool) -> WsResult<()> {
+        Ok(())
+    }
 }
 
 pub fn bucket_err(e: BucketError) -> WsError {
@@ -354,6 +358,11 @@ impl ObjectStore {
     pub fn grant_holdings(&self, user_id: &str, app_id: &str, obj_ids: &[String]) -> WsResult<()> {
         let (b, user_id, app_id, obj_ids) = (self.buckets.clone(), user_id.to_string(), app_id.to_string(), obj_ids.to_vec());
         block_on(async move { b.grant_holdings(&user_id, &app_id, &obj_ids).await })
+    }
+
+    pub fn lend_holdings(&self, user_id: &str, app_id: &str, obj_ids: &[String], tag: &str, give: bool) -> WsResult<()> {
+        let (b, user_id, app_id, obj_ids, tag) = (self.buckets.clone(), user_id.to_string(), app_id.to_string(), obj_ids.to_vec(), tag.to_string());
+        block_on(async move { b.lend_holdings(&user_id, &app_id, &obj_ids, &tag, give).await })
     }
 
     /// Bind a retention set: one DirObject naming every member (`<hex>.<type>` → id, time fields 0), so the

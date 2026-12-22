@@ -997,7 +997,20 @@ pub fn format_clock(ms: u64) -> String {
     }
 }
 
+/// `03:12`, or `03:12.450` when it is not on the second.
+pub fn format_time(ms: u64) -> String {
+    match ms % 1000 {
+        0 => format_clock(ms),
+        rest => format!("{}.{rest:03}", format_clock(ms)),
+    }
+}
+
 fn parse_clock(raw: &str) -> Option<u64> {
+    let (raw, rest) = raw.trim().split_once('.').unwrap_or((raw.trim(), "0"));
+    if rest.is_empty() || rest.len() > 3 || !rest.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let millis = format!("{rest:0<3}").parse::<u64>().ok()?;
     let parts: Vec<&str> = raw.trim().split(':').collect();
     if parts.is_empty() || parts.len() > 3 || parts.iter().any(|p| p.is_empty() || !p.chars().all(|c| c.is_ascii_digit())) {
         return None;
@@ -1006,11 +1019,11 @@ fn parse_clock(raw: &str) -> Option<u64> {
     for part in &parts {
         secs = secs.checked_mul(60)?.checked_add(part.parse::<u64>().ok()?)?;
     }
-    Some(secs * 1000)
+    Some(secs * 1000 + millis)
 }
 
 /// `--time 04:00-06:30` (also `1:02:00-1:05:00`, or seconds `240-390`): a
-/// stretch of a video or a recording, in ms.
+/// stretch of a video or a recording, in ms; seconds may have a fraction (`00:07.5-00:09.2`).
 pub fn parse_time_range(raw: &str) -> Result<(u64, u64), String> {
     let bad = || format!("--time `{raw}` is not a stretch such as 04:00-06:30");
     let (start, end) = raw.split_once('-').ok_or_else(bad)?;
@@ -1081,9 +1094,12 @@ mod tests {
         assert_eq!(parse_time_range("04:00-06:30"), Ok((240_000, 390_000)));
         assert_eq!(parse_time_range("1:02:00-1:05:00"), Ok((3_720_000, 3_900_000)));
         assert_eq!(parse_time_range("240-390"), Ok((240_000, 390_000)));
+        assert_eq!(parse_time_range("00:08.1-8.65"), Ok((8_100, 8_650)));
+        assert!(parse_time_range("8.-9").is_err() && parse_time_range("8.1.2-9").is_err());
         assert!(parse_time_range("06:00-04:00").is_err() && parse_time_range("4m-6m").is_err());
         assert_eq!(format_clock(192_500), "03:12");
         assert_eq!(format_clock(3_792_000), "1:03:12");
+        assert_eq!((format_time(8_100), format_time(8_000)), ("00:08.100".to_string(), "00:08".to_string()));
     }
 
     #[test]

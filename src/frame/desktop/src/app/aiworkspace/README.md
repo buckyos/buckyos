@@ -988,3 +988,24 @@ path editor.
 - **Tests**: `tests/aiworkspace/print.spec.ts` (PR-01…07: the dialog and the flow, `print.package` and Workflow mocked),
   `pdf-frame.spec.ts` (PF01, PF02); the pagination and page model in `../aiworkspace/print` (`deno test -A`); the renderer
   was checked with `page-render` on packages of `cargo test -p aiworkspace-store --test print sample_packages -- --ignored`.
+
+## Smart video editing (notepads/smart-video-editing-todo.md; the shared rules: `src/frame/aiworkspace/video-edit/README.md`)
+
+Somebody picks videos on a phone, reads the story an Agent proposes, changes it, and has it cut. Everything it keeps is
+ordinary content of the Workspace (tables and directories named `vs-…`, one flow canvas per story); the Agent's side is
+the command `video_edit`. `@video/` is the pure module both sides use: edit list, checks, timeline, rows.
+
+- **Ways in** (`ui/video/start.ts`): “New Workspace” and “New canvas” offer it, and videos ticked in a directory or a
+  phone album (`MobileAlbum`, `DirectoryEditor`) become the material of a new request.
+- **Blocks** (`ui/video/videoBlocks.tsx`, loaded when one is shown): `BoardBlock` on `vs-home` (material, subject,
+  limits, requests with their state, stories, films), `StoryBlock` on a story's canvas (shots in playing order, edits,
+  the film), `FilmBlock` on a page made for viewers (the film; when it is paused, the events of that moment).
+- **A request** is a row of `vs-jobs`, written before the Agent hears of it through `sendToPanelSession`; the message
+  carries only its id. The board shows “on its way”, “taken” and the steps from that row, so a closed page, another
+  device or a lost message changes nothing. A spoken request is a voice file named by the row.
+- **An original that is gone** (deleted, moved, no longer readable) is said at the shots taken from it, and no film is
+  asked for until it is back. It is known by its object, never by its file name: found in another directory of the
+  Workspace it is taken from there on a tap, or the same file is chosen again on this device (`data.ts`: `useAstray`,
+  `relink`, `bringBack`). On a phone, which has no toolbar beside the canvas, the last change by hand has its own undo.
+- **A viewer's page** asks `media.moments`, which leaves out what this viewer may not read; nothing of the story, the
+  originals or the other films is on that page.
