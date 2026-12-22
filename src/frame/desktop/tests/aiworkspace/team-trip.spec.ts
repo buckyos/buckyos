@@ -2791,6 +2791,34 @@ async function springAlbum(api: Api) {
 
 test.describe('Phone album', () => {
   test.use({ isMobile: true, hasTouch: true, userAgent: devices['iPhone 13'].userAgent, viewport: { width: 390, height: 844 } })
+
+  test('a companion can download the original from photo details on a phone with file sharing', async ({ api, page }) => {
+    const ws = await create(api, true)
+    const { object_id } = await api.uploadAsset(alice, ws.workspace_id, PNG)
+    const result = await api.commit(alice, ws, [
+      { op: 'dir.set_member', entity_id: 'photos-d', name: '京都.png', member: { kind: 'file', object_id }, expect: { rev: 0 } },
+    ])
+    expect(result.status).toBe('accepted')
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'canShare', { value: () => true })
+      Object.defineProperty(navigator, 'share', { value: async () => {} })
+    })
+    await openWorkspacePage(page, bob, ws.workspace_id, 'page-photos')
+    await page.getByTestId('aiws-album-switch').tap()
+    await page.getByTestId('aiws-album-grid').getByRole('button', { name: '京都.png' }).tap()
+    const detail = page.getByTestId('aiws-album-detail')
+    await detail.getByTestId('aiws-album-actions').tap()
+    const button = detail.getByTestId('aiws-album-download')
+    await expect(button).toHaveAccessibleName('下载到本机')
+    const download = page.waitForEvent('download')
+    await button.tap()
+    const saved = await download
+    expect(saved.suggestedFilename()).toBe('京都.png')
+    expect(readFileSync(await saved.path())).toEqual(PNG)
+    await expect(detail).toBeVisible()
+    await expect(button).toHaveCount(0)
+  })
+
   test('the album cover reaches the top and scrolling photos stay below the phone title', async ({ api, page }) => {
     const id = await springAlbum(api)
     await openWorkspacePage(page, alice, id, 'page-photos')

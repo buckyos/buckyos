@@ -401,6 +401,7 @@ test('an uploader has separate wall, link, comment and export rights across two 
     await other.getByTestId('aiws-annotation-save').tap()
     await expect(comments.getByTestId('aiws-annotation')).toHaveText([/Great capture/, /Thank you/])
     await page.getByTestId('aiws-album-actions').tap()
+    await expect(page.getByTestId('aiws-album-download')).toBeDisabled()
     await expect(page.getByTestId('aiws-album-pin')).toHaveCount(0)
     await expect(page.getByTestId('aiws-album-unpin')).toHaveCount(0)
     await page.getByTestId('aiws-directory-row-menu').tap()

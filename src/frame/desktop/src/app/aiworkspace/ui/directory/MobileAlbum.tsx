@@ -34,6 +34,7 @@ type Props = {
   canExport: boolean
   rate: ((photo: Photo, rating: number | null) => void) | null
   upload: (() => void) | null
+  download: (photo: Photo) => void
   more: (photo: Photo, anchor: AnchorRect) => void
   openKey?: string
   clearKey: () => void
@@ -83,7 +84,7 @@ function useAlbumScroll(view: string, top: number, layout: string) {
 }
 
 export function MobileAlbum({ directory, cellId, config, wall, reader, listing, photos, displayName, canExport, rate,
-  upload, more, openKey, clearKey, covered, error, onError }: Props) {
+  upload, download, more, openKey, clearKey, covered, error, onError }: Props) {
   const store = useStore()
   const { t } = useAiwsText()
   const person = useCurrentUser()
@@ -302,7 +303,7 @@ export function MobileAlbum({ directory, cellId, config, wall, reader, listing, 
         icon:(view.uploader || '') === id ? Check : undefined, testId:'aiws-album-uploader-' + i,
         run:() => switchMode('all', {uploader:id}) }))}/>}
     {selected && <AlbumDetail directory={directory} file={selected} files={files} reader={reader} canExport={canExport} displayName={displayName}
-      comments={listing.photo_comments ? comments : undefined} rate={rate} caption={caption(selected)} close={close} more={more} error={error}
+      comments={listing.photo_comments ? comments : undefined} rate={rate} caption={caption(selected)} close={close} download={download} more={more} error={error}
       expanded={expanded} expand={() => expand(true)} covered={covered} onShown={open}
       pinned={chosen.get(selected.member.object_id)} curate={wall.editable ? add => void changePick(selected, add) : undefined}
       favorite={favorites.has(selected.member.object_id)} toggle={() => {

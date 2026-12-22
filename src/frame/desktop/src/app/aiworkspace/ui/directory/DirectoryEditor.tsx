@@ -694,7 +694,8 @@ export function DirectoryEditor({ entityId: rootId, size, variant = 'edit', read
           {body ?? (listing && current?.capabilities.includes('read') && !read.error ?
             <MobileAlbum key={rootId + ':' + cellId} directory={rootId} cellId={cellId} config={saved} wall={albumWall} reader={reader}
               photos={photos} listing={listing} displayName={displayName} canExport={canExport}
-              rate={rate} upload={canWrite ? pickFromDevice : null} more={(entry,anchor) => setMenu({kind:'row',entry,anchor})}
+              rate={rate} upload={canWrite ? pickFromDevice : null} download={photo => void download([photo])}
+              more={(entry,anchor) => setMenu({kind:'row',entry,anchor})}
               openKey={preview?.key} clearKey={() => setPreview(null)} covered={!!(menu || links || dialog || canvas)}
               onError={setError} error={error} /> :
             <div role="status" style={{paddingTop: insets.top}}>{listed.error ?? read.error ?? t('aiworkspace.directory.loading')}</div>)}

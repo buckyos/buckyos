@@ -25,6 +25,7 @@ type Props = {
   rate: ((photo: Photo, rating: number | null) => void) | null
   caption: string
   close: () => void
+  download: (photo: Photo) => void
   more: (photo: Photo, anchor: AnchorRect) => void
   error: string | null
   expanded: boolean
@@ -37,7 +38,7 @@ type Props = {
   toggle: () => void
 }
 
-export function AlbumDetail({ directory,file,files,reader,canExport,displayName,comments,rate,caption,close,more,error,expanded,
+export function AlbumDetail({ directory,file,files,reader,canExport,displayName,comments,rate,caption,close,download,more,error,expanded,
   expand,covered,onShown,pinned,curate,favorite,toggle }: Props) {
   const { t, num } = useAiwsText()
   const [tools, setTools] = useState(false)
@@ -100,6 +101,9 @@ export function AlbumDetail({ directory,file,files,reader,canExport,displayName,
           </footer>
         </div>
         {tools && <div className="aiws-album-tools">
+          <button type="button" data-testid="aiws-album-download" disabled={!canExport} onClick={() => { setTools(false); download(file) }}>
+            <span className="aiws-dir-menu-label">{t('aiworkspace.directory.download')}{!canExport && <small>{t('aiworkspace.directory.needsExport')}</small>}</span>
+          </button>
           {curate && !pinned?.manual && <button data-testid="aiws-album-pin" onClick={() => { curate(true); setTools(false) }}>{t('aiworkspace.directory.album.pin')}</button>}
           {curate && pinned && <button data-testid="aiws-album-unpin" onClick={() => { curate(false); setTools(false) }}>{t('aiworkspace.directory.album.remove')}</button>}
           <button data-testid="aiws-directory-row-menu" onClick={() => { setTools(false); more(file, anchorOf(button.current)) }}>{t('aiworkspace.directory.more')}</button>
