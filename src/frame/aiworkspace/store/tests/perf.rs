@@ -435,6 +435,9 @@ fn kernel_read_with_5000_members() {
             ws.read_as(&bob(), target).unwrap();
         }
         println!("read 1000 objects, {members:>4} group members              {:>9.1} ms", ms(t));
+        let t = Instant::now();
+        assert!(ws.read_many(&bob(), &targets).iter().all(Result::is_ok));
+        println!("the same in one request, {members:>4} group members        {:>9.1} ms", ms(t));
     }
 }
 

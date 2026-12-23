@@ -102,7 +102,7 @@ impl Workspace {
             None => None,
         };
         let owner = self.owner()?.unwrap_or_default();
-        let mut people: BTreeSet<String> = self.acl_data()?.members.into_iter().map(|m| m.member).filter(|m| !m.starts_with("group:") && !m.starts_with("contact:")).collect();
+        let mut people: BTreeSet<String> = self.acl_data()?.members.iter().map(|m| &m.member).filter(|m| !m.starts_with("group:") && !m.starts_with("contact:")).cloned().collect();
         people.insert(owner.clone());
         Ok(DirView {
             entity_id: entity_id.to_string(),

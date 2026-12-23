@@ -239,6 +239,16 @@ impl Caller {
             _ => None,
         }
     }
+    /// The member specs that may name this caller (each judged by [`Self::matches_member`]).
+    pub(crate) fn member_specs(&self) -> BTreeSet<String> {
+        let mut out = BTreeSet::from([self.principal.clone(), ANY_ACCOUNT_MEMBER.to_string()]);
+        out.extend(self.did().map(str::to_string));
+        out.extend(self.unconfirmed.iter().chain(&self.contacts).cloned());
+        if let CallerClass::Account { groups, .. } = &self.class {
+            out.extend(groups.iter().map(|g| format!("{GROUP_PREFIX}{g}")));
+        }
+        out
+    }
     /// Whether a logical group's member spec names this caller: the exact principal, `*` for unrestricted accounts,
     /// the caller's system groups, confirmed contact groups.
     pub fn matches_member(&self, member: &str) -> MemberMatch {
@@ -356,6 +366,7 @@ pub struct Workspace {
     pub(crate) doc: Connection,
     pub(crate) local: Connection,
     pub(crate) cache: RefCell<DocCache>,
+    pub(crate) acl_cache: crate::acl::AclCache,
     pub objects: Arc<ObjectStore>,
     pub head_seq: u64,
     pub head_commit_id: String,
@@ -704,6 +715,7 @@ impl Workspace {
             doc,
             local,
             cache: RefCell::new(DocCache::default()),
+            acl_cache: Default::default(),
             objects,
             limits: Limits::default(),
             clock,

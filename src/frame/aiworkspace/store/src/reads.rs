@@ -33,10 +33,21 @@ impl Workspace {
     /// target is `entity_id` or `path`; `version` (`{ epoch, seq }`, `{ object_id }`) reads a fixed version of the
     /// native content, or fails — never the head instead (R2).
     pub fn read_as(&self, caller: &Caller, params: &Value) -> WsResult<Value> {
-        let access = self.require_ws_any(caller)?;
+        self.read_as_with(caller, &self.require_ws_any(caller)?, params)
+    }
+
+    /// `doc.read` of several targets: the caller is judged once, each item succeeds or fails on its own.
+    pub fn read_many(&self, caller: &Caller, targets: &[Value]) -> Vec<WsResult<Value>> {
+        match self.require_ws_any(caller) {
+            Ok(access) => targets.iter().map(|t| self.read_as_with(caller, &access, t)).collect(),
+            Err(e) => targets.iter().map(|_| Err(e.clone())).collect(),
+        }
+    }
+
+    fn read_as_with(&self, caller: &Caller, access: &Access, params: &Value) -> WsResult<Value> {
         let now = self.now();
         let ctx = self.ctx(&now);
-        let id = self.target(&ctx, &access, params)?;
+        let id = self.target(&ctx, access, params)?;
         let what = params.get("as").and_then(Value::as_str).unwrap_or("content");
         if let Some(version) = params.get("version").filter(|v| !v.is_null()) {
             if what != "content" {
@@ -52,9 +63,9 @@ impl Workspace {
             return Ok(v);
         }
         match what {
-            "content" => self.read(caller, &id, params.get("selector").filter(|s| !s.is_null())),
+            "content" => self.read_with(access, &id, params.get("selector").filter(|s| !s.is_null())),
             "meta" | "body" => {
-                let e = read::readable_entity(&ctx, &access, &id)?;
+                let e = read::readable_entity(&ctx, access, &id)?;
                 if !e.alive() {
                     return Err(WsError::deleted(format!("entity {id} is deleted")));
                 }
@@ -67,7 +78,7 @@ impl Workspace {
                     objects.get_file(obj).map(Some)
                 };
                 let mut v = if what == "meta" {
-                    let mut m = aiworkspace_core::meta::meta(&ctx, &access, &e, Some(&loader))?;
+                    let mut m = aiworkspace_core::meta::meta(&ctx, access, &e, Some(&loader))?;
                     m["ref"] = json!({ "workspace_id": self.workspace_id, "entity_id": id, "mode": "live" });
                     m["version"]["epoch"] = json!(self.epoch);
                     m["version"]["head_seq"] = json!(self.head_seq);
@@ -87,7 +98,7 @@ impl Workspace {
                     }
                     m
                 } else {
-                    aiworkspace_core::body::read_body(&ctx, &access, &e, params, Some(&loader))?
+                    aiworkspace_core::body::read_body(&ctx, access, &e, params, Some(&loader))?
                 };
                 v["head_seq"] = json!(self.head_seq);
                 Ok(v)
@@ -126,9 +137,12 @@ impl Workspace {
 
     /// `doc.read` of the native content.
     pub fn read(&self, caller: &Caller, entity_id: &str, selector: Option<&Value>) -> WsResult<Value> {
-        let access = self.require_ws_any(caller)?;
+        self.read_with(&self.require_ws_any(caller)?, entity_id, selector)
+    }
+
+    fn read_with(&self, access: &Access, entity_id: &str, selector: Option<&Value>) -> WsResult<Value> {
         let now = self.now();
-        let mut v = read::read(&self.ctx(&now), &access, entity_id, selector)?;
+        let mut v = read::read(&self.ctx(&now), access, entity_id, selector)?;
         self.decorate(&mut v, &now);
         v["head_seq"] = json!(self.head_seq);
         Ok(v)

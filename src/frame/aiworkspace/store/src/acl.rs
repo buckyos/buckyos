@@ -12,7 +12,9 @@ use aiworkspace_core::model::{ReadCtx, ROOT_ID, SCOPE_SHARED, TYPE_WISH};
 use aiworkspace_core::{Code, Deny, WsError, WsResult};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 pub const SUBJECT_OWNER: &str = "@owner";
 pub const SUBJECT_ALL: &str = "@all";
@@ -54,7 +56,8 @@ pub struct MemberRow {
     pub added_at: String,
 }
 
-/// Everything a decision reads, loaded per request (closing an entry or removing a member takes effect at once).
+/// Everything a decision reads. [`Workspace::acl_data`] hands out the current one: closing an entry or removing a member
+/// takes effect at once.
 #[derive(Debug, Clone, Default)]
 pub struct AclData {
     pub owner: Option<String>,
@@ -62,6 +65,35 @@ pub struct AclData {
     pub entries: Vec<EntryRow>,
     pub groups: BTreeMap<String, GroupRow>,
     pub members: Vec<MemberRow>,
+    /// Where each member spec stands in `members`.
+    by_member: HashMap<String, Vec<usize>>,
+}
+
+/// The `local_meta` rows that say which [`AclData`] is current: every write of the permission tables raises `acl_rev`.
+type AclStamp = BTreeMap<String, String>;
+
+fn acl_stamp(conn: &Connection) -> WsResult<AclStamp> {
+    Ok(rows(conn, "SELECT key, value FROM local_meta WHERE key IN ('acl_rev', 'owner', 'anonymous')", |r| Ok((r.get(0)?, r.get(1)?)))?.into_iter().collect())
+}
+
+/// The permission data last loaded, and what was current then.
+#[derive(Default)]
+pub(crate) struct AclCache(RefCell<Option<(AclStamp, Arc<AclData>)>>);
+
+impl AclCache {
+    fn current(&self, conn: &Connection) -> WsResult<Arc<AclData>> {
+        // inside a transaction the tables may be ahead of `acl_rev`, and may be rolled back
+        if !conn.is_autocommit() {
+            return Ok(Arc::new(AclData::load(conn)?));
+        }
+        let stamp = acl_stamp(conn)?;
+        if let Some((_, data)) = self.0.borrow().as_ref().filter(|(at, _)| *at == stamp) {
+            return Ok(data.clone());
+        }
+        let data = Arc::new(AclData::load(conn)?);
+        *self.0.borrow_mut() = Some((stamp, data.clone()));
+        Ok(data)
+    }
 }
 
 fn rows<T>(conn: &Connection, sql: &str, f: impl FnMut(&rusqlite::Row) -> rusqlite::Result<T>) -> WsResult<Vec<T>> {
@@ -82,10 +114,14 @@ impl AclData {
         .into_iter()
         .map(|g| (g.group_id.clone(), g))
         .collect();
-        let members = rows(conn, "SELECT group_id, member, via_entry, added_by, added_at FROM acl_members ORDER BY group_id, member", |r| {
+        let members: Vec<MemberRow> = rows(conn, "SELECT group_id, member, via_entry, added_by, added_at FROM acl_members ORDER BY group_id, member", |r| {
             Ok(MemberRow { group_id: r.get(0)?, member: r.get(1)?, via_entry: r.get(2)?, added_by: r.get(3)?, added_at: r.get(4)? })
         })?;
-        Ok(AclData { owner: meta("owner")?, anonymous: meta("anonymous")?.as_deref() == Some("1"), entries, groups, members })
+        let mut by_member: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, m) in members.iter().enumerate() {
+            by_member.entry(m.member.clone()).or_default().push(i);
+        }
+        Ok(AclData { owner: meta("owner")?, anonymous: meta("anonymous")?.as_deref() == Some("1"), entries, groups, members, by_member })
     }
 
     pub fn has_entries(&self, subject: &str) -> bool {
@@ -99,7 +135,7 @@ impl AclData {
 
     /// An Agent is a subject of its own here once anything names its DID (Q29).
     pub fn configures(&self, principal: &str) -> bool {
-        self.entries.iter().any(|e| e.subject == principal) || self.members.iter().any(|m| m.member == principal)
+        self.has_entries(principal) || self.by_member.contains_key(principal)
     }
 }
 
@@ -179,12 +215,12 @@ fn judge_one(data: &AclData, caller: &Caller) -> WsResult<Judgment> {
     let owner = !caller.is_guest() && data.owner.as_deref() == Some(caller.principal.as_str());
     let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut undecided: BTreeSet<String> = BTreeSet::new();
-    for m in &data.members {
-        match caller.matches_member(&m.member) {
-            MemberMatch::Yes => groups.entry(m.group_id.clone()).or_default().push(m.member.clone()),
-            MemberMatch::Unknown => {
-                undecided.insert(m.group_id.clone());
-            }
+    for spec in caller.member_specs() {
+        let Some(at) = data.by_member.get(&spec) else { continue };
+        let of = at.iter().map(|i| data.members[*i].group_id.clone());
+        match caller.matches_member(&spec) {
+            MemberMatch::Yes => of.for_each(|g| groups.entry(g).or_default().push(spec.clone())),
+            MemberMatch::Unknown => undecided.extend(of),
             MemberMatch::No => {}
         }
     }
@@ -305,21 +341,21 @@ pub struct AuditItem<'a> {
 
 impl Workspace {
     /// The permission data decisions read: a show clone judges by its source Workspace's, as they are now (D17).
-    pub fn acl_data(&self) -> WsResult<AclData> {
+    pub fn acl_data(&self) -> WsResult<Arc<AclData>> {
         if let Some(source) = meta_get(&self.doc, "show_source")? {
-            let Some(parent) = self.dir.parent() else { return Ok(AclData::default()) };
+            let Some(parent) = self.dir.parent() else { return Ok(Default::default()) };
             let path = parent.join(&source).join("local.sqlite");
             if !path.exists() {
-                return Ok(AclData::default());
+                return Ok(Default::default());
             }
             let conn = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(db_err)?;
-            return AclData::load(&conn);
+            return self.acl_cache.current(&conn);
         }
-        AclData::load(&self.local)
+        self.acl_cache.current(&self.local)
     }
 
     pub fn judge(&self, caller: &Caller) -> WsResult<Judgment> {
-        judge(&self.acl_data()?, caller)
+        judge(&*self.acl_data()?, caller)
     }
 
     /// The caller's effective permissions here (a macro's caller: its macro identity, [`Self::macro_access`]).
@@ -345,7 +381,7 @@ impl Workspace {
     /// Member specs whose membership the service settles per request: `group:` and `contact:`.
     pub fn dynamic_subjects(&self) -> WsResult<Vec<String>> {
         let data = self.acl_data()?;
-        let set: BTreeSet<String> = data.members.into_iter().map(|m| m.member).filter(|m| m.starts_with(GROUP_PREFIX) || m.starts_with(CONTACT_PREFIX) || m.starts_with("did:")).collect();
+        let set: BTreeSet<String> = data.by_member.keys().filter(|m| m.starts_with(GROUP_PREFIX) || m.starts_with(CONTACT_PREFIX) || m.starts_with("did:")).cloned().collect();
         Ok(set.into_iter().collect())
     }
 
@@ -1120,6 +1156,9 @@ impl Workspace {
         for id in entity_ids {
             n += self.local.execute("DELETE FROM acl_entries WHERE scope_entity_id = ?1", [id]).map_err(db_err)? as u64;
             n += self.local.execute("DELETE FROM acl_macro_bindings WHERE wish_id = ?1", [id]).map_err(db_err)? as u64;
+        }
+        if n > 0 {
+            self.bump_acl_rev(&self.local)?;
         }
         Ok(n)
     }

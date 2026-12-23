@@ -471,3 +471,65 @@ fn a_canvas_is_shared_without_the_rest_of_the_workspace() {
     ws.acl_set_anonymous(&alice(), false).unwrap();
     assert_eq!(seen(&ws), 0);
 }
+
+/// The permission data stays loaded between requests; whatever changes it is judged by the very next one, here and on
+/// the show clones that follow this Workspace.
+#[test]
+fn a_change_counts_from_the_next_request_on() {
+    let env = env();
+    let id = project(&env);
+    ok(&mut env.svc.workspace(&id).unwrap().lock().unwrap(), &alice(), json!([{ "op": "entity.create", "entity_id": "memo", "type_id": "buckyos.container", "parent_id": "data", "order_key": "zm", "payload": { "kind": "folder" } }]));
+    let clone = env.svc.clone_for_show(&id, "sh_1", "2099-01-01T00:00:00.000Z").unwrap();
+    let (h, show) = (env.svc.workspace(&id).unwrap(), env.svc.workspace(&clone).unwrap());
+    let mut ws = h.lock().unwrap();
+    let show = show.lock().unwrap();
+    let (bob, pub_reader) = (bob(), Caller::publication_reader("tasks"));
+    let can = |ws: &Workspace, who: &Caller, id: &str| ws.read_ctx(|ctx| ws.access(who).unwrap().can(ctx, id, aiworkspace_core::access::Cap::Read)).unwrap();
+    // each step: what it does, then whether bob reads `tasks` and `memo`
+    let both = |ws: &Workspace| (can(ws, &bob, "tasks"), can(ws, &bob, "memo"));
+    macro_rules! after {
+        ($what:expr, $do:expr, $want:expr) => {
+            $do;
+            assert_eq!(both(&ws), $want, "{}", $what);
+            assert_eq!(both(&show), $want, "the show clone, {}", $what);
+        };
+    }
+    after!("nobody named bob", (), (false, false));
+    after!("a group without entries", group(&mut ws, "team", &["bob"]), (false, false));
+    after!("the group reads", set(&mut ws, json!([{ "subject": "@team", "resource": "/", "allow": ["read"] }])), (true, true));
+    after!("denied on one", set(&mut ws, json!([{ "subject": "bob", "resource": "~memo", "deny": ["read"] }])), (true, false));
+    after!("a refused change", assert!(ws.acl_set(&alice(), &json!([{ "subject": "bob", "resource": "~memo" }, { "subject": "bob", "resource": "~nothing", "allow": ["read"] }])).is_err()), (true, false));
+    after!("out of the group", ws.acl_members(&alice(), "team", &[], &["bob".into()]).unwrap(), (false, false));
+    after!("in again", ws.acl_members(&alice(), "team", &["bob".into()], &[]).unwrap(), (true, false));
+    after!("the group is gone", ws.acl_delete_group(&alice(), "team").unwrap(), (false, false));
+    // through an entry, which then closes and takes those who came by it along
+    group(&mut ws, "visitors", &[]);
+    set(&mut ws, json!([{ "subject": "@visitors", "resource": "/", "allow": ["read"] }]));
+    let entry = ws.create_entry(&alice(), "visitors", aiworkspace_store::entries::ENTRY_PASSWORD, None, None).unwrap()["entry"]["entry_id"].as_str().unwrap().rsplit('~').next().unwrap().to_string();
+    after!("before joining", (), (false, false));
+    after!("joined", ws.join_entry(&bob, &entry, |_| Ok(())).unwrap(), (true, false));
+    after!("the entry closed with its members", ws.close_entry(&alice(), &entry, true).unwrap(), (false, false));
+    // the anonymous switch
+    let guest = Caller::guest("gt_YWl3cy1ndWVzdC10b2tlbi1maXh0dXJlLTMyYnl0ZXM").unwrap();
+    set(&mut ws, json!([{ "subject": "@guest", "resource": "/", "allow": ["read"] }]));
+    assert!(ws.access(&guest).unwrap().is_empty());
+    ws.acl_set_anonymous(&alice(), true).unwrap();
+    assert!(!ws.access(&guest).unwrap().is_empty() && !show.access(&guest).unwrap().is_empty());
+    ws.acl_set_anonymous(&alice(), false).unwrap();
+    assert!(ws.access(&guest).unwrap().is_empty() && show.access(&guest).unwrap().is_empty());
+    // a publication
+    assert!(!can(&ws, &pub_reader, "tasks"));
+    ws.publish_entity(&alice(), "tasks", None).unwrap();
+    assert!(can(&ws, &pub_reader, "tasks"));
+    ws.unpublish(&alice(), "tasks").unwrap();
+    assert!(!can(&ws, &pub_reader, "tasks"));
+    // entries on an entity purged for good go with it, for the clone that still holds the entity too
+    set(&mut ws, json!([{ "subject": "bob", "resource": "~memo", "allow": ["read"] }]));
+    assert_eq!(both(&show), (false, true));
+    let life = ws.read(&alice(), "memo", None).unwrap()["life_rev"].clone();
+    ok(&mut ws, &alice(), json!([{ "op": "entity.delete", "entity_id": "memo", "expect": { "rev": life } }]));
+    let before = ws.acl_rev();
+    ws.purge_deleted(&alice(), Some(&["memo".into()]), None).unwrap();
+    assert!(ws.acl_rev() > before);
+    assert_eq!(both(&show), (false, false));
+}

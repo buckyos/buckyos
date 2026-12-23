@@ -763,8 +763,8 @@ fn dispatch(state: &Arc<AppState>, method: &str, p: &Value, caller: &Caller, ses
                 if targets.len() > 1000 {
                     return Err(WsError::limit("at most 1000 targets"));
                 }
-                Ok(json!({ "ok": true, "head_seq": ws.head_seq, "results": targets.iter().map(|t| {
-                    ws.read_as(caller, t).map(okv).unwrap_or_else(|e| json!({ "ok": false, "error": e.to_json() }))
+                Ok(json!({ "ok": true, "head_seq": ws.head_seq, "results": ws.read_many(caller, targets).into_iter().map(|r| {
+                    r.map(okv).unwrap_or_else(|e| json!({ "ok": false, "error": e.to_json() }))
                 }).collect::<Vec<_>>() }))
             }
             None => ws.read_as(caller, p),
