@@ -18,7 +18,7 @@ use aiworkspace_core::filter::live_fields;
 use aiworkspace_core::model::*;
 use aiworkspace_core::types::MANIFEST_VERSION;
 use aiworkspace_core::order_key::order_key_between;
-use aiworkspace_core::value::{reference_entity_id, FieldType};
+use aiworkspace_core::value::FieldType;
 use aiworkspace_core::wish::{config_digest, current_results, record_id_for_key, with_basis};
 use aiworkspace_core::{richtext, WsError, WsResult};
 use serde_json::{json, Map, Value};
@@ -1838,11 +1838,6 @@ fn plan_composite(p: &mut Planner, it: &Item, approach: &Value, on_canvas: bool,
     let summary = json!({ "name": it.name(), "type": "control", "title": it.r().get("title"), "entity_id": it.entity_id(), "action": if replaced { "update" } else { "create" },
                           "approach": approach, "kind": aiworkspace_core::types::COMPOSITE, "def": c["def"], "nodes": n, "under": under, "blocks": if under.is_some() { 0 } else { 1 } });
     Ok((binding, summary))
-}
-
-/// Is `entity_id` referenced as the source of any Block (helper for callers).
-pub fn bound_source(cell: &EntityRow) -> Option<&str> {
-    cell.payload.get("source_ref").and_then(reference_entity_id)
 }
 
 /// Wish keys an analysis write-back is guarded by (§7.3): a newer prompt never gets an old analysis.

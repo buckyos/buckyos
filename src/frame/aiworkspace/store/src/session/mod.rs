@@ -25,7 +25,6 @@ use registry::{InviteRow, ParticipantRow, SessionRow, ARCHIVED, ENDED, EXPIRED, 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 
 /// `workspace_meta.purpose` of a session's run Workspace.
 pub const PURPOSE_SESSION: &str = "session";
@@ -2307,12 +2306,6 @@ impl Workspace {
         })?;
         Ok(rows)
     }
-}
-
-/// Is `dir` a session's run Workspace (read without opening a writer)?
-pub fn is_session_dir(dir: &Path) -> bool {
-    let Ok(conn) = Connection::open_with_flags(dir.join("doc.sqlite"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX) else { return false };
-    meta_get(&conn, "purpose").ok().flatten().as_deref() == Some(PURPOSE_SESSION)
 }
 
 /// A link token of a session (`at_` / `dt_` / `pt_` + 26 base32).

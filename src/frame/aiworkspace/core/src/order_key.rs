@@ -21,10 +21,6 @@ pub fn check_order_key(k: &str) -> WsResult<()> {
     }
 }
 
-pub fn base_row_key(seq: u64, id: &str) -> String {
-    format!("{seq:016x}!{id}!h")
-}
-
 pub fn check_row_key(k: &str) -> WsResult<()> {
     let mut parts = k.split('!');
     let (Some(seq), Some(id), Some(fraction), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {

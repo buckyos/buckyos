@@ -1051,10 +1051,6 @@ pub fn migration_supported(from: FieldType, to: FieldType) -> bool {
     )
 }
 
-pub fn err_unknown_field(field_id: &str) -> WsError {
-    WsError::new(Code::NotFound, format!("unknown field {field_id}"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

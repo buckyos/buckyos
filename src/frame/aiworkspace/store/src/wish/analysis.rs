@@ -90,14 +90,9 @@ impl Stage {
             .filter_map(|(_, b)| b["entity_id"].as_str().map(str::to_string))
             .collect();
         let ctx = self.ctx();
-        let mut cur = id.to_string();
-        for _ in 0..4096 {
-            if own.contains(&cur) {
+        for up in ancestors(&ctx, id) {
+            if own.contains(&up?) {
                 return Ok(true);
-            }
-            match ctx.edge(&cur)? {
-                Some(e) => cur = e.parent_id,
-                None => break,
             }
         }
         Ok(false)

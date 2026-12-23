@@ -15,7 +15,6 @@ use super::readset::ReadSet;
 use super::snapshot::WishSnapshot;
 use aiworkspace_core::filter::live_fields;
 use aiworkspace_core::sqlview::ViewDef;
-use aiworkspace_core::id::is_valid_id;
 use aiworkspace_core::model::*;
 use aiworkspace_core::value::{reference_entity_id, FieldDef, FieldType};
 use aiworkspace_core::wish::is_input_name;
@@ -1714,9 +1713,4 @@ pub fn renderer_label(r: &str) -> String {
         "wish" => "wish".into(),
         other => format!("Block[{other}]"),
     }
-}
-
-/// Is `s` a valid entity id (used by callers resolving handles into persistent ids).
-pub fn looks_like_id(s: &str) -> bool {
-    is_valid_id(s)
 }

@@ -1014,15 +1014,7 @@ fn add_owns_edges(p: &mut Planner) -> WsResult<()> {
 }
 
 fn under_canvas_content(ctx: &dyn ReadCtx, id: &str) -> WsResult<bool> {
-    let mut cur = id.to_string();
-    for _ in 0..4096 {
-        match ctx.edge(&cur)? {
-            Some(e) if e.parent_id == CANVAS_CONTENT_ID => return Ok(true),
-            Some(e) => cur = e.parent_id,
-            None => return Ok(false),
-        }
-    }
-    Ok(false)
+    is_under(ctx, id, CANVAS_CONTENT_ID)
 }
 
 /// Own data nobody shows any more goes with the last Block that showed it (D05): the data the
@@ -1850,15 +1842,7 @@ fn child_allowed_here(p: &Planner, parent: &EntityRow, child_type: &str, child_k
 
 /// Is `id` under `surfaces` (a canvas folder, a Surface or anything drawn on one)? `surfaces` itself is not.
 pub fn in_surfaces_tree(ctx: &dyn ReadCtx, id: &str) -> WsResult<bool> {
-    let mut cur = id.to_string();
-    for _ in 0..4096 {
-        match ctx.edge(&cur)? {
-            Some(e) if e.parent_id == SURFACES_ID => return Ok(true),
-            Some(e) => cur = e.parent_id,
-            None => return Ok(false),
-        }
-    }
-    Ok(false)
+    is_under(ctx, id, SURFACES_ID)
 }
 
 /// Every live Surface under `surfaces`, through the canvas folders, in tree order (depth first). Folders are walked
@@ -2102,39 +2086,12 @@ pub fn check_placement(v: &Value, rules: PlaceRules) -> WsResult<()> {
     }
 }
 
-/// Does the stored placement say `"auto"` anywhere?
-pub fn has_auto(placement: Option<&Value>) -> bool {
-    placement.and_then(Value::as_object).is_some_and(|o| o.values().any(|v| v.as_str() == Some("auto")))
-}
-
-/// Is `id` inside the data tree (under `data`)? Used by annotation rules and the UI's "move to" checks.
-pub fn in_data_tree(ctx: &dyn ReadCtx, id: &str) -> WsResult<bool> {
-    let mut cur = id.to_string();
-    for _ in 0..4096 {
-        if cur == DATA_ID {
-            return Ok(true);
-        }
-        match ctx.edge(&cur)? {
-            Some(e) => cur = e.parent_id,
-            None => return Ok(false),
-        }
-    }
-    Ok(false)
-}
-
 /// The Surface `id` is drawn on: the first `surface` container walking up the tree (the entity itself
 /// included). `None` outside the BlockTree.
 pub fn surface_of(ctx: &dyn ReadCtx, id: &str) -> WsResult<Option<EntityRow>> {
-    let mut cur = id.to_string();
-    for _ in 0..4096 {
-        if let Some(e) = ctx.entity(&cur)? {
-            if e.type_id == TYPE_CONTAINER && container_kind(&e) == "surface" {
-                return Ok(Some(e));
-            }
-        }
-        match ctx.edge(&cur)? {
-            Some(edge) => cur = edge.parent_id,
-            None => return Ok(None),
+    for id in ancestors(ctx, id) {
+        if let Some(e) = ctx.entity(&id?)?.filter(|e| e.type_id == TYPE_CONTAINER && container_kind(e) == "surface") {
+            return Ok(Some(e));
         }
     }
     Ok(None)

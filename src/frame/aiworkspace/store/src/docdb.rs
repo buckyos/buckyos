@@ -149,12 +149,6 @@ pub struct SqlCtx<'a> {
 }
 
 impl SqlCtx<'_> {
-    pub fn all_entity_ids(&self) -> WsResult<Vec<String>> {
-        let mut st = self.conn.prepare_cached("SELECT entity_id FROM entities ORDER BY entity_id").map_err(db_err)?;
-        let rows = st.query_map([], |r| r.get::<_, String>(0)).map_err(db_err)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)
-    }
-
     pub fn all_refs(&self) -> WsResult<Vec<RefEdge>> {
         let mut st = self.conn.prepare_cached(&format!("SELECT {REF_COLS} FROM refs")).map_err(db_err)?;
         let rows = st.query_map([], ref_row).map_err(db_err)?;

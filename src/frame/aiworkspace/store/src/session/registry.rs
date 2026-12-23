@@ -378,15 +378,6 @@ impl Sessions {
         self.with(|c| c.execute("UPDATE session_participants SET online = 0", []).map(|_| ()))
     }
 
-    /// Participants who came in through `invite_id` (its revocation takes their grants back).
-    pub fn participants_via(&self, session_id: &str, invite_id: &str) -> WsResult<Vec<String>> {
-        self.with(|c| {
-            let mut st = c.prepare("SELECT principal FROM session_participants WHERE session_id = ?1 AND via_invite = ?2")?;
-            let rows = st.query_map(params![session_id, invite_id], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>();
-            rows
-        })
-    }
-
     // ---- posts (§8: after the class) ----
 
     #[allow(clippy::too_many_arguments)]

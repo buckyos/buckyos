@@ -12,7 +12,7 @@ use crate::ext::{content_digest, EXTENSIONS_FOLDER};
 use crate::workspace::{random_id, Caller, CommitOpts, Workspace};
 use aiworkspace_core::access::{Access, Cap};
 use aiworkspace_core::theme;
-use aiworkspace_core::canonical::{obj_id_from_filename, obj_id_to_filename, parse_strict};
+use aiworkspace_core::canonical::{obj_id_from_filename, obj_id_to_filename};
 use aiworkspace_core::materialize::{load_ops, materialize_template_with_stamps, ObjectSource};
 use aiworkspace_core::model::*;
 use aiworkspace_core::naming::{self, Base, Sibling};
@@ -589,7 +589,7 @@ impl Workspace {
                 cur = edge.parent_id;
             }
         }
-        set.retain(|id| !self.under(&ctx, id, SHOWS_ID).unwrap_or(false) || id == SHOWS_ID);
+        set.retain(|id| !is_under(&ctx, id, SHOWS_ID).unwrap_or(false) || id == SHOWS_ID);
         let mut sink = crate::objects::StoreSink::new(&self.objects);
         let visible = |e: &EntityRow| Ok(set.contains(&e.entity_id));
         let owner = self.owner()?;
@@ -699,18 +699,6 @@ impl Workspace {
         }
         let files = rel.into_iter().map(|(n, b)| (format!("templates/{id}/{n}"), b)).collect();
         Ok((item, controls, files, dropped_entries))
-    }
-
-    fn under(&self, ctx: &dyn ReadCtx, id: &str, ancestor: &str) -> WsResult<bool> {
-        let mut cur = id.to_string();
-        for _ in 0..4096 {
-            match ctx.edge(&cur)? {
-                Some(e) if e.parent_id == ancestor => return Ok(true),
-                Some(e) => cur = e.parent_id,
-                None => return Ok(false),
-            }
-        }
-        Ok(false)
     }
 
     /// The first Commit of a Workspace created from a template (internal): `{{params.<k>}}` and `{{data:<pointer>}}`
@@ -1155,11 +1143,6 @@ pub fn parse_template(item: &Value, files: BTreeMap<String, Vec<u8>>) -> WsResul
     let tf = TemplateFiles { item: item.clone(), files };
     tf.content_root()?;
     Ok(tf)
-}
-
-/// What a content root is made of, read back for `load_workspace`: present in `store`.
-pub fn root_present(store: &dyn ObjectSource, root: &str) -> bool {
-    store.get_object(root).ok().and_then(|t| parse_strict(&t).ok()).is_some()
 }
 
 pub(crate) fn note_assets(style: &Value) -> impl Iterator<Item = &str> {

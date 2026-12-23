@@ -6,8 +6,8 @@
 //! Interfaces address resources by the core API's paths (R1); storage binds entity ids (`""` = the Workspace, `/`).
 
 use crate::docdb::{db_err, meta_get};
-use crate::workspace::{Caller, CallerClass, MemberMatch, Workspace, ANY_ACCOUNT_MEMBER, CONTACT_PREFIX, GROUP_PREFIX};
-use aiworkspace_core::access::{cap_name, Access, Applied, Cap, CapSet, Tier, ALL_CAPS};
+use crate::workspace::{Caller, MemberMatch, Workspace, ANY_ACCOUNT_MEMBER, CONTACT_PREFIX, GROUP_PREFIX};
+use aiworkspace_core::access::{cap_name, scope_chain, Access, Applied, Cap, CapSet, Tier, ALL_CAPS};
 use aiworkspace_core::model::{ReadCtx, ROOT_ID, SCOPE_SHARED, TYPE_WISH};
 use aiworkspace_core::{Code, Deny, WsError, WsResult};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -913,26 +913,15 @@ impl Workspace {
 
     /// The layers from `scope` up to the Workspace (nearest first).
     fn chain_of(&self, scope: &str) -> WsResult<Vec<String>> {
-        let mut out = Vec::new();
-        if !scope.is_empty() {
-            let now = self.now();
-            let ctx = self.ctx(&now);
-            if ctx.entity(scope)?.as_ref().is_some_and(aiworkspace_core::access::direct_grants_only) {
-                return Ok(vec![scope.to_string()]);
-            }
-            let mut cur = scope.to_string();
-            for _ in 0..4096 {
-                if cur != ROOT_ID {
-                    out.push(cur.clone());
-                }
-                match ctx.edge(&cur)? {
-                    Some(e) => cur = e.parent_id,
-                    None => break,
-                }
-            }
+        if scope.is_empty() {
+            return Ok(vec![String::new()]);
         }
-        out.push(String::new());
-        Ok(out)
+        let now = self.now();
+        let ctx = self.ctx(&now);
+        if ctx.entity(scope)?.as_ref().is_some_and(aiworkspace_core::access::direct_grants_only) {
+            return Ok(vec![scope.to_string()]);
+        }
+        scope_chain(&ctx, scope)
     }
 
     /// `acl.query { by: entity | subject | explain | canvas | all, … }` (§4.4, R3). `principal`: for `subject` and `explain` about
@@ -1120,17 +1109,7 @@ impl Workspace {
         }
         let chain_from = |parent: &str| -> WsResult<Vec<String>> {
             let mut out = vec![entity_id.to_string()];
-            let mut cur = parent.to_string();
-            for _ in 0..4096 {
-                if cur != ROOT_ID {
-                    out.push(cur.clone());
-                }
-                match ctx.edge(&cur)? {
-                    Some(e) => cur = e.parent_id,
-                    None => break,
-                }
-            }
-            out.push(String::new());
+            out.extend(scope_chain(ctx, parent)?);
             Ok(out)
         };
         let (before, after) = (chain_from(old_parent)?, chain_from(new_parent)?);
@@ -1275,10 +1254,5 @@ impl Workspace {
             None => access.ws_caps,
         };
         Ok(ALL_CAPS.iter().filter(|(c, _)| caps.has(*c)).map(|(_, n)| *n).collect())
-    }
-
-    /// Whether `caller` is an account or External that a judgment could name (for `acl.members` of entries).
-    pub fn is_person(caller: &Caller) -> bool {
-        matches!(caller.class, CallerClass::Account { .. } | CallerClass::External { .. } | CallerClass::Guest)
     }
 }

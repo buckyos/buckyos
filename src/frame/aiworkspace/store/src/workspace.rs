@@ -268,10 +268,6 @@ impl Caller {
     }
 }
 
-pub fn is_guest_principal(principal: &str) -> bool {
-    principal.starts_with(GUEST_PREFIX)
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailAt {
     BeforeTxn,
@@ -570,10 +566,6 @@ fn usage_delta(tx: &Connection, changes: &Changes) -> WsResult<(i64, i64)> {
         }
     }
     Ok((delta, assets))
-}
-
-pub fn err_json(e: &WsError) -> Value {
-    json!({ "ok": false, "error": e.to_json() })
 }
 
 /// Every entity without a name gets the name the rule gives (in tree order), in one transaction. Not a Commit: no
@@ -971,7 +963,7 @@ impl Workspace {
         let ops: Vec<Value> = ids.iter().map(|id| json!({ "op": "entity.purge", "entity_id": id })).collect();
         let req = json!({ "protocol_version": PROTOCOL_VERSION, "workspace_id": self.workspace_id, "epoch": self.epoch,
                           "idempotency_key": format!("purge/{}", random_id("")), "session_id": session_id, "message": "purge deleted entities", "operations": ops });
-        let opts = CommitOpts { internal: true, import: false, undoes: None, as_principal: None, maintenance: true, as_source: false, as_build: false, as_session: false, authorize_as: None, attribution: None, commit_id: None, import_trust_needs_manage: false };
+        let opts = CommitOpts { internal: true, maintenance: true, ..CommitOpts::default() };
         let r = self.commit(&req, caller, &opts);
         if r["status"] != json!("accepted") {
             return Err(WsError::new(Code::InvalidOperation, "purge was not accepted").with_data(r));
@@ -1890,7 +1882,7 @@ impl Workspace {
                     "idempotency_key": idem, "session_id": req.get("session_id").cloned().unwrap_or(Value::Null),
                     "origin": "human", "message": format!("undo {target}"), "operations": ops })
         };
-        let opts = CommitOpts { internal: true, import: false, undoes: Some(target.to_string()), as_principal: None, maintenance: false, as_source: false, as_build: false, as_session: false, authorize_as: None, attribution: None, commit_id: None, import_trust_needs_manage: false };
+        let opts = CommitOpts { internal: true, undoes: Some(target.to_string()), ..CommitOpts::default() };
         // applicability is the ordinary pipeline: every inverse carries `expect: { rev: S }`
         let whole = build(&inverse);
         let failure = match self.commit_inner(&whole, caller, &opts, false) {

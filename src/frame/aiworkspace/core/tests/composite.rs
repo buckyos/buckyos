@@ -84,7 +84,7 @@ fn composite_definitions_keep_their_shape() {
     let d = &ws.store.entities["d-board"];
     assert_eq!(d.payload["kind"], "composite");
     let mut env = json!({});
-    aiworkspace_core::read::outline_extras(&mut env, d);
+    aiworkspace_core::read::outline_extras(&mut env, &d.type_id, &d.payload);
     assert_eq!(env["deps"], json!(["did:bns:alice#card"]), "the outline names what it builds on");
     assert_eq!(env["composition"]["layout"]["algorithm"], "stack", "instances are laid out from the outline alone");
     assert_eq!(env["config_defaults"], json!({}));

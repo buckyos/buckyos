@@ -59,10 +59,10 @@ fn a_frame_holds_its_two_bands_and_their_blocks() {
     let pf = &ws.store.entities["pf"];
     assert_eq!(pf.payload["layout"], json!({ "mode": "free" }), "the layout is implied by the kind");
     let mut env = json!({ "kind": "pdf-frame" });
-    aiworkspace_core::read::outline_extras(&mut env, pf);
+    aiworkspace_core::read::outline_extras(&mut env, &pf.type_id, &pf.payload);
     assert_eq!(env["config"]["page"], "A", "the outline carries the config (the clients lay the frame out from it)");
     let mut env = json!({ "kind": "group" });
-    aiworkspace_core::read::outline_extras(&mut env, &ws.store.entities["pf-h"]);
+    aiworkspace_core::read::outline_extras(&mut env, &ws.store.entities["pf-h"].type_id, &ws.store.entities["pf-h"].payload);
     assert_eq!(env["slot"], "header");
     // a custom shape, bands of 0
     let rev = ws.store.entities["pf"].key_rev("config");

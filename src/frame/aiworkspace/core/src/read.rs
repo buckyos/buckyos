@@ -299,10 +299,10 @@ pub fn list_annotations(ctx: &dyn ReadCtx, access: &Access, targets: &[String], 
 /// Outline decoration shared by the service and the replica: enough of the content to draw the two
 /// trees without N further reads (container kind / layout / system role, a Block's renderer, source
 /// and definition, a wish's executor).
-pub fn outline_extras(env: &mut Value, e: &EntityRow) {
-    env["title"] = e.payload.get("title").cloned().unwrap_or(Value::Null);
+pub fn outline_extras(env: &mut Value, type_id: &str, payload: &JsonMap) {
+    env["title"] = payload.get("title").cloned().unwrap_or(Value::Null);
     // a sourced entity (D12): where it comes from and whether it follows or is pinned; content is read-only
-    if let Some(s) = e.payload.get("source").filter(|s| s.is_object()) {
+    if let Some(s) = payload.get("source").filter(|s| s.is_object()) {
         env["source"] = json!({ "kind": s["kind"], "mode": s.get("mode").cloned().unwrap_or(json!("live")), "url": s.get("url").cloned().unwrap_or(Value::Null),
                                 "workspace_id": s.get("workspace_id").cloned().unwrap_or(Value::Null), "entity_id": s.get("entity_id").cloned().unwrap_or(Value::Null),
                                 "zone": s.get("zone").cloned().unwrap_or(Value::Null), "refresh": s.get("refresh").cloned().unwrap_or(Value::Null), "auth_mode": s.get("auth_mode").cloned().unwrap_or(json!("none")) });
@@ -313,32 +313,32 @@ pub fn outline_extras(env: &mut Value, e: &EntityRow) {
         }
     }
     // the events an instance binds (扩展控件 P2): the canvas marks them, an Agent finds them without reading the Block
-    if let Some(on) = e.payload.get("on").and_then(Value::as_object).filter(|_| matches!(e.type_id.as_str(), TYPE_CELL | TYPE_CONTAINER)) {
+    if let Some(on) = payload.get("on").and_then(Value::as_object).filter(|_| matches!(type_id, TYPE_CELL | TYPE_CONTAINER)) {
         env["on_events"] = json!(on.keys().collect::<Vec<_>>());
     }
-    match e.type_id.as_str() {
+    match type_id {
         TYPE_CONTAINER => {
-            env["kind"] = e.payload.get("kind").cloned().unwrap_or(Value::Null);
-            env["layout"] = e.payload.get("layout").cloned().unwrap_or(Value::Null);
+            env["kind"] = payload.get("kind").cloned().unwrap_or(Value::Null);
+            env["layout"] = payload.get("layout").cloned().unwrap_or(Value::Null);
             for k in ["system", "surface_id", "content_folder_id", "icon", "locked"] {
-                if let Some(v) = e.payload.get(k) {
+                if let Some(v) = payload.get(k) {
                     env[k] = v.clone();
                 }
             }
             // a control's attributes drive its layout, computed from the outline alone (脑图方案 §5.4); a composite
             // names its definition, and a Block container inside one its slot (扩展控件 P1)
             if env["kind"].as_str().is_some_and(types::is_control_kind) {
-                if let Some(c) = e.payload.get("config") {
+                if let Some(c) = payload.get("config") {
                     env["config"] = c.clone();
                 }
             }
-            if let Some(d) = e.payload.get("def_ref").and_then(|r| r.get("entity_id")) {
+            if let Some(d) = payload.get("def_ref").and_then(|r| r.get("entity_id")) {
                 env["def_id"] = d.clone();
             }
             // a data control projects the tables it binds, a composite its projections' data (控件机制 TODO G2, G13):
             // their ids, by binding name (a list for a `many` binding)
             if env["kind"].as_str().is_some_and(|k| types::is_data_control(k) || k == types::COMPOSITE) {
-                if let Some(b) = e.payload.get("bindings").and_then(Value::as_object) {
+                if let Some(b) = payload.get("bindings").and_then(Value::as_object) {
                     let ids: Map<String, Value> = b
                         .iter()
                         .filter_map(|(k, v)| match v {
@@ -362,24 +362,24 @@ pub fn outline_extras(env: &mut Value, e: &EntityRow) {
                     }
                 }
             }
-            if let Some(v) = e.payload.get("slot") {
+            if let Some(v) = payload.get("slot") {
                 env["slot"] = v.clone();
             }
         }
         TYPE_CELL => {
-            env["view_type"] = e.payload.get("view").and_then(|v| v.get("type")).cloned().unwrap_or(Value::Null);
-            env["view_version"] = e.payload.get("view").and_then(|v| v.get("version")).cloned().unwrap_or(Value::Null);
-            env["source_id"] = e.payload.get("source_ref").and_then(|r| r.get("entity_id")).cloned().unwrap_or(Value::Null);
-            env["def_id"] = e.payload.get("def_ref").and_then(|r| r.get("entity_id")).cloned().unwrap_or(Value::Null);
-            if let Some(v) = e.payload.get("locked") {
+            env["view_type"] = payload.get("view").and_then(|v| v.get("type")).cloned().unwrap_or(Value::Null);
+            env["view_version"] = payload.get("view").and_then(|v| v.get("version")).cloned().unwrap_or(Value::Null);
+            env["source_id"] = payload.get("source_ref").and_then(|r| r.get("entity_id")).cloned().unwrap_or(Value::Null);
+            env["def_id"] = payload.get("def_ref").and_then(|r| r.get("entity_id")).cloned().unwrap_or(Value::Null);
+            if let Some(v) = payload.get("locked") {
                 env["locked"] = v.clone();
             }
             // a Block's role inside its control (R22), and the layout hints of a mind map node (its side under a
             // two-sided root, its branch colour): the layout reads the outline only
-            if let Some(v) = e.payload.get("slot") {
+            if let Some(v) = payload.get("slot") {
                 env["slot"] = v.clone();
             }
-            let config = e.payload.get("config");
+            let config = payload.get("config");
             if matches!(env["view_type"].as_str(), Some("mindnode" | "label")) {
                 if let Some(config) = config.and_then(Value::as_object) {
                     let appearance: serde_json::Map<_, _> = types::label_appearance_keys().iter().filter_map(|key| {
@@ -398,89 +398,89 @@ pub fn outline_extras(env: &mut Value, e: &EntityRow) {
                 env["branch_color"] = color.clone();
             }
             // what a show needs before reading any content: which Blocks may be operated on stage (third phase §10.2)
-            if e.payload.get("presentation").and_then(|p| p.get("live")) == Some(&json!(true)) {
+            if payload.get("presentation").and_then(|p| p.get("live")) == Some(&json!(true)) {
                 env["live"] = json!(true);
             }
             // the geometry a canvas needs to draw a line (连接线方案 §9.2); appearance stays in `config`
-            if types::is_connector(&e.type_id, &e.payload) {
-                let mut c = json!({ "start": e.payload.get("start").cloned().unwrap_or(Value::Null),
-                                    "end": e.payload.get("end").cloned().unwrap_or(Value::Null) });
+            if types::is_connector(type_id, payload) {
+                let mut c = json!({ "start": payload.get("start").cloned().unwrap_or(Value::Null),
+                                    "end": payload.get("end").cloned().unwrap_or(Value::Null) });
                 for k in ["flip", "route", "controls", "label"] {
-                    if let Some(v) = e.payload.get(k) {
+                    if let Some(v) = payload.get(k) {
                         c[k] = v.clone();
                     }
                 }
                 env["connector"] = c;
             }
             // the logical stroke a pen segment belongs to: its segments are selected, erased and copied together
-            if let Some(stroke) = types::ink_stroke(&e.payload) {
+            if let Some(stroke) = types::ink_stroke(payload) {
                 env["ink_stroke"] = json!(stroke);
             }
         }
         TYPE_WISH => {
-            env["executor"] = e.payload.get("executor").cloned().unwrap_or(Value::Null);
-            env["output_mode"] = e.payload.get("output_mode").cloned().unwrap_or(Value::Null);
+            env["executor"] = payload.get("executor").cloned().unwrap_or(Value::Null);
+            env["output_mode"] = payload.get("output_mode").cloned().unwrap_or(Value::Null);
         }
         TYPE_BLOCK_DEF => {
-            env["def_id"] = e.payload.get("def_id").cloned().unwrap_or(Value::Null);
-            env["def_kind"] = e.payload.get("kind").cloned().unwrap_or(Value::Null);
+            env["def_id"] = payload.get("def_id").cloned().unwrap_or(Value::Null);
+            env["def_kind"] = payload.get("kind").cloned().unwrap_or(Value::Null);
             // the control identity, for the catalogue and deduplication (扩展控件 P0)
-            if let Some(ident) = e.payload.get("ident").and_then(|i| types::ident_string(i).ok()) {
+            if let Some(ident) = payload.get("ident").and_then(|i| types::ident_string(i).ok()) {
                 env["ident"] = json!(ident);
             }
             for (key, out) in [("manifest_version", "manifest_version"), ("version", "def_version")] {
-                if let Some(v) = e.payload.get(key) {
+                if let Some(v) = payload.get(key) {
                     env[out] = v.clone();
                 }
             }
-            if let Some(pkg) = e.payload.get("provenance").and_then(|p| p.get("pkg_id")) {
+            if let Some(pkg) = payload.get("provenance").and_then(|p| p.get("pkg_id")) {
                 env["provenance_pkg"] = pkg.clone();
             }
-            if let Some(dir) = e.payload.get("source_dir").and_then(|d| d.get("entity_id")) {
+            if let Some(dir) = payload.get("source_dir").and_then(|d| d.get("entity_id")) {
                 env["source_dir_id"] = dir.clone();
             }
-            if let Some(ev) = e.payload.get("events").and_then(Value::as_object) {
+            if let Some(ev) = payload.get("events").and_then(Value::as_object) {
                 env["def_events"] = json!(ev.keys().collect::<Vec<_>>());
             }
             // what it builds on (P1, Q16): the identities, for the catalogue and exports
-            if let Some(deps) = e.payload.get("deps").and_then(Value::as_array) {
+            if let Some(deps) = payload.get("deps").and_then(Value::as_array) {
                 env["deps"] = json!(deps.iter().filter_map(|d| d.get("ident").cloned()).collect::<Vec<_>>());
             }
             // a composite's instances are laid out from the outline alone: its composition and the defaults its
             // `{{config.<key>}}` placeholders fall back to
-            if e.payload.get("kind").and_then(Value::as_str) == Some(types::COMPOSITE) {
-                if let Some(c) = e.payload.get("composition") {
+            if payload.get("kind").and_then(Value::as_str) == Some(types::COMPOSITE) {
+                if let Some(c) = payload.get("composition") {
                     env["composition"] = c.clone();
                 }
-                let defaults: Map<String, Value> = e.payload.get("config_schema").and_then(|s| s.get("properties")).and_then(Value::as_object).into_iter().flatten()
+                let defaults: Map<String, Value> = payload.get("config_schema").and_then(|s| s.get("properties")).and_then(Value::as_object).into_iter().flatten()
                     .filter_map(|(k, p)| p.get("default").map(|d| (k.clone(), d.clone()))).collect();
                 env["config_defaults"] = Value::Object(defaults);
                 // its declared actions (manifest 4, 控件机制 TODO H2): offered on the instance's toolbar
-                if let Some(a) = e.payload.get("actions").filter(|a| a.is_array()) {
+                if let Some(a) = payload.get("actions").filter(|a| a.is_array()) {
                     env["def_actions"] = a.clone();
                 }
             }
         }
         TYPE_ANNOTATION => {
-            env["target_id"] = e.payload.get("target").and_then(|t| t.get("entity_id")).cloned().unwrap_or(Value::Null);
-            env["annotation_kind"] = e.payload.get("kind").cloned().unwrap_or(Value::Null);
+            env["target_id"] = payload.get("target").and_then(|t| t.get("entity_id")).cloned().unwrap_or(Value::Null);
+            env["annotation_kind"] = payload.get("kind").cloned().unwrap_or(Value::Null);
         }
         TYPE_ASSET => {
-            env["media_type"] = e.payload.get("media_type").cloned().unwrap_or(Value::Null);
+            env["media_type"] = payload.get("media_type").cloned().unwrap_or(Value::Null);
         }
         // enough to draw a Viewport's frame and list the paths; steps, notes and captions are read with `doc.read`
         TYPE_VIEWPORT => {
             env["viewport"] = json!({
-                "surface_id": e.payload.get("surface_ref").and_then(|r| r.get("entity_id")).cloned().unwrap_or(Value::Null),
-                "center": e.payload.get("center").cloned().unwrap_or(Value::Null),
-                "zoom": e.payload.get("zoom").cloned().unwrap_or(Value::Null),
+                "surface_id": payload.get("surface_ref").and_then(|r| r.get("entity_id")).cloned().unwrap_or(Value::Null),
+                "center": payload.get("center").cloned().unwrap_or(Value::Null),
+                "zoom": payload.get("zoom").cloned().unwrap_or(Value::Null),
             });
         }
         TYPE_SHOW_PATH => {
             env["show_path"] = json!({
-                "purpose": e.payload.get("purpose").cloned().unwrap_or(Value::Null),
-                "stage": e.payload.get("stage").cloned().unwrap_or(Value::Null),
-                "steps": e.payload.get("steps").and_then(Value::as_array).map_or(0, Vec::len),
+                "purpose": payload.get("purpose").cloned().unwrap_or(Value::Null),
+                "stage": payload.get("stage").cloned().unwrap_or(Value::Null),
+                "steps": payload.get("steps").and_then(Value::as_array).map_or(0, Vec::len),
             });
         }
         _ => {}
@@ -514,11 +514,9 @@ pub fn outline(ctx: &dyn ReadCtx, access: &Access) -> WsResult<Vec<Value>> {
         Some(layers) => {
             let mut up = BTreeSet::new();
             for layer in layers {
-                let mut cur = layer;
-                for _ in 0..4096 {
-                    match ctx.edge(&cur)? {
-                        Some(edge) if up.insert(edge.parent_id.clone()) => cur = edge.parent_id,
-                        _ => break,
+                for id in ancestors(ctx, &layer).skip(1) {
+                    if !up.insert(id?) {
+                        break;
                     }
                 }
             }
@@ -549,7 +547,7 @@ pub fn outline(ctx: &dyn ReadCtx, access: &Access) -> WsResult<Vec<Value>> {
         }
         if access.can_read_cached(ctx, &e, Some(&mut photos))? {
             let mut env = envelope(ctx, access, &e)?;
-            outline_extras(&mut env, &e);
+            outline_extras(&mut env, &e.type_id, &e.payload);
             out.push(env);
         } else if reach.as_ref().is_none_or(|r| r.contains(&id)) {
             stack.push(Step::Leave(out.len()));
@@ -559,20 +557,6 @@ pub fn outline(ctx: &dyn ReadCtx, access: &Access) -> WsResult<Vec<Value>> {
         }
         for edge in ctx.children(&id)?.into_iter().rev() {
             stack.push(Step::Visit(edge.child_id));
-        }
-    }
-    Ok(out)
-}
-
-/// Child envelopes (no content) of a container, in sibling order.
-pub fn list_children(ctx: &dyn ReadCtx, access: &Access, parent_id: &str, include_deleted: bool) -> WsResult<Vec<Value>> {
-    readable_entity(ctx, access, parent_id)?;
-    let mut out = Vec::new();
-    for edge in ctx.children(parent_id)? {
-        if let Some(e) = ctx.entity(&edge.child_id)? {
-            if (e.alive() || include_deleted) && access.can_read(ctx, &e)? {
-                out.push(envelope(ctx, access, &e)?);
-            }
         }
     }
     Ok(out)

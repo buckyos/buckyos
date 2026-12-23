@@ -1555,23 +1555,6 @@ impl Workspace {
         self.ctx(&now).entity(id)?.filter(|d| d.alive() && d.type_id == TYPE_BLOCK_DEF).ok_or_else(|| WsError::not_found(format!("definition {id} not found")))
     }
 
-    /// Cells and composite containers that use a definition (its instances).
-    pub fn ext_instances(&self, def_id: &str) -> WsResult<Vec<Value>> {
-        let now = self.now();
-        let ctx = self.ctx(&now);
-        let mut out = Vec::new();
-        for r in ctx.refs_to(def_id)? {
-            if r.kind != "def" {
-                continue;
-            }
-            if let Some(c) = ctx.entity(&r.src_entity_id)?.filter(|c| c.alive() && (c.type_id == TYPE_CELL || c.type_id == TYPE_CONTAINER)) {
-                let parent = ctx.edge(&c.entity_id)?.map(|e| e.parent_id);
-                out.push(json!({ "entity_id": c.entity_id, "title": c.payload.get("title"), "parent_id": parent }));
-            }
-        }
-        Ok(out)
-    }
-
     /// The instances of `def` under its new contract `new` (P2, Q30): the migration's writes — one `entity.set_props` per
     /// key (`config`, `bindings`, `on` ← `events`), one `tree.move { slot }` per child of a renamed or moved slot — and,
     /// for each instance that still does not fit, an error diagnostic naming it. Answers `(ops, plan, diagnostics)`.

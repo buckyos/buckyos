@@ -69,11 +69,6 @@ pub struct FieldColumns {
     pub rel: Option<String>,
 }
 
-/// The columns of a table's live fields, in field order (a table without a base date).
-pub fn field_columns(fields: &[FieldRow]) -> Vec<FieldColumns> {
-    field_columns_in(fields, false)
-}
-
 /// The columns of a table's live fields, in field order; `relative`: the table has a base date.
 pub fn field_columns_in(fields: &[FieldRow], relative: bool) -> Vec<FieldColumns> {
     fields

@@ -238,7 +238,7 @@ fn builtin_contacts_has_a_closed_descriptor_on_local_tables() {
     let data = &meta::meta(&ws.store, &full(), &e, None).unwrap()["data"];
     assert_eq!(data["source"]["provider"], "contacts");
     let mut outline = json!({});
-    aiworkspace_core::read::outline_extras(&mut outline, &e);
+    aiworkspace_core::read::outline_extras(&mut outline, &e.type_id, &e.payload);
     assert_eq!(outline["source"]["provider"], "contacts");
     assert_eq!(data["state"], "pending");
     assert_eq!(data["write"], "refresh");

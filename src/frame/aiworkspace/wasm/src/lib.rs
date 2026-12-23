@@ -8,7 +8,7 @@
 use aiworkspace_core::access::Access;
 use aiworkspace_core::canonical;
 use aiworkspace_core::model::BlockIndex;
-use aiworkspace_core::replica::{dump_rows, load_rows, Replica as CoreReplica};
+use aiworkspace_core::replica::{load_rows, Replica as CoreReplica};
 use aiworkspace_core::richtext;
 use aiworkspace_core::value::FieldDef;
 use aiworkspace_core::{read, WsError};
@@ -37,6 +37,16 @@ fn live_field_defs(fields_json: &str) -> Result<Vec<FieldDef>, JsError> {
         }
         FieldDef::from_value(field).map_err(fail)
     }).collect()
+}
+
+/// What the outline adds to an entity's envelope, from its type and payload (core `read::outline_extras`).
+#[wasm_bindgen]
+pub fn outline_extras(type_id: &str, payload_json: &str) -> Result<String, JsError> {
+    let payload = parse(payload_json)?;
+    let payload = payload.as_object().ok_or_else(|| fail(WsError::invalid_op("payload must be an object")))?;
+    let mut env = json!({});
+    read::outline_extras(&mut env, type_id, payload);
+    Ok(env.to_string())
 }
 
 #[wasm_bindgen]
@@ -76,11 +86,6 @@ pub fn view_sql(table: &str, fields_json: &str, view_json: &str, projection: &st
     };
     let v = compile_view(&ident(table), &rows, &ViewDef::of_params(&parse(view_json)?), projection).map_err(fail)?;
     Ok(json!({ "sql": v.sql, "params": v.params, "count_sql": v.count_sql, "group_sql": v.group_sql, "diagnostics": v.diagnostics }).to_string())
-}
-
-#[wasm_bindgen]
-pub fn core_version() -> String {
-    format!("{} (loro {})", env!("CARGO_PKG_VERSION"), richtext::engine_version())
 }
 
 /// RFC 8785 text of a JSON value, after the strict pre-checks (V01).
@@ -207,21 +212,6 @@ pub fn richtext_canonicalize(ast_json: &str) -> Result<String, JsError> {
     richtext::canonicalize(&parse(ast_json)?).map(|v| v.to_string()).map_err(fail)
 }
 
-/// Decode a Loro snapshot (optionally followed by updates) into the canonical AST.
-#[wasm_bindgen]
-pub fn richtext_decode(snapshot: &[u8]) -> Result<String, JsError> {
-    let doc = richtext::load_doc(snapshot, std::iter::empty()).map_err(fail)?;
-    richtext::decode_ast(&doc).map(|v| v.to_string()).map_err(fail)
-}
-
-/// Build a new-lineage document from an AST (offline creation); returns the snapshot bytes.
-#[wasm_bindgen]
-pub fn richtext_build(ast_json: &str, peer: f64) -> Result<Vec<u8>, JsError> {
-    let ast = richtext::canonicalize(&parse(ast_json)?).map_err(fail)?;
-    let doc = richtext::build_doc(&ast, peer as u64).map_err(fail)?;
-    richtext::export_snapshot(&doc).map_err(fail)
-}
-
 /// Block index (`{ block_id: { parent, node_type, hash, struct_rev } }`) of a canonical AST.
 #[wasm_bindgen]
 pub fn richtext_block_index(ast_json: &str) -> Result<String, JsError> {
@@ -267,13 +257,6 @@ pub fn richtext_to_markdown(ast_json: &str) -> Result<String, JsError> {
     Ok(aiworkspace_core::markdown::from_richtext(&parse(ast_json)?))
 }
 
-/// Configuration digest of a wish payload (results record it; §4.3).
-#[wasm_bindgen]
-pub fn wish_config_digest(payload_json: &str) -> Result<String, JsError> {
-    let p = parse(payload_json)?;
-    Ok(aiworkspace_core::wish::config_digest(p.as_object().ok_or_else(|| JsError::new("payload must be an object"))?))
-}
-
 /// Whether a wish payload must be analysed before it can execute (§4.1).
 /// The main state and next action of a wish (PRD §5.8, 许愿格交互升级 §2.6): `freshness_json` is its freshness, `runs_json`
 /// what the page knows of its runs (`{ active?: { stage, state }, last_failed?: { stage, error } }`).
@@ -282,12 +265,6 @@ pub fn wish_main_status(freshness_json: &str, runs_json: &str) -> Result<String,
     let f: serde_json::Value = serde_json::from_str(freshness_json).map_err(|e| JsError::new(&e.to_string()))?;
     let r: serde_json::Value = serde_json::from_str(runs_json).map_err(|e| JsError::new(&e.to_string()))?;
     Ok(aiworkspace_core::freshness::main_status(&f, &r).to_string())
-}
-
-#[wasm_bindgen]
-pub fn wish_needs_analysis(payload_json: &str) -> Result<bool, JsError> {
-    let p = parse(payload_json)?;
-    Ok(aiworkspace_core::wish::needs_analysis(p.as_object().ok_or_else(|| JsError::new("payload must be an object"))?))
 }
 
 /// The reader's zones: a time without a zone of its own is the wall clock of the zone the query names, the browser's
@@ -485,11 +462,6 @@ impl Replica {
 
     pub fn pending(&self) -> String {
         self.inner.pending_json().to_string()
-    }
-
-    /// Rows of the confirmed layer, to persist after it advanced.
-    pub fn confirmed_rows(&self) -> Result<String, JsError> {
-        dump_rows(&self.inner.confirmed).map(|v| v.to_string()).map_err(fail)
     }
 
     /// Rows of the confirmed layer changed by `apply_remote` since the last call (upserts by

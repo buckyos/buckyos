@@ -124,19 +124,6 @@ impl ReadSet {
             self.labels.entry(k.clone()).or_insert_with(|| v.clone());
         }
     }
-
-    pub fn from_inputs(inputs: &[Value]) -> ReadSet {
-        let mut r = ReadSet::default();
-        for v in inputs {
-            let id = v["entity_id"].as_str().unwrap_or("");
-            let mut v = v.clone();
-            if let Some(l) = v.as_object_mut().and_then(|o| o.remove("label")) {
-                r.labels.insert(id.to_string(), l.as_str().unwrap_or("").to_string());
-            }
-            r.cells.insert(sel_key(id, &v.get("selector").cloned()), v);
-        }
-        r
-    }
 }
 
 /// The recorded inputs a wish's write is guarded by: all but the data sources (B7-2). A source refreshed while the run ran

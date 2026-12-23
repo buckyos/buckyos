@@ -491,6 +491,32 @@ pub trait ReadCtx {
     }
 }
 
+/// `id` and what it is under, nearest first, read as it goes. It ends at the root, or after 4096 steps in a damaged
+/// tree that runs in a circle.
+pub fn ancestors<'a>(ctx: &'a dyn ReadCtx, id: &str) -> impl Iterator<Item = WsResult<String>> + 'a {
+    let (mut start, mut at) = (Some(id.to_string()), None::<String>);
+    (0..4096).map_while(move |_| {
+        at = match &at {
+            None => start.take(),
+            Some(child) => match ctx.edge(child) {
+                Ok(edge) => edge.map(|e| e.parent_id),
+                Err(e) => return Some(Err(e)),
+            },
+        };
+        at.clone().map(Ok)
+    })
+}
+
+/// Is `id` somewhere below `ancestor`?
+pub fn is_under(ctx: &dyn ReadCtx, id: &str, ancestor: &str) -> WsResult<bool> {
+    for up in ancestors(ctx, id).skip(1) {
+        if up? == ancestor {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// What values of a unique field are compared by: a number as the float it is, the rest by their JSON text.
 pub fn value_key(v: &Value) -> String {
     v.as_f64().map_or_else(|| v.to_string(), |f| f.to_string())

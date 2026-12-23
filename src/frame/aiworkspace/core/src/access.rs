@@ -6,7 +6,7 @@
 //! record level grants.
 
 use crate::error::{WsError, WsResult};
-use crate::model::{EntityRow, JsonMap, ReadCtx, ROOT_ID, SCOPE_PRESENTER, SCOPE_SHARED, TYPE_ANNOTATION, TYPE_CELL, TYPE_DIR};
+use crate::model::{ancestors, EntityRow, JsonMap, ReadCtx, ROOT_ID, SCOPE_PRESENTER, SCOPE_SHARED, TYPE_ANNOTATION, TYPE_CELL, TYPE_DIR};
 use crate::types::annotation_author;
 use crate::value::{reference_entity_id, reference_is_local};
 use serde_json::{json, Value};
@@ -183,6 +183,14 @@ pub(crate) fn read_hinge(e: &EntityRow) -> Option<&str> {
     e.payload.get("target").filter(|_| hinged).and_then(reference_entity_id)
 }
 
+/// The scopes from `entity_id` up to the Workspace: the entity, each ancestor, `""`. The root entity is the Workspace
+/// itself.
+pub fn scope_chain(ctx: &dyn ReadCtx, entity_id: &str) -> WsResult<Vec<String>> {
+    let mut out: Vec<String> = ancestors(ctx, entity_id).filter(|id| !matches!(id, Ok(id) if id == ROOT_ID)).collect::<WsResult<_>>()?;
+    out.push(String::new());
+    Ok(out)
+}
+
 impl Access {
     /// Everything: the owner, or the service's own reads.
     pub fn full(principal: &str) -> Access {
@@ -263,25 +271,12 @@ impl Access {
         Some(out)
     }
 
-    /// The layers from `entity_id` up to the Workspace: the entity, each ancestor, `""`. The root entity is the
-    /// Workspace itself.
+    /// The layers that count for `entity_id`: [`scope_chain`], or the Workspace alone when nothing else has entries.
     fn chain(&self, ctx: &dyn ReadCtx, entity_id: &str) -> WsResult<Vec<String>> {
-        let mut out = Vec::new();
-        let scoped = self.layers.keys().any(|k| !k.is_empty());
-        if scoped {
-            let mut cur = entity_id.to_string();
-            for _ in 0..4096 {
-                if cur != ROOT_ID {
-                    out.push(cur.clone());
-                }
-                match ctx.edge(&cur)? {
-                    Some(e) => cur = e.parent_id,
-                    None => break,
-                }
-            }
+        if self.layers.keys().all(|k| k.is_empty()) {
+            return Ok(vec![String::new()]);
         }
-        out.push(String::new());
-        Ok(out)
+        scope_chain(ctx, entity_id)
     }
 
     /// Decide every capability along `scopes` (nearest first). `explain` collects the deciding entries.
@@ -397,19 +392,7 @@ impl Access {
             Some(id) if private => (vec![id.to_string()], false),
             Some(id) => {
                 let creator = self.has_creator && ctx.entity(id)?.is_some_and(|e| e.created_by.as_deref() == Some(self.principal.as_str()));
-                let mut chain = Vec::new();
-                let mut cur = id.to_string();
-                for _ in 0..4096 {
-                    if cur != ROOT_ID {
-                        chain.push(cur.clone());
-                    }
-                    match ctx.edge(&cur)? {
-                        Some(e) => cur = e.parent_id,
-                        None => break,
-                    }
-                }
-                chain.push(String::new());
-                (chain, creator)
+                (self.chain(ctx, id)?, creator)
             }
             None => (vec![String::new()], false),
         };

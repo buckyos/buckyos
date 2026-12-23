@@ -11,7 +11,7 @@ use aiworkspace_core::canonical::{canonical_json, sha256_hex};
 use aiworkspace_core::access::Cap;
 use aiworkspace_core::id::check_idempotency_key;
 use aiworkspace_core::value::format_utc_ms;
-use aiworkspace_core::model::{ReadCtx, PROTOCOL_VERSION};
+use aiworkspace_core::model::{ancestors, ReadCtx, PROTOCOL_VERSION};
 use aiworkspace_core::{Code, WsError, WsResult};
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
@@ -263,16 +263,6 @@ impl Workspace {
         ids.iter().map(|id| self.wish_row(id)).collect()
     }
 
-    /// Runs some worker should own (restart reconciliation).
-    pub fn wish_runs_active(&self) -> WsResult<Vec<Value>> {
-        let mut st = self
-            .local
-            .prepare("SELECT run_id FROM runs WHERE program = ?1 AND state IN ('queued','snapshotting','running','validating','applying')")
-            .map_err(db_err)?;
-        let ids: Vec<String> = st.query_map(params![PROGRAM_XLLM], |r| r.get(0)).map_err(db_err)?.collect::<rusqlite::Result<_>>().map_err(db_err)?;
-        ids.iter().map(|id| self.wish_row(id)).collect()
-    }
-
     /// Write what a stage produced (许愿格交互升级 §3.3): one ordinary Commit written as the run (origin `program`),
     /// authorized as `identity` (its macro identity, 权限需求 R28) with who triggered and executed it (R31), guarded by
     /// the plan's preconditions, idempotent by run, in the session the run was started from (`params.session_id`: the write
@@ -386,14 +376,9 @@ impl Workspace {
             if exact.contains(id) {
                 return Ok(true);
             }
-            let mut cur = id.to_string();
-            for _ in 0..4096 {
-                if allowed.contains(&cur) {
+            for up in ancestors(&ctx, id) {
+                if allowed.contains(&up?) {
                     return Ok(true);
-                }
-                match ctx.edge(&cur)? {
-                    Some(e) => cur = e.parent_id,
-                    None => return Ok(false),
                 }
             }
             Ok(false)

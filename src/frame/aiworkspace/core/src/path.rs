@@ -207,20 +207,20 @@ pub fn path_of(ctx: &dyn ReadCtx, access: &Access, id: &str) -> WsResult<String>
     }
     let mut segs: Vec<String> = Vec::new();
     let mut cur = ctx.entity(id)?.ok_or_else(|| not_found(&format!("entity {id}")))?;
-    for _ in 0..4096 {
-        let Some(edge) = ctx.edge(&cur.entity_id)? else { break };
-        let parent = ctx.entity(&edge.parent_id)?;
+    for parent_id in ancestors(ctx, id).skip(1) {
+        let parent_id = parent_id?;
+        let parent = ctx.entity(&parent_id)?;
         let parent_ok = match &parent {
             Some(p) => p.alive() && access.can_read(ctx, p)?,
             None => false,
         };
-        if !parent_ok || !named_step(ctx, access, &cur, &edge.parent_id)? {
+        if !parent_ok || !named_step(ctx, access, &cur, &parent_id)? {
             segs.reverse();
             let tail = if segs.is_empty() { String::new() } else { format!("/{}", segs.join("/")) };
             return Ok(format!("~{}{tail}", cur.entity_id));
         }
         segs.push(cur.name.clone().unwrap_or_default());
-        if edge.parent_id == ROOT_ID {
+        if parent_id == ROOT_ID {
             break;
         }
         cur = parent.expect("checked above");

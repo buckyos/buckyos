@@ -294,11 +294,6 @@ pub fn text_query(ctx: &dyn ReadCtx, access: &Access, params: &Value, head_seq: 
     Ok(out)
 }
 
-/// The same matching over the text of one table cell, for callers that hold rows already (the stage's `ws_find`).
-pub fn cell_text(def: &crate::value::FieldDef, v: Option<&Value>, refs: &mut dyn FnMut(&Value) -> String) -> String {
-    display_value(def, v, refs)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

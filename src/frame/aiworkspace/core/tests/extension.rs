@@ -60,7 +60,7 @@ fn new_keys_are_checked_and_the_source_directory_is_kept_alive() {
     })))]));
     // the outline names the control
     let mut env = json!({});
-    outline_extras(&mut env, &ws.store.entities["d1"]);
+    outline_extras(&mut env, &ws.store.entities["d1"].type_id, &ws.store.entities["d1"].payload);
     assert_eq!((env["ident"].as_str(), env["manifest_version"].as_u64(), env["provenance_pkg"].as_str(), env["source_dir_id"].as_str()),
                (Some(ident), Some(1), Some("acme-kpi"), Some("src1")));
     // the source snapshot is a strong reference: the directory cannot go while the definition names it
@@ -132,7 +132,7 @@ fn definitions_without_the_new_keys_still_work() {
     let rev = ws.store.entities["def-kpi"].key_rev("title");
     ws.ok(json!([{ "op": "entity.set_keys", "entity_id": "def-kpi", "keys": [{ "key": "title", "value": "KPI 2", "expect": { "rev": rev } }] }]));
     let mut env = json!({});
-    outline_extras(&mut env, &ws.store.entities["def-kpi"]);
+    outline_extras(&mut env, &ws.store.entities["def-kpi"].type_id, &ws.store.entities["def-kpi"].payload);
     assert_eq!(env["def_id"], "sample.kpi-card");
     assert!(env.get("ident").is_none());
 }

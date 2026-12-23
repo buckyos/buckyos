@@ -119,11 +119,6 @@ fn optional_fields(schema: Option<&str>) -> Fields {
     }
 }
 
-/// The optional standard fields of a built-in schema: `(field_id, type)`.
-pub fn schema_optional_fields(id: &str) -> Vec<(String, &'static str)> {
-    optional_fields(Some(id)).iter().map(|(f, t)| (f.to_string(), t.as_str())).collect()
-}
-
 fn bad(m: impl Into<String>) -> WsError {
     WsError::invalid_schema(m)
 }

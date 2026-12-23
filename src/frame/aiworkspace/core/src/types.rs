@@ -1524,18 +1524,11 @@ fn check_pdf_frame_config(c: &JsonMap) -> WsResult<()> {
 /// else the nearest container walking up through Blocks (nodes of a mind map sit under other nodes). `None` outside
 /// the BlockTree.
 pub fn enclosing_container(ctx: &dyn ReadCtx, parent_id: &str) -> WsResult<Option<EntityRow>> {
-    let mut cur = parent_id.to_string();
-    for _ in 0..4096 {
-        let Some(e) = ctx.entity(&cur)? else { return Ok(None) };
-        if e.type_id == TYPE_CONTAINER {
-            return Ok(Some(e));
-        }
-        if e.type_id != TYPE_CELL {
-            return Ok(None);
-        }
-        match ctx.edge(&cur)? {
-            Some(edge) => cur = edge.parent_id,
-            None => return Ok(None),
+    for id in ancestors(ctx, parent_id) {
+        match ctx.entity(&id?)? {
+            Some(e) if e.type_id == TYPE_CONTAINER => return Ok(Some(e)),
+            Some(e) if e.type_id == TYPE_CELL => {}
+            _ => return Ok(None),
         }
     }
     Ok(None)
