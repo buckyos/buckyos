@@ -60,12 +60,14 @@ pub struct Replica {
     pub limits: Limits,
     /// Rows of the confirmed layer changed by `apply_remote` and not yet handed out
     /// through `take_confirmed_delta` (what the durable form has to write).
-    dirty: Dirty,
+    dirty: Touched,
+    /// Rows of the working view the pending submissions wrote: everywhere else it is the confirmed layer.
+    local: Touched,
 }
 
-/// Keys of confirmed-layer rows that changed since the last `take_confirmed_delta`.
+/// Keys of the rows some changes wrote.
 #[derive(Default)]
-struct Dirty {
+struct Touched {
     entities: BTreeSet<String>,
     edges: BTreeSet<String>,
     fields: BTreeSet<(String, String)>,
@@ -76,7 +78,7 @@ struct Dirty {
     ref_del: BTreeSet<RefEdge>,
 }
 
-impl Dirty {
+impl Touched {
     fn note(&mut self, c: &Changes) {
         self.entities.extend(c.entities.keys().cloned());
         self.edges.extend(c.edges.keys().cloned());
@@ -92,6 +94,36 @@ impl Dirty {
         for r in &c.ref_add {
             self.ref_del.remove(r);
             self.ref_add.insert(r.clone());
+        }
+    }
+
+    /// Take these rows of `m` back to what `base` holds.
+    fn revert(self, m: &mut MemStore, base: &MemStore) {
+        fn back<K: Ord, V: Clone>(m: &mut BTreeMap<K, V>, base: &BTreeMap<K, V>, keys: BTreeSet<K>) {
+            for k in keys {
+                match base.get(&k).cloned() {
+                    Some(v) => m.insert(k, v),
+                    None => m.remove(&k),
+                };
+            }
+        }
+        back(&mut m.entities, &base.entities, self.entities);
+        back(&mut m.fields, &base.fields, self.fields);
+        back(&mut m.records, &base.records, self.records);
+        back(&mut m.richtexts, &base.richtexts, self.richtexts);
+        back(&mut m.assets, &base.assets, self.assets);
+        for child in self.edges {
+            match base.edges.get(&child).cloned() {
+                Some(e) => m.edges.put(e),
+                None => m.edges.remove(&child),
+            }
+        }
+        for r in self.ref_add.into_iter().chain(self.ref_del) {
+            if base.refs.contains(&r) {
+                m.refs.put(r);
+            } else {
+                m.refs.remove(&r);
+            }
         }
     }
 }
@@ -153,7 +185,8 @@ impl Replica {
             accepted: BTreeMap::new(),
             peer_id,
             limits: Limits::default(),
-            dirty: Dirty::default(),
+            dirty: Touched::default(),
+            local: Touched::default(),
         }
     }
 
@@ -209,17 +242,28 @@ impl Replica {
     /// `conflict`; a `sending`/`unknown` one keeps its state (only the backend
     /// can say whether it was accepted) but is left out of the view.
     pub fn rebuild(&mut self) {
-        let mut working = self.confirmed.clone();
+        self.take_back();
+        self.replay();
+    }
+
+    /// The working view without the pending submissions: the confirmed layer.
+    fn take_back(&mut self) {
+        std::mem::take(&mut self.local).revert(&mut self.working, &self.confirmed);
+    }
+
+    /// Lay the undecided submissions over the working view again.
+    fn replay(&mut self) {
         let mut seq = self.confirmed_seq;
         for i in 0..self.pending.len() {
             self.pending[i].provisional_seq = None;
             if !self.pending[i].live() {
                 continue;
             }
-            match self.plan_local(&working, &self.pending[i].request.clone(), seq + 1) {
+            match self.plan_local(&self.working, &self.pending[i].request, seq + 1) {
                 Ok(changes) => {
                     seq += 1;
-                    working.apply(changes);
+                    self.local.note(&changes);
+                    self.working.apply(changes);
                     self.pending[i].provisional_seq = Some(seq);
                 }
                 Err(f) => {
@@ -230,7 +274,6 @@ impl Replica {
                 }
             }
         }
-        self.working = working;
     }
 
     /// A local edit. Planned exactly like the backend would; on success it joins
@@ -261,6 +304,7 @@ impl Replica {
         let seq = self.pending.iter().filter_map(|p| p.provisional_seq).max().unwrap_or(self.confirmed_seq) + 1;
         match self.plan_local(&self.working, &stored, seq) {
             Ok(changes) => {
+                self.local.note(&changes);
                 self.working.apply(changes);
                 self.pending.push(Pending { key: key.clone(), request: stored, state: "queued".into(), result: None, provisional_seq: Some(seq) });
                 json!({ "status": "saved_locally", "idempotency_key": key, "provisional_seq": seq })
@@ -273,6 +317,15 @@ impl Replica {
     /// replayed, not re-judged). An event carrying one of our keys settles that
     /// submission — matching is by key only, never by content.
     pub fn apply_remote(&mut self, events: &[Value]) -> WsResult<Value> {
+        self.take_back();
+        let settled = self.advance(events);
+        self.replay();
+        let settled = settled?;
+        Ok(json!({ "confirmed_seq": self.confirmed_seq, "settled": settled, "pending": self.pending.iter().map(Pending::to_json).collect::<Vec<_>>() }))
+    }
+
+    /// `events` on the confirmed layer and on the working view, which is the same just now; the keys they settled.
+    fn advance(&mut self, events: &[Value]) -> WsResult<Vec<String>> {
         let mut settled = Vec::new();
         for ev in events {
             let seq = ev["seq"].as_u64().ok_or_else(|| WsError::invalid_schema("event without seq"))?;
@@ -287,6 +340,7 @@ impl Replica {
             if let Some(rows) = ev.get("rows").filter(|r| r.is_object()) {
                 let changes = rows_to_changes(&self.confirmed, rows)?;
                 self.dirty.note(&changes);
+                self.working.apply(changes.clone());
                 self.confirmed.apply(changes);
             } else if ev.get("ops").and_then(Value::as_array).is_some_and(|o| !o.is_empty()) {
                 return Err(WsError::new(Code::BaseUnknown, format!("change {seq} carries operations but no row delta; this replica applies deltas only (D20)")));
@@ -300,8 +354,7 @@ impl Replica {
                 self.accepted.insert(key.to_string(), seq);
             }
         }
-        self.rebuild();
-        Ok(json!({ "confirmed_seq": self.confirmed_seq, "settled": settled, "pending": self.pending.iter().map(Pending::to_json).collect::<Vec<_>>() }))
+        Ok(settled)
     }
 
     /// The next submission to send, with its placeholders resolved to accepted versions.
@@ -358,10 +411,8 @@ impl Replica {
     /// they are — as rows of `table_records`: what a replica lays over its confirmed rows so that SQL reads the
     /// working view (Table 内核与扩展 TODO P0.5).
     pub fn overlay_rows(&self) -> Vec<Value> {
-        if self.pending.iter().all(|p| p.provisional_seq.is_none()) {
-            return Vec::new();
-        }
-        self.working.records.iter().filter(|(key, row)| self.confirmed.records.get(*key) != Some(*row)).map(|(_, row)| record_row(row)).collect()
+        let written = self.local.records.iter().filter_map(|key| Some((key, self.working.records.get(key)?)));
+        written.filter(|(key, row)| self.confirmed.records.get(*key) != Some(*row)).map(|(_, row)| record_row(row)).collect()
     }
 
     /// Every record of the working view, as rows of `table_records`: the tables of a replica that has no database
@@ -490,7 +541,7 @@ pub fn load_rows(tables: &Value) -> WsResult<MemStore> {
             _ => Some(parsed::<Value>(&r, "placement_json")?),
         };
         let e = TreeEdge { child_id: text(&r, "child_id")?, parent_id: text(&r, "parent_id")?, order_key: text(&r, "order_key")?, placement, struct_rev: num(&r, "struct_rev") };
-        m.edges.insert(e.child_id.clone(), e);
+        m.edges.put(e);
     }
     for r in rows("table_fields") {
         let f = FieldRow {
@@ -534,7 +585,7 @@ pub fn load_rows(tables: &Value) -> WsResult<MemStore> {
         m.richtexts.insert(id, RichTextState { meta, doc });
     }
     for r in rows("refs") {
-        m.refs.insert(RefEdge {
+        m.refs.put(RefEdge {
             src_entity_id: text(&r, "src_entity_id")?,
             src_selector: text(&r, "src_selector")?,
             kind: text(&r, "kind")?,
@@ -635,13 +686,13 @@ pub fn rows_to_changes(base: &MemStore, rows: &Value) -> WsResult<Changes> {
     }
     Ok(Changes {
         entities: loaded.entities,
-        edges: loaded.edges,
+        edges: loaded.edges.into_map(),
         fields: loaded.fields,
         records: loaded.records,
         richtexts,
         rt_updates,
         rt_created,
-        ref_add: loaded.refs,
+        ref_add: loaded.refs.into_set(),
         ref_del,
         assets: loaded.assets,
     })

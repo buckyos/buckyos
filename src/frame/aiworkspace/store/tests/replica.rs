@@ -426,3 +426,89 @@ fn offline_footprints_preserve_the_body_its_author_and_opaque_extension_keys() {
     catch_up(&ws, &who, &mut rep);
     assert_eq!(root_of(&rep.confirmed), ws.checkpoint_ro());
 }
+
+/// What a replica keeps by taking rows back and laying them over again is what one opened afresh on the same confirmed
+/// layer and submissions computes, whatever arrives, is confirmed, refused or discarded in between.
+#[test]
+fn the_working_view_is_the_one_a_fresh_replica_computes() {
+    let env = env();
+    let id = project(&env);
+    let h = env.svc.workspace(&id).unwrap();
+    let mut ws = h.lock().unwrap();
+    ws.grant(&alice(), "bob", None, &["read".into(), "update".into(), "delete".into(), "structure".into(), "append".into()]).unwrap();
+    let mut rep = bootstrap(&mut ws, &alice(), 4242);
+    let mut seed = 0x9e37_79b9_u64;
+    let mut below = |n: u64| {
+        seed ^= seed >> 12;
+        seed ^= seed << 25;
+        seed ^= seed >> 27;
+        seed.wrapping_mul(0x2545F4914F6CDD1D) % n
+    };
+    let digest = |m: &MemStore| aiworkspace_core::replica::state_digest(m).unwrap();
+    let mut done = std::collections::BTreeMap::new();
+    // an edit of what is there now, as either side sees it: `m` is its view
+    let mut edit = |m: &MemStore, n: usize, below: &mut dyn FnMut(u64) -> u64| {
+        let group = format!("g{}", below(6));
+        let live = m.entities.get(&group).filter(|e| e.alive()).map(|e| (e.life_rev, m.edges[&group].struct_rev));
+        let record = ["task-41", "task-42", "task-43", "task-44"][below(4) as usize];
+        let field = ["owner", "title"][below(2) as usize];
+        match (below(5), live) {
+            (0, None) if !m.entities.contains_key(&group) => json!([{ "op": "entity.create", "entity_id": group, "type_id": "buckyos.container", "parent_id": "surface-main", "order_key": format!("n{n}x"), "payload": { "kind": "group" } }]),
+            (1, Some((life, _))) => json!([{ "op": "entity.delete", "entity_id": group, "expect": { "rev": life } }]),
+            (2, Some((_, rev))) => json!([{ "op": "tree.place", "entity_id": group, "order_key": format!("p{n}x"), "expect": { "rev": rev } }]),
+            (3, _) => json!([{ "op": "richtext.insert_blocks", "entity_id": "notes", "position": { "after": "n-title" },
+                               "blocks": [{ "type": "paragraph", "attrs": { "block_id": format!("p-{n}") }, "content": [{ "type": "text", "text": format!("第 {n} 段") }] }] }]),
+            _ => {
+                let r = &m.records[&("tasks".to_string(), record.to_string())];
+                set_cell(record, field, json!(format!("{n}")), r.value_rev(field))
+            }
+        }
+    };
+    for n in 0..220 {
+        let what = match below(8) {
+            0..=2 => {
+                let ops = edit(&rep.working, n, &mut below);
+                rep.submit_local(&local(&rep, &format!("a/{n}"), ops))["status"].as_str().unwrap().to_string()
+            }
+            3 | 4 => {
+                let ops = edit(&rep.confirmed, n, &mut below);
+                let r = commit(&mut ws, &bob(), ops);
+                catch_up(&ws, &alice(), &mut rep);
+                format!("remote {}", r["status"].as_str().unwrap())
+            }
+            5 | 6 => match rep.next_to_send() {
+                Ok(Some(req)) => {
+                    let key = req["idempotency_key"].as_str().unwrap().to_string();
+                    rep.mark(&key, "sending", None).unwrap();
+                    let r = ws.commit(&req, &alice(), &CommitOpts::default());
+                    let status = r["status"].as_str().unwrap().to_string();
+                    if status == "accepted" {
+                        catch_up(&ws, &alice(), &mut rep);
+                    } else {
+                        rep.mark(&key, &status, Some(r)).unwrap();
+                    }
+                    format!("sent {status}")
+                }
+                _ => continue,
+            },
+            _ if !rep.pending.is_empty() => {
+                let key = rep.pending[below(rep.pending.len() as u64) as usize].key.clone();
+                rep.discard(&key).unwrap();
+                "discarded".to_string()
+            }
+            _ => continue,
+        };
+        *done.entry(what.clone()).or_insert(0) += 1;
+        let mut fresh = Replica::new("alice", &id, &rep.epoch, rep.confirmed.clone(), rep.confirmed_seq, 4242);
+        fresh.accepted = rep.accepted.clone();
+        fresh.restore_pending(rep.pending_json().as_array().unwrap());
+        assert_eq!(digest(&rep.working), digest(&fresh.working), "step {n}: {what}");
+        assert_eq!(rep.pending_json(), fresh.pending_json(), "step {n}: {what}");
+        assert_eq!(rep.overlay_rows(), fresh.overlay_rows());
+        assert_eq!(rep.working.refs, fresh.working.refs);
+        assert_eq!(rep.working.edges, fresh.working.edges);
+    }
+    assert!(["saved_locally", "remote accepted", "sent accepted", "discarded"].iter().all(|k| done.get(*k).is_some_and(|n| *n > 8)), "{done:?}");
+    let conflicts = rep.pending.iter().filter(|p| p.state == "conflict").count();
+    eprintln!("{done:?}, {conflicts} conflicts");
+}

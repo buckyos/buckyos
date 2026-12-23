@@ -7,7 +7,8 @@ use crate::value::FieldDef;
 use loro::LoroDoc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Deref;
 
 pub type JsonMap = Map<String, Value>;
 
@@ -188,6 +189,93 @@ pub struct TreeEdge {
     pub order_key: String,
     pub placement: Option<Value>,
     pub struct_rev: u64,
+}
+
+/// Tree edges by child, with the children of every parent at hand. Read as the map; written through its methods only.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Edges {
+    by_child: BTreeMap<String, TreeEdge>,
+    children: HashMap<String, BTreeSet<String>>,
+}
+
+impl Deref for Edges {
+    type Target = BTreeMap<String, TreeEdge>;
+    fn deref(&self) -> &Self::Target {
+        &self.by_child
+    }
+}
+
+impl Edges {
+    pub fn put(&mut self, e: TreeEdge) {
+        if self.by_child.get(&e.child_id).map(|old| &old.parent_id) != Some(&e.parent_id) {
+            self.remove(&e.child_id);
+            self.children.entry(e.parent_id.clone()).or_default().insert(e.child_id.clone());
+        }
+        self.by_child.insert(e.child_id.clone(), e);
+    }
+    pub fn remove(&mut self, child: &str) {
+        if let Some(old) = self.by_child.remove(child) {
+            unindex(&mut self.children, &old.parent_id, child);
+        }
+    }
+    /// The edges under `parent`, by child id.
+    pub fn children(&self, parent: &str) -> impl Iterator<Item = &TreeEdge> {
+        self.children.get(parent).into_iter().flatten().map(|c| &self.by_child[c])
+    }
+    pub fn into_map(self) -> BTreeMap<String, TreeEdge> {
+        self.by_child
+    }
+}
+
+/// Reference edges, with those that name each local entity at hand. Read as the set (it is ordered by source); written
+/// through its methods only.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Refs {
+    all: BTreeSet<RefEdge>,
+    to: HashMap<String, BTreeSet<RefEdge>>,
+}
+
+impl Deref for Refs {
+    type Target = BTreeSet<RefEdge>;
+    fn deref(&self) -> &Self::Target {
+        &self.all
+    }
+}
+
+impl Refs {
+    pub fn put(&mut self, r: RefEdge) {
+        if r.dst_workspace_id.is_empty() && !self.all.contains(&r) {
+            self.to.entry(r.dst_entity_id.clone()).or_default().insert(r.clone());
+        }
+        self.all.insert(r);
+    }
+    pub fn remove(&mut self, r: &RefEdge) {
+        if self.all.remove(r) && r.dst_workspace_id.is_empty() {
+            unindex(&mut self.to, &r.dst_entity_id, r);
+        }
+    }
+    /// The references that name the local entity `dst`.
+    pub fn to(&self, dst: &str) -> impl Iterator<Item = &RefEdge> {
+        self.to.get(dst).into_iter().flatten()
+    }
+    pub fn from<'a>(&'a self, src: &'a str) -> impl Iterator<Item = &'a RefEdge> {
+        self.all.range(RefEdge::local(src, "", "", "")..).take_while(move |r| r.src_entity_id == src)
+    }
+    pub fn into_set(self) -> BTreeSet<RefEdge> {
+        self.all
+    }
+}
+
+fn unindex<T: Ord, Q: Ord + ?Sized>(index: &mut HashMap<String, BTreeSet<T>>, key: &str, item: &Q)
+where
+    T: std::borrow::Borrow<Q>,
+{
+    if let Some(set) = index.get_mut(key) {
+        set.remove(item);
+        if set.is_empty() {
+            index.remove(key);
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -395,7 +483,7 @@ pub trait ReadCtx {
 pub struct Overlay<'a> {
     pub base: &'a dyn ReadCtx,
     pub entities: BTreeMap<String, EntityRow>,
-    pub edges: BTreeMap<String, TreeEdge>,
+    pub edges: Edges,
     pub fields: BTreeMap<(String, String), FieldRow>,
     pub records: BTreeMap<(String, String), RecordRow>,
     pub richtexts: BTreeMap<String, RichTextState>,
@@ -403,7 +491,7 @@ pub struct Overlay<'a> {
     pub rt_updates: Vec<(String, Vec<u8>)>,
     /// Rich texts created in this batch (their full snapshot must be stored).
     pub rt_created: BTreeSet<String>,
-    pub ref_add: BTreeSet<RefEdge>,
+    pub ref_add: Refs,
     pub ref_del: BTreeSet<RefEdge>,
     pub assets: BTreeMap<String, AssetInfo>,
 }
@@ -413,13 +501,13 @@ impl<'a> Overlay<'a> {
         Overlay {
             base,
             entities: BTreeMap::new(),
-            edges: BTreeMap::new(),
+            edges: Edges::default(),
             fields: BTreeMap::new(),
             records: BTreeMap::new(),
             richtexts: BTreeMap::new(),
             rt_updates: Vec::new(),
             rt_created: BTreeSet::new(),
-            ref_add: BTreeSet::new(),
+            ref_add: Refs::default(),
             ref_del: BTreeSet::new(),
             assets: BTreeMap::new(),
         }
@@ -428,7 +516,7 @@ impl<'a> Overlay<'a> {
         self.entities.insert(e.entity_id.clone(), e);
     }
     pub fn put_edge(&mut self, e: TreeEdge) {
-        self.edges.insert(e.child_id.clone(), e);
+        self.edges.put(e);
     }
     pub fn put_field(&mut self, f: FieldRow) {
         self.fields.insert((f.source_id.clone(), f.field_id.clone()), f);
@@ -438,7 +526,7 @@ impl<'a> Overlay<'a> {
     }
     pub fn add_ref(&mut self, r: RefEdge) {
         self.ref_del.remove(&r);
-        self.ref_add.insert(r);
+        self.ref_add.put(r);
     }
     pub fn del_ref(&mut self, r: RefEdge) {
         self.ref_add.remove(&r);
@@ -456,6 +544,7 @@ impl<'a> Overlay<'a> {
 }
 
 /// The owned content of an overlay: what a store has to persist atomically.
+#[derive(Clone)]
 pub struct Changes {
     pub entities: BTreeMap<String, EntityRow>,
     pub edges: BTreeMap<String, TreeEdge>,
@@ -473,17 +562,27 @@ impl<'a> Overlay<'a> {
     pub fn into_changes(self) -> Changes {
         Changes {
             entities: self.entities,
-            edges: self.edges,
+            edges: self.edges.into_map(),
             fields: self.fields,
             records: self.records,
             richtexts: self.richtexts,
             rt_updates: self.rt_updates,
             rt_created: self.rt_created,
-            ref_add: self.ref_add,
+            ref_add: self.ref_add.into_set(),
             ref_del: self.ref_del,
             assets: self.assets,
         }
     }
+}
+
+fn with_added<'a>(mut out: Vec<RefEdge>, added: impl Iterator<Item = &'a RefEdge>) -> Vec<RefEdge> {
+    let mut added = added.peekable();
+    if added.peek().is_some() {
+        let known: BTreeSet<&RefEdge> = out.iter().collect();
+        let new: Vec<RefEdge> = added.filter(|r| !known.contains(r)).cloned().collect();
+        out.extend(new);
+    }
+    out
 }
 
 impl ReadCtx for Overlay<'_> {
@@ -502,7 +601,7 @@ impl ReadCtx for Overlay<'_> {
     fn children(&self, parent: &str) -> WsResult<Vec<TreeEdge>> {
         let mut out: Vec<TreeEdge> =
             self.base.children(parent)?.into_iter().filter(|e| !self.edges.contains_key(&e.child_id)).collect();
-        out.extend(self.edges.values().filter(|e| e.parent_id == parent).cloned());
+        out.extend(self.edges.children(parent).cloned());
         out.sort_by(|a, b| (&a.order_key, &a.child_id).cmp(&(&b.order_key, &b.child_id)));
         Ok(out)
     }
@@ -519,7 +618,7 @@ impl ReadCtx for Overlay<'_> {
             .into_iter()
             .filter(|f| !self.fields.contains_key(&(source.to_string(), f.field_id.clone())))
             .collect();
-        out.extend(self.fields.values().filter(|f| f.source_id == source).cloned());
+        out.extend(fields_of(&self.fields, source).cloned());
         out.sort_by(|a, b| (&a.order_key, &a.field_id).cmp(&(&b.order_key, &b.field_id)));
         Ok(out)
     }
@@ -571,39 +670,31 @@ impl ReadCtx for Overlay<'_> {
         }
     }
     fn refs_to(&self, dst_entity: &str) -> WsResult<Vec<RefEdge>> {
-        let mut out: Vec<RefEdge> =
-            self.base.refs_to(dst_entity)?.into_iter().filter(|r| !self.ref_del.contains(r)).collect();
-        for r in &self.ref_add {
-            if r.dst_entity_id == dst_entity && r.dst_workspace_id.is_empty() && !out.contains(r) {
-                out.push(r.clone());
-            }
-        }
-        Ok(out)
+        let out = self.base.refs_to(dst_entity)?.into_iter().filter(|r| !self.ref_del.contains(r)).collect();
+        Ok(with_added(out, self.ref_add.to(dst_entity)))
     }
     fn refs_from(&self, src_entity: &str) -> WsResult<Vec<RefEdge>> {
-        let mut out: Vec<RefEdge> =
-            self.base.refs_from(src_entity)?.into_iter().filter(|r| !self.ref_del.contains(r)).collect();
-        for r in &self.ref_add {
-            if r.src_entity_id == src_entity && !out.contains(r) {
-                out.push(r.clone());
-            }
-        }
-        Ok(out)
+        let out = self.base.refs_from(src_entity)?.into_iter().filter(|r| !self.ref_del.contains(r)).collect();
+        Ok(with_added(out, self.ref_add.from(src_entity)))
     }
     fn asset(&self, object_id: &str) -> WsResult<Option<AssetInfo>> {
         self.base.asset(object_id)
     }
 }
 
+fn fields_of<'a>(fields: &'a BTreeMap<(String, String), FieldRow>, source: &'a str) -> impl Iterator<Item = &'a FieldRow> {
+    fields.range((source.to_string(), String::new())..).take_while(move |((s, _), _)| s == source).map(|(_, f)| f)
+}
+
 /// In-memory `ReadCtx`, used by tests and as the replica's simplest backing.
 #[derive(Default, Clone)]
 pub struct MemStore {
     pub entities: BTreeMap<String, EntityRow>,
-    pub edges: BTreeMap<String, TreeEdge>,
+    pub edges: Edges,
     pub fields: BTreeMap<(String, String), FieldRow>,
     pub records: BTreeMap<(String, String), RecordRow>,
     pub richtexts: BTreeMap<String, RichTextState>,
-    pub refs: BTreeSet<RefEdge>,
+    pub refs: Refs,
     pub assets: BTreeMap<String, AssetInfo>,
 }
 
@@ -614,7 +705,7 @@ impl MemStore {
         for (e, edge) in system_entities(None) {
             m.entities.insert(e.entity_id.clone(), e);
             if let Some(edge) = edge {
-                m.edges.insert(edge.child_id.clone(), edge);
+                m.edges.put(edge);
             }
         }
         m
@@ -622,14 +713,18 @@ impl MemStore {
 
     pub fn apply(&mut self, c: Changes) {
         self.entities.extend(c.entities);
-        self.edges.extend(c.edges);
+        for e in c.edges.into_values() {
+            self.edges.put(e);
+        }
         self.fields.extend(c.fields);
         self.records.extend(c.records);
         self.richtexts.extend(c.richtexts);
         for r in c.ref_del {
             self.refs.remove(&r);
         }
-        self.refs.extend(c.ref_add);
+        for r in c.ref_add {
+            self.refs.put(r);
+        }
         self.assets.extend(c.assets);
     }
 }
@@ -707,7 +802,7 @@ impl ReadCtx for MemStore {
         Ok(self.edges.get(child).cloned())
     }
     fn children(&self, parent: &str) -> WsResult<Vec<TreeEdge>> {
-        let mut out: Vec<TreeEdge> = self.edges.values().filter(|e| e.parent_id == parent).cloned().collect();
+        let mut out: Vec<TreeEdge> = self.edges.children(parent).cloned().collect();
         out.sort_by(|a, b| (&a.order_key, &a.child_id).cmp(&(&b.order_key, &b.child_id)));
         Ok(out)
     }
@@ -715,7 +810,7 @@ impl ReadCtx for MemStore {
         Ok(self.fields.get(&(source.to_string(), field.to_string())).cloned())
     }
     fn fields(&self, source: &str) -> WsResult<Vec<FieldRow>> {
-        let mut out: Vec<FieldRow> = self.fields.values().filter(|f| f.source_id == source).cloned().collect();
+        let mut out: Vec<FieldRow> = fields_of(&self.fields, source).cloned().collect();
         out.sort_by(|a, b| (&a.order_key, &a.field_id).cmp(&(&b.order_key, &b.field_id)));
         Ok(out)
     }
@@ -738,12 +833,82 @@ impl ReadCtx for MemStore {
         Ok(self.richtexts.get(id).cloned())
     }
     fn refs_to(&self, dst_entity: &str) -> WsResult<Vec<RefEdge>> {
-        Ok(self.refs.iter().filter(|r| r.dst_entity_id == dst_entity && r.dst_workspace_id.is_empty()).cloned().collect())
+        Ok(self.refs.to(dst_entity).cloned().collect())
     }
     fn refs_from(&self, src_entity: &str) -> WsResult<Vec<RefEdge>> {
-        Ok(self.refs.iter().filter(|r| r.src_entity_id == src_entity).cloned().collect())
+        Ok(self.refs.from(src_entity).cloned().collect())
     }
     fn asset(&self, object_id: &str) -> WsResult<Option<AssetInfo>> {
         Ok(self.assets.get(object_id).cloned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whatever is written, the indexed reads are what a scan of everything finds — under an overlay too.
+    #[test]
+    fn indexed_reads_are_what_a_scan_finds() {
+        let mut seed = 0x51ed_270b_u64;
+        let mut below = |n: u64| {
+            seed ^= seed >> 12;
+            seed ^= seed << 25;
+            seed ^= seed >> 27;
+            seed.wrapping_mul(0x2545F4914F6CDD1D) % n
+        };
+        let mut m = MemStore::default();
+        for round in 0..60 {
+            let mut o = Overlay::new(&m);
+            let (mut edges, mut refs) = (m.edges.clone().into_map(), m.refs.clone().into_set());
+            for _ in 0..30 {
+                let (a, b) = (format!("e{}", below(12)), format!("e{}", below(12)));
+                match below(5) {
+                    0 | 1 => {
+                        let e = TreeEdge { child_id: a.clone(), parent_id: b, order_key: format!("k{}", below(4)), placement: None, struct_rev: round };
+                        edges.insert(a, e.clone());
+                        o.put_edge(e);
+                    }
+                    n => {
+                        let mut r = RefEdge::local(&a, &format!("s{}", below(2)), "bind", &b);
+                        if below(4) == 0 {
+                            r.dst_workspace_id = "ws_other".into();
+                        }
+                        if n == 2 {
+                            refs.remove(&r);
+                            o.del_ref(r);
+                        } else {
+                            refs.insert(r.clone());
+                            o.add_ref(r);
+                        }
+                    }
+                }
+            }
+            let check = |ctx: &dyn ReadCtx| {
+                for i in 0..12 {
+                    let id = format!("e{i}");
+                    let mut children: Vec<TreeEdge> = edges.values().filter(|e| e.parent_id == id).cloned().collect();
+                    children.sort_by(|a, b| (&a.order_key, &a.child_id).cmp(&(&b.order_key, &b.child_id)));
+                    assert_eq!(ctx.children(&id).unwrap(), children);
+                    let sorted = |mut v: Vec<RefEdge>| {
+                        v.sort();
+                        v
+                    };
+                    let to: Vec<RefEdge> = refs.iter().filter(|r| r.dst_entity_id == id && r.dst_workspace_id.is_empty()).cloned().collect();
+                    assert_eq!(sorted(ctx.refs_to(&id).unwrap()), to);
+                    let from: Vec<RefEdge> = refs.iter().filter(|r| r.src_entity_id == id).cloned().collect();
+                    assert_eq!(sorted(ctx.refs_from(&id).unwrap()), from);
+                }
+            };
+            check(&o);
+            let changes = o.into_changes();
+            m.apply(changes);
+            check(&m);
+            if round % 7 == 0 {
+                let gone = format!("e{}", below(12));
+                m.edges.remove(&gone);
+                assert!(m.edges.iter().all(|(id, _)| *id != gone) && (0..12).all(|p| m.edges.children(&format!("e{p}")).all(|e| e.child_id != gone)));
+            }
+        }
     }
 }

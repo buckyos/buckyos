@@ -478,7 +478,7 @@ fn image_and_canvas_fields_require_a_readable_matching_target() {
     ws.undo(deleted).unwrap_or_else(|failure| panic!("{}", failure.to_json()));
     assert!(ws.store.entities["photo"].alive());
     let entities = ws.store.entities.keys().cloned().collect::<Vec<_>>();
-    assert_eq!(aiworkspace_core::materialize::rebuild_refs(&ws.store, &entities).unwrap(), ws.store.refs);
+    assert_eq!(aiworkspace_core::materialize::rebuild_refs(&ws.store, &entities).unwrap(), *ws.store.refs);
 
 }
 

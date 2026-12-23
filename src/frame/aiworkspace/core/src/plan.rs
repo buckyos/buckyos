@@ -1735,7 +1735,7 @@ fn check_deferred_refs(p: &Planner) -> WsResult<()> {
             }
         }
     }
-    for r in &p.ov.ref_add {
+    for r in p.ov.ref_add.iter() {
         if r.blocks_delete() && r.dst_workspace_id.is_empty() && !r.dst_entity_id.is_empty() {
             if !p.ov.entity(&r.dst_entity_id)?.is_some_and(|e| e.alive()) {
                 return Err(WsError::new(Code::ReferenceBroken, format!("{} references missing entity {}", r.src_entity_id, r.dst_entity_id)));
@@ -1973,7 +1973,7 @@ fn check_viewport_edges(p: &Planner) -> WsResult<()> {
             changed.insert(id.clone());
         }
     }
-    for (id, edge) in &ctx.edges {
+    for (id, edge) in ctx.edges.iter() {
         if let Some(old) = ctx.base.edge(id)? {
             if old.parent_id != edge.parent_id || floating(&old) != floating(edge) {
                 changed.insert(id.clone());
