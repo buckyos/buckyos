@@ -35,9 +35,10 @@ enum Vis {
 }
 
 #[derive(Debug)]
-struct Outgoing {
-    vis: Vis,
-    event: Value,
+enum Outgoing {
+    Event { vis: Vis, event: Value },
+    /// Who may be here changed: every connection asks again whether its caller may.
+    Rejudge,
 }
 
 /// One running session in memory: its live connections and the fan-out of its timeline.
@@ -141,7 +142,7 @@ async fn pump(state: &Arc<AppState>, room: &Arc<Room>) {
         Ok(events) => {
             for (vis, event) in events {
                 *last = (*last).max(event["seq"].as_u64().unwrap_or(0));
-                let _ = room.tx.send(Arc::new(Outgoing { vis, event }));
+                let _ = room.tx.send(Arc::new(Outgoing::Event { vis, event }));
             }
         }
         Err(e) => log::warn!("session {}: reading the timeline failed: {e}", room.session_id),
@@ -174,11 +175,11 @@ fn commit_vis(ws: &aiworkspace_store::Workspace, ev: &Value, _now: &str) -> WsRe
 
 /// What a connection of `actor` receives of `out`: reviewers everything, others what is theirs; a Commit's details
 /// stay with reviewers (the others read its content through their own `doc.get_changes`).
-fn deliver(actor: &Actor, out: &Outgoing) -> Option<Value> {
+fn deliver(actor: &Actor, vis: &Vis, event: &Value) -> Option<Value> {
     if actor.role.reviews() {
-        return Some(out.event.clone());
+        return Some(event.clone());
     }
-    let ok = match &out.vis {
+    let ok = match vis {
         Vis::Public => true,
         Vis::Presenter => false,
         Vis::Participants(p) => p.contains(&actor.principal),
@@ -186,12 +187,12 @@ fn deliver(actor: &Actor, out: &Outgoing) -> Option<Value> {
     if !ok {
         return None;
     }
-    if out.event["type"] == json!("commit") {
-        let e = &out.event;
+    if event["type"] == json!("commit") {
+        let e = event;
         return Some(json!({ "seq": e["seq"], "event_id": e["event_id"], "session_id": e["session_id"], "t_rel_ms": e["t_rel_ms"], "type": "commit",
                             "scope": "public", "track": e["track"], "commit_seq": e["commit_seq"], "data": { "seq": e["data"]["seq"] } }));
     }
-    Some(out.event.clone())
+    Some(event.clone())
 }
 
 // ---------------------------------------------------------------------------
@@ -370,6 +371,9 @@ async fn call(state: &Arc<AppState>, s: SessionRow, actor: &Actor, caller: &Call
             let id = s_owned(p, "invite_id")?;
             let v = blocking(move || st.svc.session_revoke_invite(&row, &a, &id)).await?;
             state.media.recheck(state, &s);
+            if let Some(room) = state.rooms.get(&s.session_id) {
+                let _ = room.tx.send(Arc::new(Outgoing::Rejudge));
+            }
             v
         }
         "session.command" => {
@@ -557,7 +561,9 @@ async fn watch(state: &Arc<AppState>, s: &SessionRow, actor: &Actor, p: &Value) 
         if !events.is_empty() || tokio::time::Instant::now() >= deadline {
             return Ok(json!({ "ok": true, "events": events, "head": head, "stage": stage, "timed_out": events.is_empty() }));
         }
-        if tokio::time::timeout_at(deadline, rx.recv()).await.is_err() {
+        // timed out, or the next call is the one that asks again whether the caller may be here
+        let next = tokio::time::timeout_at(deadline, rx.recv()).await;
+        if matches!(next.as_ref().map(|out| out.as_deref()), Err(_) | Ok(Ok(Outgoing::Rejudge))) {
             return Ok(json!({ "ok": true, "events": [], "head": head, "stage": stage, "timed_out": true }));
         }
     }
@@ -633,20 +639,20 @@ async fn connection(state: Arc<AppState>, socket: WebSocket) -> Result<(), Strin
             params["link"] = json!(l.token);
         }
         let v = handle(&state, "session.join", &params, caller.clone(), link.clone()).await?;
-        let (st, row, c, l) = (state.clone(), s.clone(), caller.clone(), link.clone());
-        let actor = blocking(move || st.svc.require_actor(&row, &c, l.as_ref())).await?;
-        Ok::<_, WsError>((s, actor, v))
+        // listening first: a link revoked from here on is heard
+        let room = room(&state, &s).await?;
+        let rx = room.tx.subscribe();
+        let actor = still_here(&state, &sid, &caller, link.as_ref()).await?;
+        Ok::<_, WsError>((s, room, rx, actor, v))
     }
     .await;
-    let (s, actor, welcome) = match joined {
+    let (s, room, mut rx, actor, welcome) = match joined {
         Ok(x) => x,
         Err(e) => {
             let _ = send(&mut sink, json!({ "type": "error", "error": e.to_json() })).await;
             return Err(e.to_string());
         }
     };
-    let room = room(&state, &s).await.map_err(|e| e.to_string())?;
-    let mut rx = room.tx.subscribe();
     let conn_id = room.next_conn.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let present = matches!(actor.role, Role::Participant | Role::Presenter | Role::Owner);
     // the first presenter terminal controls the stage until another one takes over (Q05)
@@ -663,103 +669,120 @@ async fn connection(state: Arc<AppState>, socket: WebSocket) -> Result<(), Strin
     if actor.role == Role::Participant {
         room.followers.lock().unwrap().insert(conn_id, true);
     }
-    let controller = state.svc.sessions.require(&sid).ok().and_then(|r| r.controller);
-    send(&mut sink, json!({ "type": "welcome", "session": welcome, "role": actor.role.as_str(), "principal": actor.principal, "level": actor.level,
-                            "name": actor.name, "terminal_id": terminal, "controller": controller, "server_ms": (state.svc.clock)(),
-                            "t_rel_ms": s.started_ms.map(|t| ((state.svc.clock)() - t).max(0)).unwrap_or(0) })).await?;
-    // the timeline after what the terminal already has (a reconnection resumes there)
-    if let Some(after) = hello.get("after").and_then(Value::as_u64) {
-        let mut cursor = after;
-        loop {
-            let (st, row, access) = (state.clone(), s.clone(), actor.access());
-            let (events, more) = blocking(move || st.svc.with_run(&row, |ws| ws.events_after(&access, cursor, 500, None))).await.map_err(|e| e.to_string())?;
-            for ev in &events {
-                cursor = cursor.max(ev["seq"].as_u64().unwrap_or(0));
-                let ev = if actor.role.reviews() || ev["type"] != json!("commit") { ev.clone() } else { json!({ "seq": ev["seq"], "type": "commit", "commit_seq": ev["commit_seq"], "t_rel_ms": ev["t_rel_ms"] }) };
-                send(&mut sink, json!({ "type": "event", "event": ev })).await?;
+    // whatever ends the connection — a failed send too — its traces go with it
+    let result = async {
+        let controller = state.svc.sessions.require(&sid).ok().and_then(|r| r.controller);
+        send(&mut sink, json!({ "type": "welcome", "session": welcome, "role": actor.role.as_str(), "principal": actor.principal, "level": actor.level,
+                                "name": actor.name, "terminal_id": terminal, "controller": controller, "server_ms": (state.svc.clock)(),
+                                "t_rel_ms": s.started_ms.map(|t| ((state.svc.clock)() - t).max(0)).unwrap_or(0) })).await?;
+        // the timeline after what the terminal already has (a reconnection resumes there)
+        if let Some(after) = hello.get("after").and_then(Value::as_u64) {
+            let mut cursor = after;
+            loop {
+                let (st, row, access) = (state.clone(), s.clone(), actor.access());
+                let (events, more) = blocking(move || st.svc.with_run(&row, |ws| ws.events_after(&access, cursor, 500, None))).await.map_err(|e| e.to_string())?;
+                for ev in &events {
+                    cursor = cursor.max(ev["seq"].as_u64().unwrap_or(0));
+                    let ev = if actor.role.reviews() || ev["type"] != json!("commit") { ev.clone() } else { json!({ "seq": ev["seq"], "type": "commit", "commit_seq": ev["commit_seq"], "t_rel_ms": ev["t_rel_ms"] }) };
+                    send(&mut sink, json!({ "type": "event", "event": ev })).await?;
+                }
+                if !more {
+                    break;
+                }
             }
-            if !more {
-                break;
+        }
+        let mut last_ping = (state.svc.clock)();
+        let mut check = tokio::time::interval(std::time::Duration::from_secs(5));
+        loop {
+            tokio::select! {
+                msg = stream.next() => {
+                    let Some(Ok(msg)) = msg else { break Ok(()) };
+                    let text = match msg {
+                        Message::Text(t) => t.to_string(),
+                        Message::Close(_) => break Ok(()),
+                        _ => continue,
+                    };
+                    let Ok(m) = serde_json::from_str::<Value>(&text) else { continue };
+                    match m["type"].as_str().unwrap_or("") {
+                        "ping" => {
+                            last_ping = (state.svc.clock)();
+                            if present {
+                                let _ = state.svc.sessions.set_presence(&s.session_id, &actor.principal, true, last_ping);
+                            }
+                            let t_rel = state.svc.sessions.require(&sid).ok().and_then(|r| r.started_ms).map(|t| (last_ping - t).max(0)).unwrap_or(0);
+                            send(&mut sink, json!({ "type": "pong", "c": m["c"], "server_ms": last_ping, "t_rel_ms": t_rel })).await?;
+                        }
+                        "follow" => {
+                            if actor.role == Role::Participant {
+                                room.followers.lock().unwrap().insert(conn_id, m["on"] != json!(false));
+                            }
+                        }
+                        "call" => {
+                            let method = m["method"].as_str().unwrap_or("").to_string();
+                            let mut params = m.get("params").cloned().unwrap_or(json!({}));
+                            params["session_id"] = json!(sid);
+                            params["_conn"] = json!(conn_id);
+                            let row = match state.svc.sessions.require(&sid) { Ok(r) => r, Err(e) => break Err(e.to_string()) };
+                            let out = if method.starts_with("session.") && !matches!(method.as_str(), "session.create" | "session.list" | "session.list_mine" | "session.list_open" | "session.join" | "session.feed_sample") {
+                                call(&state, row, &actor, &caller, &method, &params, Some(terminal.as_str()).filter(|t| !t.is_empty())).await
+                            } else {
+                                Err(WsError::invalid_op(format!("{method} is not a session call")))
+                            };
+                            let reply = match out {
+                                Ok(v) => json!({ "type": "result", "id": m["id"], "result": v }),
+                                Err(e) => json!({ "type": "result", "id": m["id"], "error": e.to_json() }),
+                            };
+                            send(&mut sink, reply).await?;
+                        }
+                        _ => {}
+                    }
+                }
+                out = rx.recv() => {
+                    match out {
+                        Ok(out) => {
+                            let Outgoing::Event { vis, event } = &*out else {
+                                if let Err(e) = still_here(&state, &sid, &caller, link.as_ref()).await {
+                                    let _ = send(&mut sink, json!({ "type": "error", "error": e.to_json() })).await;
+                                    break Ok(());
+                                }
+                                continue;
+                            };
+                            if let Some(ev) = deliver(&actor, vis, event) {
+                                if ev["type"] == json!("control") {
+                                    send(&mut sink, json!({ "type": "control", "controller": ev["data"]["controller"] })).await?;
+                                }
+                                send(&mut sink, json!({ "type": "event", "event": ev })).await?;
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            // too slow to follow: the terminal reconnects from its last event
+                            let _ = send(&mut sink, json!({ "type": "resync" })).await;
+                            break Ok(());
+                        }
+                        Err(_) => break Ok(()),
+                    }
+                }
+                _ = check.tick() => {
+                    if (state.svc.clock)() - last_ping > HEARTBEAT_TIMEOUT_MS {
+                        break Ok(());
+                    }
+                }
             }
         }
     }
-    let mut last_ping = (state.svc.clock)();
-    let mut check = tokio::time::interval(std::time::Duration::from_secs(5));
-    let result: Result<(), String> = loop {
-        tokio::select! {
-            msg = stream.next() => {
-                let Some(Ok(msg)) = msg else { break Ok(()) };
-                let text = match msg {
-                    Message::Text(t) => t.to_string(),
-                    Message::Close(_) => break Ok(()),
-                    _ => continue,
-                };
-                let Ok(m) = serde_json::from_str::<Value>(&text) else { continue };
-                match m["type"].as_str().unwrap_or("") {
-                    "ping" => {
-                        last_ping = (state.svc.clock)();
-                        if present {
-                            let _ = state.svc.sessions.set_presence(&s.session_id, &actor.principal, true, last_ping);
-                        }
-                        let t_rel = state.svc.sessions.require(&sid).ok().and_then(|r| r.started_ms).map(|t| (last_ping - t).max(0)).unwrap_or(0);
-                        send(&mut sink, json!({ "type": "pong", "c": m["c"], "server_ms": last_ping, "t_rel_ms": t_rel })).await?;
-                    }
-                    "follow" => {
-                        if actor.role == Role::Participant {
-                            room.followers.lock().unwrap().insert(conn_id, m["on"] != json!(false));
-                        }
-                    }
-                    "call" => {
-                        let method = m["method"].as_str().unwrap_or("").to_string();
-                        let mut params = m.get("params").cloned().unwrap_or(json!({}));
-                        params["session_id"] = json!(sid);
-                        params["_conn"] = json!(conn_id);
-                        let row = match state.svc.sessions.require(&sid) { Ok(r) => r, Err(e) => break Err(e.to_string()) };
-                        let out = if method.starts_with("session.") && !matches!(method.as_str(), "session.create" | "session.list" | "session.list_mine" | "session.list_open" | "session.join" | "session.feed_sample") {
-                            call(&state, row, &actor, &caller, &method, &params, Some(terminal.as_str()).filter(|t| !t.is_empty())).await
-                        } else {
-                            Err(WsError::invalid_op(format!("{method} is not a session call")))
-                        };
-                        let reply = match out {
-                            Ok(v) => json!({ "type": "result", "id": m["id"], "result": v }),
-                            Err(e) => json!({ "type": "result", "id": m["id"], "error": e.to_json() }),
-                        };
-                        send(&mut sink, reply).await?;
-                    }
-                    _ => {}
-                }
-            }
-            out = rx.recv() => {
-                match out {
-                    Ok(out) => {
-                        if let Some(ev) = deliver(&actor, &out) {
-                            if ev["type"] == json!("control") {
-                                send(&mut sink, json!({ "type": "control", "controller": ev["data"]["controller"] })).await?;
-                            }
-                            send(&mut sink, json!({ "type": "event", "event": ev })).await?;
-                        }
-                    }
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                        // too slow to follow: the terminal reconnects from its last event
-                        let _ = send(&mut sink, json!({ "type": "resync" })).await;
-                        break Ok(());
-                    }
-                    Err(_) => break Ok(()),
-                }
-            }
-            _ = check.tick() => {
-                if (state.svc.clock)() - last_ping > HEARTBEAT_TIMEOUT_MS {
-                    break Ok(());
-                }
-            }
-        }
-    };
+    .await;
     room.followers.lock().unwrap().remove(&conn_id);
     if present {
         presence(&state, &room, &s, &actor, false).await;
     }
     state.media.disconnect(&s.session_id, &actor.principal, conn_id);
     result
+}
+
+/// The caller of an open connection as the session stands now; the link it came by counts only while it lives.
+async fn still_here(state: &Arc<AppState>, session_id: &str, caller: &Caller, link: Option<&InviteRow>) -> WsResult<Actor> {
+    let (st, sid, c, l) = (state.clone(), session_id.to_string(), caller.clone(), link.and_then(|l| link_of(state, &json!({ "link": l.token }))));
+    blocking(move || st.svc.require_actor(&st.svc.sessions.require(&sid)?, &c, l.as_ref())).await
 }
 
 /// A connection of `actor` opened or closed: the first one and the last one change the presence (an event on the
@@ -821,7 +844,7 @@ pub fn spawn_timers(state: Arc<AppState>) {
                 }
                 let st = state.clone();
                 let r = blocking(move || {
-                    let participants = st.svc.sessions.participants(&s.session_id)?;
+                    let participants = st.svc.participants_of(&s)?;
                     st.svc.with_run(&s, |ws| {
                         let mut stage = ws.stage();
                         if !feeds.is_empty() {

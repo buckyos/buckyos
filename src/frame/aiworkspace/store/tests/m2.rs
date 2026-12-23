@@ -242,3 +242,32 @@ fn audio_and_video_have_their_own_limit_and_may_be_chunk_lists() {
     let other = file("blob.bin", b"", 0xfe);
     assert_eq!(code(&ws.stage_upload(&alice(), &other, asset_limit, media_limit).unwrap_err().to_json()), "LIMIT_EXCEEDED");
 }
+
+/// One Workspace and one trash folder that cannot be read do not keep the others from being swept.
+#[test]
+fn the_sweep_goes_on_past_a_broken_workspace() {
+    let env = env();
+    let mut ids: Vec<String> = (0..3).map(|i| env.svc.create_workspace(&alice(), &format!("w{i}"), None).unwrap()["workspace_id"].as_str().unwrap().to_string()).collect();
+    let mut trash: Vec<String> = (0..3).map(|i| env.svc.create_workspace(&alice(), &format!("t{i}"), None).unwrap()["workspace_id"].as_str().unwrap().to_string()).collect();
+    ids.sort();
+    trash.sort();
+    let mut keys = Vec::new();
+    for id in ids.iter().chain(&trash) {
+        let staged = env.svc.workspace(id).unwrap().lock().unwrap().stage_asset(&alice(), format!("of {id}").as_bytes()).unwrap();
+        keys.push(format!("{id}/{}", staged["object_id"].as_str().unwrap()));
+    }
+    for id in &trash {
+        env.svc.delete_workspace(&alice(), id).unwrap();
+    }
+    let broken = |dir: &std::path::Path| rusqlite::Connection::open(dir.join("local.sqlite")).unwrap().execute_batch("ALTER TABLE staged_assets RENAME TO lost").unwrap();
+    broken(&env.svc.data_dir.join("workspaces").join(&ids[0]));
+    let mut folders: Vec<_> = std::fs::read_dir(env.svc.data_dir.join("trash")).unwrap().map(|e| e.unwrap().path()).collect();
+    folders.sort();
+    broken(&folders[0]);
+    env.advance(400 * 24 * 3_600_000);
+    let r = env.svc.sweep().unwrap();
+    assert_eq!((r["failed"].as_u64(), r["workspaces"].as_u64(), r["staged"].as_u64(), r["trash_dropped"].as_u64()), (Some(2), Some(2), Some(2), Some(2)), "{r}");
+    assert!(folders[0].exists() && !folders[1].exists() && !folders[2].exists());
+    let bound: Vec<bool> = keys.iter().map(|k| env.bound("alice", "assets", k).is_some()).collect();
+    assert_eq!(bound, [true, false, false, true, false, false], "what a failed one holds stays for the next hour");
+}

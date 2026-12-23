@@ -431,15 +431,18 @@ impl Workspace {
     /// The last refresh attempt of a sourced entity (`meta.data.attempt`, B0-2): `{ at, status: running | succeeded |
     /// failed, error?, run_id }`. Local state of this deployment: it never travels with an export.
     pub fn source_attempt(&self, entity_id: &str) -> WsResult<Option<Value>> {
-        let row: Option<(String, String, Option<String>, String)> = self
-            .local
-            .query_row(
-                "SELECT run_id, state, result_json, updated_at FROM runs WHERE program = ?1 AND json_extract(params_json, '$.entity_id') = ?2 ORDER BY (run_id = ?3) DESC, created_at DESC, updated_at DESC LIMIT 1",
-                params![SOURCE_PROGRAM, entity_id, local_get(&self.local, &format!("source.latest/{entity_id}"))?.unwrap_or_default()],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .optional()
-            .map_err(db_err)?;
+        let mut row = self.latest_attempt(entity_id)?;
+        if row.is_none() {
+            row = self
+                .local
+                .query_row(
+                    "SELECT run_id, state, result_json, updated_at FROM runs WHERE program = ?1 AND json_extract(params_json, '$.entity_id') = ?2 ORDER BY created_at DESC, updated_at DESC LIMIT 1",
+                    params![SOURCE_PROGRAM, entity_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()
+                .map_err(db_err)?;
+        }
         Ok(row.map(|(run_id, state, result, at)| {
             let result: Value = result.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or(Value::Null);
             let status = match state.as_str() {
@@ -458,6 +461,15 @@ impl Workspace {
             }
             v
         }))
+    }
+
+    /// The run the last start of a refresh left under `source.latest/<id>`: `(run_id, state, result, updated_at)`.
+    fn latest_attempt(&self, entity_id: &str) -> WsResult<Option<(String, String, Option<String>, String)>> {
+        let Some(run_id) = local_get(&self.local, &format!("source.latest/{entity_id}"))? else { return Ok(None) };
+        self.local
+            .query_row("SELECT run_id, state, result_json, updated_at FROM runs WHERE run_id = ?1", [run_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .optional()
+            .map_err(db_err)
     }
 
     fn run_json(&self, run_id: &str) -> WsResult<Value> {
@@ -802,7 +814,8 @@ impl Workspace {
         Ok((ops, schema_changes))
     }
 
-    /// Sourced entities whose `refresh.interval_s` elapsed since their last successful refresh (the timer's list).
+    /// Sourced entities whose `refresh.interval_s` elapsed since their last refresh, whether it succeeded or not (the
+    /// timer's list). One the service's restart interrupted was no answer of the other side: it does not count.
     pub fn due_sources(&self) -> WsResult<Vec<String>> {
         let mut st = self.doc.prepare_cached("SELECT entity_id, payload_json FROM entities WHERE deleted_seq IS NULL AND payload_json LIKE '%\"refresh\"%'").map_err(db_err)?;
         let rows: Vec<(String, String)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(db_err)?.collect::<rusqlite::Result<_>>().map_err(db_err)?;
@@ -816,7 +829,9 @@ impl Workspace {
                 if self.contact_binding(&entity)?.is_none() { continue; }
             }
             let Some(secs) = p["source"]["refresh"]["interval_s"].as_u64() else { continue };
-            let last = local_get(&self.local, &format!("source_refreshed:{id}"))?.and_then(|s| aiworkspace_core::value::parse_datetime_ms(&s));
+            let refreshed = local_get(&self.local, &format!("source_refreshed:{id}"))?;
+            let tried = self.latest_attempt(&id)?.filter(|(_, state, ..)| state != "interrupted").map(|(.., at)| at);
+            let last = [refreshed, tried].iter().flatten().filter_map(|s| aiworkspace_core::value::parse_datetime_ms(s)).max();
             if last.map_or(true, |l| now_ms - l >= secs as i64 * 1000) {
                 due.push(id);
             }

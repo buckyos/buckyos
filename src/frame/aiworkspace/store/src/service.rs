@@ -174,13 +174,22 @@ impl Service {
 
     /// The periodic release (D06), hourly: every Workspace unbinds its expired staged uploads and history-only
     /// assets past their retention; a folder in `trash/` older than `TRASH_RETENTION_MS` releases its bindings
-    /// and goes. What the buckets no longer hold the named store reclaims.
+    /// and goes. What the buckets no longer hold the named store reclaims. One that fails is logged, counted in `failed`
+    /// and tried again the next hour; the others are swept all the same.
     pub fn sweep(&self) -> WsResult<Value> {
         let now = (self.clock)();
-        let (mut workspaces, mut staged, mut history) = (0, 0, 0);
+        let (mut workspaces, mut staged, mut history, mut failed) = (0, 0, 0, 0);
         for id in self.workspace_ids()? {
             let Some(handle) = self.listed_workspace(&id) else { continue };
-            let released = handle.lock().unwrap().release_expired()?;
+            let released = handle.lock().unwrap().release_expired();
+            let released = match released {
+                Ok(r) => r,
+                Err(e) => {
+                    log::warn!("sweep of {id}: {e}");
+                    failed += 1;
+                    continue;
+                }
+            };
             staged += released["staged"].as_u64().unwrap_or(0);
             history += released["history"].as_u64().unwrap_or(0);
             workspaces += 1;
@@ -196,12 +205,16 @@ impl Service {
                 None => false,
             };
             if expired {
-                self.release_folder(&entry.path())?;
+                if let Err(e) = self.release_folder(&entry.path()) {
+                    log::warn!("sweep of trash/{name}: {e}");
+                    failed += 1;
+                    continue;
+                }
                 let _ = std::fs::remove_dir_all(entry.path());
                 trashed += 1;
             }
         }
-        Ok(json!({ "ok": true, "workspaces": workspaces, "staged": staged, "history": history, "trash_dropped": trashed }))
+        Ok(json!({ "ok": true, "workspaces": workspaces, "staged": staged, "history": history, "trash_dropped": trashed, "failed": failed }))
     }
 
     /// Unbind what a folder that goes for good (trash, a show clone, a failed import) holds under its own key

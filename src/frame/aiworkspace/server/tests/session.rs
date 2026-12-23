@@ -334,3 +334,133 @@ async fn a_room_from_a_workspace_runs_over_the_channel_and_survives_a_restart() 
     let r = srv.rpc("tok-erin", "session.list_mine", json!({ "limit": 0 })).await;
     assert_eq!(r["ok"], true, "{r}");
 }
+
+impl Channel {
+    /// The network goes away without a goodbye: whatever the service sends next fails.
+    fn reset(self) {
+        if let tokio_tungstenite::MaybeTlsStream::Plain(tcp) = self.ws.get_ref() {
+            #[allow(deprecated)]
+            tcp.set_linger(Some(Duration::ZERO)).unwrap();
+        }
+    }
+    /// Read until the service closes, for the error it said on the way.
+    async fn closed(&mut self) -> Option<Value> {
+        let mut error = None;
+        while let Some(m) = self.next().await {
+            if m["type"] == json!("error") {
+                error = Some(m);
+            }
+        }
+        error
+    }
+}
+
+impl Server {
+    /// A live session of the sample courseware: `(session_id, run Workspace)`, the presenter's channel.
+    async fn live(&self) -> (String, String, Channel) {
+        let src = self.courseware().await;
+        let s = self.ok("tok-alice", "session.create", json!({ "workspace_id": src, "path_id": "path-intro", "title": "第一讲" })).await["session"].clone();
+        let (sid, run) = (s["session_id"].as_str().unwrap().to_string(), s["workspace_id"].as_str().unwrap().to_string());
+        let mut stage = self.channel(&sid, Some("tok-alice"), None, "presenter", "laptop").await;
+        assert_eq!(stage.call("session.start", json!({})).await["result"]["state"], "live");
+        (sid, run, stage)
+    }
+
+    async fn invite(&self, sid: &str, kind: &str) -> Value {
+        self.ok("tok-alice", "session.invite", json!({ "session_id": sid, "kind": kind })).await["invite"].clone()
+    }
+
+    /// Wait for what `see` finds in the presenter's view of the session.
+    async fn until(&self, sid: &str, what: &str, see: impl Fn(&Value) -> bool) {
+        for _ in 0..80 {
+            if see(&self.ok("tok-alice", "session.get", json!({ "session_id": sid })).await) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{what}");
+    }
+}
+
+fn online(v: &Value, who: &str) -> bool {
+    v["participants"].as_array().unwrap().iter().any(|p| p["principal"] == who && p["online"] == true)
+}
+
+#[tokio::test]
+async fn a_connection_lost_while_it_is_sent_to_leaves_nobody_online() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = Server::start(dir.path()).await;
+    let (sid, _, mut stage) = srv.live().await;
+    let at = srv.invite(&sid, "at").await["token"].as_str().unwrap().to_string();
+    // lost before the welcome: the service finds out by sending it
+    for i in 0..6 {
+        let (ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}/kapi/aiworkspace/session/ws", srv.port)).await.unwrap();
+        let mut ch = Channel { ws, seen: Vec::new() };
+        ch.send(json!({ "type": "hello", "session_id": sid, "token": "tok-bob", "link": at, "purpose": "audience", "terminal_id": format!("t{i}"), "after": 0 })).await;
+        ch.reset();
+    }
+    // lost while the timeline goes out
+    let bob = srv.channel(&sid, Some("tok-bob"), Some(&at), "audience", "phone").await;
+    srv.until(&sid, "bob is here", |v| online(v, "bob")).await;
+    bob.reset();
+    stage.call("session.command", json!({ "command": { "command_id": "n1", "kind": "next" } })).await;
+    srv.until(&sid, "bob stays online", |v| !online(v, "bob")).await;
+    // the count is right again: one connection makes him present, its end absent
+    let bob = srv.channel(&sid, Some("tok-bob"), None, "audience", "phone").await;
+    srv.until(&sid, "bob is back", |v| online(v, "bob")).await;
+    drop(bob);
+    srv.until(&sid, "bob stays online after his only connection closed", |v| !online(v, "bob")).await;
+}
+
+#[tokio::test]
+async fn a_revoked_link_closes_what_it_let_in_and_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = Server::start(dir.path()).await;
+    let (sid, _, mut stage) = srv.live().await;
+    let (a, b, wall, spare) = (srv.invite(&sid, "at").await, srv.invite(&sid, "at").await, srv.invite(&sid, "dt").await, srv.invite(&sid, "dt").await);
+    let token = |i: &Value| i["token"].as_str().unwrap().to_string();
+    let mut bob = srv.channel(&sid, Some("tok-bob"), Some(&token(&a)), "audience", "bob").await;
+    let mut carol = srv.channel(&sid, Some("tok-carol"), Some(&token(&b)), "audience", "carol").await;
+    let mut display = srv.channel(&sid, None, Some(&token(&wall)), "display", "wall").await;
+    let mut kept = srv.channel(&sid, None, Some(&token(&spare)), "display", "spare").await;
+    for (link, ch) in [(&a, &mut bob), (&wall, &mut display)] {
+        srv.ok("tok-alice", "session.revoke_invite", json!({ "session_id": sid, "invite_id": link["invite_id"] })).await;
+        let error = ch.closed().await.expect("told why");
+        assert_eq!(error["error"]["sub_code"], "SESSION_NOT_FOUND", "{error}");
+    }
+    // the others go on: the presenter, who came by another link, another display
+    stage.call("session.command", json!({ "command": { "command_id": "n1", "kind": "next" } })).await;
+    for ch in [&mut stage, &mut carol, &mut kept] {
+        assert_eq!(ch.event("stage").await["data"]["stage"]["index"], 1);
+    }
+    // coming back is refused, with the link and without it
+    for link in [Some(token(&a)), None] {
+        let (ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}/kapi/aiworkspace/session/ws", srv.port)).await.unwrap();
+        let mut again = Channel { ws, seen: Vec::new() };
+        again.send(json!({ "type": "hello", "session_id": sid, "token": "tok-bob", "link": link, "purpose": "audience", "terminal_id": "bob", "after": 0 })).await;
+        assert_eq!(again.next_of("welcome").await["type"], "error");
+    }
+}
+
+#[tokio::test]
+async fn the_timed_refresh_of_the_participants_keeps_who_speaks() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = Server::start(dir.path()).await;
+    let (sid, run, _stage) = srv.live().await;
+    let at = srv.invite(&sid, "at").await["token"].as_str().unwrap().to_string();
+    srv.ok("tok-bob", "session.join", json!({ "session_id": sid, "link": at })).await;
+    srv.ok("tok-alice", "session.voice", json!({ "session_id": sid, "op": "allow", "principal": "bob", "allow": true })).await;
+    // someone else arrives: the timer writes the feed again
+    let _carol = srv.channel(&sid, Some("tok-carol"), Some(&at), "audience", "carol").await;
+    let feed = srv.ok("tok-alice", "session.feed_sample", json!({ "workspace_id": run, "feed": "participants" })).await["entity_id"].as_str().unwrap().to_string();
+    for _ in 0..80 {
+        let got = srv.ok("tok-alice", "doc.query", json!({ "workspace_id": run, "sql": format!("SELECT \"Principal\", \"Can speak\" FROM {feed}") })).await;
+        let who = |name: &str| got["rows"].as_array().unwrap().iter().find(|r| r[0] == name).map(|r| r[1] == 1);
+        if who("carol").is_some() {
+            assert_eq!(who("bob"), Some(true), "{got}");
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the feed was not refreshed");
+}

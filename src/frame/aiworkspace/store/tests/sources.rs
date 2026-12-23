@@ -304,3 +304,41 @@ fn undo_respects_contacts_content_source_ownership_and_partial_plans() {
     assert_eq!(meta(&ws, &alice(), "contacts")["data"]["binding"], "needs_rebind");
     assert!(ws.source_refresh_start(&alice(), "contacts", "refresh").is_err());
 }
+
+/// The timer asks once an interval, however the last refresh ended.
+#[test]
+fn a_failed_refresh_waits_a_whole_interval_too() {
+    let env = env();
+    let id = env.svc.create_workspace(&alice(), "daily", None).unwrap()["workspace_id"].as_str().unwrap().to_string();
+    let h = env.svc.workspace(&id).unwrap();
+    let mut ws = h.lock().unwrap();
+    let source = |url: &str| json!({ "kind": "url", "url": url, "refresh": { "interval_s": 3600 } });
+    ok(&mut ws, &alice(), json!([{ "op": "entity.create", "entity_id": "daily", "type_id": "buckyos.table-source", "parent_id": "data", "order_key": "a", "name": "daily",
+        "payload": { "fields": [{ "field_id": "n", "name": "N", "type": "number" }], "source": source("https://example.com/a.json") } }]));
+    let start = |ws: &mut aiworkspace_store::Workspace, key: &str| ws.source_refresh_start(&alice(), "daily", key).unwrap()["run_id"].as_str().unwrap().to_string();
+    let gone = aiworkspace_core::WsError::new(aiworkspace_core::Code::DependencyUnavailable, "gone");
+    assert_eq!(ws.due_sources().unwrap(), ["daily"], "never tried");
+    let run = start(&mut ws, "1");
+    assert!(ws.due_sources().unwrap().is_empty(), "on its way");
+    ws.source_fail(&run, &gone).unwrap();
+    env.advance(300_000);
+    assert!(ws.due_sources().unwrap().is_empty(), "five minutes after a failure");
+    env.advance(3_300_000);
+    assert_eq!(ws.due_sources().unwrap(), ["daily"], "an hour after it");
+    // a person asks again whenever they like, and the hour runs from there
+    let run = start(&mut ws, "2");
+    let rows = Fetched::Table { fields: vec![json!({ "field_id": "n", "name": "N", "type": "number" })], records: vec![json!({ "record_id": "a", "values": { "n": 1 } })] };
+    ws.source_apply(&run, &rows, 10, None, &json!({})).unwrap();
+    env.advance(3_599_000);
+    assert!(ws.due_sources().unwrap().is_empty());
+    let run = start(&mut ws, "3");
+    drop(ws);
+    // a restart in the middle: nobody answered, it is asked again
+    drop(h);
+    let env = env.reopen();
+    let h = env.svc.workspace(&id).unwrap();
+    let ws = h.lock().unwrap();
+    assert_eq!(ws.source_run(&run).unwrap()["state"], "interrupted");
+    env.advance(1_000);
+    assert_eq!(ws.due_sources().unwrap(), ["daily"]);
+}
