@@ -20,10 +20,6 @@ export class Replica {
      * Full-history snapshot of a rich text in the *confirmed* layer (the editor's confirmed document).
      */
     collab_snapshot(entity_id: string): Uint8Array;
-    /**
-     * Rows of the confirmed layer, to persist after it advanced.
-     */
-    confirmed_rows(): string;
     discard(key: string): boolean;
     /**
      * The history was replaced: live submissions become conflicts to resend (D07).
@@ -137,8 +133,6 @@ export function chunk_id(data: Uint8Array | number[]): string;
  */
 export function clone_id(seed: string, old: string): string;
 
-export function core_version(): string;
-
 /**
  * FileObject id of a single-chunk file with these bytes.
  */
@@ -170,6 +164,11 @@ export function object_id(obj_type: string, json_text: string): string;
 
 export function order_key_between(a?: string | null, b?: string | null): string;
 
+/**
+ * What the outline adds to an entity's envelope, from its type and payload (core `read::outline_extras`).
+ */
+export function outline_extras(type_id: string, payload_json: string): string;
+
 export function protocol_version(): string;
 
 /**
@@ -177,17 +176,7 @@ export function protocol_version(): string;
  */
 export function richtext_block_index(ast_json: string): string;
 
-/**
- * Build a new-lineage document from an AST (offline creation); returns the snapshot bytes.
- */
-export function richtext_build(ast_json: string, peer: number): Uint8Array;
-
 export function richtext_canonicalize(ast_json: string): string;
-
-/**
- * Decode a Loro snapshot (optionally followed by updates) into the canonical AST.
- */
-export function richtext_decode(snapshot: Uint8Array | number[]): string;
 
 /**
  * Block-level operations turning `base` into `target` (explicit draft commit).
@@ -240,18 +229,11 @@ export function verify_object(id: string, canonical_text: string): void;
 export function view_sql(table: string, fields_json: string, view_json: string, projection: string): string;
 
 /**
- * Configuration digest of a wish payload (results record it; §4.3).
- */
-export function wish_config_digest(payload_json: string): string;
-
-/**
  * Whether a wish payload must be analysed before it can execute (§4.1).
  * The main state and next action of a wish (PRD §5.8, 许愿格交互升级 §2.6): `freshness_json` is its freshness, `runs_json`
  * what the page knows of its runs (`{ active?: { stage, state }, last_failed?: { stage, error } }`).
  */
 export function wish_main_status(freshness_json: string, runs_json: string): string;
-
-export function wish_needs_analysis(payload_json: string): boolean;
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
@@ -262,7 +244,6 @@ export interface InitOutput {
     readonly canonical_json: (a: number, b: number, c: number) => void;
     readonly chunk_id: (a: number, b: number, c: number) => void;
     readonly clone_id: (a: number, b: number, c: number, d: number, e: number) => void;
-    readonly core_version: (a: number) => void;
     readonly file_object_id: (a: number, b: number, c: number) => void;
     readonly markdown_to_richtext: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly missing_record_fields: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
@@ -270,11 +251,11 @@ export interface InitOutput {
     readonly normalize_value_in: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly object_id: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly order_key_between: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly outline_extras: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly protocol_version: (a: number) => void;
     readonly replica_apply_remote: (a: number, b: number, c: number, d: number) => void;
     readonly replica_bind_filter: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
     readonly replica_collab_snapshot: (a: number, b: number, c: number, d: number) => void;
-    readonly replica_confirmed_rows: (a: number, b: number) => void;
     readonly replica_confirmed_seq: (a: number) => number;
     readonly replica_discard: (a: number, b: number, c: number) => number;
     readonly replica_epoch_mismatch: (a: number, b: number, c: number) => void;
@@ -298,9 +279,7 @@ export interface InitOutput {
     readonly replica_submit_local: (a: number, b: number, c: number, d: number) => void;
     readonly replica_take_confirmed_delta: (a: number, b: number) => void;
     readonly richtext_block_index: (a: number, b: number, c: number) => void;
-    readonly richtext_build: (a: number, b: number, c: number, d: number) => void;
     readonly richtext_canonicalize: (a: number, b: number, c: number) => void;
-    readonly richtext_decode: (a: number, b: number, c: number) => void;
     readonly richtext_diff: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
     readonly richtext_schema: (a: number) => void;
     readonly richtext_to_markdown: (a: number, b: number, c: number) => void;
@@ -313,9 +292,7 @@ export interface InitOutput {
     readonly validate_surface_params: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly verify_object: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly view_sql: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
-    readonly wish_config_digest: (a: number, b: number, c: number) => void;
     readonly wish_main_status: (a: number, b: number, c: number, d: number, e: number) => void;
-    readonly wish_needs_analysis: (a: number, b: number, c: number) => void;
     readonly __wbindgen_export: (a: number, b: number) => number;
     readonly __wbindgen_export2: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_export3: (a: number, b: number, c: number) => void;

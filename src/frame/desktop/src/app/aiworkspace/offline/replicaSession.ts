@@ -31,7 +31,7 @@ import {
 } from '../api/types'
 import { StorageFailure, describeStorageFailure, type ReplicaClient } from './client'
 import { forgetPrepared, noteTitle, type OpenedReplica, type ReplicaLock } from './holder'
-import { ASSET_SIZE_CAP, type LocalExport, type LocalRefused, type LocalSaved, type PendingRow, type PendingState } from './protocol'
+import { ASSET_SIZE_CAP, type LocalExport, type LocalRefused, type LocalSaved, type PendingRow, type PendingState, type ReplicaOp } from './protocol'
 
 const STOP_TEXT: Readonly<Record<string, string>> = localizedLabels({
   EPOCH_MISMATCH: 'aiworkspace.core.replica.stop.epochMismatch',
@@ -54,12 +54,11 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
   })
 }
 
-/** What a local submission changes in the working view, coarse but never too little: views re-read what is named here. */
-function localTouched(request: CommitRequest): Touched[] {
+/** What a local submission changes in tables and rich text, coarse but never too little: views re-read what is named here. */
+function localContent(request: CommitRequest): Touched[] {
   const out: Touched[] = []
   for (const op of request.operations) {
     const name = op.op
-    const entityId = typeof op.entity_id === 'string' ? op.entity_id : ''
     if (name.startsWith('table.')) {
       const source = typeof op.source_id === 'string' ? op.source_id : ''
       const values = Array.isArray(op.values) ? op.values as { record_id?: unknown; field_id?: unknown }[] : null
@@ -69,8 +68,19 @@ function localTouched(request: CommitRequest): Touched[] {
         out.push({ entity_id: source, change: 'schema', rev: 0 })
       }
     } else if (name.startsWith('richtext.')) {
-      out.push({ entity_id: entityId, change: 'text', rev: 0 })
-    } else {
+      out.push({ entity_id: typeof op.entity_id === 'string' ? op.entity_id : '', change: 'text', rev: 0 })
+    }
+  }
+  return out
+}
+
+/** What it changes in the structure, where only the request is at hand (when it is saved, the engine says it exactly). */
+function localStructure(request: CommitRequest): Touched[] {
+  const out: Touched[] = []
+  for (const op of request.operations) {
+    const name = op.op
+    const entityId = typeof op.entity_id === 'string' ? op.entity_id : ''
+    if (!name.startsWith('table.') && !name.startsWith('richtext.')) {
       const change = name === 'entity.create' ? 'created' : name === 'entity.delete' ? 'deleted' : name === 'entity.restore' ? 'restored'
         : name === 'tree.move' ? 'moved' : name === 'tree.place' ? 'placed' : name === 'entity.rename' || name === 'entity.set_write_policy' ? 'renamed' : 'view'
       out.push({ entity_id: entityId, change, rev: 0 })
@@ -79,6 +89,10 @@ function localTouched(request: CommitRequest): Touched[] {
     }
   }
   return out
+}
+
+function localTouched(request: CommitRequest): Touched[] {
+  return [...localContent(request), ...localStructure(request)]
 }
 
 /** The same entities as the working view sees a submission taken back out: a creation is gone, a deletion is back. */
@@ -159,6 +173,7 @@ export class ReplicaWorkspaceSession implements WorkspaceSession {
       destroy: () => this.destroy(),
       test: client.transport.mode === 'dev-override' ? {
         failTransactions: async (kind, count) => { await this.replica.call('testFailTransactions', kind, count) },
+        stall: async (op, ms) => { await this.replica.call('testStall', op as ReplicaOp, ms) },
         killWorker: () => this.replica.testKillWorker(),
       } : null,
     }
@@ -172,7 +187,6 @@ export class ReplicaWorkspaceSession implements WorkspaceSession {
   mode() { return this.sessionMode }
   info() { return this.wsInfo }
   status() { return this.currentStatus }
-  appliedSeq() { return this.confirmedSeq }
   showLock() { return this.showLockInfo }
 
   noteShowLock(lock: ShowLockInfo | null) {
@@ -262,14 +276,17 @@ export class ReplicaWorkspaceSession implements WorkspaceSession {
   }
 
   /** Take over the Worker's pending list; tell the UI what changed and which parts of the working view moved. */
-  private adopt(next: PendingRow[], settled: readonly string[] = [], events: readonly CommitEvent[] = []) {
+  private adopt(next: PendingRow[], settled: readonly string[] = [], events: readonly CommitEvent[] = [], saved: LocalSaved | null = null) {
     const before = new Map(this.rows.map((row) => [row.idempotency_key, row]))
     const after = new Map(next.map((row) => [row.idempotency_key, row]))
     this.rows = next
     const moved: Touched[] = []
     for (const row of next) {
       const old = before.get(row.idempotency_key)
-      if (!old || old.applied !== row.applied) moved.push(...(old?.applied ? reverted(localTouched(row.request)) : localTouched(row.request)))
+      if (row.idempotency_key === saved?.idempotency_key) moved.push(...localContent(row.request), ...saved.touched)
+      else if (!old || old.applied !== row.applied) moved.push(...(old?.applied ? reverted(localTouched(row.request)) : localTouched(row.request)))
+      // others' changes went before it: the versions it gave are other ones now, and an edit that builds on it names them
+      else if (row.applied && old.provisional_seq !== row.provisional_seq) moved.push(...localStructure(row.request).filter((item) => item.change !== 'deleted').map((item) => ({ ...item, change: 'renumbered' })))
       if (!old || old.state !== row.state) this.emitSubmission({ key: row.idempotency_key, state: row.state, result: row.result, meta: row.meta, request: row.request })
     }
     for (const old of before.values()) {
@@ -282,7 +299,7 @@ export class ReplicaWorkspaceSession implements WorkspaceSession {
         this.emitSubmission({ key: old.idempotency_key, state: 'discarded', result: null, meta: old.meta, request: old.request })
       }
     }
-    if (moved.length > 0) this.emitChange({ seq: this.confirmedSeq, local: true, touched: moved })
+    if (moved.length > 0) this.emitChange({ seq: this.confirmedSeq, local: true, touched: moved, ...(saved ? { ops: saved.ops } : {}) })
   }
 
   // ---- sync loop (design §6.4)
@@ -423,7 +440,7 @@ export class ReplicaWorkspaceSession implements WorkspaceSession {
   private async catchUp() {
     for (;;) {
       if (this.closed || this.isStopped()) return
-      const page = await this.client.getChanges(this.ws, this.epoch, this.confirmedSeq, 200, this.wsInfo.order_version === 1)
+      const page = await this.client.getChanges(this.ws, this.epoch, this.confirmedSeq, 200, { notify_private: this.wsInfo.order_version === 1 })
       if (!page.ok) { this.streamError(page.error.code, page.error.detail); return }
       if (page.changes.length > 0) {
         await this.exclusive(async () => {
@@ -463,17 +480,18 @@ export class ReplicaWorkspaceSession implements WorkspaceSession {
   }
 
   async outline() {
-    const entities = await this.replica.call('outline')
+    // in turn with what changes the replica: every change told before this read is in it, none told after
+    const { head_seq, entities } = await this.exclusive(() => this.replica.call('outline'))
     if (this.isLive() && entities.some((entity) => entity.write_policy === 'lock_required')) {
       // lock holders are deployment state, not part of the replica: ask while the backend is there
       try { this.lockHolders = new Map((await this.direct.lockList()).map((lock) => [lock.entity_id, lock])) } catch { /* shown without holders */ }
     } else if (!this.isLive()) {
       this.lockHolders = new Map()
     }
-    return entities.map((entity) => {
+    return { head_seq, entities: entities.map((entity) => {
       const holder = this.lockHolders.get(entity.entity_id)
       return this.limitCapabilities({ ...entity, lock_holder: holder ? { principal: holder.principal, session_id: holder.session_id, acquired_at: holder.acquired_at, expires_at: holder.expires_at, lock_id: holder.lock_id } : null })
-    })
+    }) }
   }
 
   private shape<C>(read: EntityEnvelope & { content: unknown; head_seq: number }): ReadOk<C> {
@@ -660,7 +678,7 @@ export class ReplicaWorkspaceSession implements WorkspaceSession {
         // only now — the Worker answered after its transaction committed — is the edit saved on this device
         const saved = local as LocalSaved
         this.clearStorageIssue()
-        this.adopt(saved.pending)
+        this.adopt(saved.pending, [], [], saved)
         if (this.isLive() || this.currentStatus.kind === 'connecting') this.wake()
         return { status: 'saved_locally', idempotency_key: key, provisional_seq: saved.provisional_seq }
       }
@@ -723,7 +741,8 @@ export class ReplicaWorkspaceSession implements WorkspaceSession {
   lockRenew(lockIds: string[]) { return this.direct.lockRenew(lockIds) }
   lockRelease(lockIds: string[]) { return this.direct.lockRelease(lockIds) }
   lockBreak(entityId: string) { return this.direct.lockBreak(entityId) }
-  lockList() { return this.direct.lockList() }
+  /** Nobody is known to hold anything while the service cannot be asked. */
+  async lockList() { return this.isLive() ? this.direct.lockList() : [] }
 
   /** A staged asset becomes known to the replica as it is to the service: the local plan of the Commit that names it
    * (a directory member, an asset reference) checks it as the service will. */

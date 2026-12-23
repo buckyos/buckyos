@@ -65,7 +65,7 @@ export interface LaunchTarget extends RecordTarget {
 /** Annotations in scope: under `parentId` or anchored to anything under it (plus the sources of Blocks there). */
 function useAnnotations(parentId: string | null, entities: EntityEnvelope[]): AnnotationMark[] {
   const store = useStore()
-  const any = useVersion('any')
+  const version = useVersion('annotations')
   const key = useMemo(() => {
     if (!parentId) return ''
     const shown = new Set<string>()
@@ -94,7 +94,7 @@ function useAnnotations(parentId: string | null, entities: EntityEnvelope[]): An
     await collect([...seen.keys()].filter((id) => !targets.has(id)))
     return [...seen.values()]
   }, [store, key, parentId])
-  return useLoad(load, any).data ?? []
+  return useLoad(load, version).data ?? []
 }
 
 function sizeOf(width: number): SizeClass {

@@ -4,6 +4,7 @@
 import type { RichTextAnchorHost, RichTextHit } from '../anchors/richtext'
 import type { AnchorRegistry } from '../anchors/registry'
 import type { BlockRegistry } from '../ui/blocks/registry'
+import type { WorkspaceSession } from './session'
 import { DEV_OVERRIDE_KEY } from './transport'
 
 interface TestHooks {
@@ -14,7 +15,7 @@ interface TestHooks {
   /** The Block registry, so a test can play an extension registering a Block (e.g. one with its own line anchors). */
   blocks?: BlockRegistry
   /** Fault injection into the Replica Worker of the open workspace (replica session only). */
-  replica?: { failTransactions(kind: 'quota' | 'error', count: number): Promise<void>; killWorker(): void }
+  replica?: { failTransactions(kind: 'quota' | 'error', count: number): Promise<void>; stall(op: string, ms: number): Promise<void>; killWorker(): void }
   /** The render probe reads what the canvas mounted (phase two §9.5). */
   canvas?: { surfaceId: string; blocks: number; mounted: number; hidden: number; placeholders: number; editors: number; html: number; zoom: number; mode: string; ink?: { busy: boolean; waiting: number; erasing: number } }
   /** Table reads of the open workspace as its session answers them (a replica session: from its own SQLite). */
@@ -23,6 +24,8 @@ interface TestHooks {
   commits?: number
   /** The outline model's current entities (incremental structure, phase two §9.3). */
   outline?: () => unknown[]
+  /** The session of the open workspace: a spec asks it what the UI does not show, and submits without the UI. */
+  session?: WorkspaceSession
   /** Send Commits in parts of this many bytes (a small import then goes through `doc.stage` like a large one). */
   commitPartBytes?: number
   /** A show's stage (第三期规划 §9): the camera of the Surface on stage, and the transitions it ran with their timings. */

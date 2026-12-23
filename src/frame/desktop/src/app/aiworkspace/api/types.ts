@@ -1164,7 +1164,7 @@ export interface CommitRequest {
 
 export interface CommitEvent {
   seq: number
-  /** Replica session only: not a commit — the local working view changed (a submission was saved, discarded or left the view). Carries `touched` only. */
+  /** Replica session only: not a commit — the local working view changed (a submission was saved, discarded or left the view). Without `rows`; `ops` only for the structure a saved one changed. */
   local?: boolean
   commit_id?: string
   origin?: string
@@ -1178,6 +1178,9 @@ export interface CommitEvent {
   /** The row delta replicas apply as it is (内核架构改进 D20); present whenever `ops` is. */
   rows?: Record<string, unknown>
 }
+
+/** The outline as of `head_seq`: changes up to it are in, later ones are not. */
+export interface OutlineRead { head_seq: number; entities: EntityEnvelope[] }
 
 export interface ChangesPage { epoch: string; head_seq: number; changes: CommitEvent[]; more: boolean }
 

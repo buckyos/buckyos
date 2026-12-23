@@ -4,7 +4,7 @@
 import init, * as core from '../wasm/aiworkspace_wasm.js'
 import wasmUrl from '../wasm/aiworkspace_wasm_bg.wasm?url'
 import type { RichTextSchemaDef } from '../richtext/schema'
-import type { AstNode } from './types'
+import type { EntityEnvelope } from './types'
 
 export type AiwsCore = typeof core
 
@@ -24,7 +24,7 @@ export function richTextSchemaDef(wasm: AiwsCore): RichTextSchemaDef {
   return JSON.parse(wasm.richtext_schema()) as RichTextSchemaDef
 }
 
-/** Canonical AST (default attrs dropped, marks sorted, adjacent text merged) — throws on a schema violation. */
-export function canonicalAst(wasm: AiwsCore, ast: unknown): AstNode {
-  return JSON.parse(wasm.richtext_canonicalize(JSON.stringify(ast))) as AstNode
+/** What the outline says about an entity beside its envelope, from its type and payload. */
+export function outlineExtras(wasm: AiwsCore, typeId: string, payload: Record<string, unknown>): Partial<EntityEnvelope> {
+  return JSON.parse(wasm.outline_extras(typeId, JSON.stringify(payload))) as Partial<EntityEnvelope>
 }

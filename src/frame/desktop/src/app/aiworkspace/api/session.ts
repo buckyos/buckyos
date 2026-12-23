@@ -16,7 +16,7 @@ import { aiwsT, aiwsText, localizedLabels } from '../i18n'
 import type { LocalExport, PendingMeta, PendingRow, PendingState, RichTextDraftRow } from '../offline/protocol'
 import {
   PROTOCOL_VERSION,
-  type CollabState, type CommitEvent, type CommitOutcome, type CommitRequest, type CommitResult, type EntityEnvelope, type Json,
+  type CollabState, type CommitEvent, type CommitOutcome, type CommitRequest, type CommitResult, type EntityEnvelope, type Json, type OutlineRead,
   type LockInfo, type Operation, type PrepareResult, type Result, type QueryPage, type QueryParams, type RunView, type Selector, type SqlParams, type SqlResult, type WorkspaceInfo,
   type AnnotationRead, type ListAnnotationsParams, type DerivedRecord, type FreshnessInfo, type RelationsInfo, type MediaMoments,
   type Subject, type VersionInfo, type NeedsCodingReason, type WishRollbackResult, type WishRunView, type ShowLockInfo, type ServiceError, type WishClaim, type WishToolAnswer, type WishStageFiles, type Publication, type Referrer,
@@ -233,7 +233,7 @@ export interface OfflineControls {
   /** Delete this device's replica of the Workspace (pending submissions included). */
   destroy(): Promise<void>
   /** e2e hooks (dev override only). */
-  test: { failTransactions(kind: 'quota' | 'error', count: number): Promise<void>; killWorker(): void } | null
+  test: { failTransactions(kind: 'quota' | 'error', count: number): Promise<void>; stall(op: string, ms: number): Promise<void>; killWorker(): void } | null
 }
 
 export type ReadOk<C> = EntityEnvelope & { content: C; head_seq: number }
@@ -249,7 +249,6 @@ export interface WorkspaceSession {
   readonly offline: OfflineControls | null
   info(): WorkspaceInfo
   status(): SessionStatus
-  appliedSeq(): number
   /** The show presenting this workspace (第三期规划 §8.1): writes are closed until it ends. Reported with the
    * status listeners; learnt from the change-stream follower and from refused commits. */
   showLock(): ShowLockInfo | null
@@ -268,7 +267,7 @@ export interface WorkspaceSession {
    * (a guest, a development backend, offline, a print page) or the call failed: the originals stand in. */
   grantPreview(objectIds: string[]): Promise<string[]>
 
-  outline(): Promise<EntityEnvelope[]>
+  outline(): Promise<OutlineRead>
   read<C>(entityId: string, selector?: Selector): Promise<ReadOk<C>>
   readMany(targets: { entity_id: string; selector?: Selector }[]): Promise<(ReadOk<unknown> | { error: { code: string; detail?: string } })[]>
   /** Annotations anchored to `target_ids` and/or placed under `parent_id`, each with its anchor. */
@@ -516,7 +515,6 @@ export class OnlineWorkspaceSession implements WorkspaceSession {
     }
   }
   status() { return this.currentStatus }
-  appliedSeq() { return this.applied }
   showLock() { return this.lock }
 
   noteShowLock(lock: ShowLockInfo | null) {
@@ -639,7 +637,7 @@ export class OnlineWorkspaceSession implements WorkspaceSession {
   private async catchUpNow() {
     for (;;) {
       if (this.closed || this.isStopped()) return
-      const page = await this.client.getChanges(this.ws, this.epoch, this.applied, 200, this.wsInfo.order_version === 1)
+      const page = await this.client.getChanges(this.ws, this.epoch, this.applied, 200, { detail: 'ops', notify_private: this.wsInfo.order_version === 1 })
       if (!page.ok) { this.handleStreamError(page.error.code, page.error.detail); return }
       for (const event of page.changes) {
         if (event.seq <= this.applied) continue // duplicate delivery
@@ -659,7 +657,7 @@ export class OnlineWorkspaceSession implements WorkspaceSession {
   // ---- reads
 
   async outline() {
-    try { return unwrap(await this.client.outline(this.ws)).entities } catch (error) { return this.fail(error) }
+    try { return unwrap(await this.client.outline(this.ws)) } catch (error) { return this.fail(error) }
   }
 
   async read<C>(entityId: string, selector?: Selector) {

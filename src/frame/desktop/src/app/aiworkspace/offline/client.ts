@@ -1,6 +1,7 @@
 /* ReplicaClient: the page's thin layer over the Replica Worker (design §6.1). One request at a time
- * is answered by the Worker in arrival order; a Worker that stops answering is treated as dead and
- * every later call fails with a StorageFailure — nothing is ever reported saved by this side. */
+ * is answered by the Worker in arrival order, and only that one is timed: waiting behind a long one is
+ * not silence. A Worker that stops answering is treated as dead and every later call fails with a
+ * StorageFailure — nothing is ever reported saved by this side. */
 
 import { ServiceFailure } from '../api/client'
 import { aiwsT, currentAiwsLocale } from '../i18n'
@@ -26,12 +27,14 @@ const SLOW_OPS = new Set<ReplicaOp>(['init', 'importReplica', 'open', 'destroy',
 const TIMEOUT_MS = 10_000
 const SLOW_TIMEOUT_MS = 120_000
 
-interface Waiter { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: number }
+interface Waiter { op: ReplicaOp; resolve: (value: unknown) => void; reject: (error: Error) => void }
 
 export class ReplicaClient {
   readonly workspaceId: string
   private readonly worker: Worker
+  /** Unanswered requests, the one the Worker is at first. */
   private readonly waiters = new Map<number, Waiter>()
+  private timer: number | null = null
   private nextId = 1
   private deadReason: string | null = null
   private readonly deathListeners = new Set<() => void>()
@@ -69,11 +72,8 @@ export class ReplicaClient {
     if (this.deadReason !== null) return Promise.reject(new StorageFailure('worker', this.deadReason))
     const id = this.nextId++
     return new Promise<ReturnType<ReplicaApi[K]>>((resolve, reject) => {
-      const timer = window.setTimeout(() => {
-        // No answer: a crashed or terminated Worker raises no event, silence is the only signal.
-        this.die(aiwsT('aiworkspace.core.worker.timeout', { op, seconds: (SLOW_OPS.has(op) ? SLOW_TIMEOUT_MS : TIMEOUT_MS) / 1000 }))
-      }, SLOW_OPS.has(op) ? SLOW_TIMEOUT_MS : TIMEOUT_MS)
-      this.waiters.set(id, { resolve: resolve as (value: unknown) => void, reject, timer })
+      this.waiters.set(id, { op, resolve: resolve as (value: unknown) => void, reject })
+      if (this.timer === null) this.timeFirst()
       // the Worker has no page storage: each request tells it the language for the reasons it returns
       const request: WorkerRequest = { id, op, args, locale: currentAiwsLocale() }
       const transfer = args.filter((value): value is ArrayBuffer => value instanceof ArrayBuffer)
@@ -81,17 +81,28 @@ export class ReplicaClient {
         this.worker.postMessage(request, transfer)
       } catch (error) {
         this.waiters.delete(id)
-        window.clearTimeout(timer)
+        this.timeFirst()
         reject(new StorageFailure('worker', error instanceof Error ? error.message : String(error)))
       }
     })
+  }
+
+  private timeFirst() {
+    if (this.timer !== null) window.clearTimeout(this.timer)
+    this.timer = null
+    for (const { op } of this.waiters.values()) {
+      const ms = SLOW_OPS.has(op) ? SLOW_TIMEOUT_MS : TIMEOUT_MS
+      // No answer: a crashed or terminated Worker raises no event, silence is the only signal.
+      this.timer = window.setTimeout(() => this.die(aiwsT('aiworkspace.core.worker.timeout', { op, seconds: ms / 1000 })), ms)
+      return
+    }
   }
 
   private onMessage(response: WorkerResponse) {
     const waiter = this.waiters.get(response.id)
     if (!waiter) return
     this.waiters.delete(response.id)
-    window.clearTimeout(waiter.timer)
+    this.timeFirst()
     if (response.ok) { waiter.resolve(response.value); return }
     const failure = response.error
     if (failure.kind === 'storage') waiter.reject(new StorageFailure(failure.storageKind ?? 'transaction', failure.message))
@@ -103,11 +114,7 @@ export class ReplicaClient {
     if (this.deadReason !== null) return
     this.deadReason = reason
     try { this.worker.terminate() } catch { /* already gone */ }
-    for (const waiter of this.waiters.values()) {
-      window.clearTimeout(waiter.timer)
-      waiter.reject(new StorageFailure('worker', reason))
-    }
-    this.waiters.clear()
+    this.rejectAll(reason)
     for (const listener of [...this.deathListeners]) listener()
   }
 
@@ -122,11 +129,13 @@ export class ReplicaClient {
   terminate() {
     if (this.deadReason === null) this.deadReason = aiwsT('aiworkspace.core.worker.closed')
     try { this.worker.terminate() } catch { /* already gone */ }
-    for (const waiter of this.waiters.values()) {
-      window.clearTimeout(waiter.timer)
-      waiter.reject(new StorageFailure('worker', this.deadReason))
-    }
+    this.rejectAll(this.deadReason)
+  }
+
+  private rejectAll(reason: string) {
+    for (const waiter of this.waiters.values()) waiter.reject(new StorageFailure('worker', reason))
     this.waiters.clear()
+    this.timeFirst()
   }
 
   /** e2e only: the Worker process disappears without a word, as in a crash. */

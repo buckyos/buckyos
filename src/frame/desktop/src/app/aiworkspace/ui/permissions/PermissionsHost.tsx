@@ -68,7 +68,7 @@ export function PermissionsHost() {
     if (rev <= seen.current) return
     seen.current = rev
     // the capabilities of every entity may have moved: read the outline again (the envelopes carry them)
-    void store.outline.reload().then(() => store.versions.bump(['outline', 'any'])).catch(() => undefined)
+    void store.outline.reload().then(() => store.versions.bump(['outline', 'annotations', 'any'])).catch(() => undefined)
   }, [rev, store])
   // the Workspace's editor is a tab of the data mode, a phone's included (UI 框架 PRD §5.6, §8.1)
   useEffect(() => {

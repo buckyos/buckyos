@@ -8,7 +8,7 @@ import { ServiceFailure } from '../api/client'
 import type { WorkspaceSession } from '../api/session'
 import type { AiwsCore } from '../api/wasm'
 import type { TableQueryDeps } from '../api/tableQuery'
-import type { ChangesPage, CommitEvent, CommitOutcome, EntityEnvelope, Json, QueryPage, QueryParams } from '../api/types'
+import type { ChangesPage, CommitEvent, CommitOutcome, EntityEnvelope, Json, OutlineRead, QueryPage, QueryParams } from '../api/types'
 import { MemoryTables } from '../offline/memoryTables'
 import type { AiwsClient } from '../api/client'
 import { unwrap } from '../api/client'
@@ -119,8 +119,9 @@ export class ReplayEngine {
   onChange(listener: (event: CommitEvent) => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
   onReset(listener: () => void) { this.resetListeners.add(listener); return () => { this.resetListeners.delete(listener) } }
 
-  outline(): EntityEnvelope[] {
-    return (JSON.parse(engine(() => this.replica.outline())) as { entities: EntityEnvelope[] }).entities
+  outline(): OutlineRead {
+    const { entities } = JSON.parse(engine(() => this.replica.outline())) as { entities: EntityEnvelope[] }
+    return { head_seq: this.replica.confirmed_seq, entities }
   }
 
   read<C>(entityId: string, selector?: unknown): EntityEnvelope & { content: C; head_seq: number } {
@@ -231,7 +232,6 @@ export function replaySession(direct: WorkspaceSession, replay: ReplayEngine): W
     listAnnotations: async () => [],
     freshness: async () => [],
     relations: async (entityId: string) => ({ entity_id: entityId, outgoing: [], incoming: [], hidden_incoming: 0, shown_in: [], produced: [] }),
-    appliedSeq: () => replay.seq,
     whenApplied: async () => undefined,
     subscribeChanges: (listener: (event: CommitEvent) => void) => replay.onChange(listener),
     showLock: () => null,

@@ -6,7 +6,7 @@ import type { PrintPackage } from '@print/package.ts'
 import { ServiceFailure } from '../../api/client'
 import type { ReadOk, SessionMode, SessionStatus, WorkspaceSession } from '../../api/session'
 import type { TableQueryDeps } from '../../api/tableQuery'
-import type { CollabState, CommitOutcome, EntityEnvelope, QueryPage, QueryParams, RelationsInfo, Selector, WorkspaceInfo } from '../../api/types'
+import type { CollabState, CommitOutcome, EntityEnvelope, OutlineRead, QueryPage, QueryParams, RelationsInfo, Selector, WorkspaceInfo } from '../../api/types'
 import type { AiwsCore } from '../../api/wasm'
 import { aiwsT } from '../../i18n'
 import { MemoryTables } from '../../offline/memoryTables'
@@ -69,7 +69,6 @@ export class PrintSession implements WorkspaceSession {
   mode(): SessionMode { return DIRECT }
   info() { return this.wsInfo }
   status(): SessionStatus { return LIVE }
-  appliedSeq() { return this.pkg.head_seq }
   showLock() { return null }
   noteShowLock() { /* a print never meets a show */ }
   subscribeStatus() { return () => undefined }
@@ -80,8 +79,9 @@ export class PrintSession implements WorkspaceSession {
   /** A print package carries the originals. */
   async grantPreview() { return [] }
 
-  async outline(): Promise<EntityEnvelope[]> {
-    return (JSON.parse(engine(() => this.replica.outline())) as { entities: EntityEnvelope[] }).entities
+  async outline(): Promise<OutlineRead> {
+    const { entities } = JSON.parse(engine(() => this.replica.outline())) as { entities: EntityEnvelope[] }
+    return { head_seq: this.replica.confirmed_seq, entities }
   }
 
   private readNow<C>(entityId: string, selector?: Selector): ReadOk<C> {

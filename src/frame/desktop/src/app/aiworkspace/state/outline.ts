@@ -6,12 +6,8 @@
  * Every Block subscribes to its own entry (`subscribeEntity`), so one Block's change re-renders
  * that Block alone. Children lists are kept per parent for the trees and the RenderHost. */
 
-import { labelConfig } from '@controls/label'
-import { isControlKind, isDataControl } from '@controls/contract'
-import type { Capability, CommitEvent, ConnectorProjection, EntityEnvelope, EntitySource, Json, Operation, StoredPlacement } from '../api/types'
+import type { Capability, CommitEvent, EntityEnvelope, LockHolder, LockInfo, OutlineRead, StoredPlacement } from '../api/types'
 import { Emitter } from './emitter'
-
-const COLOR = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/
 
 type Listener = () => void
 
@@ -21,104 +17,41 @@ function compareSiblings(a: EntityEnvelope, b: EntityEnvelope): number {
   return ka < kb ? -1 : ka > kb ? 1 : a.entity_id < b.entity_id ? -1 : a.entity_id > b.entity_id ? 1 : 0
 }
 
-const CONNECTOR_KEYS = ['flip', 'route', 'controls', 'label'] as const
+/** The payload keys the outline is made from. */
+const PROJECTED = new Set(['title', 'source', 'view', 'source_ref', 'def_ref', 'kind', 'layout', 'executor', 'output_mode', 'target', 'media_type', 'def_id', 'icon', 'locked', 'start', 'end', 'flip', 'route',
+  'controls', 'label', 'presentation', 'config', 'slot', 'surface_ref', 'center', 'zoom', 'purpose', 'stage', 'steps', 'ident', 'manifest_version', 'version', 'provenance', 'source_dir', 'deps', 'composition',
+  'config_schema', 'on', 'events', 'bindings', 'actions'])
 
-function connectorProjection(payload: Record<string, unknown>): ConnectorProjection {
-  const out: Record<string, unknown> = { start: payload.start ?? null, end: payload.end ?? null }
-  for (const key of CONNECTOR_KEYS) if (payload[key] !== undefined && payload[key] !== null) out[key] = payload[key]
-  return out as unknown as ConnectorProjection
-}
+/** What the core projects from a payload (`outline_extras`): it names only what the payload has, the rest is cleared. */
+const CLEARED = Object.fromEntries((['title', 'source', 'on_events', 'kind', 'layout', 'system', 'surface_id', 'content_folder_id', 'icon', 'locked', 'config', 'def_id', 'bindings', 'binding_selectors', 'slot',
+  'view_type', 'view_version', 'source_id', 'side', 'branch_color', 'live', 'connector', 'ink_stroke', 'executor', 'output_mode', 'def_kind', 'ident', 'manifest_version', 'def_version', 'provenance_pkg',
+  'source_dir_id', 'def_events', 'deps', 'composition', 'config_defaults', 'def_actions', 'target_id', 'annotation_kind', 'media_type', 'viewport', 'show_path'] satisfies (keyof EntityEnvelope)[]).map((key) => [key, undefined]))
 
-/** Outline fields derived from a payload (what the backend's `outline_extras` adds). */
-function extras(typeId: string, payload: Record<string, unknown>): Partial<EntityEnvelope> {
-  const out: Partial<EntityEnvelope> = { title: (payload.title as string | undefined) ?? null }
-  // a sourced entity (内核架构改进 D12): where it comes from; its content is read-only here
-  const source = payload.source as Record<string, unknown> | undefined
-  out.source = source && typeof source === 'object'
-    ? { kind: source.kind as EntitySource['kind'], provider: source.provider as EntitySource['provider'], mode: (source.mode as 'live' | 'fixed' | undefined) ?? 'live', url: (source.url as string | undefined) ?? null, workspace_id: (source.workspace_id as string | undefined) ?? null,
-        entity_id: (source.entity_id as string | undefined) ?? null, zone: (source.zone as string | undefined) ?? null, refresh: (source.refresh as { interval_s: number } | undefined) ?? null, auth_mode: (source.auth_mode as 'none' | 'hosted' | undefined) ?? 'none' }
-    : null
-  // the events an instance binds (扩展控件 P2): the canvas marks them, an Agent finds them without reading the Block
-  const on = payload.on
-  out.on_events = (typeId === 'buckyos.cell' || typeId === 'buckyos.container') && on && typeof on === 'object' && !Array.isArray(on) ? Object.keys(on) : null
-  if (typeId === 'buckyos.container') {
-    out.kind = payload.kind as string
-    out.layout = (payload.layout as EntityEnvelope['layout']) ?? { mode: 'flow' }
-    for (const key of ['system', 'surface_id', 'content_folder_id'] as const) if (payload[key] !== undefined) (out as Record<string, unknown>)[key] = payload[key]
-    out.icon = (payload.icon as string | undefined) ?? null
-    out.locked = payload.locked === true ? true : null
-    // a control's attributes drive its layout (脑图方案 §5.4); a composite names its definition, a slotted container its role
-    out.config = isControlKind(payload.kind as string) && payload.config && typeof payload.config === 'object' ? payload.config as Record<string, Json> : null
-    out.def_id = (payload.def_ref as { entity_id?: string } | undefined)?.entity_id ?? null
-    out.slot = typeof payload.slot === 'string' ? payload.slot : null
-    // a data control's or a composite's data, by binding name: an id, or a list for a `many` binding (控件机制 TODO G2, G13)
-    const bindings = payload.bindings as Record<string, { entity_id?: unknown } | { entity_id?: unknown }[]> | undefined
-    const idOf = (ref: { entity_id?: unknown } | null | undefined) => (typeof ref?.entity_id === 'string' ? ref.entity_id : null)
-    out.bindings = (isDataControl(payload.kind as string) || payload.kind === 'composite') && bindings && typeof bindings === 'object'
-      ? Object.fromEntries(Object.entries(bindings).flatMap(([name, ref]): [string, string | string[]][] => {
-        if (Array.isArray(ref)) return [[name, ref.map(idOf).filter((id): id is string => id !== null)]]
-        const id = idOf(ref)
-        return id ? [[name, id]] : []
-      }))
-      : null
-  } else if (typeId === 'buckyos.cell') {
-    out.locked = payload.locked === true ? true : null
-    const view = payload.view as { type?: string; version?: number } | undefined
-    out.view_type = view?.type ?? null
-    out.view_version = view?.version ?? null
-    out.config = view?.type === 'mindnode' || view?.type === 'label' ? labelConfig(payload.config) ?? null : null
-    // a connector's geometry keys, as the backend's `outline_extras` projects them (连接线实现方案 §9.2)
-    out.connector = view?.type === 'connector' ? connectorProjection(payload) : null
-    const stroke = (payload.config as { stroke?: unknown } | undefined)?.stroke
-    out.ink_stroke = view?.type === 'ink' && typeof stroke === 'string' ? stroke : null
-    out.source_id = (payload.source_ref as { entity_id?: string } | undefined)?.entity_id ?? null
-    out.def_id = (payload.def_ref as { entity_id?: string } | undefined)?.entity_id ?? null
-    out.live = (payload.presentation as { live?: boolean } | undefined)?.live === true ? true : null
-    // a Block's role in its control and a mind map node's layout hints, as the backend projects them
-    out.slot = typeof payload.slot === 'string' ? payload.slot : null
-    const config = payload.config as { side?: unknown; branch_color?: unknown } | undefined
-    out.side = config?.side === 'left' || config?.side === 'right' ? config.side : null
-    out.branch_color = typeof config?.branch_color === 'string' && COLOR.test(config.branch_color) ? config.branch_color : null
-  } else if (typeId === 'buckyos.viewport') {
-    out.viewport = {
-      surface_id: (payload.surface_ref as { entity_id?: string } | undefined)?.entity_id ?? null,
-      center: (payload.center as { x: number; y: number } | undefined) ?? null,
-      zoom: (payload.zoom as number | undefined) ?? null,
-    }
-  } else if (typeId === 'buckyos.show-path') {
-    out.show_path = {
-      purpose: (payload.purpose as 'presentation' | 'guide' | undefined) ?? null,
-      stage: (payload.stage as { w: number; h: number } | undefined) ?? null,
-      steps: Array.isArray(payload.steps) ? payload.steps.length : 0,
-    }
-  } else if (typeId === 'buckyos.wish') {
-    out.executor = (payload.executor as string) ?? null
-    out.output_mode = (payload.output_mode as string) ?? null
-  } else if (typeId === 'buckyos.block-def') {
-    out.def_id = (payload.def_id as string) ?? null
-    out.def_kind = (payload.kind as string) ?? null
-    // a control's identity and where it came from (扩展控件 P0), as the backend projects them
-    const ident = payload.ident as { author_did?: string; name?: string } | undefined
-    out.ident = ident?.author_did && ident.name ? `${ident.author_did}#${ident.name}` : null
-    out.manifest_version = typeof payload.manifest_version === 'number' ? payload.manifest_version : null
-    out.def_version = typeof payload.version === 'number' ? payload.version : null
-    out.provenance_pkg = (payload.provenance as { pkg_id?: string } | undefined)?.pkg_id ?? null
-    out.source_dir_id = (payload.source_dir as { entity_id?: string } | undefined)?.entity_id ?? null
-    out.def_events = payload.events && typeof payload.events === 'object' && !Array.isArray(payload.events) ? Object.keys(payload.events) : null
-    // what it builds on, and a composite's composition and config defaults (P1): instances lay out from the outline
-    out.deps = Array.isArray(payload.deps) ? (payload.deps as { ident?: string }[]).map((d) => String(d.ident ?? '')) : null
-    if (payload.kind === 'composite') {
-      out.composition = (payload.composition as EntityEnvelope['composition']) ?? null
-      const props = (payload.config_schema as { properties?: Record<string, { default?: Json }> } | undefined)?.properties ?? {}
-      out.config_defaults = Object.fromEntries(Object.entries(props).filter(([, p]) => p && p.default !== undefined).map(([k, p]) => [k, p.default as Json]))
-    }
-  } else if (typeId === 'buckyos.annotation') {
-    out.target_id = (payload.target as { entity_id?: string } | undefined)?.entity_id ?? null
-    out.annotation_kind = (payload.kind as string) ?? null
-  } else if (typeId === 'buckyos.asset-ref') {
-    out.media_type = (payload.media_type as string) ?? null
+/** The projected part of a payload, as far as the outline knows it. */
+function knownPayload(e: EntityEnvelope): Record<string, unknown> {
+  const ref = (id: string | null | undefined) => (id ? { entity_id: id } : undefined)
+  const bound = (id: string) => ({ entity_id: id, selector: e.binding_selectors?.[id] })
+  const each = <T,>(names: string[] | null | undefined, value: T) => (names ? Object.fromEntries(names.map((name) => [name, value])) : undefined)
+  const cut = e.ident?.lastIndexOf('#') ?? -1
+  return {
+    title: e.title, source: e.source ?? undefined, kind: e.def_kind ?? e.annotation_kind ?? e.kind, layout: e.layout, system: e.system, surface_id: e.surface_id, content_folder_id: e.content_folder_id,
+    icon: e.icon ?? undefined, locked: e.locked ?? undefined, slot: e.slot ?? undefined,
+    view: e.view_type ? { type: e.view_type, version: e.view_version ?? undefined } : undefined,
+    source_ref: ref(e.source_id), def_ref: ref(e.def_id), def_id: e.def_id, target: ref(e.target_id), source_dir: ref(e.source_dir_id),
+    executor: e.executor, output_mode: e.output_mode, media_type: e.media_type,
+    ...e.connector,
+    config: e.type_id === 'buckyos.container' ? e.config ?? undefined
+      : { ...e.config, stroke: e.ink_stroke ?? undefined, side: e.side ?? undefined, branch_color: e.branch_color ?? undefined },
+    bindings: e.bindings ? Object.fromEntries(Object.entries(e.bindings).map(([name, id]) => [name, Array.isArray(id) ? id.map(bound) : bound(id)])) : undefined,
+    presentation: e.live ? { live: true } : undefined,
+    surface_ref: ref(e.viewport?.surface_id), center: e.viewport?.center ?? undefined, zoom: e.viewport?.zoom ?? undefined,
+    purpose: e.show_path?.purpose ?? undefined, stage: e.show_path?.stage ?? undefined, steps: e.show_path ? new Array(e.show_path.steps) : undefined,
+    ident: e.ident ? { author_did: e.ident.slice(0, cut), name: e.ident.slice(cut + 1) } : undefined,
+    manifest_version: e.manifest_version ?? undefined, version: e.def_version ?? undefined, provenance: e.provenance_pkg ? { pkg_id: e.provenance_pkg } : undefined,
+    deps: e.deps?.map((ident) => ({ ident })), composition: e.composition ?? undefined, actions: e.def_actions ?? undefined,
+    config_schema: e.config_defaults ? { properties: Object.fromEntries(Object.entries(e.config_defaults).map(([key, value]) => [key, { default: value }])) } : undefined,
+    on: each(e.on_events, true), events: each(e.def_events, {}),
   }
-  return out
 }
 
 export class OutlineModel {
@@ -127,21 +60,29 @@ export class OutlineModel {
   private readonly entityListeners = new Map<string, Set<Listener>>()
   private readonly emitter = new Emitter()
   private version = 0
+  private targets: { version: number; ids: Set<string> } | null = null
   private loaded = false
   private reloadTimer: number | null = null
   private refreshTimer: number | null = null
   private readonly toRefresh = new Set<string>()
-  private readonly load: () => Promise<EntityEnvelope[]>
+  private readonly renumbered = new Set<string>()
+  /** For each outline on its way: what happened since it was asked for. */
+  private readonly missed = new Set<CommitEvent[]>()
+  private readonly load: () => Promise<OutlineRead>
   private readonly readEnvelopes: (ids: string[]) => Promise<(EntityEnvelope | null)[]>
   private readonly principal: string | null
+  private readonly extras: (typeId: string, payload: Record<string, unknown>) => Partial<EntityEnvelope>
   readonly subscribe = this.emitter.subscribe
   /** A remote structural change of a Block this window placed recently (layout conflict, D1). */
   onRemoteLayoutChange: ((entityId: string, author: string | null, placement: StoredPlacement | undefined) => void) | null = null
 
-  constructor(load: () => Promise<EntityEnvelope[]>, readEnvelopes: (ids: string[]) => Promise<(EntityEnvelope | null)[]>, principal: string | null) {
+  /** `extras`: what the outline adds to an envelope, from a payload (`outlineExtras`); used only when events are applied. */
+  constructor(load: () => Promise<OutlineRead>, readEnvelopes: (ids: string[]) => Promise<(EntityEnvelope | null)[]>, principal: string | null,
+    extras: (typeId: string, payload: Record<string, unknown>) => Partial<EntityEnvelope> = () => ({})) {
     this.load = load
     this.readEnvelopes = readEnvelopes
     this.principal = principal
+    this.extras = extras
   }
 
   /** Monotonic counter: bumps on every applied change (for whole-tree subscribers). */
@@ -210,10 +151,14 @@ export class OutlineModel {
     this.children.get(entity.parent_id)?.delete(entity.entity_id)
   }
 
-  /** Replace everything with a fresh read (initial load and the fallback). A path node comes with its place only: it is
-   * given the shape of an envelope that offers nothing. */
+  /** Replace everything with a fresh read (initial load and the fallback), then apply what the read is too old for. A
+   * path node comes with its place only: it is given the shape of an envelope that offers nothing. */
   async reload(): Promise<void> {
-    const list = (await this.load()).map((entity) => (entity.path_only
+    const missed: CommitEvent[] = []
+    this.missed.add(missed)
+    let read: OutlineRead
+    try { read = await this.load() } finally { this.missed.delete(missed) }
+    const list = read.entities.map((entity) => (entity.path_only
       ? { ...entity, name: null, title: null, schema_version: 1, scope: 'shared', deleted: false, content_rev: 0, meta_rev: 0, life_rev: 0, write_policy: 'open' as const, capabilities: [] }
       : entity))
     const next = new Map<string, EntityEnvelope>()
@@ -224,6 +169,8 @@ export class OutlineModel {
     for (const entity of list) this.link(entity)
     this.loaded = true
     this.bump(touched)
+    // a local change has the sequence number it was made at: at this one it may be in the read or not, and is applied again
+    for (const event of missed) if (event.seq > read.head_seq || (event.local && event.seq === read.head_seq)) this.apply(event)
   }
 
   private scheduleReload() {
@@ -235,7 +182,7 @@ export class OutlineModel {
   }
 
   /** Re-read the exact envelopes of entities that were patched optimistically (capabilities, lock holders…). */
-  private scheduleRefresh(ids: string[]) {
+  scheduleRefresh(ids: string[]) {
     for (const id of ids) this.toRefresh.add(id)
     if (this.refreshTimer !== null) return
     this.refreshTimer = window.setTimeout(() => {
@@ -249,12 +196,15 @@ export class OutlineModel {
           if (!entity) return
           const current = this.entities.get(id)
           if (!current) return
-          // a newer local view of the structure wins over a read that overlapped it
-          if ((entity.struct_rev ?? 0) < (current.struct_rev ?? 0)) return
+          // a newer local view of the structure wins over a read that overlapped it (the revisions of a replica's own
+          // changes can go down too, and its reads never overlap)
+          if (!this.renumbered.delete(id) && (entity.struct_rev ?? 0) < (current.struct_rev ?? 0)) return
           // `doc.read` envelopes carry no outline extras: keep the known ones, refresh them from the payload when it is there
           const payload = (entity as { content?: { payload?: Record<string, unknown> } }).content?.payload
-          const merged: EntityEnvelope = { ...current, ...entity, ...(payload ? extras(entity.type_id, payload) : {}) }
+          const merged: EntityEnvelope = { ...current, placement: undefined, ...entity, ...(payload ? { ...CLEARED, ...this.extras(entity.type_id, payload) } : {}) }
           delete (merged as { content?: unknown }).content
+          delete (merged as { head_seq?: unknown }).head_seq
+          delete (merged as { ok?: unknown }).ok
           this.unlink(current)
           this.entities.set(id, merged)
           this.link(merged)
@@ -290,6 +240,11 @@ export class OutlineModel {
 
   /** Apply one change-stream event. Returns false when a full reload was scheduled instead. */
   applyEvent(event: CommitEvent): boolean {
+    for (const list of this.missed) list.push(event)
+    return this.apply(event)
+  }
+
+  private apply(event: CommitEvent): boolean {
     if (!this.loaded) return false
     const touched = event.touched ?? []
     if (touched.length === 0) return true
@@ -307,7 +262,7 @@ export class OutlineModel {
         case 'moved':
         case 'placed': {
           const op = opsFor(id).find((candidate) => candidate.op === 'tree.move' || candidate.op === 'tree.place')
-          if (!op) { if (event.local) reload = true; else reload = true; break }
+          if (!op) { reload = true; break }
           const update: Partial<EntityEnvelope> = { struct_rev: item.rev }
           if (op.op === 'tree.move') {
             if ('slot' in op) update.slot = typeof op.slot === 'string' ? op.slot : null
@@ -336,7 +291,7 @@ export class OutlineModel {
             name: (op.name as string | undefined) ?? null, parent_id: op.parent_id as string, order_key: op.order_key as string,
             placement: (op.placement as StoredPlacement | undefined) ?? undefined, scope: (op.scope as string | undefined) === 'personal' ? 'personal' : 'shared', deleted: false,
             content_rev: item.rev, meta_rev: item.rev, life_rev: item.rev, struct_rev: item.rev, write_policy: 'open',
-            capabilities: this.createdCapabilities(event, op, parent.capabilities), ...extras(op.type_id as string, payload),
+            capabilities: this.createdCapabilities(event, op, parent.capabilities), ...this.extras(op.type_id as string, payload),
           }
           this.entities.set(id, entity)
           this.link(entity)
@@ -354,7 +309,8 @@ export class OutlineModel {
           break
         case 'renamed': {
           const op = opsFor(id).find((candidate) => candidate.op === 'entity.rename' || candidate.op === 'entity.set_write_policy')
-          if (!op) { reload = true; break }
+          // the service named it after its new title: read the name
+          if (!op) { if (this.entities.has(id)) refresh.push(id); else reload = true; break }
           const update: Partial<EntityEnvelope> = { meta_rev: item.rev }
           if (op.op === 'entity.rename') update.name = (op.name as string | null) ?? null
           else update.write_policy = op.policy as 'open' | 'lock_required'
@@ -370,7 +326,15 @@ export class OutlineModel {
           changed.add(id)
           break
         }
+        case 'renumbered':
+          // a clone names no entity: its copies are found by reading
+          if (!this.entities.has(id)) { reload = true; break }
+          this.renumbered.add(id)
+          refresh.push(id)
+          break
         default: {
+          // a submission taken back: what it had written is not in the event
+          if (event.local && item.change === 'view' && opsFor(id).length === 0) { reload = true; break }
           // content changes: bump the version and refresh outline extras touched by keyed writes
           const current = this.entities.get(id)
           if (!current) break
@@ -384,46 +348,13 @@ export class OutlineModel {
             for (const op of keyed) {
               if (op.op === 'entity.set_props') { touchedExtras = true; props.push({ key: op.key as string, props: (op.props as Record<string, unknown> | undefined) ?? {} }); continue }
               for (const key of (op.keys as { key: string; value?: unknown }[] | undefined) ?? []) {
-                if (['title', 'source', 'view', 'source_ref', 'def_ref', 'kind', 'layout', 'executor', 'output_mode', 'target', 'media_type', 'def_id', 'icon', 'locked', 'start', 'end', 'presentation', 'config', 'slot',
-                  'surface_ref', 'center', 'zoom', 'purpose', 'stage', 'steps', 'ident', 'manifest_version', 'version', 'provenance', 'source_dir', 'deps', 'composition', 'config_schema', 'on', 'events', 'bindings', ...CONNECTOR_KEYS].includes(key.key)) touchedExtras = true
+                if (PROJECTED.has(key.key)) touchedExtras = true
                 if (op.op === 'entity.set_keys') payload[key.key] = key.value
               }
             }
             if (touchedExtras) {
-              // the ops carry only the changed keys: rebuild extras from the known envelope plus the change
-              const known: Record<string, unknown> = {
-                title: current.title, source: current.source ?? undefined, kind: current.type_id === 'buckyos.block-def' ? current.def_kind : current.kind, layout: current.layout, system: current.system, surface_id: current.surface_id, content_folder_id: current.content_folder_id,
-                icon: current.icon ?? undefined, locked: current.locked ?? undefined,
-                view: current.view_type ? { type: current.view_type, version: current.view_version ?? undefined } : undefined,
-                source_ref: current.source_id ? { entity_id: current.source_id } : undefined,
-                def_ref: current.def_id ? { entity_id: current.def_id } : undefined,
-                executor: current.executor, output_mode: current.output_mode, def_id: current.def_id, media_type: current.media_type,
-                target: current.target_id ? { entity_id: current.target_id } : undefined,
-                ...(current.connector ?? {}),
-                config: current.type_id === 'buckyos.container' ? current.config ?? undefined
-                  : {
-                      ...current.config,
-                      ...(current.ink_stroke ? { stroke: current.ink_stroke } : {}),
-                      ...(current.side ? { side: current.side } : {}),
-                      ...(current.branch_color ? { branch_color: current.branch_color } : {}),
-                    },
-                slot: current.slot ?? undefined,
-                bindings: current.bindings ? Object.fromEntries(Object.entries(current.bindings).map(([name, id]) => [name, Array.isArray(id) ? id.map((x) => ({ entity_id: x })) : { entity_id: id }])) : undefined,
-                presentation: current.live ? { live: true } : undefined,
-                surface_ref: current.viewport?.surface_id ? { entity_id: current.viewport.surface_id } : undefined,
-                center: current.viewport?.center ?? undefined, zoom: current.viewport?.zoom ?? undefined,
-                purpose: current.show_path?.purpose ?? undefined, stage: current.show_path?.stage ?? undefined,
-                steps: current.show_path ? new Array(current.show_path.steps) : undefined,
-                ident: current.ident ? (() => { const cut = current.ident.lastIndexOf('#'); return { author_did: current.ident.slice(0, cut), name: current.ident.slice(cut + 1) } })() : undefined,
-                manifest_version: current.manifest_version ?? undefined, version: current.def_version ?? undefined,
-                provenance: current.provenance_pkg ? { pkg_id: current.provenance_pkg } : undefined,
-                source_dir: current.source_dir_id ? { entity_id: current.source_dir_id } : undefined,
-                deps: current.deps ? current.deps.map((ident) => ({ ident })) : undefined,
-                composition: current.composition ?? undefined,
-                config_schema: current.config_defaults ? { properties: Object.fromEntries(Object.entries(current.config_defaults).map(([k, v]) => [k, { default: v }])) } : undefined,
-                on: current.on_events ? Object.fromEntries(current.on_events.map((name) => [name, true])) : undefined,
-                events: current.def_events ? Object.fromEntries(current.def_events.map((name) => [name, {}])) : undefined,
-              }
+              // the ops carry only the changed keys: over what is known of the others
+              const known = knownPayload(current)
               for (const op of keyed) if (op.op === 'entity.unset_keys') for (const key of (op.keys as { key: string }[] | undefined) ?? []) delete known[key.key]
               const merged: Record<string, unknown> = { ...known, ...payload }
               for (const { key, props: changed } of props) {
@@ -431,7 +362,7 @@ export class OutlineModel {
                 for (const [name, value] of Object.entries(changed)) { if (value === null) delete next[name]; else next[name] = value }
                 merged[key] = Object.keys(next).length > 0 ? next : undefined
               }
-              Object.assign(update, extras(current.type_id, merged))
+              Object.assign(update, CLEARED, this.extras(current.type_id, merged))
             }
           }
           this.patch(id, update)
@@ -445,6 +376,32 @@ export class OutlineModel {
     return true
   }
 
+  /** What annotations are anchored to. */
+  annotationTargets(): ReadonlySet<string> {
+    if (this.targets?.version !== this.version) {
+      const ids = new Set<string>()
+      for (const entity of this.entities.values()) if (entity.type_id === 'buckyos.annotation' && entity.target_id) ids.add(entity.target_id)
+      this.targets = { version: this.version, ids }
+    }
+    return this.targets.ids
+  }
+
+  /** Who holds the locks now (not part of the change stream). Returns the entities whose holder changed. */
+  setLockHolders(locks: LockInfo[]): string[] {
+    const held = new Map(locks.map((lock) => [lock.entity_id, lock]))
+    const who = (lock: LockHolder | LockInfo | null | undefined) => (lock ? `${lock.principal} ${lock.session_id ?? ''} ${lock.acquired_at ?? ''}` : '')
+    const changed: string[] = []
+    for (const entity of this.entities.values()) {
+      if (entity.write_policy !== 'lock_required') continue
+      const lock = held.get(entity.entity_id)
+      if (who(lock) === who(entity.lock_holder)) continue
+      this.entities.set(entity.entity_id, { ...entity, lock_holder: lock ? { principal: lock.principal, session_id: lock.session_id, acquired_at: lock.acquired_at, expires_at: lock.expires_at, lock_id: lock.lock_id } : null })
+      changed.push(entity.entity_id)
+    }
+    if (changed.length > 0) this.bump(changed)
+    return changed
+  }
+
   /** Apply a local optimistic patch (e.g. an accepted move before the stream brings it back): nothing is persisted here. */
   patchLocal(id: string, update: Partial<EntityEnvelope>) {
     if (this.patch(id, update)) this.bump([id])
@@ -455,9 +412,4 @@ export class OutlineModel {
     if (this.refreshTimer !== null) window.clearTimeout(this.refreshTimer)
     this.entityListeners.clear()
   }
-}
-
-/** The operation(s) of one accepted event concerning `entityId` (used by tests and tools). */
-export function opsOf(event: CommitEvent, entityId: string): Operation[] {
-  return (event.ops ?? []).filter((op) => op.entity_id === entityId)
 }

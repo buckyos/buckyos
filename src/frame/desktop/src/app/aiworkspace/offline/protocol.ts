@@ -2,7 +2,7 @@
  * database (SQLite WASM on the `opfs-sahpool` VFS) and the engine (the WASM `Replica`); the page
  * owns the network. Everything here is structured-clone friendly. */
 
-import type { AnnotationContent, CommitEvent, CommitRequest, EntityEnvelope, FreshnessInfo, Json, ListAnnotationsParams, QueryPage, QueryParams, RelationsInfo, Selector, SqlParams, SqlResult, WorkspaceInfo } from '../api/types'
+import type { AnnotationContent, CommitEvent, CommitRequest, EntityEnvelope, FreshnessInfo, Json, ListAnnotationsParams, QueryPage, QueryParams, RelationsInfo, Selector, SqlParams, SqlResult, Touched, WorkspaceInfo } from '../api/types'
 
 export const REPLICA_LOCK_PREFIX = 'aiworkspace-replica:'
 /** Version of the client tables this build writes (`replica_meta.client_schema`). */
@@ -31,6 +31,8 @@ export interface PendingRow {
   result: Json | null
   /** Part of the working view right now. */
   applied: boolean
+  /** The versions its changes have there until the backend accepts it. */
+  provisional_seq: number | null
   meta: PendingMeta | null
   created_at: string
 }
@@ -49,7 +51,11 @@ export type InitResult =
   | { ok: true; prepared: ReplicaMeta | null; pendingCount: number; sqlite: string; vfs: 'opfs-sahpool' }
   | { ok: false; reason: string }
 
-export interface LocalSaved { status: 'saved_locally'; idempotency_key: string; provisional_seq: number; pending: PendingRow[] }
+export interface LocalSaved {
+  status: 'saved_locally'; idempotency_key: string; provisional_seq: number; pending: PendingRow[]
+  /** The structure it changed, as a change-stream event names it (`entity.*` / `tree.*` operations only). */
+  touched: Touched[]; ops: NonNullable<CommitEvent['ops']>
+}
 /** The same conflict / rejected result the backend would give, produced by the same planner. */
 export interface LocalRefused { status: 'conflict' | 'rejected'; code: string; [key: string]: unknown }
 
@@ -74,7 +80,7 @@ export interface ReplicaApi {
   importReplica(args: { bytes: ArrayBuffer; principal: string; info: WorkspaceInfo; epoch: string; headSeq: number; preparedAt: string; discardLocal: boolean }): ReplicaMeta
   /** Rows → engine → restore pending. */
   open(): { meta: ReplicaMeta; pending: PendingRow[] }
-  outline(): EntityEnvelope[]
+  outline(): { head_seq: number; entities: EntityEnvelope[] }
   read(entityId: string, selector: Selector | null): EntityEnvelope & { content: unknown; head_seq: number }
   readMany(targets: { entity_id: string; selector?: Selector }[]): ReadEntry[]
   listAnnotations(params: ListAnnotationsParams): (EntityEnvelope & { content: AnnotationContent; head_seq: number })[]
@@ -107,6 +113,8 @@ export interface ReplicaApi {
   close(): null
   /** e2e only (refused unless `testHooks`): make the next `count` storage transactions fail. */
   testFailTransactions(kind: 'quota' | 'error', count: number): null
+  /** e2e only: the next `op` keeps the Worker busy for `ms` first. */
+  testStall(op: ReplicaOp, ms: number): null
 }
 
 export type ReplicaOp = keyof ReplicaApi

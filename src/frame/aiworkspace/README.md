@@ -294,7 +294,8 @@ saves, deletes and reads everything; participants joined through a link. `sessio
 link, name? }` with the visitor's own token — an account, an External DID, or a `gt_` guest — writes a `read` grant on the
 run Workspace with `via_entry = <invite id>`), `dt_…` (a public display: the token itself is the session token, the
 caller is `link:<invite id>`, it reads under that subject; `config.voice`), `pt_…` (a prompter: the presenter's remote —
-commands and notes — and a reader like a display). `session.revoke_invite` deletes the link and every grant it gave.
+commands and notes — and a reader like a display). `session.revoke_invite` deletes the link and every grant it gave;
+who is connected through it and may not stay otherwise is told `error` and disconnected.
 
 **Scopes.** Entities of a run Workspace may be `presenter` (read by Workspace-level writers and managers only:
 `Access::reviewer`) or `participant:<principal>` (that participant, reviewers, and the principals of its `readers`); both
@@ -1761,7 +1762,8 @@ history (`history_retention_days`, 30 by default); `ws.purge_deleted` ends it at
 clone sources, import checks) and the versions a Commit generates are bound as one **retention set**: a DirObject naming every
 object of their closure, so the named store's cascade (which follows Dir / File / ChunkList, not `jobj`) keeps all of it.
 `ws.delete_checkpoint` / `ws.release_retention` unbind; the hourly sweep (`Service::sweep`) unbinds expired uploads and
-history and, after 30 days, what a trashed Workspace held. The `usage` ledger (`ws.get_info.usage`: `content`, `assets`,
+history and, after 30 days, what a trashed Workspace held; one Workspace it cannot clean is logged and counted in `failed`,
+and the others are still cleaned. The `usage` ledger (`ws.get_info.usage`: `content`, `assets`,
 `clones`, `staged`) moves with every transaction; with a quota (`quota_bytes`) a Commit, an upload, an export or a show clone
 that would pass it is refused with `QUOTA_EXCEEDED` (retryable: the maintenance methods can release enough) or `QUOTA_LIMIT`,
 with `data { needed_bytes, reclaimable_bytes, quota_bytes, used_bytes, owner }`. The maintenance methods above are accepted
@@ -1898,7 +1900,8 @@ to `head_seq` (a moved Workspace is `SNAPSHOT_EXPIRED`) and to the request.
 ### Text and SQL queries
 
 `doc.query` takes exactly one of `text` or `sql` (R3, R11); the old table query (`view_id`, `source_id`, `filter`,
-`sorts`, `fields`, `group`, …) is refused, and a URL table's rows are `doc.source_query`.
+`sorts`, `fields`, `group`, …) is refused, and a URL table's rows are `doc.source_query`. Both read the Workspace
+as of the head it had when the query began and hold no Commit back while they run.
 
 - **Text** `{ text, case?, at?, depth?, type?, not_type?, limit?, cursor? }`: a literal (1–256 characters; `regex` and
   the like are refused), case-insensitive by Unicode lower-casing unless `case: true`, in names, titles and bodies —
@@ -2288,7 +2291,7 @@ A data entity (table, rich text, record, asset, directory) may carry a `source` 
 `{ meaning (≤ 2000 chars), origin?, primary_key?: [1–4 field ids], freshness?: { max_age_s }, limit?: 1–100000 }`. Such an entity is **read-only** for
 people and Blocks: every content write (`table.*` data operations, `richtext.*`, `dir.*`, `entity.set_keys` beyond `source` / `title` /
 `description`) is refused with `INVALID_OPERATION/SOURCE_READ_ONLY`; only a refresh writes it, as one Commit of origin `source` with the
-run id: `proc.start { program: "source.refresh@1", params: { entity_id } }` (`run` or an editing right on the entity) — the service fetches (another Workspace of this service as `public`; a file of the owner's home; otherwise one credential-less HTTP GET; `auth_mode: hosted` Sources wait for an Agent), diffs and commits; `proc.get` (anyone who may read the entity) ends `succeeded` (`result`: the commit, `bytes`, `content_root` of a fixed Source, `schema_changes` — fields the refresh deleted or retyped, after which every wish reading them needs coding again) or `failed` (the last valid content stays). A `refresh.interval_s` Source is refreshed on the service's timer as the owner; fetched bytes count against `traffic_quota_bytes` (`ws.get_info.traffic`). Adding, changing (its `def` too) or removing an entity's `source` is the **workspace owner's** (an Agent judged as the owner included; `PERMISSION_DENIED` otherwise); imports, clones and the session service carry theirs.
+run id: `proc.start { program: "source.refresh@1", params: { entity_id } }` (`run` or an editing right on the entity) — the service fetches (another Workspace of this service as `public`; a file of the owner's home; otherwise one credential-less HTTP GET; `auth_mode: hosted` Sources wait for an Agent), diffs and commits; `proc.get` (anyone who may read the entity) ends `succeeded` (`result`: the commit, `bytes`, `content_root` of a fixed Source, `schema_changes` — fields the refresh deleted or retyped, after which every wish reading them needs coding again) or `failed` (the last valid content stays). A `refresh.interval_s` Source is refreshed on the service's timer as the owner, an interval after the last attempt, failed or not; fetched bytes count against `traffic_quota_bytes` (`ws.get_info.traffic`). Adding, changing (its `def` too) or removing an entity's `source` is the **workspace owner's** (an Agent judged as the owner included; `PERMISSION_DENIED` otherwise); imports, clones and the session service carry theirs.
 
 - **Zone files** (`kind: zone`, the “pull” of a sync program): `path` is `/home/<owner>/…` (no `.` / `..`), read as the workspace's current
   owner — a path outside that owner's home fails, so a cloned workspace reads its new owner's home — from `zone_root/home/<owner>/…`

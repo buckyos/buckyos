@@ -51,7 +51,7 @@ export interface CanvasTree extends TreeSource {
 
 export async function loadCanvasTree(client: AiwsClient, workspaceId: string): Promise<CanvasTree> {
   const ws = { workspace_id: workspaceId }
-  const outline = new OutlineModel(async () => unwrap(await client.outline(ws)).entities, async () => [], null)
+  const outline = new OutlineModel(async () => unwrap(await client.outline(ws)), async () => [], null)
   const started = performance.now()
   const [, state] = await Promise.all([
     outline.reload().then(() => undefined),

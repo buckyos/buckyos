@@ -30,7 +30,7 @@ import { installLocalSql, localQuery, localSql, type LocalSqlEnv, writeRecords }
 import {
   CLIENT_SCHEMA,
   type AssetRow, type InitResult, type LocalExport, type LocalRefused, type LocalSaved, type PendingMeta, type PendingRow, type PendingState,
-  type ReadEntry, type ReplicaApi, type ReplicaMeta, type RichTextDraftRow, type WorkerFailure, type WorkerRequest, type WorkerResponse,
+  type ReadEntry, type ReplicaApi, type ReplicaMeta, type ReplicaOp, type RichTextDraftRow, type WorkerFailure, type WorkerRequest, type WorkerResponse,
 } from './protocol'
 import { aiwsT, loadAiwsLocale, setAiwsLocale } from '../i18n'
 
@@ -137,6 +137,7 @@ let meta: ReplicaMeta | null = null
 /** Display data of pending rows (the engine does not carry it). */
 const rowMeta = new Map<string, { meta: PendingMeta | null; created_at: string }>()
 const failNext = { kind: 'error' as 'quota' | 'error', count: 0 }
+const stallNext = new Map<ReplicaOp, number>()
 
 function database(): Database {
   if (!db) throw new Error('the replica database is not open')
@@ -282,7 +283,7 @@ function loadEngine() {
 }
 
 function pendingRows(): PendingRow[] {
-  const rows = JSON.parse(core().pending()) as { idempotency_key: string; request: CommitRequest; state: PendingState; result: Json | null; applied: boolean }[]
+  const rows = JSON.parse(core().pending()) as { idempotency_key: string; request: CommitRequest; state: PendingState; result: Json | null; applied: boolean; provisional_seq: number | null }[]
   return rows.map((row) => ({ ...row, result: row.result ?? null, meta: rowMeta.get(row.idempotency_key)?.meta ?? null, created_at: rowMeta.get(row.idempotency_key)?.created_at ?? '' }))
 }
 
@@ -427,7 +428,8 @@ const handlers: Handlers = {
   },
 
   outline() {
-    return (JSON.parse(engine(() => core().outline())) as { entities: EntityEnvelope[] }).entities
+    const { entities } = JSON.parse(engine(() => core().outline())) as { entities: EntityEnvelope[] }
+    return { head_seq: core().confirmed_seq, entities }
   },
 
   read(entityId: string, selector: Selector | null) {
@@ -477,9 +479,9 @@ const handlers: Handlers = {
   },
 
   submit(request: CommitRequest, pendingMeta: PendingMeta | null): LocalSaved | LocalRefused {
-    const result = JSON.parse(engine(() => core().submit_local(JSON.stringify(request)))) as { status: string; provisional_seq?: number }
+    const result = JSON.parse(engine(() => core().submit_local(JSON.stringify(request)))) as { status: 'saved_locally' } & Omit<LocalSaved, 'status' | 'pending'> | LocalRefused
     overlayStale = true
-    if (result.status !== 'saved_locally') return result as LocalRefused
+    if (result.status !== 'saved_locally') return result
     const key = request.idempotency_key
     const createdAt = new Date().toISOString()
     // the engine may have rewritten provisional `expect.rev` into `{ after: key }`: store what it keeps
@@ -495,7 +497,7 @@ const handlers: Handlers = {
       throw error
     }
     rowMeta.set(key, { meta: pendingMeta, created_at: createdAt })
-    return { status: 'saved_locally', idempotency_key: key, provisional_seq: result.provisional_seq ?? 0, pending: pendingRows() }
+    return { ...result, pending: pendingRows() }
   },
 
   nextToSend() {
@@ -611,6 +613,7 @@ const handlers: Handlers = {
       state: String(row.state) as PendingState,
       result: row.result_json ? JSON.parse(String(row.result_json)) as Json : null,
       applied: false,
+      provisional_seq: null,
       meta: row.meta_json ? JSON.parse(String(row.meta_json)) as PendingMeta : null,
       created_at: String(row.created_at),
     }))
@@ -689,6 +692,12 @@ const handlers: Handlers = {
     failNext.count = count
     return null
   },
+
+  testStall(op, ms) {
+    if (!testHooks) throw new Error('test hooks are not enabled')
+    stallNext.set(op, ms)
+    return null
+  },
 }
 
 function failure(error: unknown): WorkerFailure {
@@ -705,6 +714,8 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
     setAiwsLocale(locale)
     await loadAiwsLocale(locale)
     let response: WorkerResponse
+    const stall = stallNext.get(op)
+    if (stall !== undefined) { stallNext.delete(op); await new Promise((resolve) => setTimeout(resolve, stall)) }
     try {
       const handler = handlers[op] as (...values: unknown[]) => unknown
       response = { id, ok: true, value: await handler(...args) }

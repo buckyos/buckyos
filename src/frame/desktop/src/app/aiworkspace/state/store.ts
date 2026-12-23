@@ -7,7 +7,7 @@ import { ServiceFailure } from '../api/client'
 import { testHooks } from '../api/testHooks'
 import type { CommitConflict, CommitOutcome, CommitRejected, EntityEnvelope, Json, Operation, Placement, QueryParams, SqlParams, StoredPlacement } from '../api/types'
 import type { PendingMeta, PendingRow } from '../offline/protocol'
-import { richTextSchemaDef, type AiwsCore } from '../api/wasm'
+import { outlineExtras, richTextSchemaDef, type AiwsCore } from '../api/wasm'
 import { aiwsT } from '../i18n'
 import { buildRichTextSchema, type RichTextSchemaDef } from '../richtext/schema'
 import { activityTestHooks } from './activityTestHooks'
@@ -114,6 +114,7 @@ export class WorkspaceStore {
       () => session.outline(),
       async (ids) => (await session.readMany(ids.map((entity_id) => ({ entity_id })))).map((entry) => ('error' in entry ? null : (entry as EntityEnvelope))),
       session.principal,
+      (typeId, payload) => outlineExtras(core, typeId, payload),
     )
     this.outline.onRemoteLayoutChange = (entityId, author, placement) => this.onRemoteLayoutChange(entityId, author, placement)
     this.userState = new UserWorkState(session)
@@ -122,12 +123,19 @@ export class WorkspaceStore {
     this.userReady = this.userState.init()
     this.unsubscribe = session.subscribeChanges((event) => {
       const keys = new Set<string>(['any'])
+      // what the annotations and their anchors are read from: annotations, what they are anchored to, and what is not known here
+      const targets = this.outline.annotationTargets()
+      const known = (event.touched ?? []).map((touched) => this.outline.get(touched.entity_id))
       for (const touched of event.touched ?? []) {
         keys.add(`e:${touched.entity_id}`)
         if (STRUCTURAL.has(touched.change)) keys.add('outline')
       }
       // the outline is patched from the event; only an uninterpretable event re-reads it
       this.outline.applyEvent(event)
+      if ((event.touched ?? []).some(({ entity_id: id }, i) => {
+        const entity = known[i] ?? this.outline.get(id)
+        return !entity || entity.type_id === 'buckyos.annotation' || targets.has(id)
+      })) keys.add('annotations')
       if ((event.touched ?? []).length > 0) this.freshness.invalidate()
       this.versions.bump(keys)
     })
@@ -136,6 +144,7 @@ export class WorkspaceStore {
     if (hooks) {
       hooks.replica = offline?.test ?? undefined
       hooks.outline = () => this.outline.all()
+      hooks.session = session
       hooks.tables = { query: (params) => session.query(params as QueryParams), sql: (params) => session.sql(params as SqlParams) }
       hooks.commits = 0
       hooks.activity = activityTestHooks(this)
@@ -350,10 +359,15 @@ export class WorkspaceStore {
     this.noticeEmitter.emit()
   }
 
-  /** Lock holders are not part of the change stream: while some entity requires a lock, re-read the outline now and then. */
+  /** Lock holders are not part of the change stream: while some entity requires a lock, ask for them now and then. */
   setLockPolling(active: boolean) {
-    if (active && this.lockPoll === null) this.lockPoll = window.setInterval(() => { this.versions.bump(['outline']); void this.outline.reload().catch(() => undefined) }, 5000)
+    if (active && this.lockPoll === null) this.lockPoll = window.setInterval(() => void this.refreshLockHolders().catch(() => undefined), 5000)
     if (!active && this.lockPoll !== null) { window.clearInterval(this.lockPoll); this.lockPoll = null }
+  }
+
+  private async refreshLockHolders() {
+    const changed = this.outline.setLockHolders(await this.session.lockList())
+    if (changed.length > 0) this.versions.bump(['outline', ...changed.map((id) => `e:${id}`)])
   }
 
   /** Commit with save-state tracking. The input is never dropped: whatever is not accepted stays in the edit list. */
@@ -383,6 +397,11 @@ export class WorkspaceStore {
 
   private async settle(options: SubmitOptions, outcome: CommitOutcome): Promise<CommitOutcome> {
     const { editId, label, mine, hasMine } = options
+    if (outcome.status === 'rejected' || outcome.status === 'conflict') {
+      // a layout is shown before it is sent: a refused one goes back to where things are
+      const placed = options.operations.filter((op) => op.op === 'tree.place' || op.op === 'tree.move').map((op) => op.entity_id as string)
+      if (placed.length > 0) this.outline.scheduleRefresh(placed)
+    }
     if (outcome.status !== 'storage_failed' && outcome.status !== 'unknown') this.setUnsaved(editId, null)
     if (outcome.status === 'saved_locally') {
       // the Worker answered after its transaction committed: durable on this device, not yet on the backend

@@ -63,15 +63,6 @@ export function acquireReplicaLock(workspaceId: string): Promise<ReplicaLock | n
   })
 }
 
-export async function replicaLockHeld(workspaceId: string): Promise<boolean> {
-  try {
-    const state = await navigator.locks.query()
-    return (state.held ?? []).some((lock) => lock.name === `${REPLICA_LOCK_PREFIX}${workspaceId}`)
-  } catch {
-    return false
-  }
-}
-
 export type DirectReason = 'not_prepared' | 'not_holder' | 'unavailable'
 
 export interface OpenedReplica { replica: ReplicaClient; lock: ReplicaLock; meta: ReplicaMeta; pending: PendingRow[]; persisted: boolean }

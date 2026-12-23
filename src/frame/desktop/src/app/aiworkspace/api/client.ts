@@ -2,11 +2,11 @@
  * method. Successful workspace changes tell the catalog to refresh. Retries, idempotency and the change stream live in session.ts. */
 
 import type {
-  AnnotationRead, BucketBinding, BucketDownload, ChangesPage, ClonedFrom, CollabState, CommitRequest, CommitResult, EntityEnvelope, ExportResult, AclChange, AclEntryList, AclGroup, ListAnnotationsParams, LockInfo, PrepareResult, StagedAsset,
+  AnnotationRead, BucketBinding, BucketDownload, ChangesPage, ClonedFrom, CollabState, CommitRequest, CommitResult, ExportResult, AclChange, AclEntryList, AclGroup, ListAnnotationsParams, LockInfo, OutlineRead, PrepareResult, StagedAsset,
   QueryPage, QueryParams, ReadResult, Result, RunView, SqlParams, SqlResult, Selector, WorkspaceInfo, WorkspaceSummary, Json,
-  UserPrefsRead, WorkspaceListItem,
+  WorkspaceListItem,
   DerivedRecord, FreshnessInfo, Operation, MediaMoments, RelationsInfo, Subject, VersionInfo, WishRollbackResult, WishRunView,
-  ShowCommand, ShowLockInfo, ShowNotes, ShowStart, ShowState, ShowWatch, ShareEntry, EntryJoin, WishClaim, WishToolAnswer, WishStageFiles, Publication, Referrer,
+  ShowLockInfo, ShowStart, ShowState, ShowWatch, ShareEntry, EntryJoin, WishClaim, WishToolAnswer, WishStageFiles, Publication, Referrer,
   ExtAddFromTemplateResult, TemplateThemeRequest, TemplateThemeResult, ExtBuildResult, ExtExportResult, ExtMigration, ExtPackResult, LibraryPackage, TemplateSchemaInfo, TemplateSpec,
   AclAuditItem, AclCanvasView, AclEntityView, AclExplain, AclSubjectView,
   MapLocation, MapLocations, PresenceList, WorkLogFilter, WorkLogPage,
@@ -45,12 +45,6 @@ export class AiwsClient {
   wsListJoined() { return this.call<Result<{ joined?: WorkspaceListItem[]; unavailable_zones?: number }>>('ws.list', { joined_zones: true }) }
   /** `recordOpen`: a Workspace session opening — the service records when the caller opened it (`opened_at`, K6). */
   wsGetInfo(ws: Ws, opts?: { recordOpen?: boolean }) { return this.call<Result<WorkspaceInfo>>('ws.get_info', { ...ws, ...(opts?.recordOpen ? { record_open: true } : {}) }) }
-  // ---- the caller's own preferences across Workspaces (UI 框架 PRD §4.6, K4): never part of a Workspace
-  userGetPrefs() { return this.call<Result<UserPrefsRead>>('user.get_prefs', {}) }
-  /** `merge`: top-level keys (null removes one); `prefs`: the whole object. `expect`: the revision read (REVISION_CONFLICT when it moved). */
-  userSetPrefs(change: { merge: Record<string, Json | null> } | { prefs: Record<string, Json> }, expect?: number) {
-    return this.call<Result<UserPrefsRead>>('user.set_prefs', { ...change, ...(expect !== undefined ? { expect } : {}) })
-  }
   wsDelete(ws: Ws) { return this.call<Result<object>>('ws.delete', ws) }
   wsClone(ws: Ws) { return this.call<Result<{ workspace_id: string; epoch: string; content_root: string; cloned_from: ClonedFrom; excluded_entities: number }>>('ws.clone', ws) }
   // permissions (README “Permissions”, 权限需求 §4): entries by path, logical groups, anonymous access
@@ -142,7 +136,7 @@ export class AiwsClient {
   }
 
   // ---- reads
-  outline(ws: Ws) { return this.call<Result<{ entities: EntityEnvelope[] }>>('doc.outline', ws) }
+  outline(ws: Ws) { return this.call<Result<OutlineRead>>('doc.outline', ws) }
   read<C>(ws: Ws, entity_id: string, selector?: Selector) {
     return this.call<ReadResult<C>>('doc.read', { ...ws, entity_id, ...(selector ? { selector } : {}) })
   }
@@ -178,9 +172,10 @@ export class AiwsClient {
   }
 
   // ---- change stream
-  getChanges(ws: Ws, epoch: string, after_seq: number, limit = 200, notifyPrivate = false) {
-    return this.call<Result<ChangesPage>>('doc.get_changes', { ...ws, epoch, after_seq, limit,
-      ...(notifyPrivate ? { filter: { notify_private: true } } : {}) })
+  /** `detail`: carry only the normalized operations, or only the row deltas; without it, both — a replica applies the
+   * rows, and the page over it follows the operations. */
+  getChanges(ws: Ws, epoch: string, after_seq: number, limit = 200, filter?: { detail?: 'ops' | 'rows'; notify_private?: boolean }) {
+    return this.call<Result<ChangesPage>>('doc.get_changes', { ...ws, epoch, after_seq, limit, ...(filter && { filter }) })
   }
   /** A Range-playable address of an asset (控件机制 TODO G17, H6): media play while they load. */
   assetStreamUrl(ws: Ws, object_id: string) { return this.call<Result<{ url: string }>>('asset.stream_url', { ...ws, object_id }) }
@@ -224,11 +219,9 @@ export class AiwsClient {
   showStart(ws: Ws, path_id: string, live: boolean) { return this.call<Result<ShowStart>>('show.start', { ...ws, path_id, live }) }
   showHeartbeat(ws: Ws, show_id: string) { return this.call<Result<{ expires_at: string }>>('show.heartbeat', { ...ws, show_id }) }
   showPublish(ws: Ws, show_id: string, seq: number, state: ShowState) { return this.call<Result<{ seq: number }>>('show.publish', { ...ws, show_id, seq, state }) }
-  showCommand(ws: Ws, show_id: string, command: ShowCommand) { return this.call<Result<{ cursor: number; duplicate: boolean }>>('show.command', { ...ws, show_id, command }) }
   showWatch(ws: Ws, show_id: string, params: { after_seq?: number; after_command?: number; timeout_ms?: number }, signal?: AbortSignal) {
     return this.call<Result<ShowWatch>>('show.watch', { ...ws, show_id, ...params }, signal)
   }
-  showNotes(ws: Ws, show_id: string) { return this.call<Result<ShowNotes>>('show.notes', { ...ws, show_id }) }
   showEnd(ws: Ws, show_id: string) { return this.call<Result<object>>('show.end', { ...ws, show_id }) }
 
   // ---- presence and the work log (UI 框架 PRD K2, K3): presence is in memory on the service, never a Commit

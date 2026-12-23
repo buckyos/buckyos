@@ -57,7 +57,7 @@ export async function listWorks(client: AiwsClient): Promise<WorkListItem[]> {
 
 export async function openWork(client: AiwsClient, workspaceId: string): Promise<Work> {
   const ws = { workspace_id: workspaceId }
-  const outline = new OutlineModel(async () => unwrap(await client.outline(ws)).entities, async () => [], null)
+  const outline = new OutlineModel(async () => unwrap(await client.outline(ws)), async () => [], null)
   const [info] = await Promise.all([client.wsGetInfo(ws).then(unwrap), outline.reload()])
   return { client, info, outline }
 }

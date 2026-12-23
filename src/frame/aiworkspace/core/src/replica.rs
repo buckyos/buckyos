@@ -14,7 +14,7 @@
 use crate::access::Access;
 use crate::error::{Code, WsError, WsResult};
 use crate::model::*;
-use crate::plan::{plan_commit, CommitFailure, CommitRequest, Limits, PlanEnv};
+use crate::plan::{plan_commit, CommitFailure, CommitRequest, Limits, PlanEnv, PlannedOp};
 use crate::richtext;
 use base64::Engine;
 use serde_json::{json, Value};
@@ -38,7 +38,7 @@ pub struct Pending {
 impl Pending {
     pub fn to_json(&self) -> Value {
         json!({ "idempotency_key": self.key, "request": self.request, "state": self.state, "result": self.result,
-                "applied": self.provisional_seq.is_some() })
+                "applied": self.provisional_seq.is_some(), "provisional_seq": self.provisional_seq })
     }
     /// Still waiting for a verdict of the backend (and therefore part of the working view if it applies).
     fn live(&self) -> bool {
@@ -221,7 +221,7 @@ impl Replica {
         Ok(out)
     }
 
-    fn plan_local(&self, base: &MemStore, request: &Value, seq: u64) -> Result<Changes, CommitFailure> {
+    fn plan_local(&self, base: &MemStore, request: &Value, seq: u64) -> Result<(Changes, Vec<PlannedOp>), CommitFailure> {
         let reject = |error: WsError| CommitFailure::Rejected { error, op_index: None };
         let resolved = self.resolve(request, false).map_err(reject)?;
         let req = CommitRequest::parse(&resolved).map_err(reject)?;
@@ -234,7 +234,7 @@ impl Replica {
             return Err(reject(WsError::new(Code::LockRequired, "this object needs a write lock; edit it online")
                 .with_data(json!({ "entity_ids": plan.lock_targets }))));
         }
-        Ok(plan.overlay.into_changes())
+        Ok((plan.overlay.into_changes(), plan.ops))
     }
 
     /// Recompute the working view: confirmed layer + every still-undecided
@@ -260,7 +260,7 @@ impl Replica {
                 continue;
             }
             match self.plan_local(&self.working, &self.pending[i].request, seq + 1) {
-                Ok(changes) => {
+                Ok((changes, _)) => {
                     seq += 1;
                     self.local.note(&changes);
                     self.working.apply(changes);
@@ -278,7 +278,8 @@ impl Replica {
 
     /// A local edit. Planned exactly like the backend would; on success it joins
     /// the pending list (the caller persists that row before reporting
-    /// "saved on this device").
+    /// "saved on this device"). The answer names the structure it changed as a change-stream event does: the
+    /// normalized `entity.*` / `tree.*` operations and what each touched.
     pub fn submit_local(&mut self, request: &Value) -> Value {
         if request.to_string().len() > self.limits.max_commit_total_bytes {
             let error = WsError::limit(format!("commit exceeds {} bytes", self.limits.max_commit_total_bytes));
@@ -303,11 +304,13 @@ impl Replica {
         };
         let seq = self.pending.iter().filter_map(|p| p.provisional_seq).max().unwrap_or(self.confirmed_seq) + 1;
         match self.plan_local(&self.working, &stored, seq) {
-            Ok(changes) => {
+            Ok((changes, ops)) => {
                 self.local.note(&changes);
                 self.working.apply(changes);
+                let (touched, ops): (Vec<_>, Vec<_>) = ops.into_iter().filter(|o| o.op["op"].as_str().is_some_and(|n| n.starts_with("entity.") || n.starts_with("tree.")))
+                    .map(|o| (o.touched.iter().map(crate::plan::Touched::to_json).collect::<Vec<_>>(), o.op)).unzip();
                 self.pending.push(Pending { key: key.clone(), request: stored, state: "queued".into(), result: None, provisional_seq: Some(seq) });
-                json!({ "status": "saved_locally", "idempotency_key": key, "provisional_seq": seq })
+                json!({ "status": "saved_locally", "idempotency_key": key, "provisional_seq": seq, "touched": touched.concat(), "ops": ops })
             }
             Err(f) => f.to_json(),
         }
