@@ -635,6 +635,12 @@ impl Workspace {
 
     /// Operations that turn the current content into `fetched`, and the fields they delete or retype.
     pub(crate) fn source_ops(&mut self, caller: &Caller, entity_id: &str, fetched: &Fetched) -> WsResult<(Vec<Value>, Vec<Value>)> {
+        self.source_ops_within(caller, entity_id, fetched, None)
+    }
+
+    /// [`Self::source_ops`] where `fetched` is only the rows of a table whose field `within.0` is `within.1`: the others
+    /// are neither read nor touched.
+    pub(crate) fn source_ops_within(&mut self, caller: &Caller, entity_id: &str, fetched: &Fetched, within: Option<(&str, &str)>) -> WsResult<(Vec<Value>, Vec<Value>)> {
         let now = self.now();
         let (e, fields, records, ast, mut last_number) = {
             let ctx = self.ctx(&now);
@@ -647,16 +653,25 @@ impl Workspace {
                     Fetched::Table { records, .. } => records.iter().filter_map(|r| r["record_id"].as_str()).collect(),
                     _ => Default::default(),
                 };
-                ctx.scan_records(entity_id, &mut |r| {
-                    // an auto-increment id is never given twice, a deleted record's included
-                    if let Ok(n) = r.record_id.parse::<u64>() {
-                        last_number = last_number.max(n);
+                if let Some((field, value)) = within {
+                    let current = ctx.holders(entity_id, field, &[json!(value)])?;
+                    for id in current.iter().map(|(id, _)| id.as_str()).chain(keyed_ids) {
+                        if let Some(r) = ctx.record(entity_id, id)? {
+                            records.insert(r.record_id.clone(), r);
+                        }
                     }
-                    if r.alive() || keyed_ids.contains(r.record_id.as_str()) {
-                        records.insert(r.record_id.clone(), r.clone());
-                    }
-                    Ok(true)
-                })?;
+                } else {
+                    ctx.scan_records(entity_id, &mut |r| {
+                        // an auto-increment id is never given twice, a deleted record's included
+                        if let Ok(n) = r.record_id.parse::<u64>() {
+                            last_number = last_number.max(n);
+                        }
+                        if r.alive() || keyed_ids.contains(r.record_id.as_str()) {
+                            records.insert(r.record_id.clone(), r.clone());
+                        }
+                        Ok(true)
+                    })?;
+                }
             }
             let ast = if e.type_id == TYPE_RICHTEXT { ctx.richtext(entity_id)? } else { None };
             (e, fields, records, ast, last_number)

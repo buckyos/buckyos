@@ -7,7 +7,7 @@ mod common;
 
 use aiworkspace_core::access::Access;
 use aiworkspace_store::session::registry::SessionRow;
-use aiworkspace_store::session::{feed_sample, Actor, NewEvent, Role};
+use aiworkspace_store::session::{feed_sample, Actor, FeedSel, NewEvent, Role};
 use aiworkspace_store::workspace::Caller;
 use common::*;
 use serde_json::{json, Value};
@@ -510,4 +510,70 @@ fn opening_an_unversioned_registry_preserves_its_existing_data() {
     assert_eq!(version, 0);
     let name: String = conn.query_row("SELECT name FROM session_participants WHERE session_id='se_1' AND principal='bob'", [], |row| row.get(0)).unwrap();
     assert_eq!(name, "Bob");
+}
+
+/// A task's own Commits bring only the rows about that task up to date: after any run of them the feed tables are what
+/// reading the whole class again would write (kernel performance TODO P10).
+#[test]
+fn what_a_tasks_commits_leave_out_needs_no_writing() {
+    let env = env();
+    let src = courseware(&env);
+    {
+        let h = env.svc.workspace(&src).unwrap();
+        let mut ws = h.lock().unwrap();
+        for feed in ["tasks", "my_responses", "responses", "results"] {
+            feed_sample(&mut ws, &alice(), feed, false).unwrap();
+        }
+    }
+    let mut s = session(&env, &src, json!({}));
+    let p = presenter(&env, &s);
+    let inv = invite(&env, &s, "at");
+    let class: Vec<Actor> = (0..5).map(|i| join(&env, &s, &Caller::user(&format!("student{i}")), &inv)).collect();
+    env.svc.session_start(&mut s, &p).unwrap();
+    let mut seed = 20261222u64;
+    let mut pick = |n: usize| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % n
+    };
+    let (mut tasks, mut answers, mut done) = (Vec::<String>::new(), Vec::<String>::new(), std::collections::BTreeMap::<&str, usize>::new());
+    for i in 0..220 {
+        let command = format!("c{i}");
+        let who = &class[pick(class.len())];
+        let (kind, result) = match (tasks.len(), pick(10)) {
+            (0, _) | (1..=8, 0) => {
+                let mode = ["claim", "open", "assigned"][tasks.len() % 3];
+                let mut params = json!({ "op": "create", "command_id": command, "task": { "title": format!("第 {i} 题"), "mode": mode, "slots": 3, "show_names": pick(2) == 0 } });
+                if mode == "assigned" {
+                    params["principals"] = json!([who.principal]);
+                }
+                let r = env.svc.session_task(&s, &p, &params);
+                tasks.extend(r.iter().map(|r| r["task_id"].as_str().unwrap().to_string()));
+                ("create", r)
+            }
+            (n, 1) => ("claim", env.svc.session_claim(&s, who, &json!({ "task_id": tasks[pick(n) / 3 * 3], "command_id": command }))),
+            (n, 2) => ("assign", env.svc.session_task(&s, &p, &json!({ "op": "assign", "task_id": tasks[pick(n)], "command_id": command, "principals": [who.principal] }))),
+            (n, 3) => ("revoke", env.svc.session_task(&s, &p, &json!({ "op": "revoke", "task_id": tasks[pick(n)], "command_id": command, "principals": [who.principal] }))),
+            (n, 4) => (["close", "reopen", "update"][i % 3], env.svc.session_task(&s, &p, &json!({ "op": (["close", "reopen", "update"][i % 3]), "task_id": tasks[pick(n)], "command_id": command, "task": { "title": format!("改名 {i}") } }))),
+            (_, 5) if !answers.is_empty() => ("review", env.svc.session_review(&s, &p, &json!({ "response_id": answers[pick(answers.len())], "review": { "score": pick(10), "comment": format!("评语 {i}"), "published": pick(3) > 0 } }))),
+            (n, _) => {
+                let r = env.svc.session_respond(&s, who, &json!({ "task_id": tasks[pick(n)], "content": { "text": format!("答 {i}") }, "command_id": command }));
+                answers.extend(r.iter().map(|r| r["response_id"].as_str().unwrap().to_string()));
+                ("respond", r)
+            }
+        };
+        if result.is_ok() {
+            *done.entry(kind).or_default() += 1;
+        }
+        let h = env.svc.workspace(&s.workspace_id).unwrap();
+        let left = h.lock().unwrap().refresh_feeds(&Caller::internal("alice"), "alice", &format!("check{i}"), &FeedSel::tasks(), &[]).unwrap();
+        assert_eq!(left["status"], "unchanged", "after {kind} {i}: {left}");
+    }
+    for kind in ["create", "claim", "assign", "revoke", "close", "reopen", "update", "review", "respond"] {
+        assert!(done.contains_key(kind), "{kind} never went through: {done:?}");
+    }
+    let h = env.svc.workspace(&s.workspace_id).unwrap();
+    let ws = h.lock().unwrap();
+    let feeds = ws.feed_entities().unwrap();
+    let rows = |feed: &str| ws.read_ctx(|ctx| ctx.record_count(&feeds.iter().find(|(_, f, _)| f == feed).unwrap().0)).unwrap() as usize;
+    assert_eq!((rows("tasks"), rows("responses") > 5), (tasks.len(), true));
 }

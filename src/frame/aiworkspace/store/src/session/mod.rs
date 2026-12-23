@@ -18,7 +18,7 @@ use aiworkspace_core::canonical::sha256_hex;
 use aiworkspace_core::id::is_prefixed_id;
 use aiworkspace_core::model::*;
 use aiworkspace_core::types::session_feed;
-use aiworkspace_core::value::format_utc_ms;
+use aiworkspace_core::value::{format_utc_ms, FieldDef};
 use aiworkspace_core::{richtext, Code, WsError, WsResult};
 use base64::Engine;
 use registry::{InviteRow, ParticipantRow, SessionRow, ARCHIVED, ENDED, EXPIRED, LIVE, PREPARED};
@@ -1416,6 +1416,8 @@ pub struct FeedSel {
     pub names: BTreeSet<&'static str>,
     /// `my_responses` of these participants only (with `all` or the name: everyone's).
     pub mine: BTreeSet<String>,
+    /// The Commit changes this task or answers to it, nothing else: only the rows about it are brought up to date.
+    pub task: Option<String>,
 }
 
 impl FeedSel {
@@ -1430,6 +1432,10 @@ impl FeedSel {
     }
     pub fn with_mine(mut self, p: &str) -> FeedSel {
         self.mine.insert(p.to_string());
+        self
+    }
+    pub fn about(mut self, task_id: &str) -> FeedSel {
+        self.task = Some(task_id.to_string());
         self
     }
     fn wants(&self, feed: &str, participant: Option<&str>) -> bool {
@@ -1473,17 +1479,7 @@ impl Workspace {
 
     /// Alive entities of `type_id` in the `session` folder.
     pub fn session_entities(&self, type_id: &str) -> WsResult<Vec<EntityRow>> {
-        let now = self.now();
-        let ctx = self.ctx(&now);
-        let mut out = Vec::new();
-        for edge in ctx.children(SESSION_ID)? {
-            if let Some(e) = ctx.entity(&edge.child_id)? {
-                if e.alive() && e.type_id == type_id {
-                    out.push(e);
-                }
-            }
-        }
-        Ok(out)
+        self.ctx(&self.now()).children_of_types(SESSION_ID, &[type_id], None)
     }
 
     /// Every alive feed entity: `(entity_id, feed, participant)`.
@@ -1540,10 +1536,32 @@ impl Workspace {
         if wanted.is_empty() {
             return Ok(Vec::new());
         }
+        let (types, task) = {
+            let now = self.now();
+            let ctx = self.ctx(&now);
+            let mut types: BTreeSet<&str> = BTreeSet::new();
+            // a table whose columns are not today's is written again as a whole
+            let mut current = true;
+            for (id, feed, _) in &wanted {
+                types.extend(match feed.as_str() {
+                    "tasks" => &[TYPE_TASK, TYPE_RESPONSE][..],
+                    "my_responses" | "responses" => &[TYPE_RESPONSE],
+                    "results" => &[TYPE_RESULT],
+                    _ => &[],
+                });
+                if sel.task.is_some() {
+                    let fields = ctx.fields(id)?;
+                    let live = fields.iter().filter(|f| f.alive()).count();
+                    let today = feeds::fields(feed).iter().map(FieldDef::from_value).collect::<WsResult<Vec<_>>>()?;
+                    current &= live == today.len() && today.iter().all(|def| fields.iter().any(|f| f.alive() && f.def == *def));
+                }
+            }
+            (types.into_iter().collect::<Vec<_>>(), sel.task.as_deref().filter(|_| current))
+        };
         // the session entities after the Commit
         let mut entities: BTreeMap<String, Override> = BTreeMap::new();
-        for ty in [TYPE_TASK, TYPE_RESPONSE, TYPE_RESULT] {
-            for e in self.session_entities(ty)? {
+        if !types.is_empty() {
+            for e in self.ctx(&self.now()).children_of_types(SESSION_ID, &types, task)? {
                 entities.insert(e.entity_id.clone(), Override { type_id: e.type_id, scope: e.scope, payload: e.payload });
             }
         }
@@ -1639,7 +1657,7 @@ impl Workspace {
                 _ => Vec::new(),
             };
             let fetched = Fetched::Table { fields: feeds::fields(&feed), records };
-            ops.extend(self.source_ops(owner, &entity_id, &fetched)?.0);
+            ops.extend(self.source_ops_within(owner, &entity_id, &fetched, task.map(|t| ("task_id", t)))?.0);
         }
         Ok(ops)
     }
@@ -1885,7 +1903,7 @@ impl Service {
             if op != "create" && principals.is_empty() {
                 sel = FeedSel::tasks();
             }
-            let result = ws.session_commit(&owner, &actor.principal, &format!("task/{command}"), ops, &overrides, &sel, &[])?;
+            let result = ws.session_commit(&owner, &actor.principal, &format!("task/{command}"), ops, &overrides, &sel.about(&task_id), &[])?;
             Ok(json!({ "ok": true, "task_id": task_id, "seq": result["seq"], "replayed": result["replayed"] }))
         })
     }
@@ -1915,8 +1933,7 @@ impl Service {
                 };
             }
             let slots = t.payload.get("slots").and_then(Value::as_u64).unwrap_or(1);
-            let taken = ws.session_entities(TYPE_RESPONSE)?.iter()
-                .filter(|r| r.payload.get("task_id").and_then(Value::as_str) == Some(task_id.as_str()))
+            let taken = ws.ctx(&now).children_of_types(SESSION_ID, &[TYPE_RESPONSE], Some(&task_id))?.iter()
                 .filter(|r| matches!(r.payload.get("state").and_then(Value::as_str), Some("claimed" | "submitted")))
                 .count() as u64;
             if taken >= slots {
@@ -1930,7 +1947,7 @@ impl Service {
                                    "scope": format!("{PARTICIPANT_PREFIX}{}", actor.principal), "payload": payload })];
             let mut overrides = BTreeMap::new();
             overrides.insert(rid.clone(), Override { type_id: TYPE_RESPONSE.into(), scope: format!("{PARTICIPANT_PREFIX}{}", actor.principal), payload });
-            let result = ws.session_commit(&owner, &actor.principal, &format!("claim/{task_id}"), ops, &overrides, &FeedSel::of(&["tasks", "responses"]).with_mine(&actor.principal), &[])?;
+            let result = ws.session_commit(&owner, &actor.principal, &format!("claim/{task_id}"), ops, &overrides, &FeedSel::of(&["tasks", "responses"]).with_mine(&actor.principal).about(&task_id), &[])?;
             Ok(json!({ "ok": true, "response_id": rid, "state": "claimed", "seq": result["seq"], "slot": taken + 1 }))
         })
     }
@@ -1996,7 +2013,7 @@ impl Service {
                     overrides.insert(rid.clone(), Override { type_id: TYPE_RESPONSE.into(), scope: format!("{PARTICIPANT_PREFIX}{}", actor.principal), payload });
                 }
             }
-            let result = ws.session_commit(&owner, &actor.principal, &format!("respond/{command}"), ops, &overrides, &FeedSel::of(&["tasks", "responses"]).with_mine(&actor.principal), &[])?;
+            let result = ws.session_commit(&owner, &actor.principal, &format!("respond/{command}"), ops, &overrides, &FeedSel::of(&["tasks", "responses"]).with_mine(&actor.principal).about(&task_id), &[])?;
             Ok(json!({ "ok": true, "response_id": rid, "seq": result["seq"], "replayed": result["replayed"] }))
         })
     }
@@ -2014,6 +2031,7 @@ impl Service {
         self.with_run(s, |ws| {
             let r = ws.entity_row(&rid).ok().filter(|e| e.type_id == TYPE_RESPONSE).ok_or_else(|| WsError::not_found(format!("response {rid} not found")))?;
             let who = r.payload.get("participant").and_then(Value::as_str).unwrap_or("").to_string();
+            let task_id = r.payload.get("task_id").and_then(Value::as_str).unwrap_or("").to_string();
             let mut payload = r.payload.clone();
             payload.insert("review".into(), review.clone());
             payload.insert("reviewed_at".into(), json!(now));
@@ -2022,7 +2040,7 @@ impl Service {
             let mut overrides = BTreeMap::new();
             overrides.insert(rid.clone(), Override::payload(&r, payload));
             let idem = format!("review/{rid}/{}", &sha256_hex(p["review"].to_string().as_bytes())[..16]);
-            let result = ws.session_commit(&owner, &actor.principal, &idem, ops, &overrides, &FeedSel::default().with_mine(&who), &[])?;
+            let result = ws.session_commit(&owner, &actor.principal, &idem, ops, &overrides, &FeedSel::default().with_mine(&who).about(&task_id), &[])?;
             Ok(json!({ "ok": true, "seq": result["seq"] }))
         })
     }

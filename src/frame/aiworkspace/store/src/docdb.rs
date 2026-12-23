@@ -161,6 +161,22 @@ impl SqlCtx<'_> {
         rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)
     }
 
+    /// The alive entities of `types` directly under `parent`, in order; with `task`, only that one and those whose
+    /// payload names it as `task_id`.
+    pub fn children_of_types(&self, parent: &str, types: &[&str], task: Option<&str>) -> WsResult<Vec<EntityRow>> {
+        let columns = ENTITY_COLS.split(", ").map(|c| format!("e.{}", c.trim())).collect::<Vec<_>>().join(", ");
+        let mut st = self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT {columns} FROM tree_edges t JOIN entities e ON e.entity_id = t.child_id \
+                 WHERE t.parent_id = ?1 AND e.deleted_seq IS NULL AND e.type_id IN (SELECT value FROM json_each(?2)) \
+                 AND (?3 IS NULL OR e.entity_id = ?3 OR json_extract(e.payload_json, '$.task_id') = ?3) ORDER BY t.order_key, t.child_id"
+            ))
+            .map_err(db_err)?;
+        let rows = st.query_map(params![parent, text(&types), task], entity_row).map_err(db_err)?.collect::<rusqlite::Result<Vec<_>>>().map_err(db_err)?;
+        rows.into_iter().map(finish_entity).collect()
+    }
+
     /// Load a rich text from its persisted authority: snapshot, then updates in `seq` order.
     fn load_richtext(&self, id: &str) -> WsResult<Option<RichTextState>> {
         let row = self
