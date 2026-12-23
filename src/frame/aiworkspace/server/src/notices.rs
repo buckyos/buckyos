@@ -112,8 +112,9 @@ pub async fn workspace_tick(state: &Arc<AppState>, ws_id: &str, users: &BTreeSet
     if !gives {
         return Ok(());
     }
-    comments(state, ws_id, users).await?;
-    reminders(state, ws_id, users).await
+    let told = comments(state, ws_id, users).await;
+    reminders(state, ws_id, users).await?;
+    told
 }
 
 fn shorten(text: &str, max: usize) -> String {

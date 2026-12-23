@@ -134,6 +134,23 @@ fn links_let_the_audience_in_and_revocation_takes_it_back() {
 }
 
 #[test]
+fn two_changes_of_one_session_both_stay() {
+    let env = env();
+    let src = courseware(&env);
+    let mut s = session(&env, &src, json!({}));
+    let pa = presenter(&env, &s);
+    env.svc.session_start(&mut s, &pa).unwrap();
+    // both callers read the session before either wrote
+    let (mut ending, mut closing) = (fresh(&env, &s), fresh(&env, &s));
+    env.svc.session_end(&mut ending, &pa, 60_000).unwrap();
+    env.svc.session_set_access(&mut closing, &pa, &alice(), &json!({ "posts": "closed" })).unwrap();
+    let now = fresh(&env, &s);
+    assert_eq!((now.state.as_str(), now.posts.as_str()), ("ended", "closed"));
+    assert!(now.ended_ms.is_some() && now.expires_ms.is_some());
+    assert_eq!(closing.state, "ended", "and the caller sees what is there");
+}
+
+#[test]
 fn the_stage_is_the_services_and_every_step_is_on_the_timeline() {
     let env = env();
     let src = courseware(&env);

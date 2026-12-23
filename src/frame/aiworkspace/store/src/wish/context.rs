@@ -626,12 +626,10 @@ impl Stage {
             }
             TYPE_ASSET => {
                 let obj = e.payload.get("object_id").and_then(Value::as_str).unwrap_or("");
-                match self.snap.asset_bytes(obj) {
-                    Ok(bytes) => {
-                        write_text(&self.workdir.join("context").join("assets").join(obj.replace(':', "_")), "")?;
-                        std::fs::write(self.workdir.join("context").join("assets").join(obj.replace(':', "_")), &bytes).map_err(|er| WsError::io(er.to_string()))?;
-                        meta["asset_file"] = json!(format!("context/assets/{}", obj.replace(':', "_")));
-                    }
+                let file = format!("context/assets/{}", obj.replace(':', "_"));
+                write_text(&self.workdir.join(&file), "")?;
+                match self.snap.asset_to_file(obj, &self.workdir.join(&file)) {
+                    Ok(_) => meta["asset_file"] = json!(file),
                     Err(_) => {
                         meta["complete"] = json!(false);
                         meta["missing"] = json!("asset bytes are not available here");

@@ -570,3 +570,72 @@ fn kernel_answers_of_a_class() {
         }
     }
 }
+
+fn now_open() -> (f64, usize) {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let kb: f64 = status.lines().find_map(|l| l.strip_prefix("VmRSS:")).and_then(|l| l.split_whitespace().next()?.parse().ok()).unwrap_or(0.0);
+    (kb / 1024.0, std::fs::read_dir("/proc/self/fd").map_or(0, |d| d.count()))
+}
+
+/// What Workspaces cost while they stay open: the timers open every one, and nothing closes them.
+#[test]
+#[ignore]
+fn kernel_100_open_workspaces() {
+    let first = env();
+    let mut ids = Vec::new();
+    for _ in 0..100 {
+        let h = blank(&first);
+        let mut ws = h.lock().unwrap();
+        canvases(&mut ws, 1000);
+        insert_rows(&mut ws, "t", 2000);
+        ids.push(ws.workspace_id.clone());
+    }
+    let env = first.reopen();
+    let before = now_open();
+    let t = Instant::now();
+    for id in &ids {
+        env.svc.workspace(id).unwrap();
+    }
+    let opened = now_open();
+    println!("open 100 workspaces                               {:>9.1} ms   +{:.1} MiB, +{} files", ms(t), opened.0 - before.0, opened.1 - before.1);
+    for id in &ids {
+        let h = env.svc.workspace(id).unwrap();
+        let ws = h.lock().unwrap();
+        ws.outline(&alice()).unwrap();
+        sql(&ws, &alice(), "SELECT * FROM \"~t\" LIMIT 200").unwrap();
+    }
+    let read = now_open();
+    println!("  and read the outline and a page of each                         +{:.1} MiB, +{} files", read.0 - before.0, read.1 - before.1);
+}
+
+/// A wish looks at everything its Workspace holds before the model is asked anything.
+#[test]
+#[ignore]
+fn kernel_wish_stage() {
+    use aiworkspace_store::wish::context::{Stage, StageKind, StageOptions};
+    let env = env();
+    let h = blank(&env);
+    let mut ws = h.lock().unwrap();
+    canvases(&mut ws, 1000);
+    for n in 0..20 {
+        let id = format!("t{n:02}");
+        ok(&mut ws, &alice(), json!([small_table(&id, false)]));
+        insert_rows(&mut ws, &id, 5000);
+    }
+    let video = ws.stage_asset(&alice(), &vec![7u8; 30 << 20]).unwrap()["object_id"].clone();
+    ok(&mut ws, &alice(), json!([
+        { "op": "entity.create", "entity_id": "video", "type_id": "buckyos.asset-ref", "parent_id": "data", "order_key": "y", "payload": { "object_id": video, "media_type": "application/octet-stream", "file_name": "video.bin" } },
+        { "op": "entity.create", "entity_id": "wish", "type_id": "buckyos.wish", "parent_id": "s000-content", "order_key": "w", "name": "分析",
+          "payload": { "title": "分析", "prompt": "按月汇总", "executor": "xllm", "output_mode": "overwrite", "inputs": [{ "entity_id": "t00" }, { "entity_id": "video" }],
+                       "output": { "container_id": "s000-content", "surface_id": "s000", "name": "结果" } } },
+    ]));
+    for (name, kind) in [("analysis", StageKind::Analyze), ("coding", StageKind::Code)] {
+        let dir = tempfile::tempdir().unwrap();
+        let o = StageOptions { kind, location: Value::Null, request: json!({}), catalog: json!([]), controls: json!({ "controls": [] }), map_budget_chars: 16_000,
+                               materialize: kind != StageKind::Analyze, manifest: None };
+        let before = rss_mb();
+        let t = Instant::now();
+        Stage::open(ws.wish_snapshot(&alice()).unwrap(), "wish", "run", &dir.path().join("run"), &o).unwrap();
+        println!("the stage of a wish's {name:<8} (100000 records)     {:>9.1} ms   peak +{:.1} MiB", ms(t), rss_mb() - before);
+    }
+}

@@ -408,10 +408,9 @@ async fn call(state: &Arc<AppState>, s: SessionRow, actor: &Actor, caller: &Call
                 return Err(WsError::denied("only the presenter takes the control over"));
             }
             let t = terminal.map(str::to_string).or_else(|| p.get("terminal_id").and_then(Value::as_str).map(str::to_string)).ok_or_else(|| WsError::invalid_op("terminal_id required"))?;
-            row.controller = Some(t.clone());
-            let (st2, row2) = (state.clone(), row.clone());
+            let (st2, mut row2, controller) = (state.clone(), row.clone(), t.clone());
             blocking(move || {
-                st2.svc.sessions.update(&row2)?;
+                st2.svc.sessions.change(&mut row2, |r| r.controller = Some(t.clone()))?;
                 st2.svc.with_run(&row2, |ws| {
                     ws.append_event(aiworkspace_store::session::NewEvent { actor: &row2.presenter, scope: "public", track: "diag", kind: "control",
                                                                           command_id: None, data: json!({ "controller": t }), t_rel_ms: None })?;
@@ -419,7 +418,7 @@ async fn call(state: &Arc<AppState>, s: SessionRow, actor: &Actor, caller: &Call
                 })
             })
             .await?;
-            json!({ "ok": true, "controller": row.controller })
+            json!({ "ok": true, "controller": controller })
         }
         "session.events" => {
             let after = p.get("after").and_then(Value::as_u64).unwrap_or(0);
@@ -658,10 +657,9 @@ async fn connection(state: Arc<AppState>, socket: WebSocket) -> Result<(), Strin
     // the first presenter terminal controls the stage until another one takes over (Q05)
     if actor.role == Role::Presenter && purpose == "presenter" && !terminal.is_empty() {
         let mut row = state.svc.sessions.require(&sid).map_err(|e| e.to_string())?;
-        if row.controller.is_none() {
-            row.controller = Some(terminal.clone());
-            let _ = state.svc.sessions.update(&row);
-        }
+        let _ = state.svc.sessions.change(&mut row, |r| {
+            r.controller.get_or_insert_with(|| terminal.clone());
+        });
     }
     if present {
         presence(&state, &room, &s, &actor, true).await;

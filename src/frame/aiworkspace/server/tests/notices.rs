@@ -23,6 +23,7 @@ const HOUR: i64 = 60 * MIN;
 struct Center {
     sent: Mutex<BTreeMap<String, NotifySendReq>>,
     down: AtomicBool,
+    comments_down: AtomicBool,
 }
 
 #[async_trait::async_trait]
@@ -31,7 +32,7 @@ impl Notifier for Center {
         true
     }
     async fn send(&self, req: NotifySendReq) -> Result<(), String> {
-        if self.down.load(Ordering::SeqCst) {
+        if self.down.load(Ordering::SeqCst) || (self.comments_down.load(Ordering::SeqCst) && req.idempotency_key.starts_with("aiws:comments:")) {
             return Err("unreachable".into());
         }
         self.sent.lock().unwrap().entry(req.idempotency_key.clone()).or_insert(req);
@@ -332,6 +333,19 @@ async fn reminders_come_when_they_are_due() {
     ]
     .map(|(t, m, o)| (t.to_string(), m.to_string(), o));
     assert_eq!(seen, expected);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_comment_nobody_can_be_told_of_holds_no_reminder_back() {
+    let env = Env::new();
+    assert!(env.after(0).await.is_empty());
+    env.record("bob", "cal", "standup", json!({ "title": "Stand-up", "start": "2026-11-23T09:00:00Z", "ext": { "reminders": [{ "before_min": 10 }] } }));
+    env.comment("bob", on("plain"), "Is Friday fixed?");
+    env.center.comments_down.store(true, Ordering::SeqCst);
+    let sent = env.after(50 * MIN).await;
+    assert_eq!(sent.iter().map(title).collect::<Vec<_>>(), ["Stand-up"]);
+    env.center.comments_down.store(false, Ordering::SeqCst);
+    assert_eq!(people(&env.after(MIN).await), ["alice"], "the comment is told when it can be");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -246,9 +246,12 @@ impl Sessions {
         })
     }
 
-    /// Write back the mutable columns of `s`.
-    pub fn update(&self, s: &SessionRow) -> WsResult<()> {
+    /// Apply `f` to the session as it is stored now, not as `s` was read, and leave the result in `s`: two callers
+    /// changing different things at once both keep what they wrote.
+    pub fn change(&self, s: &mut SessionRow, f: impl FnOnce(&mut SessionRow)) -> WsResult<()> {
         self.with(|c| {
+            *s = c.query_row(&format!("SELECT {SESSION_COLS} FROM sessions WHERE session_id = ?1"), [&s.session_id], session_row)?;
+            f(s);
             c.execute(
                 "UPDATE sessions SET title = ?2, presenter = ?3, state = ?4, access = ?5, posts = ?6, policy_json = ?7, baseline_json = ?8, archive_json = ?9, \
                  controller = ?10, started_ms = ?11, ended_ms = ?12, saved_ms = ?13, expires_ms = ?14, deleted_ms = ?15 WHERE session_id = ?1",

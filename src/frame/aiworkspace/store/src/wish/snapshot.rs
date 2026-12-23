@@ -41,6 +41,11 @@ impl WishSnapshot {
         use aiworkspace_core::materialize::ObjectSource;
         self.objects.get_file(object_id)
     }
+
+    /// The same into a file, a piece at a time: a video may be larger than what this process should hold.
+    pub fn asset_to_file(&self, object_id: &str, path: &std::path::Path) -> WsResult<u64> {
+        self.objects.read_to_file(object_id, path)
+    }
 }
 
 /// Presentation paths, Viewports and their folder are not part of what a wish sees (third phase §6.2); a Frame's

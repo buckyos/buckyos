@@ -857,9 +857,12 @@ impl Service {
             ws.refresh_feeds(&owner, &actor.principal, &format!("start/{}", s.session_id), &FeedSel::all(), &participants)?;
             Ok(stage)
         })?;
-        s.state = LIVE.into();
-        s.started_ms = Some(now);
-        self.sessions.update(s)?;
+        self.sessions.change(s, |s| {
+            if s.state == PREPARED {
+                s.state = LIVE.into();
+                s.started_ms = Some(now);
+            }
+        })?;
         Ok(json!({ "ok": true, "state": s.state, "stage": stage }))
     }
 
@@ -895,11 +898,12 @@ impl Service {
             meta_set(&ws.doc, "session_closed", &now.to_string())?;
             Ok(())
         })?;
-        s.state = ENDED.into();
-        s.ended_ms = Some(now);
-        s.expires_ms = Some(now + retention_ms);
-        s.controller = None;
-        self.sessions.update(s)?;
+        self.sessions.change(s, |s| {
+            s.state = ENDED.into();
+            s.ended_ms = Some(now);
+            s.expires_ms = Some(now + retention_ms);
+            s.controller = None;
+        })?;
         Ok(json!({ "ok": true, "state": s.state, "expires_at": format_utc_ms(now + retention_ms) }))
     }
 
@@ -958,11 +962,12 @@ impl Service {
                        "complete": complete, "retention": { "kind": "session", "key": key, "root": root, "version": version },
                        "duration_ms": ws.t_rel_now(), "saved_at": format_utc_ms(now), "access_policy": { "access": s.access, "posts": s.posts } }))
         })?;
-        s.state = ARCHIVED.into();
-        s.saved_ms = Some(now);
-        s.expires_ms = None;
-        s.archive = Some(archive.clone());
-        self.sessions.update(s)?;
+        self.sessions.change(s, |s| {
+            s.state = ARCHIVED.into();
+            s.saved_ms = Some(now);
+            s.expires_ms = None;
+            s.archive = Some(archive.clone());
+        })?;
         Ok(json!({ "ok": true, "state": s.state, "archive": archive }))
     }
 
@@ -970,9 +975,10 @@ impl Service {
     /// stays to say "未保存，已过期".
     pub fn session_expire(&self, s: &mut SessionRow) -> WsResult<()> {
         self.drop_run(s)?;
-        s.state = EXPIRED.into();
-        s.controller = None;
-        self.sessions.update(s)
+        self.sessions.change(s, |s| {
+            s.state = EXPIRED.into();
+            s.controller = None;
+        })
     }
 
     /// `session.delete` (§8): the owner removes the room; only what this session holds is released.
@@ -981,9 +987,10 @@ impl Service {
             return Err(WsError::denied("deleting the session is the owner's"));
         }
         self.drop_run(s)?;
-        s.deleted_ms = Some((self.clock)());
-        s.controller = None;
-        self.sessions.update(s)?;
+        self.sessions.change(s, |s| {
+            s.deleted_ms = Some((self.clock)());
+            s.controller = None;
+        })?;
         Ok(json!({ "ok": true }))
     }
 
@@ -1015,30 +1022,23 @@ impl Service {
         if !actor.is_owner(s) && !actor.role.presents() {
             return Err(WsError::denied("the owner or the presenter sets the room's access"));
         }
-        let before = s.clone();
+        let mut policy = Map::new();
         if let Some(v) = p.get("speak") {
-            s.policy["speak"] = json!(speak_policy(Some(v))?);
+            policy.insert("speak".into(), json!(speak_policy(Some(v))?));
         }
         if let Some(v) = p.get("speak_mode") {
-            s.policy["speak_mode"] = json!(speak_mode_policy(Some(v))?);
+            policy.insert("speak_mode".into(), json!(speak_mode_policy(Some(v))?));
         }
-        if let Some(a) = p.get("access").and_then(Value::as_str) {
-            if !matches!(a, "open" | "closed") {
-                return Err(WsError::invalid_op("access must be open or closed"));
-            }
-            s.access = a.into();
-        }
-        if let Some(a) = p.get("posts").and_then(Value::as_str) {
-            if !matches!(a, "open" | "closed") {
-                return Err(WsError::invalid_op("posts must be open or closed"));
-            }
-            s.posts = a.into();
-        }
+        let switch = |key: &str| match p.get(key).and_then(Value::as_str) {
+            Some(a) if !matches!(a, "open" | "closed") => Err(WsError::invalid_op(format!("{key} must be open or closed"))),
+            a => Ok(a),
+        };
+        let (room, posts) = (switch("access")?, switch("posts")?);
         if let Some(v) = p.get("guest_interact") {
             if !actor.is_owner(s) {
                 return Err(WsError::denied("the owner sets whether guests interact"));
             }
-            s.policy["guest_interact"] = json!(v.as_bool().ok_or_else(|| WsError::invalid_op("guest_interact must be a boolean"))?);
+            policy.insert("guest_interact".into(), json!(v.as_bool().ok_or_else(|| WsError::invalid_op("guest_interact must be a boolean"))?));
         }
         if let Some(v) = p.get("readers_of") {
             if !actor.is_owner(s) && actor.role != Role::Presenter {
@@ -1051,9 +1051,17 @@ impl Service {
                 let access = ws.require_ws_any(caller)?;
                 ws.permission_object(&access, r)?
             };
-            s.policy["readers_of"] = json!(object);
+            policy.insert("readers_of".into(), json!(object));
         }
-        self.sessions.update(s)?;
+        let mut before = s.clone();
+        self.sessions.change(s, |s| {
+            before = s.clone();
+            for (key, value) in policy {
+                s.policy[&key] = value;
+            }
+            s.access = room.unwrap_or(&s.access).into();
+            s.posts = posts.unwrap_or(&s.posts).into();
+        })?;
         if before.speak_all() != s.speak_all() || before.guest_interact() != s.guest_interact() {
             let changed: Vec<ParticipantRow> = self.participants_of(s)?.into_iter().filter(|p| p.speaks != participant_speaks(&before, p)).collect();
             if !changed.is_empty() && s.alive() {
