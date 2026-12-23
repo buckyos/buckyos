@@ -34,4 +34,4 @@ pub mod workspace;
 pub mod zones;
 
 pub use service::{trash_entry, Service, TrashEntry, WsHandle};
-pub use workspace::{Caller, CallerClass, CommitOpts, FailAt, FailPoint, Workspace};
+pub use workspace::{Caller, CallerClass, ChangeDetail, CommitOpts, FailAt, FailPoint, Workspace};

@@ -810,10 +810,10 @@ fn dispatch(state: &Arc<AppState>, method: &str, p: &Value, caller: &Caller, ses
         })?,
         "doc.undo" => state.with_ws(ws_id()?, |ws| Ok(ws.undo(caller, p)))?,
         "doc.get_changes" => state.with_ws(ws_id()?, |ws| {
-            let with_ops = p.get("filter").and_then(|f| f.get("detail")).and_then(Value::as_str) != Some("touched");
+            let detail = aiworkspace_store::ChangeDetail::parse(p["filter"]["detail"].as_str());
             let notify_private = p["filter"]["notify_private"] == true;
             ws.get_changes_filtered(caller, s(p, "epoch")?, p.get("after_seq").and_then(Value::as_u64).unwrap_or(0),
-                                    p.get("limit").and_then(Value::as_u64).unwrap_or(200) as usize, with_ops, notify_private)
+                                    p.get("limit").and_then(Value::as_u64).unwrap_or(200) as usize, detail, notify_private)
         })?,
         "doc.checkpoint" => state.with_ws(ws_id()?, |ws| Ok(ws.checkpoint(caller)?.to_json()))?,
         "doc.export" => state.with_ws(ws_id()?, |ws| {

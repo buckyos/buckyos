@@ -1793,7 +1793,8 @@ The order source (`buckyos.order@1`) and directories created with `payload.meta.
 entity grants. The owner can read them. Access on an ancestor or a linked record does not confer access.
 Offline snapshots, operations and row deltas omit private content. For connected clients, `doc.get_changes` with
 `filter.detail = "touched"` or `filter.notify_private = true` reports only the private entity id, change and revision to authorized readers. Refetch
-the entity with current credentials. See [Order source fields and permissions](schemas/standard-tables.md#buckyosorder1).
+the entity with current credentials. A reader that needs one part of a change asks for it: `filter.detail = "ops"` leaves
+out `rows` (what an online page does), `"rows"` leaves out `ops`; without it a change carries both. See [Order source fields and permissions](schemas/standard-tables.md#buckyosorder1).
 
 ## Finding, reading and querying (核心 API 调整, `notepads/aiws-core-api-unification-todo.md`, design `notepads/aiws-core-api-design.md`)
 

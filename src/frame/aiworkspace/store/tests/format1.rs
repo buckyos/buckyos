@@ -3,7 +3,7 @@
 
 mod common;
 
-use aiworkspace_store::workspace::{Caller, CommitOpts};
+use aiworkspace_store::workspace::{Caller, ChangeDetail, CommitOpts};
 use common::*;
 use serde_json::{json, Value};
 
@@ -178,6 +178,17 @@ fn change_stream_filters_annotation_context_at_each_recorded_target() {
     for private in ["original excerpt", "first edit", "final excerpt"] {
         assert!(!peer.to_string().contains(private), "{private}");
         assert!(owner.to_string().contains(private), "{private}");
+    }
+    // asked for one part only (`filter.detail`), a change is the whole one without the other part
+    for who in [alice(), bob()] {
+        let full = ws.get_changes(&who, &ws.epoch, 0, 500, true).unwrap();
+        for (detail, dropped) in [(ChangeDetail::Ops, "rows"), (ChangeDetail::Rows, "ops")] {
+            let mut want = full.clone();
+            for change in want["changes"].as_array_mut().unwrap() {
+                change.as_object_mut().unwrap().remove(dropped);
+            }
+            assert_eq!(ws.get_changes_filtered(&who, &ws.epoch, 0, 500, detail, false).unwrap(), want, "{who:?} {detail:?}");
+        }
     }
 }
 

@@ -454,6 +454,33 @@ pub fn derive_origin(caller: &Caller, opts: &CommitOpts, has_run: bool) -> &'sta
     }
 }
 
+/// Which parts of each change `doc.get_changes` carries beside what it touched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeDetail {
+    Full,
+    Touched,
+    Ops,
+    Rows,
+}
+
+impl ChangeDetail {
+    /// `filter.detail`; anything else is both.
+    pub fn parse(detail: Option<&str>) -> ChangeDetail {
+        match detail {
+            Some("touched") => ChangeDetail::Touched,
+            Some("ops") => ChangeDetail::Ops,
+            Some("rows") => ChangeDetail::Rows,
+            _ => ChangeDetail::Full,
+        }
+    }
+}
+
+/// An operation that may set or remove the `context` or `target` key of an annotation.
+fn edits_annotation_context(op: &Value) -> bool {
+    matches!(op["op"].as_str(), Some("entity.set_keys" | "entity.unset_keys"))
+        && op["keys"].as_array().is_some_and(|keys| keys.iter().any(|k| matches!(k["key"].as_str(), Some("context" | "target"))))
+}
+
 /// Filter replica rows and record target visibility for the annotations at this point in history.
 pub(crate) fn filter_rows(
     rows: &mut Value,
@@ -1922,14 +1949,11 @@ impl Workspace {
                 }
                 continue;
             }
-            if !matches!(op["op"].as_str(), Some("entity.set_keys" | "entity.unset_keys")) {
+            if !edits_annotation_context(op) {
                 continue;
             }
             let id = op["entity_id"].as_str().unwrap_or("").to_string();
             let Some(keys) = op["keys"].as_array_mut() else { continue };
-            if !keys.iter().any(|k| matches!(k["key"].as_str(), Some("context" | "target"))) {
-                continue;
-            }
             // The entity type is immutable, but the head's target says nothing about that earlier context.
             if !targets.contains_key(&id) && !ctx.entity(&id)?.is_some_and(|e| e.type_id == TYPE_ANNOTATION) {
                 continue;
@@ -1965,12 +1989,13 @@ impl Workspace {
     /// are filtered by the caller's *current* read permission; a fully filtered
     /// commit still yields an empty event so `seq` stays contiguous.
     pub fn get_changes(&self, caller: &Caller, epoch: &str, after_seq: u64, limit: usize, with_ops: bool) -> WsResult<Value> {
-        self.get_changes_filtered(caller, epoch, after_seq, limit, with_ops, false)
+        self.get_changes_filtered(caller, epoch, after_seq, limit, if with_ops { ChangeDetail::Full } else { ChangeDetail::Touched }, false)
     }
 
-    pub fn get_changes_filtered(&self, caller: &Caller, epoch: &str, after_seq: u64, limit: usize, with_ops: bool, notify_private: bool) -> WsResult<Value> {
+    pub fn get_changes_filtered(&self, caller: &Caller, epoch: &str, after_seq: u64, limit: usize, detail: ChangeDetail, notify_private: bool) -> WsResult<Value> {
+        let (with_ops, with_rows) = (matches!(detail, ChangeDetail::Full | ChangeDetail::Ops), matches!(detail, ChangeDetail::Full | ChangeDetail::Rows));
         let access = self.require_ws_any(caller)?;
-        let notifications = (!with_ops || notify_private).then(|| access.clone());
+        let notifications = (detail == ChangeDetail::Touched || notify_private).then(|| access.clone());
         let access = access.without_private();
         self.check_epoch(epoch)?;
         self.check_base(after_seq)?;
@@ -2014,8 +2039,6 @@ impl Workspace {
             let mut invalidations = BTreeMap::new();
             for (op_index, op_json, touched_json) in rows {
                 let touched: Vec<Value> = serde_json::from_str(&touched_json).map_err(|e| WsError::io(e.to_string()))?;
-                let op: Value = serde_json::from_str(&op_json).map_err(|e| WsError::io(e.to_string()))?;
-                let primary = op.get("entity_id").or_else(|| op.get("source_id")).and_then(Value::as_str).unwrap_or("").to_string();
                 let mut any = false;
                 for t in touched {
                     let id = t["entity_id"].as_str().unwrap_or("");
@@ -2030,24 +2053,33 @@ impl Workspace {
                         }
                     }
                 }
-                if with_ops && any && can_read(&primary)? {
-                    bytes += op_json.len();
-                    ops_out.push((op_index, op));
+                if with_ops && any {
+                    let op: Value = serde_json::from_str(&op_json).map_err(|e| WsError::io(e.to_string()))?;
+                    if can_read(op.get("entity_id").or_else(|| op.get("source_id")).and_then(Value::as_str).unwrap_or(""))? {
+                        bytes += op_json.len();
+                        ops_out.push((op_index, op));
+                    }
                 }
             }
             let mut ev = json!({ "seq": seq });
             if !touched_out.is_empty() {
                 ev = json!({ "seq": seq, "commit_id": commit_id, "origin": origin, "run_id": run_id, "undoes": undoes,
                              "undo_group": undo_group, "author": principal, "accepted_at": accepted_at, "touched": touched_out });
-                if with_ops {
-                    let target_visible = |target: Option<&Value>| aiworkspace_core::anchor::target_visible(&ctx, target, &|e| access.can_read(&ctx, e));
+                let target_visible = |target: Option<&Value>| aiworkspace_core::anchor::target_visible(&ctx, target, &|e| access.can_read(&ctx, e));
+                let mut targets = BTreeMap::new();
+                // what an annotation pointed at when it was edited is in the row delta
+                if with_rows || ops_out.iter().any(|(_, op)| edits_annotation_context(op)) {
                     // the row delta, restricted to what the caller may read (D20)
                     let d: String = self.doc.query_row("SELECT rows_json FROM commit_deltas WHERE seq = ?1", [seq], |r| r.get(0)).optional().map_err(db_err)?
                         .ok_or_else(|| WsError::new(Code::UnsupportedVersion, buckyos_api::completed_install::pre_release_data(format!("commit {seq}"), "no row delta", "the row delta every Commit records")))?;
                     let mut rows: Value = serde_json::from_str(&d).map_err(|e| WsError::io(e.to_string()))?;
-                    bytes += d.len();
-                    let targets = filter_rows(&mut rows, &mut can_read, &target_visible)?;
-                    ev["rows"] = rows;
+                    targets = filter_rows(&mut rows, &mut can_read, &target_visible)?;
+                    if with_rows {
+                        bytes += d.len();
+                        ev["rows"] = rows;
+                    }
+                }
+                if with_ops {
                     self.filter_annotation_ops(&ctx, seq, &mut ops_out, targets, &target_visible)?;
                     ev["ops"] = Value::Array(ops_out.into_iter().map(|(_, op)| op).collect());
                 }

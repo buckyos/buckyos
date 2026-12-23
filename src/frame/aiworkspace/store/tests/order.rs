@@ -179,7 +179,7 @@ fn private_sources_and_receipts_do_not_inherit_or_grant_access() {
     assert!(!line.contains(&pdf) && !line.contains("J-1234"));
     let public: Value = serde_json::from_str(&line).unwrap();
     let notified = ws
-        .get_changes_filtered(&alice(), &ws.epoch, before, 50, true, true)
+        .get_changes_filtered(&alice(), &ws.epoch, before, 50, aiworkspace_store::ChangeDetail::Full, true)
         .unwrap();
     let event = &notified["changes"][0];
     for field in ["ops", "rows"] {
@@ -488,7 +488,7 @@ fn authorized_live_changes_invalidate_entities_without_names_or_selectors() {
         ws.get_changes(caller, &ws.epoch, before, 10, ops).unwrap()["changes"][0].clone()
     };
     let notify = |ws: &aiworkspace_store::Workspace, caller: &Caller| {
-        ws.get_changes_filtered(caller, &ws.epoch, before, 10, true, true)
+        ws.get_changes_filtered(caller, &ws.epoch, before, 10, aiworkspace_store::ChangeDetail::Full, true)
             .unwrap()["changes"][0]
             .clone()
     };
