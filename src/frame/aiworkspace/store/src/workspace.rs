@@ -1705,7 +1705,7 @@ impl Workspace {
             // only now does a candidate document become the authoritative one in memory
             let mut cache = self.cache.borrow_mut();
             for (id, st) in changes.richtexts {
-                cache.docs.insert(id, st);
+                cache.docs.insert(id, Arc::new(st));
             }
         }
         for id in locks {

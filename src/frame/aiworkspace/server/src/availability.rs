@@ -118,6 +118,7 @@ fn rows(state: &AppState, owner: &str) -> WsResult<(Vec<Value>, bool, Option<Str
         {
             return Err(unavailable());
         }
+        let snap = ws.read_snapshot(&caller).map_err(|_| unavailable())?;
         const PAGE_SIZE: usize = 128;
         let mut records = Vec::new();
         let mut bytes = 0;
@@ -128,7 +129,7 @@ fn rows(state: &AppState, owner: &str) -> WsResult<(Vec<Value>, bool, Option<Str
                 "tables": {"t":"calendar"},
                 "max_rows": PAGE_SIZE,
             });
-            let page = ws.query(&caller, &query).map_err(|_| unavailable())?;
+            let page = snap.query(&query).map_err(|_| unavailable())?;
             let batch = page["rows"].as_array().ok_or_else(unavailable)?;
             for row in batch {
                 let raw = row[0].as_str().ok_or_else(unavailable)?;

@@ -22,6 +22,7 @@ pub mod service;
 pub mod session;
 pub mod share_targets;
 pub mod show;
+pub mod snapshot;
 pub mod source;
 pub mod sql;
 pub mod template;

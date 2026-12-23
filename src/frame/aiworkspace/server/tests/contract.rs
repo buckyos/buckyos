@@ -299,3 +299,25 @@ fn readme_authorization_table_is_generated() {
     }
     assert_eq!(rest.split_once(END).unwrap().0, table, "README authorization table is stale; regenerate with AIWS_REGEN=1");
 }
+
+/// A query runs beside the Workspace, not in its place: one that uses up its time holds nobody's Commit back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_query_holds_no_commit_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut srv = Srv::start(dir.path()).await;
+    let created = srv.rpc("ws.create", json!({ "title": "query" })).await;
+    let (ws, epoch) = (created["workspace_id"].as_str().unwrap().to_string(), created["epoch"].as_str().unwrap().to_string());
+    let records: Vec<Value> = (0..200).map(|i| json!({ "record_id": format!("r{i:03}"), "values": { "n": i } })).collect();
+    srv.rpc("doc.commit", commit(&ws, &epoch, "table", json!([
+        { "op": "entity.create", "entity_id": "t", "type_id": "buckyos.table-source", "parent_id": "data", "order_key": "t", "payload": { "fields": [{ "field_id": "n", "name": "n", "type": "number" }] } },
+        { "op": "table.insert_records", "source_id": "t", "records": records }]))).await;
+    let slow = srv.http.post(&srv.base).json(&json!({ "method": "doc.query", "params": { "workspace_id": ws, "sql": "SELECT count(*) FROM t a, t b, t c, t d WHERE a.n + b.n + c.n + d.n < 0" }, "sys": [1, "tok-alice"] }));
+    let started = std::time::Instant::now();
+    let slow = tokio::spawn(async move { slow.send().await.unwrap().json::<Value>().await.unwrap() });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    srv.rpc("doc.commit", commit(&ws, &epoch, "beside", json!([{ "op": "table.insert_records", "source_id": "t", "records": [{ "record_id": "new", "values": { "n": 1 } }] }]))).await;
+    assert!(!slow.is_finished(), "the query was already over");
+    let slow = slow.await.unwrap();
+    assert!(started.elapsed().as_millis() as u64 >= aiworkspace_store::sql::MAX_MILLIS, "{slow}");
+    assert_eq!(slow["result"]["error"]["data"]["limit"], "time", "{slow}");
+}

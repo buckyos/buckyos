@@ -8,6 +8,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 pub fn db_err(e: rusqlite::Error) -> WsError {
     let code = match &e {
@@ -132,9 +133,9 @@ const FIELD_COLS: &str = "source_id, field_id, def_json, order_key, def_rev, typ
 
 /// Cache of authoritative CRDT documents. It only ever holds what the database
 /// holds: documents enter after their transaction committed.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct DocCache {
-    pub docs: HashMap<String, RichTextState>,
+    pub docs: HashMap<String, Arc<RichTextState>>,
 }
 
 pub const DOC_CACHE_LIMIT: usize = 64;
@@ -315,7 +316,7 @@ impl ReadCtx for SqlCtx<'_> {
     }
     fn richtext(&self, id: &str) -> WsResult<Option<RichTextState>> {
         if let Some(s) = self.cache.borrow().docs.get(id) {
-            return Ok(Some(s.clone()));
+            return Ok(Some((**s).clone()));
         }
         let loaded = self.load_richtext(id)?;
         if let Some(s) = &loaded {
@@ -326,7 +327,7 @@ impl ReadCtx for SqlCtx<'_> {
                     c.docs.remove(&k);
                 }
             }
-            c.docs.insert(id.to_string(), s.clone());
+            c.docs.insert(id.to_string(), Arc::new(s.clone()));
         }
         Ok(loaded)
     }

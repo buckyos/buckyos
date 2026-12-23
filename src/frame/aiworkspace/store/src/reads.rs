@@ -1,6 +1,7 @@
 //! Read-side service methods: resolve, read, list, query, collaboration state.
 
 use crate::docdb::db_err;
+use crate::snapshot::ReadSnapshot;
 use crate::urlsource::{SourceQuery, SourceRegistry};
 use crate::workspace::{Caller, Workspace};
 use aiworkspace_core::model::ReadCtx;
@@ -456,55 +457,9 @@ impl Workspace {
                    "seq": self.head_seq, "content_rev": e.content_rev }))
     }
 
-    /// `doc.query`: a text query (`text`) over names, titles and bodies, or an SQL query (`sql`) over the logical
-    /// tables (核心 API 调整 R3, R11). Nothing else.
+    /// [`ReadSnapshot::query`] on a snapshot taken for it.
     pub fn query(&self, caller: &Caller, params: &Value) -> WsResult<Value> {
-        for k in ["view_id", "source_id", "filter", "sorts", "fields", "group", "group_order", "group_limit", "consistency", "with_meta"] {
-            if params.get(k).is_some() {
-                return Err(WsError::invalid_op(format!("doc.query takes text or sql; {k} belongs to the old table query (write the SQL, or doc.source_query for a URL table)")));
-            }
-        }
-        Self::no_version(params, "doc.query")?;
-        let access = self.require_ws_any(caller)?;
-        let now = self.now();
-        let ctx = self.ctx(&now);
-        match (params.get("text"), params.get("sql")) {
-            (Some(_), None) => {
-                let started = std::time::Instant::now();
-                let stop = move || started.elapsed() > std::time::Duration::from_secs(1);
-                let objects = self.objects.clone();
-                let loader = move |obj: &str| -> WsResult<Option<Vec<u8>>> {
-                    use aiworkspace_core::materialize::ObjectSource;
-                    if !objects.has_object(obj) {
-                        return Ok(None);
-                    }
-                    objects.get_file(obj).map(Some)
-                };
-                let mut v = aiworkspace_core::search::text_query(&ctx, &access, params, self.head_seq, Some(&loader), &stop)?;
-                v["ok"] = json!(true);
-                Ok(v)
-            }
-            (None, Some(_)) => {
-                if let Some(expect) = params.get("expect_head").filter(|v| !v.is_null()) {
-                    if expect["epoch"] != json!(self.epoch) || expect["seq"].as_u64() != Some(self.head_seq) {
-                        return Err(WsError::sub(Code::SnapshotExpired, "HEAD_MISMATCH", "the Workspace is not at the head the caller expects: synchronize, then query again")
-                            .with_data(json!({ "epoch": self.epoch, "head_seq": self.head_seq })));
-                    }
-                }
-                let conn = rusqlite::Connection::open_with_flags(self.dir.join("doc.sqlite"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX)
-                    .map_err(db_err)?;
-                conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(db_err)?;
-                conn.execute_batch("BEGIN DEFERRED").map_err(db_err)?;
-                let seen: u64 = crate::docdb::meta_get(&conn, "head_seq")?.and_then(|s| s.parse().ok()).unwrap_or(0);
-                if seen != self.head_seq {
-                    return Err(WsError::new(Code::WriterBusy, "the Workspace is being written; retry"));
-                }
-                let mut v = crate::sql::execute(&conn, &ctx, &access, params, self.head_seq, None)?;
-                v["ok"] = json!(true);
-                Ok(v)
-            }
-            _ => Err(WsError::invalid_op("doc.query takes either text (a text query) or sql (an SQL query)")),
-        }
+        self.read_snapshot(caller)?.query(params)
     }
 
     /// `f` over one consistent read view of the document (internal callers and tests; no access check).
@@ -654,4 +609,47 @@ fn with_ws(reference: &Value, workspace_id: &str) -> Value {
     let mut r = reference.clone();
     r["workspace_id"] = json!(workspace_id);
     r
+}
+
+impl ReadSnapshot {
+    /// `doc.query`: a text query (`text`) over names, titles and bodies, or an SQL query (`sql`) over the logical
+    /// tables (核心 API 调整 R3, R11). Nothing else.
+    pub fn query(&self, params: &Value) -> WsResult<Value> {
+        for k in ["view_id", "source_id", "filter", "sorts", "fields", "group", "group_order", "group_limit", "consistency", "with_meta"] {
+            if params.get(k).is_some() {
+                return Err(WsError::invalid_op(format!("doc.query takes text or sql; {k} belongs to the old table query (write the SQL, or doc.source_query for a URL table)")));
+            }
+        }
+        Workspace::no_version(params, "doc.query")?;
+        let ctx = self.ctx();
+        match (params.get("text"), params.get("sql")) {
+            (Some(_), None) => {
+                let started = std::time::Instant::now();
+                let stop = move || started.elapsed() > std::time::Duration::from_secs(1);
+                let objects = self.objects.clone();
+                let loader = move |obj: &str| -> WsResult<Option<Vec<u8>>> {
+                    use aiworkspace_core::materialize::ObjectSource;
+                    if !objects.has_object(obj) {
+                        return Ok(None);
+                    }
+                    objects.get_file(obj).map(Some)
+                };
+                let mut v = aiworkspace_core::search::text_query(&ctx, &self.access, params, self.head_seq, Some(&loader), &stop)?;
+                v["ok"] = json!(true);
+                Ok(v)
+            }
+            (None, Some(_)) => {
+                if let Some(expect) = params.get("expect_head").filter(|v| !v.is_null()) {
+                    if expect["epoch"] != json!(self.epoch) || expect["seq"].as_u64() != Some(self.head_seq) {
+                        return Err(WsError::sub(Code::SnapshotExpired, "HEAD_MISMATCH", "the Workspace is not at the head the caller expects: synchronize, then query again")
+                            .with_data(json!({ "epoch": self.epoch, "head_seq": self.head_seq })));
+                    }
+                }
+                let mut v = crate::sql::execute(self.conn(), &ctx, &self.access, params, self.head_seq, None)?;
+                v["ok"] = json!(true);
+                Ok(v)
+            }
+            _ => Err(WsError::invalid_op("doc.query takes either text (a text query) or sql (an SQL query)")),
+        }
+    }
 }

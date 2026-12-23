@@ -771,16 +771,16 @@ fn dispatch(state: &Arc<AppState>, method: &str, p: &Value, caller: &Caller, ses
         })?,
         "doc.list" => state.with_ws(ws_id()?, |ws| ws.list(caller, p))?,
         // the Workspace object's index (核心 API 调整 R1): one index, the action in `op`
-        "doc.index" => state.with_ws(ws_id()?, |ws| match p.get("op").and_then(Value::as_str).unwrap_or("ls") {
-            "ls" => ws.list(caller, p),
-            "find" => ws.find(caller, p),
+        "doc.index" => match p.get("op").and_then(Value::as_str).unwrap_or("ls") {
+            "ls" => state.with_ws(ws_id()?, |ws| ws.list(caller, p))?,
+            "find" => state.with_ws(ws_id()?, |ws| ws.find(caller, p))?,
             "grep" => {
                 let mut q = p.clone();
                 q.as_object_mut().unwrap().remove("op");
-                ws.query(caller, &q)
+                state.with_ws(ws_id()?, |ws| ws.read_snapshot(caller))?.query(&q)?
             }
-            other => Err(WsError::invalid_op(format!("op must be ls, find or grep, not {other}"))),
-        })?,
+            other => return Err(WsError::invalid_op(format!("op must be ls, find or grep, not {other}"))),
+        },
         "doc.find" => state.with_ws(ws_id()?, |ws| ws.find(caller, p))?,
         "doc.list_annotations" => state.with_ws(ws_id()?, |ws| {
             let targets = match p.get("target_ids") {
@@ -796,7 +796,8 @@ fn dispatch(state: &Arc<AppState>, method: &str, p: &Value, caller: &Caller, ses
         "doc.restore_version" => state.with_ws(ws_id()?, |ws| {
             ws.restore_version_plan(caller, s(p, "entity_id")?, p.get("content_rev").and_then(Value::as_u64).ok_or_else(|| WsError::invalid_op("content_rev required"))?)
         })?,
-        "doc.query" => state.with_ws(ws_id()?, |ws| ws.query(caller, p))?,
+        // read outside the Workspace's lock: a query may take seconds
+        "doc.query" => state.with_ws(ws_id()?, |ws| ws.read_snapshot(caller))?.query(p)?,
         "doc.source_query" => state.with_ws(ws_id()?, |ws| ws.source_query(caller, p, &state.svc.sources))?,
         "doc.source_capabilities" => state.with_ws(ws_id()?, |ws| ws.source_capabilities(caller, s(p, "source_id")?, &state.svc.sources))?,
         "doc.get_collab_state" => state.with_ws(ws_id()?, |ws| ws.get_collab_state(caller, s(p, "entity_id")?))?,

@@ -301,3 +301,35 @@ fn view_parameters_apply_to_sql_and_doc_read() {
         assert_eq!(page["content"]["rows"].as_array().unwrap().len(), 2);
     }
 }
+
+/// A read snapshot stays at the head it was taken at, whatever is written since: rows, rich text and what the caller may read.
+#[test]
+fn a_snapshot_reads_the_head_it_was_taken_at() {
+    let env = env();
+    let id = project(&env);
+    let h = env.svc.workspace(&id).unwrap();
+    let mut ws = h.lock().unwrap();
+    ws.grant(&alice(), "bob", None, &["read".into()]).unwrap();
+    let count = json!({ "sql": "SELECT count(*) FROM tasks" });
+    let find = |text: &str| json!({ "text": text, "at": "notes" });
+    let hits = |q: &Value| q["hits"].as_array().unwrap().len();
+    ws.query(&alice(), &find("随后写入")).unwrap();
+    let (before, snap) = (ws.head_seq, ws.read_snapshot(&bob()).unwrap());
+    let rows = snap.query(&count).unwrap()["rows"].clone();
+    ok(&mut ws, &alice(), json!([{ "op": "table.insert_records", "source_id": "tasks", "records": [{ "record_id": "later", "values": { "title": "后来的" } }] },
+        { "op": "richtext.insert_blocks", "entity_id": "notes", "position": { "after": "n-title" },
+          "blocks": [{ "type": "paragraph", "attrs": { "block_id": "n-later" }, "content": [{ "type": "text", "text": "随后写入的一段" }] }] }]));
+    ws.revoke(&alice(), "bob", None).unwrap();
+    for _ in 0..2 {
+        let q = snap.query(&count).unwrap();
+        assert_eq!((&q["rows"], &q["head_seq"]), (&rows, &json!(before)), "{q}");
+        assert_eq!(hits(&snap.query(&find("随后写入")).unwrap()), 0);
+    }
+    let expect = |seq: u64| json!({ "sql": "SELECT 1", "expect_head": { "epoch": ws.epoch, "seq": seq } });
+    assert!(snap.query(&expect(before)).is_ok());
+    let e = snap.query(&expect(ws.head_seq)).unwrap_err();
+    assert_eq!((e.sub, e.data.unwrap()["head_seq"].clone()), (Some("HEAD_MISMATCH"), json!(before)));
+    assert!(ws.read_snapshot(&bob()).is_err());
+    assert_ne!(ws.query(&alice(), &count).unwrap()["rows"], rows);
+    assert_eq!(hits(&ws.query(&alice(), &find("随后写入")).unwrap()), 1);
+}
