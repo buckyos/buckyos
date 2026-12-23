@@ -569,3 +569,52 @@ fn a_library_of_another_version_is_refused_and_left_alone() {
     assert!(e.detail.contains(buckyos_api::completed_install::PRE_RELEASE_DATA_HINT), "{e}");
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
+
+/// Unique values are looked up in SQL (only those an operation wrote): the same records are refused as by comparing
+/// every pair, whichever way a value is written, and a value is free again once its record gives it up.
+#[test]
+fn unique_values_are_told_apart_as_written() {
+    let env = env();
+    let id = project(&env);
+    let h = env.svc.workspace(&id).unwrap();
+    let mut ws = h.lock().unwrap();
+    let texts: Vec<String> = ["a", "A", "a ", "\"a\"", "\\", "\\u0061", "a\nb", "a\u{0}b", "a\u{0}c", "e\u{301}", "é", "😀", "%", "$.x", "1", "1.0", "null", "[1]"].iter().map(|s| s.to_string()).collect();
+    let numbers = [json!(0), json!(1), json!(1.5), json!(-1), json!(0.1), json!(9007199254740991i64), json!(1e-7)];
+    ok(&mut ws, &alice(), json!([{ "op": "entity.create", "entity_id": "u", "type_id": "buckyos.table-source", "parent_id": "data", "order_key": "zu", "payload": { "fields": [
+        { "field_id": "code", "name": "编号", "type": "text", "unique": true }, { "field_id": "n", "name": "数", "type": "number", "unique": true }, { "field_id": "day", "name": "日", "type": "date", "unique": true }] } }]));
+    let insert = |values: Value, id: &str| json!([{ "op": "table.insert_records", "source_id": "u", "records": [{ "record_id": id, "values": values }] }]);
+    let refused = |r: &Value| (code(r) == "INVALID_OPERATION").then(|| r["errors"][0]["data"]["record_ids"].clone());
+    for (i, t) in texts.iter().enumerate() {
+        ok(&mut ws, &alice(), insert(json!({ "code": t }), &format!("t{i}")));
+        let again = commit(&mut ws, &alice(), insert(json!({ "code": t }), "again"));
+        let want = json!(std::collections::BTreeSet::from(["again".to_string(), format!("t{i}")]));
+        assert_eq!(refused(&again), Some(want), "{t:?}: {again}");
+    }
+    for (i, n) in numbers.iter().enumerate() {
+        ok(&mut ws, &alice(), insert(json!({ "n": n }), &format!("n{i}")));
+        let other: Value = if n.is_i64() { json!(n.as_f64().unwrap()) } else { n.clone() };
+        assert!(refused(&commit(&mut ws, &alice(), insert(json!({ "n": other }), "again"))).is_some(), "{n} as {other}");
+    }
+    // two in one operation, and in one Commit
+    let two = commit(&mut ws, &alice(), json!([{ "op": "table.insert_records", "source_id": "u", "records": [{ "record_id": "x1", "values": { "day": "2026-01-01" } }, { "record_id": "x2", "values": { "day": "2026-01-01" } }] }]));
+    assert_eq!(refused(&two), Some(json!(["x1", "x2"])));
+    let two = commit(&mut ws, &alice(), json!([insert(json!({ "day": "2026-01-01" }), "x1")[0], insert(json!({ "day": "2026-01-01" }), "x2")[0]]));
+    assert_eq!(refused(&two), Some(json!(["x1", "x2"])));
+    // swapped in one operation; given up and taken in one Commit; taken again after its record is gone
+    let rev = |ws: &aiworkspace_store::Workspace, r: &str| ws.read(&alice(), "u", Some(&json!({ "kind": "table_cell", "record_id": r, "field_id": "code" }))).unwrap()["content"]["rev"].clone();
+    let set = |ws: &aiworkspace_store::Workspace, items: &[(&str, &str)]| json!({ "op": "table.set_values", "source_id": "u",
+        "values": items.iter().map(|(r, v)| json!({ "record_id": r, "field_id": "code", "value": v, "expect": { "rev": rev(ws, r) } })).collect::<Vec<_>>() });
+    let ops = json!([set(&ws, &[("t0", "A"), ("t1", "a")])]);
+    ok(&mut ws, &alice(), ops);
+    let ops = json!([set(&ws, &[("t0", "free")]), set(&ws, &[("t2", "A")])]);
+    ok(&mut ws, &alice(), ops);
+    let take = json!([set(&ws, &[("t0", "a")])]);
+    assert_eq!(refused(&commit(&mut ws, &alice(), take.clone())), Some(json!(["t0", "t1"])));
+    let last = rev(&ws, "t1");
+    let deleted = ok(&mut ws, &alice(), json!([{ "op": "table.delete_records", "source_id": "u", "records": [{ "record_id": "t1", "expect": { "rev": last } }] }]));
+    ok(&mut ws, &alice(), take);
+    // and the one that comes back meets who holds its value now
+    let epoch = ws.epoch.clone();
+    let back = ws.undo(&alice(), &json!({ "epoch": epoch, "commit_id": deleted["commit_id"], "idempotency_key": "back" }));
+    assert_eq!(refused(&back), Some(json!(["t0", "t1"])), "{back}");
+}

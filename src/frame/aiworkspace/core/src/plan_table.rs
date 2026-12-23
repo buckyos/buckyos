@@ -188,29 +188,50 @@ fn note_record_ref(p: &mut Planner, sid: &str, rid: &str, def: &FieldDef, v: &Va
     }
 }
 
-/// `unique` is enforced at the authoritative commit boundary, over live records.
+fn is_unique(def: &FieldDef) -> bool {
+    def.unique || (def.submitter && def.once != Some(false))
+}
+
+/// `unique` is enforced at the authoritative commit boundary, over live records: here over all of the table's, for a
+/// field that is new, back, changed or now unique.
 fn check_unique(p: &Planner, source_id: &str, def: &FieldDef) -> WsResult<()> {
-    if !def.unique && !(def.submitter && def.once != Some(false)) {
+    if !is_unique(def) {
         return Ok(());
     }
+    let mut held = vec![];
+    p.ov.scan_records(source_id, &mut |r| {
+        if let Some(v) = r.values.get(&def.field_id).filter(|v| r.alive() && !v.is_null()) {
+            held.push((r.record_id.clone(), value_key(v)));
+        }
+        Ok(true)
+    })?;
+    no_duplicates(def, held)
+}
+
+/// [`check_unique`] for the values an operation wrote to `written` (record ids): only who else holds those is looked up.
+fn check_unique_values<'a>(p: &Planner, source_id: &str, def: &FieldDef, written: impl Iterator<Item = &'a str>) -> WsResult<()> {
+    if !is_unique(def) {
+        return Ok(());
+    }
+    let mut values = vec![];
+    for rid in written {
+        values.extend(p.ov.record(source_id, rid)?.filter(RecordRow::alive).and_then(|mut r| r.values.remove(&def.field_id)).filter(|v| !v.is_null()));
+    }
+    no_duplicates(def, p.ov.holders(source_id, &def.field_id, &values)?.into_iter().map(|(rid, v)| (rid, value_key(&v))))
+}
+
+fn no_duplicates(def: &FieldDef, held: impl IntoIterator<Item = (String, String)>) -> WsResult<()> {
     let mut seen: BTreeMap<String, String> = BTreeMap::new();
     let mut dup: Vec<String> = Vec::new();
-    p.ov.scan_records(source_id, &mut |r| {
-        if r.alive() {
-            if let Some(v) = r.values.get(&def.field_id).filter(|v| !v.is_null()) {
-                // canonical values of unique-capable types compare by their JSON text
-                let key = match def.ty {
-                    FieldType::Number => v.as_f64().map(|f| f.to_string()).unwrap_or_default(),
-                    _ => v.to_string(),
-                };
-                if let Some(first) = seen.insert(key, r.record_id.clone()) {
-                    dup.push(first);
-                    dup.push(r.record_id.clone());
-                }
-            }
+    for (rid, key) in held {
+        if let Some(first) = seen.insert(key, rid.clone()) {
+            dup.push(first);
+            dup.push(rid);
         }
-        Ok(dup.len() < 100)
-    })?;
+        if dup.len() >= 100 {
+            break;
+        }
+    }
     if dup.is_empty() {
         return Ok(());
     }
@@ -255,14 +276,7 @@ fn check_own(p: &Planner, sid: &str, sub: &str, rid: &str) -> WsResult<()> {
 
 /// The live record `principal` submitted, if any.
 fn submitted_by(p: &Planner, sid: &str, sub: &str, principal: &str) -> WsResult<Option<String>> {
-    let mut found = None;
-    p.ov.scan_records(sid, &mut |r| {
-        if r.alive() && r.values.get(sub).and_then(Value::as_str) == Some(principal) {
-            found = Some(r.record_id.clone());
-        }
-        Ok(found.is_none())
-    })?;
-    Ok(found)
+    Ok(p.ov.holders(sid, sub, &[json!(principal)])?.into_iter().map(|(rid, _)| rid).min())
 }
 
 fn has_live_records(p: &Planner, sid: &str) -> WsResult<bool> {
@@ -476,7 +490,7 @@ fn insert_records(p: &mut Planner, op: &Value) -> OpResult {
         return Ok((op.clone(), None));
     }
     for fid in &touched_fields {
-        check_unique(p, &sid, &fields[fid].def)?;
+        check_unique_values(p, &sid, &fields[fid].def, norm_records.iter().filter_map(|r| r["record_id"].as_str()))?;
     }
     bump_fields(p, &sid, &touched_fields)?;
     finish_source(p, src, true);
@@ -614,7 +628,7 @@ fn set_values(p: &mut Planner, op: &Value, unset: bool) -> OpResult {
         return Ok((op.clone(), None));
     }
     for fid in &touched_fields {
-        check_unique(p, &sid, &field_cache[fid].def)?;
+        check_unique_values(p, &sid, &field_cache[fid].def, norm_items.iter().filter(|i| i["field_id"] == fid.as_str()).filter_map(|i| i["record_id"].as_str()))?;
     }
     bump_fields(p, &sid, &touched_fields)?;
     finish_source(p, src, false);
@@ -850,7 +864,7 @@ fn restore_records(p: &mut Planner, op: &Value) -> OpResult {
         return Ok((op.clone(), None));
     }
     for f in &fields {
-        check_unique(p, &sid, &f.def)?;
+        check_unique_values(p, &sid, &f.def, inverse.iter().filter_map(|r| r["record_id"].as_str()))?;
     }
     bump_fields(p, &sid, &touched_fields)?;
     finish_source(p, src, true);

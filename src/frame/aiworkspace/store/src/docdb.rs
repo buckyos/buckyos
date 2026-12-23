@@ -268,6 +268,33 @@ impl ReadCtx for SqlCtx<'_> {
     fn scan_records(&self, source: &str, visit: &mut dyn FnMut(&RecordRow) -> WsResult<bool>) -> WsResult<()> {
         self.scan_records_from(source, "", visit)
     }
+    fn holders(&self, source: &str, field: &str, values: &[Value]) -> WsResult<Vec<(String, Value)>> {
+        if values.is_empty() {
+            return Ok(vec![]);
+        }
+        // a number equals the float it is, whichever way it was written
+        let numbers = values.iter().all(Value::is_number);
+        let as_compared = |v: &str| if numbers { format!("CAST({v} AS REAL)") } else { v.to_string() };
+        let mut st = self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT record_id, json_extract(values_json, ?2) AS v FROM table_records WHERE source_id = ?1 AND deleted_seq IS NULL \
+                 AND {} IN (SELECT {} FROM json_each(?3)) ORDER BY record_id",
+                as_compared("v"), as_compared("value")
+            ))
+            .map_err(db_err)?;
+        let rows = st
+            .query_map(params![source, format!("$.\"{field}\""), text(&values)], |r| {
+                Ok((r.get(0)?, match r.get(1)? {
+                    rusqlite::types::Value::Integer(i) => Value::from(i),
+                    rusqlite::types::Value::Real(f) => Value::from(f),
+                    rusqlite::types::Value::Text(s) => Value::from(s),
+                    _ => Value::Null,
+                }))
+            })
+            .map_err(db_err)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(db_err)
+    }
     fn record_count(&self, source: &str) -> WsResult<u64> {
         let mut st = self.conn.prepare_cached("SELECT count(*) FROM table_records WHERE source_id = ?1 AND deleted_seq IS NULL").map_err(db_err)?;
         st.query_row([source], |r| r.get::<_, i64>(0)).map(|n| n as u64).map_err(db_err)

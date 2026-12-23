@@ -459,6 +459,19 @@ pub trait ReadCtx {
     fn scan_records_from(&self, source: &str, from: &str, visit: &mut dyn FnMut(&RecordRow) -> WsResult<bool>) -> WsResult<()> {
         self.scan_records(source, &mut |r| if r.record_id.as_str() < from { Ok(true) } else { visit(r) })
     }
+    /// The live records of a table whose `field` holds one of `values`, with the value held; equal is what
+    /// [`value_key`] says (a store answers without decoding every record).
+    fn holders(&self, source: &str, field: &str, values: &[Value]) -> WsResult<Vec<(String, Value)>> {
+        let keys: BTreeSet<String> = values.iter().map(value_key).collect();
+        let mut out = vec![];
+        self.scan_records(source, &mut |r| {
+            if let Some(v) = r.values.get(field).filter(|v| r.alive() && keys.contains(&value_key(v))) {
+                out.push((r.record_id.clone(), v.clone()));
+            }
+            Ok(true)
+        })?;
+        Ok(out)
+    }
     /// The live records of a table (a store counts them without decoding each: `doc.read` of a 100 000-record table).
     fn record_count(&self, source: &str) -> WsResult<u64> {
         let mut n = 0u64;
@@ -476,6 +489,11 @@ pub trait ReadCtx {
     fn verify_footprint_jwt(&self, _actor: &str, _id: &str, _jwt: &str) -> WsResult<bool> {
         Ok(false)
     }
+}
+
+/// What values of a unique field are compared by: a number as the float it is, the rest by their JSON text.
+pub fn value_key(v: &Value) -> String {
+    v.as_f64().map_or_else(|| v.to_string(), |f| f.to_string())
 }
 
 /// Candidate state of one Commit: writes produced so far, layered over the base.
@@ -662,6 +680,21 @@ impl ReadCtx for Overlay<'_> {
             }
         }
         Ok(())
+    }
+    fn holders(&self, source: &str, field: &str, values: &[Value]) -> WsResult<Vec<(String, Value)>> {
+        let keys: BTreeSet<String> = values.iter().map(value_key).collect();
+        let mut out = self.base.holders(source, field, values)?;
+        let mut key = (source.to_string(), String::new());
+        out.retain(|(rid, _)| {
+            key.1.clone_from(rid);
+            !self.records.contains_key(&key)
+        });
+        for ((_, rid), r) in self.records.range((source.to_string(), String::new())..).take_while(|((s, _), _)| s == source) {
+            if let Some(v) = r.values.get(field).filter(|v| r.alive() && keys.contains(&value_key(v))) {
+                out.push((rid.clone(), v.clone()));
+            }
+        }
+        Ok(out)
     }
     fn richtext(&self, id: &str) -> WsResult<Option<RichTextState>> {
         match self.richtexts.get(id) {
