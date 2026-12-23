@@ -1865,15 +1865,19 @@ impl Workspace {
         };
         let opts = CommitOpts { internal: true, import: false, undoes: Some(target.to_string()), as_principal: None, maintenance: false, as_source: false, as_build: false, as_session: false, authorize_as: None, attribution: None, commit_id: None, import_trust_needs_manage: false };
         // applicability is the ordinary pipeline: every inverse carries `expect: { rev: S }`
-        let dry = self.commit_inner(&build(&inverse), caller, &opts, true);
-        let dry = match dry {
-            Ok(v) if v["status"] == json!("ok") => None,
-            Ok(v) => return Ok(v), // idempotent replay of an already accepted undo
-            Err(f) => Some(f),
+        let whole = build(&inverse);
+        let failure = match self.commit_inner(&whole, caller, &opts, false) {
+            Ok(v) => {
+                self.consume_staged(&caller.principal, idem);
+                return Ok(v);
+            }
+            Err(f) => f,
         };
-        let Some(failure) = dry else {
-            return Ok(self.commit(&build(&inverse), caller, &opts));
-        };
+        if self.commit_inner(&whole, caller, &opts, true).is_ok() {
+            // it applies: what failed is the write
+            self.consume_staged(&caller.principal, idem);
+            return Ok(failure.to_json());
+        }
         // which inverse operations still apply on their own?
         let (mut applicable, mut blocked) = (Vec::new(), Vec::new());
         for op in &inverse {

@@ -282,6 +282,21 @@ fn v13_undo_redo() {
     let part = undo(&mut ws, &alice(), &redo["commit_id"], "u3", json!({ "mode": "partial", "plan_digest": blocked["plan_digest"] }));
     assert_eq!(part["status"], "accepted", "{part}");
     assert_eq!(cell_value(&ws, "task-43", "owner"), json!("bob 改的"));
+    // an undo that applies but cannot be written says so, leaves nothing behind and can be sent again
+    let rev = ws.read(&alice(), "tasks", None).unwrap()["meta_rev"].clone();
+    let renamed = ok(&mut ws, &alice(), json!([{ "op": "entity.rename", "entity_id": "tasks", "name": "改过的名字", "expect": { "rev": rev } }]));
+    let before = (ws.head_seq, ws.checkpoint_ro());
+    for at in [FailAt::BeforeTxn, FailAt::InTxn] {
+        ws.failpoint = Some(FailPoint { at, abort: false, countdown: 1 });
+        let failed = undo(&mut ws, &alice(), &renamed["commit_id"], "u5", json!({}));
+        assert_eq!((code(&failed), failed.get("undoable")), ("STORAGE_IO_ERROR", None), "{failed}");
+        assert_eq!((ws.head_seq, ws.checkpoint_ro()), before);
+    }
+    let done = undo(&mut ws, &alice(), &renamed["commit_id"], "u5", json!({}));
+    assert_eq!(done["status"], "accepted", "{done}");
+    // sent again after its answer was lost: the same undo, not another one
+    let again = undo(&mut ws, &alice(), &renamed["commit_id"], "u5", json!({}));
+    assert_eq!((&again["replayed"], &again["seq"]), (&json!(true), &done["seq"]), "{again}");
     // bob may not undo alice's commit without manage; editor-session text updates are not compensable
     assert_eq!(code(&undo(&mut ws, &bob(), &c1["commit_id"], "u4", json!({}))), "PERMISSION_DENIED");
 }
