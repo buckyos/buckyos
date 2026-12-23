@@ -125,13 +125,17 @@ pub struct Sibling {
     pub alive: bool,
 }
 
+impl Sibling {
+    pub fn of(e: &EntityRow) -> Sibling {
+        Sibling { entity_id: e.entity_id.clone(), name: e.name.clone(), scope: e.scope.clone(), alive: e.alive() }
+    }
+}
+
 /// The siblings under `parent`.
 pub fn siblings(ctx: &dyn ReadCtx, parent: &str) -> WsResult<Vec<Sibling>> {
     let mut out = Vec::new();
     for edge in ctx.children(parent)? {
-        if let Some(e) = ctx.entity(&edge.child_id)? {
-            out.push(Sibling { entity_id: e.entity_id, name: e.name, scope: e.scope, alive: e.deleted_seq.is_none() });
-        }
+        out.extend(ctx.entity(&edge.child_id)?.as_ref().map(Sibling::of));
     }
     Ok(out)
 }

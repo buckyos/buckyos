@@ -296,3 +296,22 @@ fn explicit_record_selection_validates_membership_and_clears_in_the_same_commit(
     assert!(!has_pick(&ws));
     assert_eq!(code(&ws.fail(json!([pick("one",rev)]))), "REVISION_CONFLICT");
 }
+
+#[test]
+fn two_tree_tables_of_one_commit_are_judged_each_on_its_own() {
+    let mut ws = ws();
+    let mut other = table("u", Some(json!({ "parent_field": "parent" })));
+    other["order_key"] = json!("c");
+    ws.ok(json!([other]));
+    let into = |t: &str, rows: &[(&str, Option<&str>)]| {
+        let mut op = insert(rows);
+        op["source_id"] = json!(t);
+        op
+    };
+    // the same record ids, the parents the other way round
+    ws.ok(json!([into("t", &[("a", None), ("b", Some("a")), ("c", Some("b"))]), into("u", &[("c", None), ("b", Some("c")), ("a", Some("b"))])]));
+    let set = |t: &str, r: &str, p: &str| json!({ "op": "table.set_values", "source_id": t, "values": [{ "record_id": r, "field_id": "parent", "value": p, "expect": { "rev": 3 } }] });
+    // c under a is fine in `t`, a cycle in `u`
+    ws.ok(json!([set("t", "c", "a"), set("u", "a", "c")]));
+    assert_eq!(sub(&ws.fail(json!([set("t", "b", "a"), { "op": "table.set_values", "source_id": "u", "values": [{ "record_id": "c", "field_id": "parent", "value": "a", "expect": { "rev": 0 } }] }]))), "TREE_CYCLE");
+}

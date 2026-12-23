@@ -176,6 +176,13 @@ pub fn direct_grants_only(e: &EntityRow) -> bool {
         || (e.type_id == TYPE_DIR && e.payload.get("meta").is_some_and(|m| m["private"] == true))
 }
 
+/// The entity whose state decides, beside the caller's grants, whether the annotation `e` can be read: the note a like or
+/// a check belongs to, the directory a photo's note is on (see [`Access::can_read`]).
+pub(crate) fn read_hinge(e: &EntityRow) -> Option<&str> {
+    let hinged = e.type_id == TYPE_ANNOTATION && (e.payload.contains_key("like") || e.payload.contains_key("check") || crate::anchor::photo_range(&e.payload).is_some());
+    e.payload.get("target").filter(|_| hinged).and_then(reference_entity_id)
+}
+
 impl Access {
     /// Everything: the owner, or the service's own reads.
     pub fn full(principal: &str) -> Access {

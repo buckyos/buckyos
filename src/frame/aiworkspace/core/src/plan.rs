@@ -5,16 +5,17 @@
 //! here against the current state. All detectable conflicts of a batch are
 //! collected; any hard error rejects the whole batch.
 
-use crate::access::{own_note_block, own_note_payload, Access, Cap};
+use crate::access::{direct_grants_only, own_note_block, own_note_payload, read_hinge, Access, Cap};
 use crate::canonical::{canonical_json, sha256_hex};
 use crate::error::{Code, WsError, WsResult};
 use crate::id::{check_id, check_idempotency_key, check_name};
 use crate::model::*;
+use crate::naming::Sibling;
 use crate::order_key::check_order_key;
 use crate::richtext;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 #[derive(Debug, Clone)]
 pub struct Limits {
@@ -254,6 +255,8 @@ pub struct Planner<'a> {
     pub conflicts: Vec<Conflict>,
     pub op_index: usize,
     pub touched: Vec<Touched>,
+    /// What `touched` holds of the current operation, for `touch`.
+    touched_seen: HashSet<(String, Option<String>, &'static str)>,
     pub lock_targets: BTreeSet<String>,
     pub reports: Vec<Value>,
     pub warnings: Vec<Value>,
@@ -266,10 +269,18 @@ pub struct Planner<'a> {
     pub record_refs: BTreeMap<(String, String, String), (usize, bool)>,
     /// Tables whose `base_date` this Commit took away (`standard::check_base_dates`).
     pub base_dropped: BTreeMap<String, usize>,
-    /// Siblings by parent, for naming: kept across a run of `entity.create`s, dropped by any other operation.
-    pub sibling_cache: BTreeMap<String, Vec<crate::naming::Sibling>>,
+    /// Siblings by parent, for naming; [`Planner::put_entity`] and [`Planner::put_moved`] keep them right.
+    sibling_cache: BTreeMap<String, Siblings>,
     /// Who added the files this Commit took out of a directory, by object: a rename or move puts them back as theirs.
     pub dir_removed: BTreeMap<String, (Value, Option<Value>)>,
+}
+
+/// What naming sees under one parent.
+#[derive(Default)]
+struct Siblings {
+    list: Vec<Sibling>,
+    /// The entities the visibility of some child hangs on (`access::read_hinge`).
+    hinges: BTreeSet<String>,
 }
 
 pub type OpResult = WsResult<(Value, Option<Vec<Value>>)>;
@@ -310,6 +321,7 @@ impl<'a> Planner<'a> {
             conflicts: vec![],
             op_index: 0,
             touched: vec![],
+            touched_seen: HashSet::new(),
             lock_targets: BTreeSet::new(),
             reports: vec![],
             warnings: vec![],
@@ -392,10 +404,15 @@ impl<'a> Planner<'a> {
         Ok(())
     }
 
+    fn begin_op(&mut self, index: usize) {
+        self.op_index = index;
+        self.touched.clear();
+        self.touched_seen.clear();
+    }
+
     pub fn touch(&mut self, entity_id: &str, selector: Option<Value>, change: &'static str) {
-        let t = Touched { entity_id: entity_id.to_string(), selector, change, rev: self.env.seq };
-        if !self.touched.contains(&t) {
-            self.touched.push(t);
+        if self.touched_seen.insert((entity_id.to_string(), selector.as_ref().map(Value::to_string), change)) {
+            self.touched.push(Touched { entity_id: entity_id.to_string(), selector, change, rev: self.env.seq });
         }
     }
 
@@ -475,41 +492,86 @@ impl<'a> Planner<'a> {
         e.content_rev = self.env.seq;
     }
 
-    /// The siblings under `parent` as naming sees them (cached while operations only create).
     /// The siblings under `parent` the caller can read: names are unique among what one reader sees, so a sibling the
     /// caller cannot read never answers `NAME_CONFLICT` nor pushes a name aside (权限需求 V4); a reader of both reaches
     /// the second by `~<id>` (path shadowing).
-    pub fn siblings(&mut self, parent: &str) -> WsResult<Vec<crate::naming::Sibling>> {
-        if let Some(s) = self.sibling_cache.get(parent) {
-            return Ok(s.clone());
+    pub fn siblings(&mut self, parent: &str) -> WsResult<&[Sibling]> {
+        if !self.sibling_cache.contains_key(parent) {
+            let mut s = Siblings::default();
+            let mut photos = BTreeMap::new();
+            for edge in self.ov.children(parent)? {
+                let Some(e) = self.ov.entity(&edge.child_id)? else { continue };
+                s.hinges.extend(read_hinge(&e).map(str::to_string));
+                if self.access.can_read_cached(&self.ov, &e, Some(&mut photos))? {
+                    s.list.push(Sibling::of(&e));
+                }
+            }
+            self.sibling_cache.insert(parent.to_string(), s);
         }
-        let mut s = crate::naming::siblings(&self.ov, parent)?;
-        let mut readable = Vec::with_capacity(s.len());
-        let mut photos = BTreeMap::new();
-        for sib in &s {
-            readable.push(match self.ov.entity(&sib.entity_id)? {
-                Some(e) => self.access.can_read_cached(&self.ov, &e, Some(&mut photos))?,
-                None => true,
-            });
+        Ok(&self.sibling_cache[parent].list)
+    }
+
+    /// Put the candidate row of an entity whose name, life or visibility this operation may have changed.
+    pub fn put_entity(&mut self, e: EntityRow) -> WsResult<()> {
+        let id = e.entity_id.clone();
+        self.sibling_cache.retain(|_, s| !s.hinges.contains(&id));
+        let parent = if self.sibling_cache.is_empty() { None } else { self.ov.edge(&id)?.map(|edge| edge.parent_id).filter(|p| self.sibling_cache.contains_key(p)) };
+        let Some(parent) = parent else {
+            self.ov.put_entity(e);
+            return Ok(());
+        };
+        let before = self.ov.entity(&id)?;
+        let judge = before.as_ref().is_some_and(|b| read_hinge(b).is_some() || read_hinge(&e).is_some() || direct_grants_only(b) != direct_grants_only(&e));
+        self.ov.put_entity(e);
+        self.note_sibling(&parent, &id, before.is_none(), judge)
+    }
+
+    /// Put the edge of an entity that moved from under `from`. Visibility comes down the tree, so of the cached siblings
+    /// only the two lists it left and joined stay.
+    fn put_moved(&mut self, from: &str, edge: TreeEdge) -> WsResult<()> {
+        let (id, to) = (edge.child_id.clone(), edge.parent_id.clone());
+        self.ov.put_edge(edge);
+        if from == to {
+            return Ok(());
         }
-        let mut i = 0;
-        s.retain(|_| {
-            i += 1;
-            readable[i - 1]
-        });
-        self.sibling_cache.insert(parent.to_string(), s.clone());
-        Ok(s)
+        self.sibling_cache.retain(|parent, s| (parent == from || *parent == to) && s.hinges.is_empty());
+        if let Some(s) = self.sibling_cache.get_mut(from) {
+            s.list.retain(|x| x.entity_id != id);
+        }
+        if self.sibling_cache.contains_key(&to) {
+            self.note_sibling(&to, &id, true, true)?;
+        }
+        Ok(())
+    }
+
+    /// `id` as it is now in the cached list of `parent`. `joined`: it was not under it before; `judge`: whether the caller
+    /// can read it is asked again (otherwise it stays as it was, and what the caller creates counts).
+    fn note_sibling(&mut self, parent: &str, id: &str, joined: bool, judge: bool) -> WsResult<()> {
+        let Some(e) = self.ov.entity(id)? else { return Ok(()) };
+        let readable = !judge || self.access.can_read(&self.ov, &e)?;
+        let Some(s) = self.sibling_cache.get_mut(parent) else { return Ok(()) };
+        s.hinges.extend(read_hinge(&e).map(str::to_string));
+        let at = if joined { None } else { s.list.iter().position(|x| x.entity_id == id) };
+        match at {
+            Some(i) if readable => s.list[i] = Sibling::of(&e),
+            Some(i) => {
+                s.list.swap_remove(i);
+            }
+            None if readable && (joined || judge) => s.list.push(Sibling::of(&e)),
+            None => {}
+        }
+        Ok(())
     }
 
     /// Is `name` used by a live sibling under `parent` that an entity of `scope` meets (excluding `except`)?
     pub fn name_taken(&mut self, parent: &str, name: &str, except: &str, scope: &str) -> WsResult<bool> {
-        Ok(crate::naming::taken(&self.siblings(parent)?, name, scope, except))
+        Ok(crate::naming::taken(self.siblings(parent)?, name, scope, except))
     }
 
     /// A name for `e` under `parent` that follows it (`keep`: its current name, kept when still right and free).
     pub fn follow_name(&mut self, parent: &str, e: &EntityRow, keep: Option<&str>) -> WsResult<String> {
         let sibs = self.siblings(parent)?;
-        Ok(crate::naming::free_name(&sibs, &crate::naming::base_of(&e.type_id, &e.payload), &e.scope, &e.entity_id, keep))
+        Ok(crate::naming::free_name(sibs, &crate::naming::base_of(&e.type_id, &e.payload), &e.scope, &e.entity_id, keep))
     }
 
     /// A local reference target must exist, be alive, be readable by the caller
@@ -869,7 +931,7 @@ fn system_ensure(p: &mut Planner, op: &Value) -> OpResult {
         *v = seq;
     }
     p.ov.put_edge(TreeEdge { child_id: id.to_string(), parent_id: DATA_ID.to_string(), order_key: "zx".to_string(), placement: None, struct_rev: seq });
-    p.ov.put_entity(row);
+    p.put_entity(row)?;
     p.touch(id, None, "created");
     Ok((op.clone(), Some(vec![])))
 }
@@ -907,7 +969,7 @@ fn entity_purge(p: &mut Planner, op: &Value) -> OpResult {
     e.key_revs = BTreeMap::new();
     e.derived = None;
     e.content_rev = seq;
-    p.ov.put_entity(e);
+    p.put_entity(e)?;
     p.touch(id, None, "purged");
     Ok((op.clone(), None))
 }
@@ -968,9 +1030,11 @@ fn under_canvas_content(ctx: &dyn ReadCtx, id: &str) -> WsResult<bool> {
 /// the index keeps them) and keeps no `bind` from an alive entity outside `doomed`.
 fn orphaned_own_data(p: &Planner, doomed: &BTreeSet<String>) -> WsResult<Vec<String>> {
     let mut out = Vec::new();
+    let mut judged = BTreeSet::new();
     for src in doomed {
         for r in p.ov.refs_from(src)? {
-            if !matches!(r.kind.as_str(), "bind" | "owns") || !r.dst_workspace_id.is_empty() || r.dst_entity_id.is_empty() || out.contains(&r.dst_entity_id) || doomed.contains(&r.dst_entity_id) {
+            if !matches!(r.kind.as_str(), "bind" | "owns") || !r.dst_workspace_id.is_empty() || r.dst_entity_id.is_empty() || doomed.contains(&r.dst_entity_id)
+                || !judged.insert(r.dst_entity_id.clone()) {
                 continue;
             }
             let Some(data) = p.ov.entity(&r.dst_entity_id)? else { continue };
@@ -983,6 +1047,7 @@ fn orphaned_own_data(p: &Planner, doomed: &BTreeSet<String>) -> WsResult<Vec<Str
                     owned = true;
                 } else if b.kind == "bind" && !doomed.contains(&b.src_entity_id) && p.ov.entity(&b.src_entity_id)?.is_some_and(|s| s.alive()) {
                     shown = true;
+                    break;
                 }
             }
             if data.type_id == TYPE_ANNOTATION && data.payload.get("target").and_then(|t| t["entity_id"].as_str())
@@ -1089,7 +1154,7 @@ fn dir_write(p: &mut Planner, before: &EntityRow, mut e: EntityRow, members: Map
     let old = crate::types::entity_refs(before)?;
     let new = crate::types::entity_refs(&e)?;
     p.ov.set_refs(&old, &new);
-    p.ov.put_entity(e);
+    p.put_entity(e)?;
     Ok(())
 }
 
@@ -1191,7 +1256,7 @@ fn dir_link(p: &mut Planner, op: &Value) -> OpResult {
     e.key_revs.insert(key, seq);
     e.content_rev = seq;
     p.touch(id, member_sel(name), "value");
-    p.ov.put_entity(e);
+    p.put_entity(e)?;
     Ok((op.clone(), Some(vec![json!({"op":"dir.link","entity_id":id,"name":name,"link":old,"expect":{"rev":seq}})])))
 }
 
@@ -1576,12 +1641,8 @@ pub fn plan_commit<'a>(
     check_preconditions(&mut p, &req.preconditions).map_err(|e| reject(e, None))?;
     let mut ops = Vec::with_capacity(req.operations.len());
     for (i, op) in req.operations.iter().enumerate() {
-        p.op_index = i;
-        p.touched = vec![];
+        p.begin_op(i);
         let name = op.get("op").and_then(Value::as_str).unwrap_or("");
-        if name != "entity.create" {
-            p.sibling_cache.clear();
-        }
         let result = if is_internal_op(name) && !env.internal && !(env.origin == "source" && name == "table.restore_records") {
             Err(WsError::invalid_op(format!("{name} is an internal operation")))
         } else {
@@ -1622,7 +1683,7 @@ pub fn plan_commit<'a>(
             if ops.len() >= env.limits.max_ops {
                 return Err(reject(WsError::limit("no room to clear the selection"), None));
             }
-            p.op_index = ops.len();
+            p.begin_op(ops.len());
             let (op, inverse) = dispatch(&mut p, "table.unset_values", &clear).map_err(|e| reject(e, None))?;
             if !p.conflicts.is_empty() { return Err(CommitFailure::Conflict(p.conflicts)); }
             ops.push(PlannedOp { op, inverse, touched: std::mem::take(&mut p.touched) });
@@ -2227,12 +2288,9 @@ fn entity_create(p: &mut Planner, op: &Value) -> OpResult {
         norm["name"] = json!(n);
         row.name = Some(n);
     }
-    if let Some(sibs) = p.sibling_cache.get_mut(parent_id) {
-        sibs.push(crate::naming::Sibling { entity_id: id.to_string(), name: row.name.clone(), scope: row.scope.clone(), alive: true });
-    }
     let refs = crate::types::entity_refs(&row)?;
     p.ov.set_refs(&BTreeSet::new(), &refs);
-    p.ov.put_entity(row);
+    p.put_entity(row)?;
     p.touch(id, None, "created");
     let inverse = json!({ "op": "entity.delete", "entity_id": id, "subtree": "reject_if_children", "expect": { "rev": seq } });
     Ok((norm, Some(vec![inverse])))
@@ -2344,7 +2402,7 @@ fn entity_delete(p: &mut Planner, op: &Value) -> OpResult {
         d.life_rev = seq;
         inverse.push(json!({ "op": "entity.restore", "entity_id": d.entity_id, "expect": { "rev": seq } }));
         p.touch(&d.entity_id, None, "deleted");
-        p.ov.put_entity(d);
+        p.put_entity(d)?;
     }
     // own data nobody else shows goes with its Block (D05); the expansion is written into the
     // normalized operation so the log never has to decide it again (D20)
@@ -2374,7 +2432,7 @@ fn entity_delete(p: &mut Planner, op: &Value) -> OpResult {
                 reply.deleted_seq = Some(seq);
                 reply.life_rev = seq;
                 p.touch(&reply.entity_id, None, "deleted");
-                p.ov.put_entity(reply);
+                p.put_entity(reply)?;
             }
         }
         if !cascade.is_empty() {
@@ -2431,11 +2489,10 @@ fn entity_restore(p: &mut Planner, op: &Value) -> OpResult {
         }
         e.name = Some(p.follow_name(&edge.parent_id, &e, None)?);
         e.meta_rev = seq;
-        p.sibling_cache.remove(&edge.parent_id);
     }
     e.deleted_seq = None;
     e.life_rev = seq;
-    p.ov.put_entity(e);
+    p.put_entity(e)?;
     p.touch(id, None, "restored");
     let inverse = json!({ "op": "entity.delete", "entity_id": id, "subtree": "reject_if_children", "expect": { "rev": seq } });
     Ok((op.clone(), Some(if restoring_reply { vec![] } else { vec![inverse] })))
@@ -2474,12 +2531,9 @@ fn entity_rename(p: &mut Planner, op: &Value) -> OpResult {
         _ => return Err(WsError::invalid_op("name must be a string or null").at("/name")),
     };
     let seq = p.seq();
-    if let Some(parent) = &parent {
-        p.sibling_cache.remove(parent);
-    }
     e.name = name;
     e.meta_rev = seq;
-    p.ov.put_entity(e);
+    p.put_entity(e)?;
     p.touch(id, None, "renamed");
     let inverse = json!({ "op": "entity.rename", "entity_id": id, "name": old, "expect": { "rev": seq } });
     Ok((op.clone(), Some(vec![inverse])))
@@ -2501,7 +2555,7 @@ fn entity_set_write_policy(p: &mut Planner, op: &Value) -> OpResult {
     let seq = p.seq();
     e.write_policy = policy.to_string();
     e.meta_rev = seq;
-    p.ov.put_entity(e);
+    p.put_entity(e)?;
     p.touch(id, None, "renamed");
     let inverse = json!({ "op": "entity.set_write_policy", "entity_id": id, "policy": old, "expect": { "rev": seq } });
     Ok((op.clone(), Some(vec![inverse])))
@@ -2606,7 +2660,6 @@ fn entity_set_keys(p: &mut Planner, op: &Value, unset: bool) -> OpResult {
     if old_base != new_base && !is_system_id(id) && crate::naming::follows(before.name.as_deref(), &old_base) {
         if let Some(parent) = p.ov.edge(id)?.map(|edge| edge.parent_id) {
             let n = p.follow_name(&parent, &e, None)?;
-            p.sibling_cache.remove(&parent);
             if e.name.as_deref() != Some(n.as_str()) {
                 e.name = Some(n);
                 e.meta_rev = seq;
@@ -2630,7 +2683,7 @@ fn entity_set_keys(p: &mut Planner, op: &Value, unset: bool) -> OpResult {
             }
         }
     }
-    p.ov.put_entity(e);
+    p.put_entity(e)?;
     let mut inverse = Vec::new();
     if !restore_set.is_empty() {
         inverse.push(json!({ "op": "entity.set_keys", "entity_id": id, "keys": restore_set }));
@@ -2770,7 +2823,7 @@ fn entity_set_props(p: &mut Planner, op: &Value) -> OpResult {
     for name in &changed_names {
         norm["props"][name] = stored.get(name).cloned().unwrap_or(Value::Null);
     }
-    p.ov.put_entity(e);
+    p.put_entity(e)?;
     let expect_back: Map<String, Value> = changed_names.iter().map(|n| (n.clone(), json!(seq))).collect();
     let inverse = json!({ "op": "entity.set_props", "entity_id": id, "key": key, "props": restore, "expect": expect_back });
     Ok((norm, Some(vec![inverse])))
@@ -2805,7 +2858,7 @@ fn entity_set_derived(p: &mut Planner, op: &Value) -> OpResult {
     p.ov.set_refs(&old_refs, &new_refs);
     let mut norm = op.clone();
     norm["derived"] = e.derived.clone().unwrap_or(Value::Null);
-    p.ov.put_entity(e);
+    p.put_entity(e)?;
     p.touch(id, None, "derived");
     Ok((norm, Some(vec![inverse])))
 }
@@ -2921,16 +2974,16 @@ fn tree_move(p: &mut Planner, op: &Value) -> OpResult {
     let seq = p.seq();
     let mut inverse = json!({ "op": "tree.move", "entity_id": id, "new_parent_id": edge.parent_id, "order_key": edge.order_key,
                               "placement": edge.placement, "expect": { "rev": seq } });
-    edge.parent_id = new_parent_id.to_string();
+    let from = std::mem::replace(&mut edge.parent_id, new_parent_id.to_string());
     edge.order_key = order_key.to_string();
     edge.placement = placement;
     edge.struct_rev = seq;
-    p.ov.put_edge(edge);
+    p.put_moved(&from, edge)?;
     let mut e = e;
     if let Some(n) = renamed {
         e.name = Some(n);
         e.meta_rev = seq;
-        p.ov.put_entity(e.clone());
+        p.put_entity(e.clone())?;
         p.touch(id, None, "renamed");
     }
     if let Some(slot) = op.get("slot") {
@@ -2949,7 +3002,7 @@ fn tree_move(p: &mut Planner, op: &Value) -> OpResult {
             };
             e.key_revs.insert("slot".into(), seq);
             p.bump_content(&mut e);
-            p.ov.put_entity(e.clone());
+            p.put_entity(e.clone())?;
             p.touch(id, sel(json!({ "kind": "doc_key", "key": "slot" })), crate::types::change_class(&e.type_id));
         }
     }
@@ -3000,4 +3053,112 @@ fn tree_place(p: &mut Planner, op: &Value) -> OpResult {
     p.ov.put_edge(edge);
     p.touch(id, None, change);
     Ok((op.clone(), Some(vec![inverse])))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testkit::MemWorkspace;
+
+    /// The siblings a caller sees, read from scratch.
+    fn fresh(p: &Planner, parent: &str) -> Vec<(String, Option<String>, bool)> {
+        let mut out = Vec::new();
+        for edge in p.ov.children(parent).unwrap() {
+            let Some(e) = p.ov.entity(&edge.child_id).unwrap() else { continue };
+            if p.access.can_read(&p.ov, &e).unwrap() {
+                out.push((e.entity_id.clone(), e.name.clone(), e.alive()));
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// Whatever a Commit does, the siblings naming keeps are the ones it would read again.
+    #[test]
+    fn cached_siblings_follow_every_operation() {
+        let note = |id: &str, payload: Value| json!({ "op": "entity.create", "entity_id": id, "type_id": TYPE_ANNOTATION, "parent_id": "data", "order_key": "n", "payload": payload });
+        let mut ws = MemWorkspace::new();
+        ws.ok(json!([
+            { "op": "entity.create", "entity_id": "f0", "type_id": TYPE_CONTAINER, "parent_id": "data", "order_key": "a", "payload": { "kind": "folder" } },
+            { "op": "entity.create", "entity_id": "f1", "type_id": TYPE_CONTAINER, "parent_id": "data", "order_key": "b", "payload": { "kind": "folder" } },
+            { "op": "entity.create", "entity_id": "closed", "type_id": TYPE_CONTAINER, "parent_id": "data", "order_key": "c", "payload": { "kind": "folder" } },
+            { "op": "entity.create", "entity_id": "old0", "type_id": TYPE_CONTAINER, "parent_id": "f0", "order_key": "a", "payload": { "kind": "folder", "title": "甲" } },
+            { "op": "entity.create", "entity_id": "old1", "type_id": TYPE_CONTAINER, "parent_id": "closed", "order_key": "a", "payload": { "kind": "folder", "title": "乙" } },
+            { "op": "entity.create", "entity_id": "root-note", "type_id": TYPE_ANNOTATION, "parent_id": "data", "order_key": "d", "payload": { "kind": "note", "body": "x" } },
+            note("old-like", json!({ "kind": "note", "body": "", "target": { "entity_id": "root-note" }, "like": true }))
+        ]));
+        let reader = |deny: &str| {
+            let all = crate::access::CapSet::ALL;
+            let entry = |allow, deny| vec![crate::access::Applied { subject: "bob".into(), tier: crate::access::Tier::Single, creator: false, allow, deny }];
+            Access::from_layers("bob", true, BTreeMap::from([(String::new(), entry(all, crate::access::CapSet::NONE)), (deny.to_string(), entry(crate::access::CapSet::NONE, crate::access::CapSet::of(Cap::Read)))]))
+        };
+        let mut seed = 0x5eed_1234_u64;
+        let mut below = |n: u64| {
+            seed ^= seed >> 12;
+            seed ^= seed << 25;
+            seed ^= seed >> 27;
+            seed.wrapping_mul(0x2545F4914F6CDD1D) % n
+        };
+        let mut done = BTreeMap::new();
+        for (round, access) in [Access::full("alice"), reader("closed"), reader("f1")].iter().cycle().take(30).enumerate() {
+            let env = ws.env(&access.principal, "human", None, true);
+            let mut p = Planner::new(&ws.store, &env, access);
+            let mut ids: Vec<String> = vec!["old0".into(), "old1".into()];
+            for i in 0..80 {
+                p.begin_op(i);
+                let pick = |ids: &Vec<String>, n: u64| ids[n as usize % ids.len()].clone();
+                let parent = ["data", "f0", "f1", "closed"][below(4) as usize];
+                let title = ["甲", "乙", "丙"][below(3) as usize];
+                let op = match below(9) {
+                    0 | 1 => {
+                        let id = format!("e{round}-{i}");
+                        ids.push(id.clone());
+                        json!({ "op": "entity.create", "entity_id": id, "type_id": TYPE_CONTAINER, "parent_id": parent, "order_key": "m", "payload": { "kind": "folder", "title": title } })
+                    }
+                    2 => {
+                        let id = format!("like{round}-{i}");
+                        ids.push(id.clone());
+                        note(&id, json!({ "kind": "note", "body": "", "target": { "entity_id": "root-note" }, "like": true }))
+                    }
+                    3 => json!({ "op": "entity.delete", "entity_id": if below(3) == 0 { "root-note".to_string() } else { pick(&ids, below(99)) }, "expect": "any" }),
+                    4 | 5 => json!({ "op": "entity.restore", "entity_id": if below(3) == 0 { "root-note".to_string() } else { pick(&ids, below(99)) }, "expect": "any" }),
+                    6 => json!({ "op": "entity.rename", "entity_id": pick(&ids, below(99)), "name": Value::Null, "expect": "any" }),
+                    7 => json!({ "op": "entity.set_keys", "entity_id": pick(&ids, below(99)), "keys": [{ "key": "title", "value": title, "expect": "any" }] }),
+                    _ => json!({ "op": "tree.move", "entity_id": pick(&ids, below(99)), "new_parent_id": if below(2) == 0 { parent.to_string() } else { pick(&ids, below(99)) }, "order_key": "k" }),
+                };
+                // an operation refused midway (a cycle, a deleted target) ends a real Commit: here it wrote nothing
+                if dispatch(&mut p, op["op"].as_str().unwrap(), &op).is_ok() {
+                    *done.entry(format!("{} {}", op["op"].as_str().unwrap(), op["type_id"].as_str().unwrap_or(""))).or_insert(0) += 1;
+                }
+                let cached: Vec<String> = p.sibling_cache.keys().cloned().collect();
+                for parent in cached {
+                    let want = fresh(&p, &parent);
+                    // what the caller created here counts, readable or not
+                    let own = |id: &str| p.ov.entities[id].created_seq == env.seq;
+                    let mut kept: Vec<_> = p.sibling_cache[&parent].list.iter().map(|s| (s.entity_id.clone(), s.name.clone(), s.alive)).filter(|s| want.contains(s) || !own(&s.0)).collect();
+                    kept.sort();
+                    assert_eq!(kept, want, "under {parent} after {op}");
+                }
+            }
+        }
+        assert!(done.len() == 7 && done.values().all(|n| *n > 50), "{done:?}");
+    }
+
+    #[test]
+    fn an_item_is_touched_once_and_the_order_stays() {
+        let ws = MemWorkspace::new();
+        let (env, access) = (ws.env("alice", "human", None, false), Access::full("alice"));
+        let mut p = Planner::new(&ws.store, &env, &access);
+        let cell = |r: &str| sel(json!({ "kind": "table_cell", "record_id": r, "field_id": "f" }));
+        for r in ["b", "a", "b", "c", "a"] {
+            p.touch("t", cell(r), "value");
+        }
+        p.touch("t", cell("a"), "schema");
+        p.touch("t", None, "value");
+        let got: Vec<(Option<String>, &str)> = p.touched.iter().map(|t| (t.selector.as_ref().map(|s| s["record_id"].as_str().unwrap().to_string()), t.change)).collect();
+        assert_eq!(got, [(Some("b".into()), "value"), (Some("a".into()), "value"), (Some("c".into()), "value"), (Some("a".into()), "schema"), (None, "value")]);
+        p.begin_op(1);
+        p.touch("t", cell("b"), "value");
+        assert_eq!(p.touched.len(), 1, "the next operation starts over");
+    }
 }

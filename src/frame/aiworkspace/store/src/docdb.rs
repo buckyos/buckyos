@@ -367,9 +367,12 @@ pub struct WriteStats {
 pub fn apply_changes(tx: &Connection, c: &Changes, seq: u64) -> WsResult<WriteStats> {
     let mut stats = WriteStats::default();
     {
+        // an upsert, not `OR REPLACE`: replacing deletes the old row first, and the foreign keys that name it are then
+        // looked up in every record of the Workspace
+        let set = ENTITY_COLS.split(", ").filter(|c| *c != "entity_id").map(|c| format!("{c} = excluded.{c}")).collect::<Vec<_>>().join(", ");
         let mut st = tx
             .prepare_cached(&format!(
-                "INSERT OR REPLACE INTO entities ({ENTITY_COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)"
+                "INSERT INTO entities ({ENTITY_COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16) ON CONFLICT(entity_id) DO UPDATE SET {set}"
             ))
             .map_err(db_err)?;
         for e in c.entities.values() {
@@ -503,4 +506,65 @@ pub fn meta_set(conn: &Connection, key: &str, value: &str) -> WsResult<()> {
 
 pub fn json_text(v: &Value) -> String {
     v.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dump(conn: &Connection) -> Vec<Vec<rusqlite::types::Value>> {
+        let mut st = conn.prepare("SELECT * FROM entities ORDER BY entity_id").unwrap();
+        let n = st.column_count();
+        let rows = st.query_map([], |r| (0..n).map(|i| r.get(i)).collect()).unwrap().collect::<rusqlite::Result<_>>().unwrap();
+        rows
+    }
+
+    fn write(conn: &Connection, e: &EntityRow) {
+        let store = MemStore::default();
+        let mut o = Overlay::new(&store);
+        o.put_entity(e.clone());
+        apply_changes(conn, &o.into_changes(), 1).unwrap();
+    }
+
+    /// Writing an entity again changes its row in place: every column takes its new value, and a record that names the
+    /// entity as its body keeps naming it.
+    #[test]
+    fn an_entity_written_again_is_the_row_a_first_write_gives() {
+        let open = || {
+            let conn = Connection::open_in_memory().unwrap();
+            conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+            conn.execute_batch(crate::schema::DOC_DDL).unwrap();
+            write(&conn, &system_container("t", "folder", None, None));
+            conn
+        };
+        let first = system_container("body", "folder", Some("一"), Some("旧"));
+        let then = EntityRow {
+            type_id: "x.y".into(),
+            schema_version: 9,
+            schema_id: Some("s".into()),
+            scope: "user:bob".into(),
+            name: None,
+            write_policy: POLICY_LOCK.into(),
+            payload: serde_json::json!({ "a": [1] }).as_object().unwrap().clone(),
+            key_revs: BTreeMap::from([("a".to_string(), 7)]),
+            derived: Some(serde_json::json!({ "d": 1 })),
+            created_by: Some("carol".into()),
+            created_seq: 2,
+            meta_rev: 3,
+            content_rev: 4,
+            life_rev: 5,
+            deleted_seq: Some(6),
+            ..first.clone()
+        };
+        let (again, once) = (open(), open());
+        write(&again, &first);
+        again.execute("INSERT INTO table_records (source_id, record_id, body_entity_id, created_seq, rev) VALUES ('t', 'r', 'body', 1, 1)", []).unwrap();
+        for e in [&then, &first, &then] {
+            write(&again, e);
+        }
+        write(&once, &then);
+        assert_eq!(dump(&again), dump(&once));
+        assert!(!again.prepare("PRAGMA foreign_key_check").unwrap().exists([]).unwrap());
+        assert!(again.execute("DELETE FROM entities WHERE entity_id = 'body'", []).is_err(), "the record still holds its body");
+    }
 }

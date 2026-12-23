@@ -251,3 +251,319 @@ fn scale_probes() {
     println!("\nreopen workspace                       {:>9.1} ms   first rich text load {:.1} ms", open, ms(t));
     println!("head_seq {head}, doc.sqlite(+wal) {:.1} MiB, peak RSS {:.0} MiB", size as f64 / 1048576.0, rss_mb());
 }
+
+// The scenes of the kernel performance TODO (`notepads/aiws-kernel-performance-todo.md` §2), one test each: large
+// Workspaces where an operation once grew with the square of its size. Numbers only, no thresholds.
+//
+//   cargo test -p aiworkspace-store --release --test perf kernel_ -- --ignored --nocapture --test-threads=1
+
+fn p50(mut samples: Vec<f64>) -> f64 {
+    samples.sort_by(|a, b| a.total_cmp(b));
+    samples[samples.len() / 2]
+}
+
+fn blank(env: &Env) -> std::sync::Arc<std::sync::Mutex<Workspace>> {
+    let id = env.svc.create_workspace(&alice(), "perf", None).unwrap()["workspace_id"].as_str().unwrap().to_string();
+    env.svc.workspace(&id).unwrap()
+}
+
+fn small_table(id: &str, unique: bool) -> Value {
+    json!({ "op": "entity.create", "entity_id": id, "type_id": "buckyos.table-source", "parent_id": "data", "order_key": format!("p{id}x"), "name": id,
+            "payload": { "fields": [{ "field_id": "title", "name": "标题", "type": "text" }, { "field_id": "n", "name": "数值", "type": "number", "unique": unique },
+                                    { "field_id": "note", "name": "备注", "type": "text" }] } })
+}
+
+fn rows(from: usize, n: usize) -> Vec<Value> {
+    (from..from + n).map(|k| json!({ "record_id": format!("r{k:07}"), "values": { "title": format!("第 {k} 条记录"), "n": k, "note": format!("一些备注文字 {k}") } })).collect()
+}
+
+fn insert_rows(ws: &mut Workspace, table: &str, n: usize) {
+    for from in (0..n).step_by(1000) {
+        ok(ws, &alice(), json!([{ "op": "table.insert_records", "source_id": table, "records": rows(from, 1000) }]));
+    }
+}
+
+fn canvas(id: &str, prefix: &str, blocks: usize) -> Vec<Value> {
+    let mut ops = vec![
+        json!({ "op": "entity.create", "entity_id": format!("{id}-content"), "type_id": "buckyos.container", "parent_id": "canvas-content", "order_key": format!("p{id}x"),
+                "payload": { "kind": "folder", "system": "surface_content", "surface_id": id } }),
+        json!({ "op": "entity.create", "entity_id": id, "type_id": "buckyos.container", "parent_id": "surfaces", "order_key": format!("p{id}x"),
+                "payload": { "kind": "surface", "layout": { "mode": "free" }, "content_folder_id": format!("{id}-content"), "title": id } }),
+    ];
+    let mut key = None::<String>;
+    for c in 0..blocks {
+        let k = aiworkspace_core::order_key::order_key_between(key.as_deref(), None).unwrap();
+        ops.push(json!({ "op": "entity.create", "entity_id": format!("{prefix}{c}"), "type_id": "buckyos.cell", "parent_id": id, "order_key": k,
+                         "placement": { "x": c * 10, "y": 10, "w": 200, "h": 120 },
+                         "payload": { "source_ref": { "entity_id": "t" }, "view": { "type": "table" }, "title": format!("视图 {prefix}{c}") } }));
+        key = Some(k);
+    }
+    ops
+}
+
+/// `n` entities: canvases of 98 views of the table `t`.
+fn canvases(ws: &mut Workspace, n: usize) {
+    ok(ws, &alice(), json!([small_table("t", false)]));
+    for s in 0..n / 100 {
+        let id = format!("s{s:03}");
+        ok(ws, &alice(), Value::Array(canvas(&id, &format!("{id}-c"), 98)));
+    }
+}
+
+fn retitle(ws: &Workspace, id: &str, title: &str) -> Value {
+    let rev = ws.read(&alice(), id, None).unwrap()["content"]["key_revs"]["title"].clone();
+    json!({ "op": "entity.set_keys", "entity_id": id, "keys": [{ "key": "title", "value": title, "expect": { "rev": rev } }] })
+}
+
+#[test]
+#[ignore]
+fn kernel_delete_and_undo_a_canvas() {
+    let env = env();
+    let h = blank(&env);
+    let mut ws = h.lock().unwrap();
+    ok(&mut ws, &alice(), json!([small_table("t", false)]));
+    let t = Instant::now();
+    ok(&mut ws, &alice(), Value::Array(canvas("s", "c", 2000)));
+    println!("create a canvas of 2000 blocks                      {:>9.1} ms", ms(t));
+    let life = ws.read(&alice(), "s", None).unwrap()["life_rev"].clone();
+    let ids: Vec<String> = (0..2000).map(|c| format!("c{c}")).collect();
+    let t = Instant::now();
+    let r = ok(&mut ws, &alice(), json!([{ "op": "entity.delete", "entity_id": "s", "subtree": { "delete": ids }, "expect": { "rev": life } }]));
+    println!("delete it                                           {:>9.1} ms", ms(t));
+    let req = json!({ "epoch": ws.epoch, "commit_id": r["commit_id"], "idempotency_key": "undo-canvas" });
+    let t = Instant::now();
+    assert_eq!(ws.undo(&alice(), &req)["status"], "accepted");
+    println!("undo the deletion                                   {:>9.1} ms", ms(t));
+}
+
+#[test]
+#[ignore]
+fn kernel_insert_records() {
+    let env = env();
+    let h = blank(&env);
+    let mut ws = h.lock().unwrap();
+    ok(&mut ws, &alice(), json!([small_table("t", false),
+        { "op": "entity.create", "entity_id": "tree", "type_id": "buckyos.table-source", "parent_id": "data", "order_key": "w", "name": "tree",
+          "payload": { "fields": [{ "field_id": "title", "name": "T", "type": "text" },
+                                  { "field_id": "parent", "name": "P", "type": "object_ref", "ref_purpose": "record", "ref_table": "tree" }], "tree": { "parent_field": "parent" } } }]));
+    let t = Instant::now();
+    ok(&mut ws, &alice(), json!([{ "op": "table.insert_records", "source_id": "t", "records": rows(0, 10_000) }]));
+    println!("insert 10000 records in one op                      {:>9.1} ms", ms(t));
+    let records: Vec<Value> = (0..4000)
+        .map(|k| {
+            let mut values = json!({ "title": format!("任务 {k}") });
+            if k >= 20 {
+                values["parent"] = json!({ "entity_id": "tree", "selector": { "kind": "table_record", "record_id": format!("r{:07}", k % 20) }, "version": { "mode": "live_head" } });
+            }
+            json!({ "record_id": format!("r{k:07}"), "values": values })
+        })
+        .collect();
+    let t = Instant::now();
+    ok(&mut ws, &alice(), json!([{ "op": "table.insert_records", "source_id": "tree", "records": records }]));
+    println!("insert 4000 records with a parent in a tree table   {:>9.1} ms", ms(t));
+}
+
+#[test]
+#[ignore]
+fn kernel_edit_beside_50000_records() {
+    const N: usize = 50_000;
+    let env = env();
+    let h = blank(&env);
+    let mut ws = h.lock().unwrap();
+    ok(&mut ws, &alice(), json!([small_table("t", false), small_table("u", true)]));
+    ok(&mut ws, &alice(), Value::Array(canvas("s", "c", 200)));
+    insert_rows(&mut ws, "t", N);
+    let ops: Vec<Value> = (0..200).map(|k| retitle(&ws, &format!("c{k}"), &format!("批量 {k}"))).collect();
+    let t = Instant::now();
+    ok(&mut ws, &alice(), Value::Array(ops));
+    println!("retitle 200 blocks in one commit                    {:>9.1} ms", ms(t));
+    insert_rows(&mut ws, "u", N);
+    for (label, table, field) in [("plain field", "t", "title"), ("unique field", "u", "n")] {
+        let mut samples = Vec::new();
+        for k in 0..40usize {
+            let rid = format!("r{:07}", k * 37);
+            let rev = ws.read(&alice(), table, Some(&json!({ "kind": "table_cell", "record_id": rid, "field_id": field }))).unwrap()["content"]["rev"].clone();
+            let value = if field == "n" { json!(10_000_000 + k) } else { json!(format!("新标题 {k}")) };
+            let t = Instant::now();
+            ok(&mut ws, &alice(), json!([{ "op": "table.set_values", "source_id": table, "values": [{ "record_id": rid, "field_id": field, "value": value, "expect": { "rev": rev } }] }]));
+            samples.push(ms(t));
+        }
+        println!("edit one cell of a 50000-row table, {label:<12}    {:>9.2} ms", p50(samples));
+    }
+}
+
+#[test]
+#[ignore]
+fn kernel_move_one_block() {
+    for n in [1000usize, 10_000] {
+        let env = env();
+        let h = blank(&env);
+        let mut ws = h.lock().unwrap();
+        canvases(&mut ws, n);
+        let mut samples = Vec::new();
+        for k in 0..60usize {
+            let id = format!("s{:03}-c{}", k % (n / 100), k % 98);
+            let rev = ws.read(&alice(), &id, None).unwrap()["struct_rev"].clone();
+            let t = Instant::now();
+            ok(&mut ws, &alice(), json!([{ "op": "tree.place", "entity_id": id, "placement": { "x": k, "y": 3, "w": 200, "h": 120 }, "expect": { "rev": rev } }]));
+            samples.push(ms(t));
+        }
+        println!("move one block, {n:>5} entities                      {:>9.2} ms", p50(samples));
+    }
+}
+
+#[test]
+#[ignore]
+fn kernel_read_with_5000_members() {
+    let env = env();
+    let h = blank(&env);
+    let mut ws = h.lock().unwrap();
+    canvases(&mut ws, 1100);
+    ws.acl_set(&alice(), &json!([{ "subject": "bob", "resource": "/", "allow": ["read"] }])).unwrap();
+    let targets: Vec<Value> = (0..11).flat_map(|s| (0..98).map(move |c| json!({ "entity_id": format!("s{s:03}-c{c}") }))).take(1000).collect();
+    for members in [0usize, 5000] {
+        if members > 0 {
+            ws.acl_set_group(&alice(), "team", None, None).unwrap();
+            for k in 0..members / 500 {
+                let add: Vec<String> = (0..500).map(|i| format!("user{k}x{i}")).collect();
+                ws.acl_members(&alice(), "team", &add, &[]).unwrap();
+            }
+            ws.acl_set(&alice(), &json!([{ "subject": "@team", "resource": "/", "allow": ["read"] }])).unwrap();
+        }
+        let t = Instant::now();
+        for target in &targets {
+            ws.read_as(&bob(), target).unwrap();
+        }
+        println!("read 1000 objects, {members:>4} group members              {:>9.1} ms", ms(t));
+    }
+}
+
+#[test]
+#[ignore]
+fn kernel_replica() {
+    for (entities, records) in [(3000usize, 20_000usize), (10_000, 100_000)] {
+        let env = env();
+        let h = blank(&env);
+        let mut ws = h.lock().unwrap();
+        canvases(&mut ws, entities);
+        insert_rows(&mut ws, "t", records);
+        let boot = ws.replica_bootstrap(&alice()).unwrap();
+        let confirmed = aiworkspace_core::replica::load_rows(&replica_tables(fetched(&ws.objects, &boot).to_str().unwrap())).unwrap();
+        let mut rep = aiworkspace_core::replica::Replica::new("alice", &ws.workspace_id, &ws.epoch, confirmed, boot["head_seq"].as_u64().unwrap(), 77);
+        let place = |ws: &Workspace, id: &str| {
+            let rev = ws.read(&alice(), id, None).unwrap()["struct_rev"].clone();
+            request(ws, json!([{ "op": "tree.place", "entity_id": id, "placement": { "x": 5, "y": 3, "w": 200, "h": 120 }, "expect": { "rev": rev } }]))
+        };
+        let remote = |ws: &mut Workspace, rep: &aiworkspace_core::replica::Replica, req: &Value| {
+            assert_eq!(ws.commit(req, &alice(), &Default::default())["status"], "accepted");
+            ws.get_changes(&alice(), &rep.epoch, rep.confirmed_seq, 500, true).unwrap()["changes"].as_array().unwrap().clone()
+        };
+        println!("replica of {entities} entities, {records} records");
+        let access = aiworkspace_core::access::Access::full("alice");
+        let t = Instant::now();
+        assert!(aiworkspace_core::read::outline(&rep.working, &access).unwrap().len() >= entities);
+        println!("  outline                                           {:>9.1} ms", ms(t));
+        let req = place(&ws, "s000-c1");
+        let t = Instant::now();
+        assert_eq!(rep.submit_local(&req)["status"], "saved_locally");
+        println!("  a local move                                      {:>9.2} ms", ms(t));
+        let events = remote(&mut ws, &rep, &req);
+        let t = Instant::now();
+        rep.apply_remote(&events).unwrap();
+        println!("  its confirmation, nothing else pending            {:>9.1} ms", ms(t));
+        let req = place(&ws, "s000-c2");
+        let events = remote(&mut ws, &rep, &req);
+        let t = Instant::now();
+        rep.apply_remote(&events).unwrap();
+        println!("  a remote change, nothing pending                  {:>9.1} ms", ms(t));
+        let (mine, theirs) = (place(&ws, "s000-c3"), place(&ws, "s000-c4"));
+        assert_eq!(rep.submit_local(&mine)["status"], "saved_locally");
+        let events = remote(&mut ws, &rep, &theirs);
+        let t = Instant::now();
+        rep.apply_remote(&events).unwrap();
+        println!("  a remote change, one local edit pending           {:>9.1} ms", ms(t));
+    }
+}
+
+fn history_bytes(ws: &Workspace) -> f64 {
+    let conn = rusqlite::Connection::open(ws.dir.join("doc.sqlite")).unwrap();
+    let n: i64 = conn.query_row("SELECT coalesce(sum(length(CAST(rows_json AS BLOB))), 0) FROM commit_deltas", [], |r| r.get(0)).unwrap();
+    n as f64 / 1048576.0
+}
+
+#[test]
+#[ignore]
+fn kernel_history_growth() {
+    let env = env();
+    let h = blank(&env);
+    let mut ws = h.lock().unwrap();
+    let blocks: Vec<Value> = (0..4000)
+        .map(|i| json!({ "type": "paragraph", "attrs": { "block_id": format!("p{i:05}") },
+                         "content": [{ "type": "text", "text": format!("第 {i} 段。这是一段正文内容，包含中文、English words 与数字。这是一段正文内容。") }] }))
+        .collect();
+    ok(&mut ws, &alice(), json!([{ "op": "entity.create", "entity_id": "doc", "type_id": "buckyos.richtext", "parent_id": "data", "order_key": "r",
+        "payload": { "content": { "type": "doc", "content": blocks } } }, { "op": "entity.create", "entity_id": "dir", "type_id": "buckyos.dir", "parent_id": "data", "order_key": "s", "payload": { "members": {} } }]));
+    let before = history_bytes(&ws);
+    let mut samples = Vec::new();
+    for k in 0..10 {
+        let id = format!("p{:05}", k * 3);
+        let hash = ws.read(&alice(), "doc", None).unwrap()["content"]["blocks"][&id]["hash"].clone();
+        let t = Instant::now();
+        ok(&mut ws, &alice(), json!([{ "op": "richtext.replace_block", "entity_id": "doc", "block_id": id, "expect": { "hash": hash },
+            "node": { "type": "paragraph", "attrs": { "block_id": id }, "content": [{ "type": "text", "text": format!("改写 {k}") }] } }]));
+        samples.push(ms(t));
+    }
+    println!("replace one block of 4000                           {:>9.1} ms   history +{:.2} MiB each", p50(samples), (history_bytes(&ws) - before) / 10.0);
+    let before = history_bytes(&ws);
+    let t = Instant::now();
+    for k in 0..400 {
+        let object = ws.stage_asset(&alice(), format!("file {k}").as_bytes()).unwrap()["object_id"].clone();
+        ok(&mut ws, &alice(), json!([{ "op": "dir.set_member", "entity_id": "dir", "name": format!("IMG_{k:05}.jpg"), "member": { "kind": "file", "object_id": object }, "expect": { "rev": 0 } }]));
+    }
+    println!("400 files into one directory, a commit each         {:>9.1} ms   history +{:.1} MiB", ms(t), history_bytes(&ws) - before);
+}
+
+#[test]
+#[ignore]
+fn kernel_answers_of_a_class() {
+    const PEOPLE: usize = 100;
+    const TASKS: usize = 20;
+    let env = env();
+    let src = blank(&env);
+    let id = {
+        let mut ws = src.lock().unwrap();
+        let fx: Value = serde_json::from_str(include_str!("../../fixtures/presentation/commits.json")).unwrap();
+        for c in fx["commits"].as_array().unwrap() {
+            ok(&mut ws, &alice(), c["operations"].clone());
+        }
+        for feed in ["tasks", "my_responses", "responses", "participants", "results"] {
+            aiworkspace_store::session::feed_sample(&mut ws, &alice(), feed, false).unwrap();
+        }
+        ws.workspace_id.clone()
+    };
+    let v = env.svc.session_create(&alice(), &json!({ "workspace_id": id, "path_id": "path-intro", "policy": {} })).unwrap();
+    let mut s = env.svc.sessions.require(v["session"]["session_id"].as_str().unwrap()).unwrap();
+    let presenter = env.svc.require_actor(&s, &alice(), None).unwrap();
+    let invite = env.svc.session_invite(&s, &presenter, &json!({ "kind": "at" })).unwrap();
+    let invite = env.svc.sessions.invite_by_token(invite["invite"]["token"].as_str().unwrap()).unwrap().unwrap();
+    let t = Instant::now();
+    let class: Vec<_> = (0..PEOPLE)
+        .map(|i| {
+            let who = aiworkspace_store::workspace::Caller::user(&format!("student{i:03}"));
+            env.svc.session_join(&s, &who, Some(&invite), Some(&who.principal)).unwrap().0
+        })
+        .collect();
+    println!("{PEOPLE} people join                                     {:>9.1} ms", ms(t));
+    env.svc.session_start(&mut s, &presenter).unwrap();
+    for q in 0..TASKS {
+        let r = env.svc.session_task(&s, &presenter, &json!({ "op": "create", "command_id": format!("k{q}"), "task": { "title": format!("Q{q}"), "mode": "open" } })).unwrap();
+        let task = r["task_id"].as_str().unwrap();
+        let t = Instant::now();
+        for (i, who) in class.iter().enumerate() {
+            env.svc.session_respond(&s, who, &json!({ "task_id": task, "content": { "choice": i % 4 }, "command_id": format!("a{q}-{i}") })).unwrap();
+        }
+        if [0, 4, 9, 19].contains(&q) {
+            println!("one answer to question {:>2}                           {:>9.2} ms", q + 1, ms(t) / PEOPLE as f64);
+        }
+    }
+}

@@ -481,3 +481,70 @@ fn image_and_canvas_fields_require_a_readable_matching_target() {
     assert_eq!(aiworkspace_core::materialize::rebuild_refs(&ws.store, &entities).unwrap(), ws.store.refs);
 
 }
+
+fn view(id: &str, parent: &str, key: &str, title: &str) -> Value {
+    json!({ "op": "entity.create", "entity_id": id, "type_id": TYPE_CELL, "parent_id": parent, "order_key": key,
+            "payload": { "source_ref": { "entity_id": "tasks" }, "view": { "type": "table" }, "title": title } })
+}
+
+#[test]
+fn restoring_many_in_one_commit_names_them_as_one_by_one() {
+    let mut names = Vec::new();
+    for one_commit in [true, false] {
+        let mut ws = MemWorkspace::new();
+        tasks(&mut ws);
+        ws.ok(Value::Array((0..6).map(|i| view(&format!("c{i}"), "surface-main", &format!("b{i}x"), "视图")).collect()));
+        let gone = ws.ok(Value::Array((0..6).map(|i| json!({ "op": "entity.delete", "entity_id": format!("c{i}"), "expect": { "rev": 3 } })).collect()));
+        // two of the names are taken while they are away
+        ws.ok(json!([view("n0", "surface-main", "c", "视图"), view("n1", "surface-main", "d", "视图")]));
+        let restore = |i: usize| json!({ "op": "entity.restore", "entity_id": format!("c{i}"), "expect": { "rev": gone } });
+        if one_commit {
+            ws.ok(Value::Array((0..6).map(restore).collect()));
+        } else {
+            for i in 0..6 {
+                ws.ok(json!([restore(i)]));
+            }
+        }
+        let mut now: Vec<String> = ["c0", "c1", "c2", "c3", "c4", "c5", "n0", "n1"].iter().map(|id| ws.store.entities[*id].name.clone().unwrap()).collect();
+        names.push(now.clone());
+        now.sort();
+        now.dedup();
+        assert_eq!(now.len(), 8, "every name is its own");
+    }
+    assert_eq!(names[0], names[1]);
+}
+
+#[test]
+fn shared_own_data_goes_with_its_last_view_only() {
+    let own = |id: &str| json!({ "op": "entity.create", "entity_id": id, "type_id": TYPE_TABLE, "parent_id": "surface-main-content", "order_key": "t",
+                                 "payload": { "fields": [{ "field_id": "a", "name": "A", "type": "text" }] } });
+    let shows = |id: &str, parent: &str, key: &str| json!({ "op": "entity.create", "entity_id": id, "type_id": TYPE_CELL, "parent_id": parent, "order_key": key,
+                                                            "payload": { "source_ref": { "entity_id": "own" }, "view": { "type": "table" } } });
+    let group = json!({ "op": "entity.create", "entity_id": "g", "type_id": TYPE_CONTAINER, "parent_id": "surface-main", "order_key": "g", "payload": { "kind": "group" } });
+    let delete_group = json!([{ "op": "entity.delete", "entity_id": "g", "subtree": { "delete": ["v0", "v1", "v2"] }, "expect": { "rev": 2 } }]);
+    for outside in [false, true] {
+        let mut ws = MemWorkspace::new();
+        page(&mut ws);
+        let mut ops = vec![group.clone(), own("own"), shows("v0", "g", "a"), shows("v1", "g", "b"), shows("v2", "g", "c")];
+        if outside {
+            ops.push(shows("elsewhere", "surface-main", "h"));
+        }
+        ws.ok(Value::Array(ops));
+        let seq = ws.ok(delete_group.clone());
+        assert_eq!(ws.store.entities["own"].alive(), outside);
+        let deleted: Vec<&str> = ws.history[seq as usize - 1][0].touched.iter().filter(|t| t.change == "deleted").map(|t| t.entity_id.as_str()).collect();
+        assert_eq!(deleted.iter().filter(|id| **id == "own").count(), !outside as usize);
+        ws.undo(seq).map_err(|f| f.to_json()).unwrap();
+        assert!(["own", "g", "v0", "v1", "v2"].iter().all(|id| ws.store.entities[*id].alive()));
+    }
+}
+
+#[test]
+fn a_record_written_twice_in_one_operation_is_reported_once() {
+    let mut ws = MemWorkspace::new();
+    tasks(&mut ws);
+    let cell = |r: &str, v: &str| json!({ "record_id": r, "field_id": "title", "value": v, "expect": { "rev": 2 } });
+    let seq = ws.ok(json!([{ "op": "table.set_values", "source_id": "tasks", "values": [cell("task-42", "一"), cell("task-41", "二"), cell("task-42", "三")] }]));
+    let touched: Vec<String> = ws.history[seq as usize - 1][0].touched.iter().map(|t| t.selector.as_ref().unwrap()["record_id"].as_str().unwrap().to_string()).collect();
+    assert_eq!(touched, ["task-42", "task-41"]);
+}

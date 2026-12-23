@@ -751,7 +751,7 @@ fn delete_records(p: &mut Planner, op: &Value) -> OpResult {
                 if let Some(mut b) = p.ov.entity(&body)?.filter(|b| b.alive()) {
                     b.deleted_seq = Some(seq);
                     b.life_rev = seq;
-                    p.ov.put_entity(b);
+                    p.put_entity(b)?;
                     p.touch(&body, None, "deleted");
                     inverse_bodies.push(json!({ "op": "entity.restore", "entity_id": body, "expect": { "rev": seq } }));
                 }

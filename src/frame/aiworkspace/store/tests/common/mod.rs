@@ -186,3 +186,33 @@ pub fn view_ids(ws: &Workspace, who: &Caller, cell: &str) -> Result<Vec<String>,
     let q = ws.query(who, &json!({ "sql": m["shows"]["view_sql"], "params": m["shows"]["view_params"] })).unwrap();
     Ok(q["rows"].as_array().unwrap().iter().map(|r| r[0].as_str().unwrap().to_string()).collect())
 }
+
+/// Read the replica database the way the browser Worker does: every allowed table as rows.
+pub fn replica_tables(path: &str) -> Value {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    let mut out = serde_json::Map::new();
+    for table in ["entities", "tree_edges", "table_fields", "table_records", "richtext_states", "refs", "assets"] {
+        let mut st = conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
+        let names: Vec<String> = st.column_names().iter().map(|s| s.to_string()).collect();
+        let rows: Vec<Value> = st
+            .query_map([], |r| {
+                let mut o = serde_json::Map::new();
+                for (i, n) in names.iter().enumerate() {
+                    let v = match r.get_ref(i)? {
+                        rusqlite::types::ValueRef::Null => Value::Null,
+                        rusqlite::types::ValueRef::Integer(x) => json!(x),
+                        rusqlite::types::ValueRef::Real(x) => json!(x),
+                        rusqlite::types::ValueRef::Text(t) => json!(String::from_utf8_lossy(t)),
+                        rusqlite::types::ValueRef::Blob(b) => json!(base64::engine::general_purpose::STANDARD.encode(b)),
+                    };
+                    o.insert(n.clone(), v);
+                }
+                Ok(Value::Object(o))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        out.insert(table.to_string(), Value::Array(rows));
+    }
+    Value::Object(out)
+}

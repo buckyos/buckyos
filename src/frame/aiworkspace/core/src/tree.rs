@@ -278,8 +278,9 @@ fn tree_error(sub: &'static str, detail: String, table: &str, record: &str) -> W
 /// may move a subtree in several steps; only where it ends is judged. A failure names the last operation that touched
 /// the record.
 pub fn check_records(p: &Planner) -> Result<(), (WsError, usize)> {
-    // per table: the live records' parents, read once
+    // per table: the live records' parents and children, read once
     let mut parents: BTreeMap<String, BTreeMap<String, Option<String>>> = BTreeMap::new();
+    let mut children: BTreeMap<String, BTreeMap<String, Vec<String>>> = BTreeMap::new();
     for ((sid, rid, fid), &(op_index, exists)) in &p.record_refs {
         let at = |e: WsError| (e, op_index);
         let Some(src) = p.ov.entity(sid).map_err(at)?.filter(|e| e.alive()) else { continue };
@@ -311,6 +312,13 @@ pub fn check_records(p: &Planner) -> Result<(), (WsError, usize)> {
                     *v = None;
                 }
             }
+            let mut under: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for (id, parent) in &m {
+                if let Some(parent) = parent {
+                    under.entry(parent.clone()).or_default().push(id.clone());
+                }
+            }
+            children.insert(sid.clone(), under);
             parents.insert(sid.clone(), m);
         }
         let map = &parents[sid];
@@ -327,15 +335,10 @@ pub fn check_records(p: &Planner) -> Result<(), (WsError, usize)> {
             cur = map.get(&c).cloned().flatten();
         }
         // down: the deepest record under it
-        let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        for (id, parent) in map {
-            if let Some(parent) = parent {
-                children.entry(parent.as_str()).or_default().push(id.as_str());
-            }
-        }
+        let children = &children[sid];
         let (mut below, mut level, mut seen) = (0usize, vec![rid.as_str()], BTreeSet::from([rid.as_str()]));
         loop {
-            let next: Vec<&str> = level.iter().flat_map(|x| children.get(x).into_iter().flatten().copied()).filter(|c| seen.insert(c)).collect();
+            let next: Vec<&str> = level.iter().flat_map(|x| children.get(*x).into_iter().flatten().map(String::as_str)).filter(|c| seen.insert(c)).collect();
             if next.is_empty() {
                 break;
             }
