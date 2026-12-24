@@ -1,7 +1,7 @@
 /* ── Whom this browser session speaks for: an account, an External DID or nobody ── */
 
 import { useCallback, useEffect, useState } from 'react'
-import { ANONYMOUS_IDENTITY, buckyos, type CurrentIdentity } from 'buckyos'
+import { ANONYMOUS_IDENTITY, buckyos, parseCurrentIdentity, type CurrentIdentity } from 'buckyos'
 import { isMockRuntime } from '../runtime'
 
 /** The SDK identity (`/sso_refresh`), or the mock control panel's session in the mock runtime. */
@@ -11,6 +11,19 @@ export async function loadCurrentIdentity(): Promise<CurrentIdentity> {
     return mockCurrentIdentity()
   }
   return buckyos.getCurrentIdentity()
+}
+
+/**
+ * The account or External DID last signed in at this origin, readable without the Zone; null for nobody. The SDK keeps
+ * it while the session cannot be renewed because the Zone does not answer; only a sign-out or a refusal clears it.
+ */
+export function storedIdentity(): CurrentIdentity | null {
+  try {
+    const identity = parseCurrentIdentity(JSON.parse(window.localStorage.getItem('buckyos.identity') ?? 'null'))
+    return identity?.kind === 'anonymous' ? null : identity
+  } catch {
+    return null
+  }
 }
 
 let bootIdentity: CurrentIdentity = ANONYMOUS_IDENTITY

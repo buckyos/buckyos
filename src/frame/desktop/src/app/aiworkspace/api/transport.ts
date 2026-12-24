@@ -23,9 +23,10 @@
  * as a kRPC failure with `code: access_denied`; TransportError carries its denial. `{"restricted":true}` in the dev
  * override stands for such a session against the standalone backend. */
 
-import { accessDenialOf, bucket, buckyos, parseAccessDenial, ACCESS_DENIED_ERROR_CODE, RPCError, type AccessDenial } from 'buckyos'
+import { accessDenialOf, bucket, buckyos, parseAccessDenial, ACCESS_DENIED_ERROR_CODE, RPCError, type AccessDenial, type CurrentIdentity } from 'buckyos'
 import { bucketObjectUrl } from '../../../components/preview/bucketSource'
 import { isMockRuntime } from '../../../runtime'
+import { storedIdentity } from '../../../sso/identity'
 import { aiwsT } from '../i18n'
 import type { BucketDownload } from './types'
 import { DEV_OVERRIDE_KEY } from './events'
@@ -228,7 +229,8 @@ class ZoneTransport implements Transport {
   principalHint: string | null = null
   readonly target = window.location.host
   private principalLookup: Promise<void> | null = null
-  /** Decided once: a signed-in account uses the SDK's session, anyone else is a guest. */
+  /** Decided once: a signed-in account uses the SDK's session, anyone else is a guest. A page opened while the Zone
+   * is out of reach gets no session either: it is a guest only if nobody was signed in here before. */
   private guestLookup: Promise<boolean> | null = null
   private restrictedLookup: Promise<boolean> | null = null
   private seq = 1
@@ -241,12 +243,12 @@ class ZoneTransport implements Transport {
   }
 
   isGuest(): Promise<boolean> {
-    this.guestLookup ??= this.token().then((token) => token === null)
+    this.guestLookup ??= this.token().then((token) => token === null && storedIdentity() === null)
     return this.guestLookup
   }
 
   restricted(): Promise<boolean> {
-    this.restrictedLookup ??= buckyos.getCurrentIdentity()
+    this.restrictedLookup ??= zoneIdentity()
       .then((identity) => identity.kind !== 'anonymous' && identity.restricted)
       .catch(() => false)
     return this.restrictedLookup
@@ -270,7 +272,10 @@ class ZoneTransport implements Transport {
   }
 
   private async bearer(): Promise<string> {
-    return (await this.isGuest()) ? guestToken() : (await this.token()) ?? guestToken()
+    if (await this.isGuest()) return guestToken()
+    const token = await this.token()
+    if (token === null) throw new TransportError('network', 'the session could not be renewed')
+    return token
   }
 
   call<T>(method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
@@ -361,9 +366,16 @@ async function guestCall<T>(base: string, method: string, params: Record<string,
   return body.result as T
 }
 
+/** Whom this page speaks for. The SDK answers `anonymous` for a Zone out of reach too. */
+async function zoneIdentity(): Promise<CurrentIdentity> {
+  const identity = await buckyos.getCurrentIdentity()
+  if (identity.kind !== 'anonymous' || buckyos.getServiceRpcClient(SERVICE_NAME).getSessionToken()) return identity
+  return storedIdentity() ?? identity
+}
+
 async function zonePrincipal(transport: ZoneTransport): Promise<void> {
   try {
-    const identity = await buckyos.getCurrentIdentity()
+    const identity = await zoneIdentity()
     if (identity.kind === 'account') transport.principalHint = identity.user_id
     else if (identity.kind === 'external') transport.principalHint = identity.did
   } catch { /* the hint is cosmetic */ }

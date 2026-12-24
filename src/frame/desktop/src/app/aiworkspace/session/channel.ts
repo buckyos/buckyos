@@ -132,7 +132,7 @@ export class SessionChannel {
         if (this.api.link) hello.link = this.api.link
         if (this.name) hello.name = this.name
         ws.send(JSON.stringify(hello))
-      })
+      }).catch(() => ws.close())
     }
     ws.onmessage = (message) => {
       this.unanswered = 0

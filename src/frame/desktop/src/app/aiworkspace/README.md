@@ -367,6 +367,9 @@ sends `Authorization: Bearer <session token>` to the asset route (uploads go thr
 account (a workspace's page never requires one) it sends a guest token instead — `gt_` + base64url of 32
 random bytes (the zone's bearer token form, `name_lib::bearer_token`) kept in `localStorage['aiworkspace.guest']` — which reaches a workspace's `public` grant only (the
 "一键公开分享" of the share panel); a guest whose link is not public is sent to `/login` and comes back.
+A page opened while the Zone is out of reach has no session yet, which does not make it a guest: the identity the SDK
+keeps for this origin (`localStorage['buckyos.identity']`, cleared by a sign-out or a refusal) says who it is until
+the session can be renewed.
 
 The directory upload queue retains its file until the authenticated session has re-read the named member
 and the original through the asset or mounted-file route. The response must identify the same file and total
