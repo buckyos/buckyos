@@ -314,7 +314,7 @@ fn rollback_withdraw_restore_and_expire() {
     ws.release_expired().unwrap();
     assert!(e.bound("alice", "objects", &key).is_none());
     let expired = ws.undo(&who, &undo(&deleted));
-    assert_eq!(code(&expired), "RESOURCE_RECLAIMED", "{expired}");
+    assert_eq!(code(&expired), "NOT_UNDOABLE", "{expired}");
 }
 
 #[test]

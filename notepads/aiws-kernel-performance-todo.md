@@ -171,6 +171,11 @@
   - 做法：给已有的 `filter.detail`（`A/server/src/lib.rs:812`，现在只认 `touched`）加 `ops` 和 `rows` 两个值，不传时行为不变。只要 `ops` 时，不必读取和解析 `commit_deltas`。
   - 实施：“副本只用 `rows`”不对。副本和公开课回放同时要用 `ops`，大纲和协同编辑都跟着它走，所以只有在线页面改成 `detail: "ops"`。`rows` 这个值加了，目前没有使用者。
 
+**上线时要知道的两件事：**
+
+- 升级后第一轮清理就开始截断，30 天以前的提交从那时起不能再撤销，不能恢复。
+- `buckyos aiws place --viewport` 原来只认协议 1.3，遇到 1.4 会拒绝。websdk 分支 `fix/aiws-newer-minor-protocol` 已改好，要和这批一起合入。
+
 **格式改动的代价（H2，以及 P6 的索引）：** 升 `PROTOCOL_VERSION` 或 `FORMAT_VERSION`，登记 `src/kernel/node_updater/readers.toml` 的 `aiworkspace` 和 `aiworkspace-trash` 两项，需要时写转换代码，并用真实数据走一遍覆盖安装。
 
 `plan.rs`、`workspace.rs`、`acl.rs`、`service.rs`、`model.rs` 都在 `readers.toml` 的 `audit` 列表里。前三批改到它们时格式没变，但发版复核会列出来，提交说明里写明“不改持久化格式”。
@@ -233,6 +238,8 @@
 - [x] 每一批都跑 `cargo test -p aiworkspace-core -p aiworkspace-store -p aiworkspace`。改到 `core` 的，重新构建 WASM，再跑 `src/frame/desktop/tests/aiworkspace/` 里的 `offline*.spec.ts`、`collab.spec.ts`、`canvas.spec.ts`、`permissions.spec.ts`。
   - 结果：Rust 645 过、3 失败、20 忽略。3 个失败在未改的 `652aeec17` 上也有：`notices::discussions_notify_only_their_own_participants`、`wish::local_runs_use_the_starters_ai`、`wish_permissions::a_run_starts_only_when_its_macro_identity_could_write_and_an_editors_page_waits_for_a_manager`。
   - 结果：Playwright 跑了 207 个（上面这些，加上批注、便签、脑图、连接线、地图、控件、公开课）。失败的都在未改的版本上对照过，同样失败：`canvas.spec:332`、`:409`，`collab.spec:92`，`connectors.spec:561`（时过时不过），`extensions.spec:31`、`:701`，`m5.spec:102`，`offline-replica-follow.spec:39`，`offline-v16.spec:87`、`:149`（和执行顺序有关），`offline-v17.spec:64`、`:117`，`trip-offline.spec:16`。
+  - 第四批（2026-12-23，并入当天的 main 后）：Rust 四个包 738 过，失败的仍是上面 3 个。WASM 重新构建过，与提交的一致。
+  - 第四批的 Playwright 跑了 108 个（离线、协同、画布、权限、目录、相册、分享、大纲、工作日志），98 过。失败的 10 个里 9 个在上面的名单里；另一个 `album-upload.spec:310` 在合入前的 `9aab92f3b` 上单独跑过，同样失败，和这批改动无关。
 - [x] 行为或接口有变的，同步更新 `A/README.md`（历史与保留、`doc.get_changes`、D20 增量）。
 - [x] K0 的场景重跑一遍，数字填回 §2。单块移动和小提交不变慢。
 - [x] 本机 Zone 实测：建一张 2000 个块的画布，删除后撤销，1 秒左右恢复；5 万行的表边改边查，提交不被查询卡住。
