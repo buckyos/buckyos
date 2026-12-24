@@ -1756,6 +1756,80 @@ fn registered_agent(root: &Path) -> (PathBuf, name_lib::DID, ndn_lib::ObjId) {
     (agent, did, object_id)
 }
 
+/// ver0 recorded the stamps of the installed programs in a run; an overlay
+/// install replaces those programs.
+#[test]
+fn open_runs_name_their_programs_without_the_stamps_of_the_replaced_build() {
+    use libopendan::protocol::*;
+    use libopendan::state::AgentLayout;
+    use serde_json::{json, Value};
+    let installation = tempdir().unwrap();
+    let volume = tempdir().unwrap();
+    let root = installation.path().canonicalize().unwrap();
+    let outside = volume.path().canonicalize().unwrap();
+    let (agent, did, _) = registered_agent(&root);
+    let layout = AgentLayout::new(&agent);
+    fs::create_dir_all(layout.sessions_dir()).unwrap();
+    let actor = json!({"principal": "app:example@alice"});
+    let record = |run_id: &str, status: &str, programs: Value| {
+        json!({
+            "version": 7, "run_id": run_id, "status": status, "usage": {"total_tokens": 34299},
+            "host": {"assembled_by": "libopendan", "env_check": {"env": {"A": "b"}, "bin_manifest": {
+                "entries": {"helper": "00"}, "programs": programs, "tool_plan": null, "prepared_at_ms": 5,
+            }}},
+        })
+    };
+    let stamps = json!({"llm_understand_media.exe": "17146880:1797619398229142600", "agent-session.exe": "22078976:1797621920388786800"});
+    let session = |sid: &str, location: PathBuf| {
+        let text = location.to_str().unwrap();
+        // A registry holds ordinary drive paths, the root arrives canonicalized.
+        let text = text.strip_prefix(r"\\?\").unwrap_or(text);
+        let entry = json!({"session_id": sid, "location": text, "kind": "work", "created_by": actor, "driver": actor, "status": SessionStatus::created(1)});
+        fs::write(layout.registry_entry(sid), entry.to_string()).unwrap();
+        let area = location.join(STATE_DIR);
+        fs::create_dir_all(&area).unwrap();
+        let config = json!({"schema": SESSION_CONFIG_SCHEMA, "session": {"session_id": sid, "agent_did": did, "kind": "work", "created_at_ms": 1, "created_by": actor, "driver": actor}});
+        fs::write(area.join(SESSION_CONFIG_FILE), config.to_string()).unwrap();
+        let mut state = json!(SessionState::initial(WorklogBoundary { committed_seq: 0, committed_bytes: 0 }, 1));
+        state["live_run"] = json!({"run_id": "run-live"});
+        state["process_stack"] = json!([
+            {"entry": "main", "role": "caller", "run_id": "run-caller"},
+            {"entry": "lost", "role": "caller", "run_id": "run-unreadable"},
+            {"entry": "gone", "role": "caller", "run_id": "run-missing"},
+        ]);
+        fs::write(area.join(STATE_FILE), state.to_string()).unwrap();
+        let runs = area.join("runs");
+        for (id, status) in [("run-live", "running"), ("run-caller", "paused"), ("run-over", "completed")] {
+            fs::create_dir_all(runs.join(id)).unwrap();
+            fs::write(runs.join(id).join("run.json"), record(id, status, stamps.clone()).to_string()).unwrap();
+        }
+        fs::create_dir_all(runs.join("run-unreadable")).unwrap();
+        fs::write(runs.join("run-unreadable/run.json"), b"{").unwrap();
+        runs
+    };
+    let runs = session("goal-20261130-1", agent.join("sessions/goal-20261130-1"));
+    let external = session("work-20261130-1", outside.join("work-20261130-1"));
+
+    {
+        let store = crate::transaction::Store::open(&root, &root.join("security")).unwrap();
+        let work = store.work().unwrap();
+        let changes = run(&root, work.path()).unwrap();
+        let mut targets: Vec<_> = changes.iter().map(|change| change.target.clone()).collect();
+        targets.sort();
+        assert_eq!(targets, [runs.join("run-caller/run.json"), runs.join("run-live/run.json")]);
+        store.apply(&changes, work.path(), "test").unwrap();
+    }
+    let names = json!(["agent-session.exe", "llm_understand_media.exe"]);
+    let saved = |runs: &Path, id: &str| -> Value { serde_json::from_slice(&fs::read(runs.join(id).join("run.json")).unwrap()).unwrap() };
+    assert_eq!(saved(&runs, "run-live"), record("run-live", "running", names.clone()), "nothing else changes");
+    assert_eq!(saved(&runs, "run-caller"), record("run-caller", "paused", names));
+    assert_eq!(saved(&runs, "run-over"), record("run-over", "completed", stamps.clone()));
+    assert_eq!(saved(&external, "run-live"), record("run-live", "running", stamps.clone()));
+    let files: Vec<_> = fs::read_dir(runs.join("run-live")).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(files, ["run.json"], "nothing is left beside it");
+    assert!(run(&root, tempdir().unwrap().path()).unwrap().is_empty(), "converted once");
+}
+
 #[test]
 fn agent_root_records_require_their_marks() {
     use libopendan::agent_root::{RootIdentity, IDENTITY_FILE, SYNC_MANIFEST};

@@ -478,7 +478,7 @@ libOpenDAN 的 Agent Session 直接使用 xllm Run 目录。目录关系及宿�
 | `host_commit_pending` | 已写入快照但宿主尚未提交消费状态的输入批次序号；非空时 xllm 拒绝执行 |
 | `handover` | 宿主 Run 停在 behavior 交接点：`next_behavior`、`at_ms`；转移由宿主 Session 提交，非空时 xllm 拒绝执行 |
 
-接手时按保存的 runtime 配置重建执行体，并核对完整 descriptor。`host.assembled_by = libopendan` 的 Run 还核对保存的 `env_check`：Session runtime、非凭据环境、凭据变量名、PATH 层、bin manifest 与 helper 内容哈希和可执行位，凭据值重新从环境读取，不符时报 `RecoveryBlocked`。以下 Run 拒绝接手（`NotResumable`），须由宿主 Session Runner 推进：`host_commit_pending` 或 `handover` 非空；`host.extra.reports` 中已有 `is_end=true` 的报告；behavior 快照的 `state.report_end` 为真（最终报告待宿主校验）；`host.extra.workspace_binding` 非空（受管 workspace）。具名宿主工具缺失时重建工具集即报错。可能在执行的调用按 §8.3 处理，不重放。
+接手时按保存的 runtime 配置重建执行体，并核对完整 descriptor。`host.assembled_by = libopendan` 的 Run 还核对保存的 `env_check`：Session runtime、非凭据环境、凭据变量名、PATH 层、bin manifest 与 helper 内容哈希和可执行位，凭据值重新从环境读取，不符时报 `RecoveryBlocked`。Windows 上以程序副本提供的 helper 在 `bin_manifest.programs` 里只记命令名（数组），要求集合不变：换一次构建程序就变，文件按当前 manifest 核对。0.7.0 记的是程序的大小和修改时间，没跑完的 Run 由 `node_updater migrate` 转换。以下 Run 拒绝接手（`NotResumable`），须由宿主 Session Runner 推进：`host_commit_pending` 或 `handover` 非空；`host.extra.reports` 中已有 `is_end=true` 的报告；behavior 快照的 `state.report_end` 为真（最终报告待宿主校验）；`host.extra.workspace_binding` 非空（受管 workspace）。具名宿主工具缺失时重建工具集即报错。可能在执行的调用按 §8.3 处理，不重放。
 
 宿主装配的 Run 使用同一记录与快照版本（`version = 7`、快照 v6）；libOpenDAN 读到其它 `RunRecord.version` 或不支持的快照版本时进入 RecoveryBlocked，同样不迁移。两边用同一个 `CheckpointHook` 契约提交快照：每次工具调用前，function_call 每次推理前，behavior 在 Step 边界（libOpenDAN 的 `SessionCheckpointHook`，xllm 的 `SnapshotHook`）。`usage.llm_requests` 由每个执行段累加：libOpenDAN 在每个 outcome 后加上本段经其 `LlmClient::infer` 发起的 Round 数，xllm 接手后加上自己的请求数，任何一方都不覆盖已有值；xllm 接手后的推理只出现在 run.json 中，不进入 session 的 `static.json`。
 
