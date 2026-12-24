@@ -413,14 +413,18 @@ audit = ["kernel/buckyos-api/src/runtime.rs", "cyfs-ndn:src/named_store/src/stor
 depends = []
 convert = "named_store"
 
+# ver0 (session 7/6/3, goal 1, …) → run programs 2：Windows 上 run.json 的 host.env_check.bin_manifest.programs 从
+# {命令名: 已安装程序的大小和修改时间} 改成命令名数组。旧值随覆盖安装失效，没跑完的 run 因此恢复不了。
+# 只转换会话还要接着跑的 run（state 的 live_run、process_stack），run.json 的 version 仍是 7（owner 12-23 裁决）：升它会让已结束的 run 都要转换。
+# <root> 外的会话目录只读，不转换。
 [[reader]]
 id = "agent-storage"
 library = "libopendan"
 rust = "files::agents"
 owner = "OpenDAN"
 areas = ["file/data/home/*/agents/*/state/sessions", "file/data/home/*/agents/*/state/goals", "file/data/home/*/agents/*/.meta/skills.json", "file/data/home/*/agents/*/.meta/skills_state.json", "file/data/home/*/agents/*/memory", "file/data/home/*/agents/*/.meta/identity.json", "file/data/home/*/agents/*/.meta/rootfs_sync.json", "file/data/home/*/agents/*/state/runtimes", "file/data/home/*/agents/*/state/workspaces", "file/data/home/*/agents/*/state/perception", "file/data/home/*/agents/*/sessions"]
-schema = "session 7/6/3, goal 1, goal job opendan.goal_job/1, todo list opendan.todo_list/1, skills 2/1, memory 4.0, root identity opendan.root_identity/1, rootfs sync 2, runtime 5, workspace 2, perception kind observation"
-audit = ["frame/lib_opendan/src/protocol/mod.rs", "frame/lib_opendan/src/session/live.rs", "frame/lib_opendan/src/session/mod.rs", "frame/lib_opendan/src/session/worklog.rs", "frame/lib_opendan/src/state/registry.rs", "frame/lib_opendan/src/state/fs_client.rs", "frame/lib_opendan/src/protocol/config.rs", "frame/lib_opendan/src/protocol/state.rs", "frame/lib_opendan/src/protocol/summary.rs", "frame/lib_opendan/src/protocol/goal.rs", "frame/lib_opendan/src/protocol/worklog.rs", "frame/lib_opendan/src/skills.rs", "frame/agent_tool/src/agent_memory/mod.rs", "frame/lib_opendan/src/agent_root.rs", "frame/opendan/src/rootfs.rs", "frame/lib_opendan/src/fsutil.rs", "frame/lib_opendan/src/protocol/runtime.rs", "frame/lib_opendan/src/state/runtimes.rs", "frame/lib_opendan/src/protocol/workspace.rs", "frame/lib_opendan/src/state/workspaces.rs", "frame/lib_opendan/src/protocol/agent_state.rs", "frame/lib_opendan/src/state/perception.rs", "frame/lib_opendan/src/goal_jobs.rs", "frame/agent_tool/src/todo_tools.rs", "tools/buckyos-agent/lib/site/pipeline.ts", "tools/buckyos-agent/lib/site/types.ts"]
+schema = "session 7/6/3, run programs 2, goal 1, goal job opendan.goal_job/1, todo list opendan.todo_list/1, skills 2/1, memory 4.0, root identity opendan.root_identity/1, rootfs sync 2, runtime 5, workspace 2, perception kind observation"
+audit = ["frame/lib_opendan/src/protocol/mod.rs", "frame/lib_opendan/src/session/live.rs", "frame/lib_opendan/src/session/mod.rs", "frame/lib_opendan/src/session/worklog.rs", "frame/lib_opendan/src/session/runs.rs", "frame/lib_opendan/src/runner/live.rs", "frame/agent_tool/src/xllm.rs", "frame/lib_opendan/src/state/registry.rs", "frame/lib_opendan/src/state/fs_client.rs", "frame/lib_opendan/src/protocol/config.rs", "frame/lib_opendan/src/protocol/state.rs", "frame/lib_opendan/src/protocol/summary.rs", "frame/lib_opendan/src/protocol/goal.rs", "frame/lib_opendan/src/protocol/worklog.rs", "frame/lib_opendan/src/skills.rs", "frame/agent_tool/src/agent_memory/mod.rs", "frame/lib_opendan/src/agent_root.rs", "frame/opendan/src/rootfs.rs", "frame/lib_opendan/src/fsutil.rs", "frame/lib_opendan/src/protocol/runtime.rs", "frame/lib_opendan/src/state/runtimes.rs", "frame/lib_opendan/src/protocol/workspace.rs", "frame/lib_opendan/src/state/workspaces.rs", "frame/lib_opendan/src/protocol/agent_state.rs", "frame/lib_opendan/src/state/perception.rs", "frame/lib_opendan/src/goal_jobs.rs", "frame/agent_tool/src/todo_tools.rs", "tools/buckyos-agent/lib/site/pipeline.ts", "tools/buckyos-agent/lib/site/types.ts"]
 depends = ["application-config"]
 convert = "agents"
 

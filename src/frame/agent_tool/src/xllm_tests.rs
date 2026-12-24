@@ -1264,10 +1264,37 @@ fn a_node_runtime_session_without_path_layers_recovers() {
     let manifest = json!({"entries": {}, "programs": {"agent-session.exe": stamp}, "tool_plan": null});
     std::fs::write(bin.join(".manifest.json"), manifest.to_string()).unwrap();
     let mut env_check = check(Vec::new());
-    env_check["bin_manifest"] = manifest;
-    record.host = Some(host(env_check));
+    env_check["bin_manifest"] = recorded_session_bin(manifest.clone());
+    assert_eq!(env_check["bin_manifest"]["programs"], json!(["agent-session.exe"]));
+    record.host = Some(host(env_check.clone()));
     restore_host_environment(&record, &mut open()).unwrap();
     std::fs::write(bin.join("agent-session.exe"), b"another program").unwrap();
+    assert!(matches!(
+        restore_host_environment(&record, &mut open()),
+        Err(XllmError::RecoveryBlocked(_))
+    ));
+
+    // Another build was installed and prepared the overlay again: the run goes
+    // on with its program under the same name.
+    let stamp = session_program_stamp(&bin.join("agent-session.exe")).unwrap();
+    let upgraded = json!({"entries": {}, "programs": {"agent-session.exe": stamp}, "tool_plan": null});
+    std::fs::write(bin.join(".manifest.json"), upgraded.to_string()).unwrap();
+    restore_host_environment(&record, &mut open()).unwrap();
+
+    // ver0 recorded the stamps: node_updater converts such a run, it is not
+    // read here.
+    let mut ver0 = env_check;
+    ver0["bin_manifest"] = upgraded;
+    let mut old = record.clone();
+    old.host = Some(host(ver0));
+    assert!(matches!(
+        restore_host_environment(&old, &mut open()),
+        Err(XllmError::RecoveryBlocked(_))
+    ));
+
+    // A command the run had is gone: it cannot go on.
+    let without = json!({"entries": {}, "programs": {}, "tool_plan": null});
+    std::fs::write(bin.join(".manifest.json"), without.to_string()).unwrap();
     assert!(matches!(
         restore_host_environment(&record, &mut open()),
         Err(XllmError::RecoveryBlocked(_))

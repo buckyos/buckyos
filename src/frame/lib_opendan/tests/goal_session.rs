@@ -1236,6 +1236,79 @@ async fn restart_starts_a_fresh_context_that_takes_over_the_work() {
     h.shutdown().await;
 }
 
+/// A Goal Session whose run cannot be rebuilt any more (its session bin is
+/// another one) does not hold its Goal: a restart ends it and the next epoch
+/// starts, with the state carried over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restart_supersedes_a_session_whose_run_cannot_be_recovered() {
+    let env = Env::new();
+    let failing = ScriptedLlm::fallible(|_, _| {
+        Err(llm_context::error::LLMComputeError::Provider {
+            failure: llm_context::error::ProviderFailure::Transient,
+            message: "AI service temporarily unavailable".into(),
+        })
+    });
+    let mut deps = host_deps(&env, failing);
+    // The run stays open between its retries.
+    deps.options.retry_backoff_base = Duration::from_secs(600);
+    let clock = ManualClock::at(libopendan::now_ms());
+    let mut opts = GoalHostOptions::new(env.agent_root.join("sessions"), json!({ "tools": { "enabled": true } }));
+    opts.clock = clock.clone();
+    deps.options.goal_clock = GoalClock(clock.clone());
+    let h = Hosted {
+        sup: Supervisor::new(deps, None).with_goals(GoalHost::new(opts)),
+        clock,
+        agent: env.agent(),
+    };
+    let mut req = goal_req("survives an upgrade");
+    req.schedule.start_on_create = true;
+    let g = h.agent.goals().create(&req, &owner()).await.unwrap();
+    let live_run = |h: &Hosted| {
+        let entry = block(h.agent.sessions().lookup(&g.session.sid)).unwrap()?;
+        let state = SessionDir::open(&entry.location).ok()?.state().ok()?;
+        state.retry.and(state.live_run).map(|r| r.run_id)
+    };
+    h.until("a run kept for its retry", |h| live_run(h).is_some()).await;
+    let run_id = live_run(&h).unwrap();
+    let sd = h.session(&g.goal_id);
+    h.shutdown().await;
+
+    let record = sd.runs().dir().join(&run_id).join("run.json");
+    let mut run: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+    run["host"]["env_check"]["bin_manifest"]["tool_plan"] = json!("another plan");
+    std::fs::write(&record, serde_json::to_vec(&run).unwrap()).unwrap();
+
+    let llm = ScriptedLlm::new(|_, _| no_action());
+    let h = hosted(&env, llm.clone());
+    h.resume_after_restart(&g.session.sid).await;
+    h.until("recovery blocked", |_| {
+        sd.state().unwrap().last_error.is_some_and(|e| e["kind"] == "recovery_blocked")
+    })
+    .await;
+    assert_eq!(sd.state().unwrap().live_run.unwrap().run_id, run_id, "nothing of it is touched");
+
+    let restart = GoalRestart { reason: "its run is lost".into(), carry_state: true };
+    let g2 = h.agent.goals().restart(&g.goal_id, &restart, &owner()).await.unwrap();
+    assert_eq!(g2.session.epoch, 2);
+    h.until("an activation of epoch 2", |h| {
+        h.activations(&g.goal_id).iter().any(|a| a.epoch == 2 && a.outcome == ActivationOutcome::Completed)
+    })
+    .await;
+    let old = sd.state().unwrap();
+    assert_eq!((old.run_state, old.outcome), (RunState::Finished, Some(Outcome::Stopped)));
+    assert!(old.live_run.is_none());
+    assert_eq!(
+        sd.runs().record(&run_id).unwrap().status,
+        agent_tool::xllm::RunStatus::Interrupted,
+        "a running one would hold its workspace"
+    );
+    let goal = h.goal(&g.goal_id).await;
+    assert_eq!(goal.epochs[0].end, Some(EpochEnd::Restarted));
+    assert!(goal.epochs[0].ended_at_ms.is_some());
+    assert_eq!(llm.count(), 1, "the lost run infers no more");
+    h.shutdown().await;
+}
+
 /// V17: stopping an Activation (a TaskMgr cancel, `session.stop` of the
 /// Turn) closes only its Turn; a stop of the Goal Session itself puts its
 /// Goal to sleep.

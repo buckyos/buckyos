@@ -480,7 +480,7 @@ fn session_env_check(sh: &Shared, env: &SessionEnv) -> Result<Value> {
         .dir
         .runtime_bin_dir()
         .join(crate::runtime::bin_overlay::MANIFEST);
-    let manifest: Value = crate::fsutil::read_json(&manifest_path)?;
+    let manifest = agent_tool::xllm::recorded_session_bin(crate::fsutil::read_json(&manifest_path)?);
     Ok(
         json!({"runtime": sh.deps.runtime.descriptor(), "env": values, "env_refs": refs,
         "path_prefix": env.path_layers, "bin_dir": sh.dir.runtime_bin_dir(), "bin_manifest": manifest}),
