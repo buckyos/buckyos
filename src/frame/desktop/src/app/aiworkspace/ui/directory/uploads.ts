@@ -1,5 +1,6 @@
-/* Uploads into directories (框架 PRD §7.4 "上传"): each file is a job with its own progress and cancel; a finished
- * upload becomes a member in its own Commit, so one large video does not hold back the rest. Every caller uploads
+/* Uploads into directories (框架 PRD §7.4 "上传"): each file is a job with its own progress and cancel. Files that
+ * arrive while others are still on their way are written together, at most `GATHER_MS` later (内核性能 H3: every Commit
+ * writes the whole directory into the history); one large video does not hold back the rest. Every caller uploads
  * through the Workspace (目录控件 TODO §3.2), which records who added the file; into a mounted directory the file is
  * written into its folder, and the listing follows. The queue belongs to the workspace store, not to an editor: leaving
  * the editor (a canvas Block deselected, a tab closed) does not stop it. */
@@ -37,6 +38,8 @@ export interface UploadJob {
 }
 
 const CONCURRENCY = 2
+/** How long a file that arrived waits for others to be written with. */
+const GATHER_MS = 2000
 /** How long a finished upload stays listed. */
 const DONE_LINGER_MS = 6000
 
@@ -75,6 +78,10 @@ export class UploadQueue {
 
   private readonly scope: string
   private pinning = Promise.resolve()
+  /** The jobs all of whose bytes arrived: they no longer take up one of the `CONCURRENCY` places. */
+  private readonly arrived = new Set<string>()
+  private gathered: (() => void)[] = []
+  private gathering: number | undefined
   constructor(store: WorkspaceStore) {
     this.store = store
     this.scope = JSON.stringify([store.session.workspaceId, store.session.principal]) + '/'
@@ -160,8 +167,30 @@ export class UploadQueue {
 
   private later(id: string) { window.setTimeout(() => this.dismiss(id), DONE_LINGER_MS) }
 
+  /** Resolves when a file that arrived is to be written: with the next ones, at once when none is on its way. */
+  private gather(id: string, signal: AbortSignal): Promise<void> {
+    this.arrived.add(id)
+    this.pump()
+    return new Promise((resolve) => {
+      signal.addEventListener('abort', () => resolve(), { once: true })
+      this.gathered.push(resolve)
+      this.gathering ??= window.setTimeout(() => this.release(), GATHER_MS)
+      this.releaseWhenIdle()
+    })
+  }
+
+  private release() {
+    window.clearTimeout(this.gathering)
+    this.gathering = undefined
+    this.gathered.splice(0).forEach((resolve) => resolve())
+  }
+
+  private releaseWhenIdle() {
+    if (!this.jobs.some((job) => job.state === 'persisting' || job.state === 'waiting' || job.state === 'sending')) this.release()
+  }
+
   private pump() {
-    const running = this.jobs.filter((job) => job.state === 'sending' || job.state === 'saving').length
+    const running = this.jobs.filter((job) => job.state === 'sending' || (job.state === 'saving' && !this.arrived.has(job.id))).length
     const next = this.jobs.filter((job) => job.state === 'waiting').slice(0, Math.max(0, CONCURRENCY - running))
     for (const job of next) void this.run(job)
   }
@@ -177,6 +206,7 @@ export class UploadQueue {
       const done = await this.store.session.uploadIntoDirectory(job.place.entityId, `${job.place.prefix}${job.name}`, file, {
         signal: controller.signal, replace: job.mode === 'replace', link: job.link, capture: job.capture,
         saving: () => this.update(job.id, { state: 'saving', sent: file.size }),
+        arrived: () => this.gather(job.id, controller.signal),
         onProgress: (sent, total) => {
           // a few updates a second are enough for a bar
           const now = performance.now()
@@ -201,7 +231,9 @@ export class UploadQueue {
       else this.update(job.id, { state: 'failed', error: describeError(error) })
     } finally {
       this.controllers.delete(job.id)
+      this.arrived.delete(job.id)
       this.pump()
+      this.releaseWhenIdle()
     }
   }
 }

@@ -68,8 +68,9 @@ function checkUploadSize(file: Blob) {
 }
 
 /** An upload that can be followed and stopped (a directory's per-file progress, 框架 PRD §7.4): `onProgress` gets the
- * bytes sent of the bytes to send; aborting `signal` stops hashing or sending. */
-export interface UploadControl { replace?: boolean; link?: Json; capture?: boolean; saving?: () => void; signal?: AbortSignal; onProgress?: (sent: number, total: number) => void }
+ * bytes sent of the bytes to send; aborting `signal` stops hashing or sending. `arrived`: all of it is sent; the file
+ * is written into the directory once this resolves. */
+export interface UploadControl { replace?: boolean; link?: Json; capture?: boolean; saving?: () => void; arrived?: () => Promise<void>; signal?: AbortSignal; onProgress?: (sent: number, total: number) => void }
 
 /** One file into a Workspace (design §3.6, Durable Data Schema §3.3): uploaded through NDM and bound into the
  * caller's own `assets` bucket at finalize, then taken over by the service into the Workspace owner's bucket.
@@ -151,6 +152,8 @@ export async function uploadIntoDirectory(client: AiwsClient, workspaceId: strin
     const position = await geo
     signal?.throwIfAborted()
     control.saving?.()
+    if (begun.mode === 'ndm') await control.arrived?.()
+    signal?.throwIfAborted()
     const done = unwrap(await client.assetFinishUpload(ws, begun.ticket, position ? { ...control.link as Record<string, Json>, geo: position } : control.link))
     return await confirmDirectoryUpload(client, workspaceId, entityId, done, file, signal)
   } finally { ndm.releaseImportSession(snapshot.sessionId) }

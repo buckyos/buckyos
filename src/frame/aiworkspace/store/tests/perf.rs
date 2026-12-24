@@ -524,6 +524,24 @@ fn kernel_history_growth() {
         ok(&mut ws, &alice(), json!([{ "op": "dir.set_member", "entity_id": "dir", "name": format!("IMG_{k:05}.jpg"), "member": { "kind": "file", "object_id": object }, "expect": { "rev": 0 } }]));
     }
     println!("400 files into one directory, a commit each         {:>9.1} ms   history +{:.1} MiB", ms(t), history_bytes(&ws) - before);
+    for together in [10, 100] {
+        let id = format!("dir{together}");
+        ok(&mut ws, &alice(), json!([{ "op": "entity.create", "entity_id": id, "type_id": "buckyos.dir", "parent_id": "data", "order_key": "s", "payload": { "members": {} } }]));
+        let (before, t) = (history_bytes(&ws), Instant::now());
+        for first in (0..400).step_by(together) {
+            let files = (first..first + together)
+                .map(|k| aiworkspace_store::directory::DirUpload {
+                    name: format!("IMG_{k:05}.jpg"),
+                    object_id: ws.stage_asset(&alice(), format!("file {k}").as_bytes()).unwrap()["object_id"].as_str().unwrap().into(),
+                    link: None,
+                })
+                .collect();
+            for added in ws.finish_dir_uploads(&alice(), &id, files, (1 << 20, 1 << 20)).unwrap() {
+                added.unwrap();
+            }
+        }
+        println!("  {together:>3} files a commit                                {:>9.1} ms   history +{:.1} MiB", ms(t), history_bytes(&ws) - before);
+    }
 }
 
 #[test]

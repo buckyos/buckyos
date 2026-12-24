@@ -53,7 +53,7 @@ pub enum CallerClass {
 
 /// The identity the service runtime verified. Nothing a client writes into a
 /// request body is ever used as identity.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Caller {
     pub principal: String,
     pub app_id: Option<String>,

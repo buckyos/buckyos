@@ -7,7 +7,7 @@
 use crate::{bearer, blocking, http_error, s, AppState, HTTP_PATH};
 use aiworkspace_core::value::format_utc_ms;
 use aiworkspace_core::{Code, WsError, WsResult};
-use aiworkspace_store::directory::DirView;
+use aiworkspace_store::directory::{DirUpload, DirView};
 use aiworkspace_store::workspace::random_id;
 use aiworkspace_store::{Caller, CallerClass};
 use axum::body::Body;
@@ -35,6 +35,8 @@ const EDGES: [u64; 4] = [320, 640, 1280, 2048];
 const RENDITION_WAIT: Duration = Duration::from_secs(20);
 /// Unrated counts as this in a total (Q17: 0–5, 3 by default).
 const DEFAULT_RATING: u64 = 3;
+/// How many uploaded files one Commit adds to a directory.
+const MAX_FILES_A_COMMIT: usize = 100;
 /// What the caches of file facts hold before they start over.
 const CACHE_MAX: usize = 50_000;
 
@@ -42,6 +44,8 @@ const CACHE_MAX: usize = 50_000;
 #[derive(Default)]
 pub struct DirState {
     uploads: Mutex<HashMap<String, Pending>>,
+    /// Files waiting to be written into a directory (`(workspace, entity)`), while a Commit into it is under way.
+    arrived: Mutex<HashMap<(String, String), Vec<Arrived>>>,
     mounted_commit: tokio::sync::Mutex<()>,
     pub(crate) ratings: Mutex<HashMap<String, tokio::sync::watch::Sender<VecDeque<(u64, Value)>>>>,
     /// `geo` / `captured_at` of a FileObject, by object id (they never change).
@@ -757,6 +761,122 @@ pub async fn begin_upload(state: &Arc<AppState>, p: &Value, caller: &Caller) -> 
                "expires_at": format_utc_ms(claims.exp) }))
 }
 
+/// A file that arrived whole, to be written into its directory.
+struct Arrived {
+    caller: Caller,
+    claims: Ticket,
+    root: String,
+    size: u64,
+    link: Option<Value>,
+    answer: tokio::sync::oneshot::Sender<WsResult<Value>>,
+}
+
+/// Every Commit writes the whole directory into the history, so the files that arrive while one is being written go
+/// together in the next (内核性能 H3): nobody waits for a file to come, and the answer is each file's own.
+async fn write_with_others(state: &Arc<AppState>, caller: &Caller, claims: Ticket, root: String, size: u64, link: Option<Value>) -> WsResult<Value> {
+    let (answer, answered) = tokio::sync::oneshot::channel();
+    let directory = (claims.ws.clone(), claims.entity.clone());
+    let writing = {
+        let mut arrived = state.directory.arrived.lock().unwrap();
+        let writing = arrived.contains_key(&directory);
+        arrived.entry(directory.clone()).or_default().push(Arrived { caller: caller.clone(), claims, root, size, link, answer });
+        writing
+    };
+    if !writing {
+        tokio::spawn(write_arrived(state.clone(), directory));
+    }
+    answered.await.map_err(|_| WsError::io("the directory was not written"))?
+}
+
+async fn write_arrived(state: Arc<AppState>, directory: (String, String)) {
+    loop {
+        let files = {
+            let mut arrived = state.directory.arrived.lock().unwrap();
+            let waiting = arrived.remove(&directory).unwrap_or_default();
+            let Some(caller) = waiting.first().map(|f| f.caller.clone()) else { return };
+            let (mut files, mut rest) = (Vec::new(), Vec::new());
+            for f in waiting {
+                if files.len() < MAX_FILES_A_COMMIT && f.caller == caller { files.push(f) } else { rest.push(f) }
+            }
+            // the entry says a writer is at work, also when nobody waits
+            arrived.insert(directory.clone(), rest);
+            files
+        };
+        let (st, ws) = (state.clone(), directory.0.clone());
+        let written = blocking(move || {
+            let answers = st.with_ws(&ws, |w| {
+                Ok(match add_files(&st, w, &files) {
+                    Err(_) if files.len() > 1 => files.iter().map(|f| add_files(&st, w, std::slice::from_ref(f)).and_then(|mut a| a.remove(0))).collect(),
+                    Err(e) => vec![Err(e)],
+                    Ok(answers) => answers,
+                })
+            });
+            let answers = answers.unwrap_or_else(|e| files.iter().map(|_| Err(e.clone())).collect::<Vec<_>>());
+            for (f, a) in files.into_iter().zip(answers) {
+                let _ = f.answer.send(a);
+            }
+            Ok(())
+        });
+        if let Err(e) = written.await {
+            log::error!("uploads into {}/{}: {e}", directory.0, directory.1);
+        }
+    }
+}
+
+/// `files` (of one caller, for one directory) added in one Commit: each file's own answer, or `Err` when none was added.
+fn add_files(state: &AppState, w: &mut aiworkspace_store::Workspace, files: &[Arrived]) -> WsResult<Vec<WsResult<Value>>> {
+    let (caller, entity) = (&files[0].caller, &files[0].claims.entity);
+    let mut view = w.dir_view(caller, entity)?;
+    if view.mount.is_some() {
+        return Err(WsError::invalid_op("directory was mounted during upload"));
+    }
+    let mut adding = Vec::new();
+    // `None`: it goes into the Commit
+    let mut answers: Vec<Option<WsResult<Value>>> = Vec::new();
+    for f in files {
+        let facts = file_facts(state, &f.root);
+        let name = view.check_upload(caller, &f.claims.name, f.claims.replace).and_then(|_| {
+            if let Some(existing) = duplicate(state, &view.members, &f.root, facts["content"].as_str(), f.size) {
+                return Ok(Err(existing));
+            }
+            if f.claims.replace { Ok(Ok(f.claims.name.clone())) } else { free_name(&view.members, &f.claims.name).map(Ok) }
+        });
+        let name = match name {
+            Ok(Ok(name)) => name,
+            Ok(Err(existing)) => {
+                answers.push(Some(Ok(existing)));
+                continue;
+            }
+            Err(e) => {
+                answers.push(Some(Err(e)));
+                continue;
+            }
+        };
+        let link = f.link.clone().map(|mut l| {
+            if !facts["geo"].is_null() {
+                if let Some(o) = l.as_object_mut() { o.remove("geo"); }
+            }
+            l
+        }).filter(|l| l != &json!({}));
+        view.members.insert(name.clone(), json!({ "kind": "file", "object_id": f.root, "size": f.size }));
+        adding.push(DirUpload { name, object_id: f.root.clone(), link });
+        answers.push(None);
+    }
+    let names: Vec<String> = adding.iter().map(|f| f.name.clone()).collect();
+    let added = w.finish_dir_uploads(caller, entity, adding, (state.limits.max_asset_bytes, state.limits.max_media_bytes))?;
+    let failed: HashMap<&str, WsError> = names.iter().zip(&added).filter_map(|(n, a)| Some((n.as_str(), a.as_ref().err()?.clone()))).collect();
+    let mut added = added.iter().cloned();
+    Ok(answers
+        .into_iter()
+        .map(|a| match a {
+            // the same file as one of this Commit that was not added after all
+            Some(Ok(v)) if v["already"].as_str().is_some_and(|n| failed.contains_key(n)) => Err(failed[v["already"].as_str().unwrap()].clone()),
+            Some(a) => a,
+            None => added.next().expect("an answer per file"),
+        })
+        .collect())
+}
+
 pub async fn finish_upload(state: &Arc<AppState>, p: &Value, caller: &Caller) -> WsResult<Value> {
     let ticket = s(p, "ticket")?;
     let claims = redeem(state, ticket).await?;
@@ -767,23 +887,8 @@ pub async fn finish_upload(state: &Arc<AppState>, p: &Value, caller: &Caller) ->
         None => {
             let root = state.directory.uploads.lock().unwrap().get(&claims.nonce).and_then(|p| p.root.clone());
             let (root, size) = root.ok_or_else(|| WsError::invalid_op("the upload is not finished: nothing was registered with this ticket"))?;
-            let (st, c, ws) = (state.clone(), caller.clone(), claims.ws.clone());
-            let (max, media) = (state.limits.max_asset_bytes, state.limits.max_media_bytes);
             let link = p.get("link").cloned();
-            blocking(move || st.with_ws(&ws, |w| {
-                let v = w.dir_for_upload(&c, &claims.entity, &claims.name, claims.replace)?;
-                if v.mount.is_some() { return Err(WsError::invalid_op("directory was mounted during upload")); }
-                let facts = file_facts(&st, &root);
-                if let Some(existing) = duplicate(&st,&v.members,&root,facts["content"].as_str(),size) { return Ok(existing); }
-                let name = if claims.replace { claims.name } else { free_name(&v.members, &claims.name)? };
-                let link = link.map(|mut l| {
-                    if !facts["geo"].is_null() {
-                        if let Some(o) = l.as_object_mut() { o.remove("geo"); }
-                    }
-                    l
-                }).filter(|l| l != &json!({}));
-                w.finish_dir_upload(&c,&claims.entity,&name,&root,(max,media),link)
-            })).await
+            write_with_others(state, caller, claims, root, size, link).await
         }
         Some(w) => {
             let _guard = state.directory.mounted_commit.lock().await;

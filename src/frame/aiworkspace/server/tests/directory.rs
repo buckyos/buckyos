@@ -53,6 +53,14 @@ async fn tus_create(srv: &Srv, endpoint: &str, chunk: &str, len: usize) -> (u16,
 
 /// Everything a browser does for one file: begin, the chunk by tus, finalize, finish. → `asset.finish_upload`'s answer.
 async fn upload(srv: &Srv, token: &str, entity: &str, name: &str, data: &[u8], meta: Value) -> Value {
+    let (ticket, fid) = send(srv, token, entity, name, data, meta).await;
+    let staged = ok_as(srv, token, "asset.finish_upload", json!({ "ticket": ticket })).await;
+    assert_eq!(staged["object_id"], fid, "{staged}");
+    staged
+}
+
+/// One file sent, not finished yet: its ticket and object id.
+async fn send(srv: &Srv, token: &str, entity: &str, name: &str, data: &[u8], meta: Value) -> (Value, String) {
     let begun = ok_as(srv, token, "asset.begin_upload", json!({ "entity_id": entity, "name": name, "size": data.len(), "media_type": "image/jpeg" })).await;
     assert_eq!(begun["ok"], true, "{begun}");
     assert_eq!(begun["mode"], "ndm");
@@ -66,9 +74,7 @@ async fn upload(srv: &Srv, token: &str, entity: &str, name: &str, data: &[u8], m
     assert_eq!(r.headers()["ndm-chunk-status"], "completed");
     let r = srv.http.post(format!("{endpoint}/ndm/v1/import/finalize")).json(&json!({ "objects": [{ "obj_id": fid, "obj_data": text }], "roots": [fid] })).send().await.unwrap();
     assert_eq!(r.status().as_u16(), 200, "finalize: {}", r.text().await.unwrap());
-    let staged = ok_as(srv, token, "asset.finish_upload", json!({ "ticket": begun["ticket"] })).await;
-    assert_eq!(staged["object_id"], fid, "{staged}");
-    staged
+    (begun["ticket"].clone(), fid)
 }
 
 /// alice's Workspace with the directory `photos`; bob a companion with `read / append / comment / export` on it.
@@ -120,6 +126,50 @@ fn a_companion_uploads_through_the_workspace_and_is_recorded() {
         let _theirs = upload(&srv, "tok-alice", "photos", "ginkaku.jpg", b"silver pavilion", json!({})).await;
         let r = srv.call_as("tok-bob", "asset.begin_upload", json!({ "entity_id": "photos", "name": "ginkaku.jpg", "size": 10, "replace":true })).await;
         assert_eq!(r["result"]["error"]["code"], "PERMISSION_DENIED", "{r}");
+    })
+}
+
+/// 内核性能 H3: files that arrive while the directory is being written go together in the next Commit; each request has
+/// its own answer, and a file that cannot be added keeps none of the others out.
+#[test]
+fn files_that_arrive_together_share_commits_and_not_their_failures() {
+    run_test(|| async move {
+        let mut srv = Srv::start_with(tempfile::tempdir().unwrap(), model(), tokens()).await;
+        trip(&mut srv, json!({})).await;
+        let head = |v: Value| v["head_seq"].as_u64().unwrap();
+        let mut sent = Vec::new();
+        for i in 0..24 {
+            sent.push(send(&srv, "tok-bob", "photos", &format!("IMG_{i:02}.jpg"), format!("photo {i}").as_bytes(), json!({})).await);
+        }
+        let before = head(ok_as(&srv, "tok-alice", "ws.get_info", json!({})).await);
+        let answers = futures_util::future::join_all(sent.iter().map(|(ticket, _)| ok_as(&srv, "tok-bob", "asset.finish_upload", json!({ "ticket": ticket })))).await;
+        for (i, (a, (_, fid))) in answers.iter().zip(&sent).enumerate() {
+            assert_eq!((a["ok"].as_bool(), a["name"].as_str(), a["object_id"].as_str()), (Some(true), Some(format!("IMG_{i:02}.jpg").as_str()), Some(fid.as_str())), "{a}");
+        }
+        let after = head(ok_as(&srv, "tok-alice", "ws.get_info", json!({})).await);
+        assert!(after - before < 24, "{} Commits for 24 files", after - before);
+        let listed = ok_as(&srv, "tok-bob", "dir.list", json!({ "entity_id": "photos" })).await;
+        assert_eq!(listed["members"].as_object().unwrap().len(), 24);
+        assert!(listed["members"].as_object().unwrap().values().all(|m| m["added_by"] == "bob"), "{listed}");
+
+        // together: a link to a record that is not there, the same picture twice, one name twice, somebody else's file
+        let bad = send(&srv, "tok-bob", "photos", "bad.jpg", b"bad link", json!({})).await.0;
+        let mut finish = Vec::new();
+        for (token, name, data) in [("tok-bob", "twin-a.jpg", "twin"), ("tok-bob", "twin-b.jpg", "twin"), ("tok-bob", "same.jpg", "one"), ("tok-bob", "same.jpg", "two"), ("tok-alice", "hers.jpg", "hers")] {
+            finish.push((token, json!({ "ticket": send(&srv, token, "photos", name, data.as_bytes(), json!({ "of": name })).await.0 })));
+        }
+        finish.insert(2, ("tok-bob", json!({ "ticket": bad, "link": { "place": { "entity_id": "nowhere", "selector": { "kind": "table_record", "record_id": "r1" } } } })));
+        let answers = futures_util::future::join_all(finish.iter().map(|(token, params)| srv.call_as(token, "asset.finish_upload", params.clone()))).await;
+        let answers: Vec<&Value> = answers.iter().map(|a| &a["result"]).collect();
+        assert_eq!(answers.iter().map(|a| a["ok"] == true).collect::<Vec<_>>(), [true, true, false, true, true, true], "{answers:?}");
+        assert_eq!(answers[..2].iter().filter(|a| a.get("already").is_some()).count(), 1, "{answers:?}");
+        let mut names = vec![answers[3]["name"].as_str().unwrap(), answers[4]["name"].as_str().unwrap()];
+        names.sort();
+        assert_eq!(names, ["same (2).jpg", "same.jpg"]);
+        let listed = ok_as(&srv, "tok-bob", "dir.list", json!({ "entity_id": "photos" })).await;
+        let members = listed["members"].as_object().unwrap();
+        assert_eq!(members.len(), 28, "{listed}");
+        assert_eq!((members["hers.jpg"]["added_by"].as_str(), members["same.jpg"]["added_by"].as_str()), (Some("alice"), Some("bob")));
     })
 }
 

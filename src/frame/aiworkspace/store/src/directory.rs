@@ -63,6 +63,27 @@ impl DirView {
     pub fn may_change(&self, caller: &Caller, name: &str) -> bool {
         self.can_update || (self.can_append && self.added_by(name).as_deref() == Some(caller.principal.as_str()))
     }
+
+    /// Whether `caller` may add `name`: `append` (or `update`), and replacing what holds the name now is the caller's to
+    /// do (§3.1).
+    pub fn check_upload(&self, caller: &Caller, name: &str, replace: bool) -> WsResult<()> {
+        aiworkspace_core::types::check_member_name(name)?;
+        if !self.can_append {
+            return Err(WsError::denied(format!("adding files to {} needs append", self.entity_id)));
+        }
+        let taken = self.members.contains_key(name) || self.mount_uploads.contains_key(name);
+        if replace && taken && !self.may_change(caller, name) {
+            return Err(WsError::denied(format!("{name} was added by someone else: replacing it needs update")).with_data(json!({ "name": name })));
+        }
+        Ok(())
+    }
+}
+
+/// An uploaded FileObject to add to a directory under `name`.
+pub struct DirUpload {
+    pub name: String,
+    pub object_id: String,
+    pub link: Option<Value>,
 }
 
 impl Workspace {
@@ -150,18 +171,10 @@ impl Workspace {
         Ok(self.asset_info(object_id)?.ok_or("gone"))
     }
 
-    /// The directory `caller` adds `name` to: `append` (or `update`) on it, and replacing what holds the name now is the
-    /// caller's to do (§3.1).
+    /// The directory `caller` adds `name` to ([`DirView::check_upload`]).
     pub fn dir_for_upload(&self, caller: &Caller, entity_id: &str, name: &str, replace: bool) -> WsResult<DirView> {
-        aiworkspace_core::types::check_member_name(name)?;
         let view = self.dir_view(caller, entity_id)?;
-        if !view.can_append {
-            return Err(WsError::denied(format!("adding files to {entity_id} needs append")));
-        }
-        let taken = view.members.contains_key(name) || view.mount_uploads.contains_key(name);
-        if replace && taken && !view.may_change(caller, name) {
-            return Err(WsError::denied(format!("{name} was added by someone else: replacing it needs update")).with_data(json!({ "name": name })));
-        }
+        view.check_upload(caller, name, replace)?;
         Ok(view)
     }
 
@@ -178,13 +191,29 @@ impl Workspace {
         Ok(out)
     }
 
-    pub fn finish_dir_upload(&mut self, caller: &Caller, entity: &str, name: &str, root: &str, limits: (u64, u64), link: Option<Value>) -> WsResult<Value> {
-        let rev = self.ctx(&self.now()).entity(entity)?.ok_or_else(|| WsError::not_found("directory missing"))?.key_rev(&format!("m:{name}"));
-        let mut staged = self.stage_upload(caller, root, limits.0, limits.1)?;
-        let mut operations = vec![json!({"op":"dir.set_member", "entity_id":entity, "name":name,
-            "member":{"kind":"file","object_id":root}, "expect":{"rev":rev}})];
-        if let Some(link) = link {
-            operations.push(json!({"op":"dir.link","entity_id":entity,"name":name,"link":link,"expect":{"rev":self.head_seq + 1}}));
+    /// Uploaded files as members of a directory, in one Commit (内核性能 H3): one answer each, a file that cannot be
+    /// staged leaving the others alone. `Err` when the Commit was refused: none was added.
+    pub fn finish_dir_uploads(&mut self, caller: &Caller, entity: &str, files: Vec<DirUpload>, limits: (u64, u64)) -> WsResult<Vec<WsResult<Value>>> {
+        let before = self.ctx(&self.now()).entity(entity)?.ok_or_else(|| WsError::not_found("directory missing"))?;
+        let (mut operations, mut answers) = (Vec::new(), Vec::new());
+        for file in files {
+            let mut staged = match self.stage_upload(caller, &file.object_id, limits.0, limits.1) {
+                Ok(staged) => staged,
+                Err(e) => {
+                    answers.push(Err(e));
+                    continue;
+                }
+            };
+            operations.push(json!({"op":"dir.set_member", "entity_id":entity, "name":file.name,
+                "member":{"kind":"file","object_id":file.object_id}, "expect":{"rev":before.key_rev(&format!("m:{}", file.name))}}));
+            if let Some(link) = file.link {
+                operations.push(json!({"op":"dir.link","entity_id":entity,"name":file.name,"link":link,"expect":{"rev":self.head_seq + 1}}));
+            }
+            staged["name"] = json!(file.name);
+            answers.push(Ok(staged));
+        }
+        if operations.is_empty() {
+            return Ok(answers);
         }
         let req = json!({"protocol_version":PROTOCOL_VERSION,"workspace_id":self.workspace_id,"epoch":self.epoch,
             "idempotency_key":crate::workspace::random_id("upload"),"operations":operations});
@@ -192,8 +221,7 @@ impl Workspace {
         if r["status"] != "accepted" {
             return Err(WsError::invalid_op("could not add file to directory").with_data(r));
         }
-        staged["name"] = json!(name);
-        Ok(staged)
+        Ok(answers)
     }
 
     /// Record (or forget, `by: None`) who added `name` to a mounted directory; `rename` moves a record to a new name.
