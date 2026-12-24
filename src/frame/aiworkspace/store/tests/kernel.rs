@@ -566,6 +566,24 @@ fn a_commit_without_its_row_delta_is_refused() {
     assert!(e.detail.contains(buckyos_api::completed_install::PRE_RELEASE_DATA_HINT), "{e}");
 }
 
+/// Only an unknown format is answered with the advice to remove all data: a file that cannot be opened says nothing
+/// about the data (内核性能 Q4: running out of open files did).
+#[test]
+fn a_database_that_cannot_be_opened_is_not_called_incompatible() {
+    let env = env();
+    let id = project(&env);
+    let dir = env.svc.workspace(&id).unwrap().lock().unwrap().dir.clone();
+    env.svc.close(&id);
+    let wal = dir.join("doc.sqlite-wal");
+    std::fs::create_dir(&wal).unwrap();
+    let e = env.svc.workspace(&id).err().unwrap();
+    assert_eq!(e.code.as_str(), "STORAGE_IO_ERROR");
+    assert!(e.detail.contains("unable to open database file"), "{e}");
+    assert!(!e.detail.contains(buckyos_api::completed_install::PRE_RELEASE_DATA_HINT), "{e}");
+    std::fs::remove_dir(&wal).unwrap();
+    assert!(env.svc.workspace(&id).is_ok());
+}
+
 /// The control library reads only the version it creates: a library of format 1 is refused and left as it was.
 #[test]
 fn a_library_of_another_version_is_refused_and_left_alone() {

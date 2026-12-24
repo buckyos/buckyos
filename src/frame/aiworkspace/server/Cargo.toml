@@ -49,6 +49,9 @@ opus = "0.4"
 # generated pictures are cropped to the aspect the macro asked for on import
 image = { version = "0.25.5", default-features = false, features = ["jpeg", "png", "webp"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tempfile = { workspace = true }
 tokio-tungstenite = { workspace = true }

@@ -1784,6 +1784,9 @@ This Desktop release uses `workspace_meta.storage_schema_version = 8` and `forma
 `doc.sqlite`. Its paired `local.sqlite` and the service's sessions, users and library databases each carry
 `PRAGMA user_version = 1`. Opening an existing workspace requires its explicit current versions.
 
+A Workspace that was read stays open, with 6–7 files; the service raises its soft limit of open files to the hard one
+when it starts (Linux, macOS).
+
 One writer per Workspace (a mutex around its connections); a Commit is planned on an overlay,
 checked, and written in one SQLite transaction together with its history row, which is also the
 idempotency record and the change stream.

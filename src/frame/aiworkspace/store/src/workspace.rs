@@ -644,8 +644,10 @@ pub fn validate_workspace_storage(doc: &Connection, local: &Connection) -> WsRes
 
 /// [`validate_workspace_storage`] as the service answers it.
 pub(crate) fn require_workspace_storage(doc: &Connection, local: &Connection) -> WsResult<()> {
-    validate_workspace_storage(doc, local)
-        .map_err(|e| WsError::new(e.code, format!("{}. {}", e.detail, buckyos_api::completed_install::PRE_RELEASE_DATA_HINT)))
+    validate_workspace_storage(doc, local).map_err(|e| match e.code {
+        Code::UnsupportedVersion => WsError::new(e.code, format!("{}. {}", e.detail, buckyos_api::completed_install::PRE_RELEASE_DATA_HINT)),
+        _ => e,
+    })
 }
 
 impl Workspace {

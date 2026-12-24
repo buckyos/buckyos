@@ -247,8 +247,40 @@ async fn open_objects(objects: Objects, data_dir: &std::path::Path) -> Result<(A
     }
 }
 
+/// Every Workspace that was read stays open with 6–7 files, and a service starts with a soft limit of 1024 (systemd) or
+/// 256 (launchd) open files: take what the hard limit allows.
+#[cfg(unix)]
+fn raise_open_files_limit() {
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+        log::warn!("open files limit unknown: {}", std::io::Error::last_os_error());
+        return;
+    }
+    let before = limit.rlim_cur;
+    limit.rlim_cur = limit.rlim_max;
+    // macOS refuses a soft limit above what one process may open, also when the hard limit is "unlimited"
+    #[cfg(target_os = "macos")]
+    {
+        let mut most: libc::c_int = 0;
+        let mut size = std::mem::size_of_val(&most);
+        let asked = unsafe { libc::sysctlbyname(c"kern.maxfilesperproc".as_ptr(), (&mut most as *mut libc::c_int).cast(), &mut size, std::ptr::null_mut(), 0) };
+        let most = if asked == 0 && most > 0 { most as libc::rlim_t } else { 10240 };
+        limit.rlim_cur = limit.rlim_max.min(most);
+    }
+    if limit.rlim_cur <= before {
+        return;
+    }
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) } == 0 {
+        log::info!("open files limit raised from {before} to {}", limit.rlim_cur);
+    } else {
+        log::warn!("open files limit stays at {before}: {}", std::io::Error::last_os_error());
+    }
+}
+
 async fn run(data_dir: PathBuf, listen: String, auth: Arc<dyn Authenticator>, limits: Limits, fixtures: bool,
              wake: Option<tokio::sync::mpsc::UnboundedSender<Wake>>, wish: WishConfig, objects: Objects) {
+    #[cfg(unix)]
+    raise_open_files_limit();
     let (objects, gateway) = match open_objects(objects, &data_dir).await {
         Ok(o) => o,
         Err(e) => {
