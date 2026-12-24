@@ -37,7 +37,11 @@ canvas、不连 LibreOffice：裁剪保留整图、图表 / EMF 等成占位框�
 出片。数据模型、时间线和出片清单与 Desktop 共用模块 `src/frame/aiworkspace/video-edit/`（deno.json 里的 `@video/`，随命令放在
 `vendor/frame/aiworkspace/`）。截图、切段和剪片都是 Workflow 的系统定义（`media.shots`、`media.speech`、`media.piece`、
 `media.montage`），容器里不跑 ffmpeg；看图经 AICC `helperLlmChat`。每一步先看做过没有，中断后重跑同一个 verb 接着做。
-手册是 `cmd_skills/video_edit`，参数见 `video_edit --help`。测试：`deno test -A lib/video_edit`（要先 `cargo build -p aiworkspace
+
+台本里只写配乐的要求，点出片才产生音乐。先用 `llm.compose` 写乐谱，在本地演奏成 WAV；没有作曲模型时用 `audio.music`。乐谱格式、校验和
+渲染器在 `lib/music/`：纯计算、离线，同一份乐谱得到同样的字节。改了合成结果要加 `RENDERER_VERSION`，已有的声音不重做。乐谱、声音和模型任务都
+记在 `vs-jobs.tasks`，下订单只发生一次。
+手册是 `cmd_skills/video_edit`，参数见 `video_edit --help`。测试：`deno test -A lib/video_edit lib/music`（要先 `cargo build -p aiworkspace
 -p nfs_server`，用真实的工作区服务，Workflow 和模型是替身）。
 
 ## 向用户提问 `ask_user`

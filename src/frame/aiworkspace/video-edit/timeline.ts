@@ -2,10 +2,11 @@
  * (notepads/smart-video-editing-todo.md §3.1). The renderer (Workflow `media.montage`) computes the same; what a person
  * reads, what is rendered and what a viewer's page shows all come from here. */
 
-import { isMs, type Anchor, type EventLink, type Problem, type Shot, type Story, type Track } from './model.ts'
+import { isMs, SILENT_DB, type Anchor, type EventLink, type Problem, type Quiet, type Shot, type Story, type Track } from './model.ts'
 
 export interface Placed { shot: string; start_ms: number; end_ms: number }
-export interface PlacedTrack { track: string; start_ms: number; end_ms: number }
+export interface PlacedQuiet { start_ms: number; end_ms: number; gain_db: number }
+export interface PlacedTrack { track: string; start_ms: number; end_ms: number; quiet?: PlacedQuiet[] }
 export interface PlacedEvent { event: string; start_ms: number; end_ms: number }
 export interface Timeline { duration_ms: number; shots: Placed[]; tracks: PlacedTrack[]; events: PlacedEvent[] }
 
@@ -45,7 +46,20 @@ export function anchorTime(anchor: Anchor, placed: readonly Placed[]): number | 
 export function placeTrack(track: Track, placed: readonly Placed[], duration: number): PlacedTrack | null {
   const start = anchorTime(track.from, placed)
   const end = track.to ? anchorTime(track.to, placed) : duration
-  return start === null || end === null || end <= start ? null : { track: track.id, start_ms: start, end_ms: Math.min(end, duration) }
+  if (start === null || end === null || end <= start) return null
+  const within = { start_ms: start, end_ms: Math.min(end, duration) }
+  const quiet = (track.quiet ?? []).flatMap((q) => placeQuiet(q, placed, within) ?? []).sort((a, b) => a.start_ms - b.start_ms)
+  return { track: track.id, ...within, ...(quiet.length ? { quiet } : {}) }
+}
+
+/** The part of a quiet place that lies in the track; none when its shot is gone or was cut before it. */
+function placeQuiet(q: Quiet, placed: readonly Placed[], track: { start_ms: number; end_ms: number }): PlacedQuiet | null {
+  const at = placed.find((p) => p.shot === q.shot)
+  if (!at) return null
+  const start = at.start_ms + q.offset_ms
+  const start_ms = Math.max(track.start_ms, start)
+  const end_ms = Math.min(track.end_ms, at.end_ms, q.length_ms === undefined ? at.end_ms : start + q.length_ms)
+  return end_ms > start_ms ? { start_ms, end_ms, gain_db: q.gain_db } : null
 }
 
 export function placeEvent(event: EventLink, placed: readonly Placed[]): PlacedEvent | null {
@@ -108,6 +122,10 @@ export function problemsOf(story: Pick<Story, 'shots' | 'tracks' | 'events' | 'l
     for (const at of [track.from, ...(track.to ? [track.to] : [])]) {
       if ('shot' in at ? !ids.has(at.shot) : !isMs(at.at_ms)) say('anchor_missing', 'shot' in at ? `the track is tied to ${at.shot}, which is no longer in the story` : 'the track is tied to no moment')
       else if (anchorTime(at, placed) === null) say('anchor_outside', 'the track is tied to a moment its shot no longer has')
+    }
+    for (const q of track.quiet ?? []) {
+      if (!isMs(q.offset_ms) || (q.length_ms !== undefined && !isMs(q.length_ms))) say('bad_time', 'times are whole milliseconds from 0')
+      if (!(q.gain_db >= SILENT_DB && q.gain_db < 0)) say('bad_quiet', `a quiet place lowers the track by up to ${-SILENT_DB} dB, not ${q.gain_db}`)
     }
     const at = placeTrack(track, placed, duration)
     if (!at) continue

@@ -21,7 +21,7 @@ export const FALLBACK_LLM = 'llm.fallback'
 export const USECASES = [
   'decision',
   'llm.chat', 'llm.plan', 'llm.code', 'llm.write', 'llm.find', 'llm.research', 'llm.explore',
-  'llm.translate', 'llm.summarize', 'llm.swift', 'llm.vision', 'llm.media',
+  'llm.translate', 'llm.summarize', 'llm.swift', 'llm.vision', 'llm.media', 'llm.compose',
   'embedding.text', 'embedding.multimodal', 'rerank',
   'image.txt2img', 'image.img2img', 'image.inpaint', 'image.upscale', 'image.bg_remove',
   'vision.ocr', 'vision.caption', 'vision.detect', 'vision.segment',
@@ -156,7 +156,7 @@ export interface UsecaseCoverageChange {
   essential?: boolean
 }
 
-/** Hard requirements of a usecase (`min_line` of its logical definition) that the model picker checks. */
+/** Hard requirements of a usecase (`min_line` and `only_models` of its logical definition) that the model picker checks. */
 export interface UsecaseRequirement {
   streaming?: boolean
   tool_call?: boolean
@@ -164,6 +164,8 @@ export interface UsecaseRequirement {
   web_search?: boolean
   vision?: boolean
   min_context_tokens?: number
+  /** No other model can serve it, whatever it is capable of. */
+  only_models?: { model_driver_id: string; origin_model_id: string }[]
 }
 
 /** An App or Agent a routing group can be bound to (an Agent's app id is its agent id). */
@@ -276,6 +278,8 @@ export function modelFits(model: ModelMetadata, apiType: string, requirement: Us
   if (requirement.web_search && !capabilities.web_search) return false
   if (requirement.vision && !capabilities.vision) return false
   if (requirement.min_context_tokens && (capabilities.max_context_tokens ?? 0) < requirement.min_context_tokens) return false
+  if (requirement.only_models && !requirement.only_models.some((only) => only.model_driver_id === model.model_driver
+    && only.origin_model_id === (model.provider_actual_model_id ?? model.provider_model_id))) return false
   return true
 }
 
@@ -325,10 +329,9 @@ export function modelChoices(models: ModelMetadata[], apiType: string, requireme
     || a.name.localeCompare(b.name, undefined, { numeric: true }) || a.provider.localeCompare(b.provider))
 }
 
-/** `min_line` of a logical definition as the picker checks it. */
-export function toUsecaseRequirement(value: unknown): UsecaseRequirement {
-  if (!value || typeof value !== 'object') return {}
-  const raw = value as Record<string, unknown>
+/** `min_line` and `only_models` of a logical definition as the picker checks them. */
+export function toUsecaseRequirement(value: unknown, onlyModels?: unknown): UsecaseRequirement {
+  const raw = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>
   const flag = (key: string) => (raw[key] === true ? { [key]: true } : {})
   return {
     ...flag('streaming'),
@@ -337,5 +340,6 @@ export function toUsecaseRequirement(value: unknown): UsecaseRequirement {
     ...flag('web_search'),
     ...flag('vision'),
     ...(typeof raw.min_context_tokens === 'number' ? { min_context_tokens: raw.min_context_tokens } : {}),
+    ...(Array.isArray(onlyModels) ? { only_models: onlyModels as UsecaseRequirement['only_models'] } : {}),
   }
 }

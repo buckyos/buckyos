@@ -45,6 +45,7 @@ type Recorder = (level: 'info' | 'warning', kind: string, message: string, detai
 /** Requirements of the mock catalog's usecases; no mock model has the context `llm.vision` asks for. */
 export const MOCK_USECASE_REQUIREMENTS: Record<string, UsecaseRequirement> = {
   'llm.vision': { vision: true, min_context_tokens: 300000 },
+  'llm.compose': { json_schema: true, only_models: [{ model_driver_id: 'openai', origin_model_id: 'gpt-6.3-astra' }] },
 }
 
 /** The essential usecases of the preinstalled default logical tree (`essential` there); the service reports them on
@@ -62,7 +63,7 @@ const essential = (usecase: string) => (MOCK_ESSENTIAL_USECASES.has(usecase) ? {
 
 /** The scheduler profiles of the preinstalled default logical tree other than `balanced`. */
 const TREE_PROFILES: Record<string, SchedulerProfile> = {
-  'llm.plan': 'quality_first', 'llm.research': 'quality_first',
+  'llm.plan': 'quality_first', 'llm.research': 'quality_first', 'llm.compose': 'quality_first',
   'llm.find': 'latency_first', 'llm.swift': 'latency_first',
   'embedding.text': 'latency_first', 'embedding.multimodal': 'latency_first', rerank: 'latency_first',
   'image.txt2img': 'quality_first', 'image.img2img': 'quality_first', 'image.inpaint': 'quality_first', 'image.upscale': 'quality_first',

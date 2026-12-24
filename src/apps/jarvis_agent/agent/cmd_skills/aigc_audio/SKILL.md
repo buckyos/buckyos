@@ -1,6 +1,6 @@
 ---
 name: aigc_audio
-description: Produce audio through the zone's AI models — read text aloud (text to speech), generate music, clean up a recording — then check that the file plays and hand it over; transcription is a side tool.
+description: Produce audio through the zone's AI models — read text aloud (text to speech), generate music (sound from a music model, not a score), clean up a recording — then check that the file plays and hand it over; transcription is a side tool.
 requires: the standard buckyos-agent commands on PATH (text_to_speech, voice, gen_music, enhance_audio, speech_to_text, resume_aicc_task) and an AICC provider that serves the audio method; results are kept in the Agent's `artifacts` bucket, which only read_write Agents may write; local conversion, assembly and media inspection need the tools named in those steps
 commands: ffmpeg, ffprobe
 ---
@@ -18,7 +18,7 @@ Run in the selected workspace. The AICC commands work on the private runtime and
 - For a script use `text_to_speech "$(cat script.txt)" out/voice --lang en-US`. Gemini TTS wraps raw 24 kHz mono PCM as WAV even if you ask for an `.mp3` filename. Read the delivered path. Voice, pace and format support vary by model.
 - When the user's own voice is wanted, add `--voice-ref vref_…`. `voice list` shows the user's voices; never invent a reference. Only the local model it was registered on speaks it: if that model is not running the command fails rather than using another voice, so report the error instead of retrying without the reference.
 - To register a voice, use a recording of the user that they gave you for this, at most 30 seconds: `voice create rec.m4a --text '<the exact words spoken>' --name 'My voice'`. The text must be word for word; a wrong transcript gives garbled or overlong speech. If it reports `no_local_voice_model`, tell the user an administrator deploys Qwen3-TTS from AI Center's models page. `voice delete vref_…` removes it and the kept recording.
-- For music use `gen_music 'Quiet instrumental piano intro' out/intro --duration 15 --instrumental`. Verify actual length. Music generation creates a new track.
+- For music use `gen_music 'Quiet instrumental piano intro' out/intro --duration 15 --instrumental`. Verify actual length. Music generation creates a new track. It needs a music model (`audio.music`) and returns sound. The usecase `llm.compose` is another thing: a language model writes a score as text, and `video_edit film` plays it for a film. `no_candidate_model` from `gen_music` means that this Zone has no music model; music for a video may still be had with `video_edit`. Do not ask an LLM for a sound file.
 - For cleanup use `enhance_audio in.wav out/clean --task denoise`. For a transcript use `speech_to_text in.wav out/transcript.txt`. Without an output path ASR returns text in `output`. For subtitles request `--format srt --timestamps segment` and inspect `detail.data` for the provider's structured result.
 - Use the original local path, URL, `obj://bucket/…` or full typed object id (`named_object:cyfile:…`). Local inputs are base64-encoded and may exceed the RPC limit around 700 KB. Prefer the stored object in that case.
 

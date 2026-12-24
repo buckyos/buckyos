@@ -4,7 +4,7 @@ use crate::error::ModelRegistryError;
 use buckyos_api::{
     AiccLogicalDirectoryKind, AiccLogicalNodeOverlay, AiccPolicyConfig, AiccRouteOverlay,
     AiccRoutingCommand, AiccRoutingCommandStatus, AiccSchedulerProfile, ApiType, LogicalItem,
-    ModelDisable, ModelItemPatch, ModelRequirement,
+    ModelDisable, ModelItemPatch, ModelRequirement, AICC_FALLBACK_LLM,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -407,6 +407,10 @@ pub(crate) struct ModelRegistry {
     usecases: Vec<String>,
     fallback_llm_usecases: BTreeSet<String>,
     essential_usecases: BTreeSet<String>,
+    /// The LLM usecases other LLMs cannot stand in for (the fallback LLM
+    /// does not serve them), each with the models (Model Driver, origin
+    /// model) metadata puts in the specifications its default items name.
+    closed_usecases: BTreeMap<String, BTreeSet<(String, String)>>,
 }
 
 impl ModelRegistry {
@@ -439,9 +443,11 @@ impl ModelRegistry {
             usecases: Vec::new(),
             fallback_llm_usecases: BTreeSet::new(),
             essential_usecases: BTreeSet::new(),
+            closed_usecases: BTreeMap::new(),
         };
         registry.register_definitions(definitions)?;
         registry.register_specs(catalog)?;
+        registry.register_closed_usecases(catalog, layers.factory)?;
         registry.register_inventories(catalog, inventories)?;
         registry.materialize_families(catalog);
         registry.materialize_driver_mounts();
@@ -542,6 +548,10 @@ impl ModelRegistry {
             "registry:essential_usecases".into(),
             json!(self.essential_usecases),
         );
+        entries.insert(
+            "registry:closed_usecases".into(),
+            json!(self.closed_usecases),
+        );
         entries.insert("registry:command_status".into(), json!(self.command_status));
         entries
     }
@@ -585,6 +595,23 @@ impl ModelRegistry {
     /// AI Center warns while an essential usecase has no model.
     pub(crate) fn is_essential(&self, usecase: &str) -> bool {
         self.essential_usecases.contains(usecase)
+    }
+
+    /// Whether `model` may serve `usecase` whichever layer names it. Only a
+    /// closed usecase refuses a model here; channel prefixes, instance names
+    /// and thinking presets do not matter.
+    pub(crate) fn admits(&self, usecase: &str, model: &RegisteredModel) -> bool {
+        self.closed_usecases.get(usecase).is_none_or(|members| {
+            members.contains(&(
+                model.identity.model_driver_id.clone(),
+                model.identity.origin_model_id.clone(),
+            ))
+        })
+    }
+
+    /// The models a closed usecase admits; `None` for every other path.
+    pub(crate) fn closed_members(&self, usecase: &str) -> Option<&BTreeSet<(String, String)>> {
+        self.closed_usecases.get(usecase)
     }
 
     /// A logical task (not a specification, family or namespace).
@@ -974,6 +1001,44 @@ impl ModelRegistry {
                 );
                 self.logical_nodes.entry(path).or_default();
             }
+        }
+        Ok(())
+    }
+
+    fn register_closed_usecases(
+        &mut self,
+        catalog: &CatalogSnapshot,
+        factory: Option<&AiccRouteOverlay>,
+    ) -> Result<(), ModelRegistryError> {
+        let nodes = factory
+            .map(|factory| flatten_logical_tree(&factory.logical_tree))
+            .transpose()?
+            .unwrap_or_default();
+        for usecase in &self.usecases {
+            let llm = self.logical_nodes[usecase]
+                .definition
+                .as_ref()
+                .is_some_and(|definition| definition.api_type == ApiType::Llm);
+            if !llm || usecase == AICC_FALLBACK_LLM || self.fallback_llm_serves(usecase) {
+                continue;
+            }
+            let specs = nodes
+                .iter()
+                .filter(|(path, _)| path == usecase)
+                .flat_map(|(_, node)| node.items.iter().flatten())
+                .filter_map(|item| target_base(&item.target).strip_prefix("llm."))
+                .collect::<BTreeSet<_>>();
+            let members = catalog
+                .llm_models()
+                .filter(|(_, _, model)| {
+                    model
+                        .semantics
+                        .spec_bindings()
+                        .any(|(spec, _, _)| specs.contains(spec))
+                })
+                .map(|(driver, origin, _)| (driver.to_owned(), origin.to_owned()))
+                .collect();
+            self.closed_usecases.insert(usecase.clone(), members);
         }
         Ok(())
     }

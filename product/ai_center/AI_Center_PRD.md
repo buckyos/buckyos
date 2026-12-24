@@ -1091,6 +1091,8 @@ llm.plan                       # L3 任务目录，profile=quality_first
 - `video.generate`、`video.edit`、`video.extend`、`video.upscale`
 - `agent_runtime.computer_use`
 
+2026-12-23 增加 `llm.compose`（作曲）。它和 `audio.music`（生成音乐）在界面上分开说明：作曲由语言模型写乐谱、在 Zone 内合成，生成音乐由音乐模型直接给出音频。作曲的模型选择器只列服务端允许的模型，没有时显示未覆盖，不报警，也不提示用兜底 LLM。完整的用途清单见 [aicc_router.md §11.1](../../design/aicc/aicc_router.md#111-用途与配置格)。
+
 另有一行兜底 LLM `llm.fallback`。规格和家族目录（如 `llm.gpt-mini`）仍可以被请求直接使用，但不出现在用途表里。
 
 ---

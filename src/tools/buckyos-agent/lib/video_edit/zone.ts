@@ -4,7 +4,8 @@
 
 import { commitOps } from "buckyos";
 import type { Content } from "@video/analysis.ts";
-import { change, type FileRefLike, JOBS, type Op, type Row } from "./types.ts";
+import type { Brief } from "../music/compose.ts";
+import { change, type FileRef, type FileRefLike, JOBS, type Made, type Op, type Row } from "./types.ts";
 
 export interface Asked {
   text: string;
@@ -42,6 +43,14 @@ export interface Zone {
   picturesPerAsk(localOnly: boolean): Promise<number>;
   /** Makes a clip or a track (M2); resumes `task` instead of paying again when it is given. */
   make?(request: MakeRequest): Promise<MadeFile>;
+  /** How music can be made here now, asked of the routes: nothing is made. */
+  musicWays(localOnly: boolean): Promise<MusicWays>;
+  /** A score as a model wrote it, unchecked. The same `key` is the same order, however often it is sent. */
+  compose(request: ComposeRequest): Promise<Composed>;
+  /** Keeps what was made here as an object. */
+  keep(name: string, bytes: Uint8Array, mime: string): Promise<string>;
+  /** The bytes of a file of the Workspace. */
+  read(file: FileRef): Promise<Uint8Array>;
   now(): number;
   id(prefix: string): string;
   sleep(ms: number): Promise<void>;
@@ -66,6 +75,28 @@ export interface MadeFile {
   obj_id: string;
   task_id: string;
   model: string;
+}
+
+/** The model that would do it, or why none can. */
+export type Way = { model: string } | { why: string };
+/** `score`: a model writes the notes and the Zone plays them. `audio`: a model gives the sound. */
+export interface MusicWays {
+  score: Way;
+  audio: Way;
+}
+export interface ComposeRequest {
+  brief: Brief;
+  localOnly: boolean;
+  key: string;
+  /** Told when the model goes on in a task. */
+  onTask(task: string): Promise<void>;
+}
+export interface Composed {
+  text: string;
+  model: string;
+  task_id: string;
+  tokens: number;
+  cost?: Made["cost"];
 }
 
 /** Something the person or the Agent has to know, with a word a program can go by. */

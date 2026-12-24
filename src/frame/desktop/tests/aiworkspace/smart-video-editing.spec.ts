@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { devices, type Page } from '@playwright/test'
-import { canvasOf, change, filmOps, FILMS, insert, JOBS, MATERIALS, PROJECTS, RAW, setFile, shotsOf, STILLS, storyOf, storyOps, studioOps, type Request, type Row } from '@video/studio.ts'
+import { canvasOf, change, filmOps, FILMS, insert, JOBS, MATERIALS, PROJECTS, RAW, setFile, shotsOf, STILLS, STORIES, storyOf, storyOps, studioOps, type Request, type Row } from '@video/studio.ts'
 import { DEFAULT_LIMITS, DEFAULT_OUTPUT, type Shot, type Story } from '@video/model.ts'
 import { manifestDigest, manifestText, parseManifest, revisionOf } from '@video/manifest.ts'
 import { timelineOf } from '@video/timeline.ts'
@@ -236,6 +236,46 @@ test.describe('on a phone', () => {
     const saved = page.waitForEvent('download')
     await films.first().getByTestId('aiws-video-download').tap()
     expect((await saved).suggestedFilename()).toMatch(/^f-[ab]\.webm$/)
+  })
+
+  test('music in a story: allowed by the person, said shot by shot, and a film without it says why', async ({ page, api }) => {
+    const { ws, story, objects } = await told(api)
+    await openWorkspacePage(page, ALICE, ws.workspace_id, canvasOf(story.id))
+    const view = page.getByTestId('aiws-video-story')
+    const now = async () => { const [r] = await rows(api, ws, STORIES); return { r, story: storyOf(r, await rows(api, ws, shotsOf(story.id))) } }
+    await view.getByTestId('aiws-video-allow-music').tap()
+    await expect(view).toContainText('现在可以生成配乐了')
+    await expect(view.getByTestId('aiws-video-allow-music')).toHaveCount(0)
+    expect((await now()).story.limits.music_generation).toBe(true)
+
+    // the Agent wrote where the music enters, turns, makes room and ends
+    const cue = (id: string) => view.locator(`[data-shot="${id}"]`).getByTestId('aiws-video-cue')
+    const at = await now()
+    const music: Story = { ...at.story, tracks: [{
+      id: 'bgm', kind: 'music', from: { shot: 'steps', offset_ms: 500 }, to: { shot: 'home', offset_ms: 1000 }, in_ms: 0, gain_db: -18, fade_in_ms: 300, fade_out_ms: 1000,
+      quiet: [{ shot: 'steps', offset_ms: 1500, gain_db: -60 }, { shot: 'home', offset_ms: 0, gain_db: -8 }],
+      generate: { prompt: '温暖、安静的木吉他，揭示时展开', instrumental: true, turns: [{ shot: 'steps', offset_ms: 500, change: 'enter' }, { shot: 'reveal', offset_ms: 0, change: 'open' }, { shot: 'home', offset_ms: 0, change: 'close' }] },
+    }] }
+    await commit(api, ws, change(STORIES, at.r, { tracks: { list: music.tracks } }))
+    await expect(cue('steps')).toHaveText(['配乐从 0:00.5 开始 · 出片时作曲', '配乐在这里停下'])
+    await expect(cue('reveal')).toHaveText(['配乐展开'])
+    await expect(cue('home')).toHaveText(['配乐收束', '配乐在这里减弱', '配乐从 0:06 渐弱'])
+    await page.screenshot({ path: test.info().outputPath('music.png'), fullPage: true })
+
+    // no model for it, an account that is empty, a score nobody can play: each is said as what it is
+    await view.getByTestId('aiws-video-make').tap()
+    const asked = async () => (await rows(api, ws, JOBS)).filter((r) => r.values.kind === 'film')
+    await expect.poll(async () => (await asked()).length).toBe(1)
+    const m = parseManifest(String((await asked())[0].values.manifest))
+    expect(m.tracks[0].brief).toMatchObject({ duration_ms: 6500 })
+    for (const [id, reason] of [['f-model', 'no_way_to_music'], ['f-account', 'account'], ['f-score', 'bad_score']]) {
+      await commit(api, ws, filmOps(id, (await asked())[0], m, { name: `${id}.webm`, file: { entity_id: FILMS, member: `${id}.webm`, object_id: objects.a }, duration_ms: 7500, size: 1000, media: { width: 240, height: 426 }, timeline: timelineOf(music), origin: { footage: [], generated: [], music: [] }, warnings: [{ code: 'no_music', tracks: ['bgm'], reason }], made_at: new Date().toISOString() } as never, {}))
+    }
+    await openWorkspacePage(page, ALICE, ws.workspace_id, 'vs-home')
+    const said = (id: string) => page.locator(`[data-film="${id}"]`).getByTestId('aiws-video-no-music')
+    await expect(said('f-model')).toContainText('没有能作曲或生成音乐的模型')
+    await expect(said('f-account')).toContainText('AI 额度或余额不足')
+    await expect(said('f-score')).toContainText('无法演奏')
   })
 
   test('an original that is gone is said at its shots, and only the same content brings it back', async ({ page, api }) => {

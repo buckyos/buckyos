@@ -1,14 +1,14 @@
 ---
 name: video_edit
 description: Edit the owner's own videos in an AI Workspace — take a `[video_edit request]`, look through the footage once, write a story as a canvas of shots, change one from what the owner says, and cut the film (originals only, or with generated shots and music where the owner allowed it).
-requires: the standard command video_edit on PATH, a read_write Agent, an AI Workspace with a video studio (its `vs-…` tables), the Zone's Workflow service with ext-core's ffmpeg, and a model for `llm.vision`; speech recognition, video and music models only for what needs them
+requires: the standard command video_edit on PATH, a read_write Agent, an AI Workspace with a video studio (its `vs-…` tables), the Zone's Workflow service with ext-core's ffmpeg, and a model for `llm.vision`; speech recognition, video models, and for new music `llm.compose` or `audio.music`, only for what needs them
 commands: video_edit
 ---
 #### What this is
 
 The owner picks videos in AI Workspace, says what they want to remember, and reads a story before anything is made. The Workspace keeps everything: the request (a row of `vs-jobs`), what was found in the footage, each story as a canvas of its own, the films. You write the story and answer changes. `video_edit` looks, checks, stores and cuts. `video_edit --help` has every option and the story file's fields.
 
-A request arrives as a message starting with `[video_edit request] <id>`. One work session handles one request, `--key video-edit-<id>`, manual `video_edit`, `--model llm.write` for a story or a change, `llm.chat` for a film. The message is only the pointer: the row says what was asked, and a second message about the same id is the same request.
+A request arrives as a message starting with `[video_edit request] <id>`. One work session handles one request, `--key video-edit-<id>`, manual `video_edit`, `--model llm.write` for a story or a change, `llm.chat` for a film. The message is only the pointer: the row says what was asked and allowed, and a second message about the same id is the same request. Whoever starts the work session passes on the id and nothing about which models or tools there are; where an order says more, `take` counts.
 
 ```bash
 WS=<workspace id>  R=<request id>
@@ -27,7 +27,7 @@ video_edit take $R --workspace $WS     # what was asked, the material (m1, m2, �
 4. `video_edit look $R --story story.json` — a close look at every stretch you use. Read what it finds: does the shot show what you wrote, from its first frame to its last? Change the story where it does not.
 5. `video_edit write $R --story story.json`. A refusal stores nothing and lists every reason; correct them and write again. Notes are for you to act on: a line cut in the middle, a sound nobody could check.
 
-Do not make the film, a picture or music: the owner reads the story first and asks for the film. Ask nothing that a good proposal answers. Without a subject, find what the footage itself is about and propose one story.
+Decide about music here too: `take` says whether new music is allowed and by which way it would come. The story only says what the music does; nothing is composed before the film. Do not make the film, a picture or music: the owner reads the story first and asks for the film. Ask nothing that a good proposal answers. Without a subject, find what the footage itself is about and propose one story.
 
 #### Change a story (kind `revise`)
 
@@ -43,11 +43,25 @@ A new telling or a blend (“the opening of A, the middle of B”) is a `story` 
 
 `video_edit film $R --workspace $WS`. It cuts exactly the edit list the owner asked for, not the story as it is now. It waits for the result; run it again after a `retry: true` error, a lost connection or a restart, and it goes on. Generated shots and music are paid once: a running task is waited for. When it cannot go on, the row already says why; put what the owner can do about it into words with `report`.
 
+The owner asked for this film with the music in its edit list, and `film` itself finds out by which way that can be had. Run the command as it is: no script of your own around its parts, nothing switched off.
+
 - `no such encoder`, `tools_missing`: the Zone lacks ext-core; see `buckyos_admin`.
 - `file_not_usable`: an original was removed, replaced, or may not be taken out. Name it; another file of the same name is no replacement.
 - `made_too_short`, `cannot_generate`: offer the shot's `instead`, or another cut.
 - `credit_insufficient`, `quota_exhausted`: say so; nothing was lost.
 
+New music comes in one of two ways, chosen by the command:
+
+- `llm.compose` writes a score as text, and the Zone plays it into a WAV file. Instrumental, up to 5 minutes. It needs no music model.
+- `audio.music` returns the sound itself from a music model. Used when nothing can compose, for singing, or with `"by": "audio"`.
+
+The score and the sound are kept. Moved cuts, another volume or another fade only mix again; other instruments (`voices`) play the same score again; other words in `prompt` are a new tune and are paid for. Music that cannot be had leaves the film with the shots' own sound and a `no_music` warning with its reason. Tell the owner that reason, not another one:
+
+- `no_way_to_music`: neither way is there. Name both. The absence of a music model alone is none: a score may still do.
+- `account`: Credit or a limit is used up. No model is missing.
+- `bad_score`: the score could not be played, and it was paid for. When the owner asks for the film again, that is a new order.
+- `music_needed`: the owner wants music in this film (`required`), so it was not made. Run `film` again once they have changed what was in the way; that too is a new order.
+
 #### Report
 
-Say what the owner can open now: the story's title, its length, the reason behind its opening and its ending in one sentence each; for a change, which shots changed and what followed from it; for a film, its length and size, and whether anything in it was generated. Name what is unconfirmed. Give the `url` of the canvas or the film directory. Include tokens and minutes from the results. Never paste transcripts or stills of the family into other places.
+Say what the owner can open now: the story's title, its length, the reason behind its opening and its ending in one sentence each; for a change, which shots changed and what followed from it; for a film, its length and size, and whether anything in it was generated: music written by a model and played here is generated music. Name what is unconfirmed. Give the `url` of the canvas or the film directory. Include tokens and minutes from the results. Never paste transcripts or stills of the family into other places.

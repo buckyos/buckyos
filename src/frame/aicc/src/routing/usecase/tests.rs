@@ -898,3 +898,195 @@ fn a_usecase_profile_decides_only_the_default_route_and_strict_local_drops_a_clo
     assert_eq!(kept.decision.trace.scheduler_profile, "local_first");
     assert_eq!(kept.decision.selected.exact_model, "sd@local");
 }
+
+/// `llm.compose` is served by the standard GPT-6.3 Astra alone, whichever
+/// layer, policy or administrator directory names another model.
+#[test]
+fn composing_is_served_only_by_the_model_metadata_lists_for_it() {
+    use crate::model::llm_tests::{builtin_catalog, inventory};
+    use crate::service::{builtin_registry_for_test, default_logical_tree_for_test};
+
+    const COMPOSE: &str = "llm.compose";
+    let catalog = builtin_catalog();
+    // The channel's name, the instance and the presets say nothing about the model.
+    let astra = |channel: &str, instance: &str| {
+        inventory(
+            "openai",
+            "gpt-6.3-astra",
+            channel,
+            instance,
+            &["medium", "high"],
+        )
+    };
+    let others = [
+        inventory("openai", "gpt-6-astra", "gpt-6.3-astra", "old", &["high"]),
+        inventory(
+            "openai",
+            "gpt-6.3-astra-healthcare",
+            "astra-healthcare",
+            "care",
+            &[],
+        ),
+        inventory("openai", "gpt-6.1-sol", "sol", "sol", &["high"]),
+        inventory("claude", "claude-opus-5-5", "opus", "claude", &["high"]),
+    ];
+    let wrong = [
+        "gpt-6.3-astra:reasoning-high@old",
+        "astra-healthcare@care",
+        "sol:reasoning-high@sol",
+        "opus:reasoning-high@claude",
+    ];
+    let policy = engine();
+    let ask = RoutingRequest::new("trace", "req", COMPOSE, ApiType::Llm, request().caller);
+    let table = |entries: Vec<(LayerId, &str)>| UsecaseLayers {
+        layers: std::iter::once((
+            LayerId::Zone,
+            BTreeMap::from([(
+                AICC_FALLBACK_LLM.to_string(),
+                AiccUsecaseRoute {
+                    enabled: Some(true),
+                    ..Default::default()
+                },
+            )]),
+        ))
+        .chain(entries.into_iter().map(|(layer, model)| {
+            let chosen = route(Some(LockedValue::new(model.into())), None);
+            (layer, BTreeMap::from([(COMPOSE.to_string(), chosen)]))
+        }))
+        .collect(),
+        ..UsecaseLayers::default()
+    };
+    let layers_of = |model: &str| {
+        [LayerId::Zone, LayerId::User, LayerId::Group("app".into())]
+            .map(|layer| table(vec![(layer, model)]))
+    };
+
+    // Other LLMs that write JSON, the fallback LLM on: uncovered.
+    let without = builtin_registry_for_test(&catalog, &others);
+    let states = runtime(&without, &[]);
+    let router = Router::new(&without, &policy, &states);
+    assert!(matches!(
+        resolve(&router, &table(vec![]), &ask, true),
+        Err(RoutingError::NoCandidate { .. })
+    ));
+    for model in wrong {
+        assert!(without.exact_model(model).is_some(), "{model}");
+        for layers in layers_of(model) {
+            assert!(resolve(&router, &layers, &ask, true).is_err(), "{model}");
+        }
+    }
+
+    // With Astra under another channel name: only it, a wrong choice is skipped.
+    let mut stocks = others.to_vec();
+    stocks.push(astra("deploy-7", "a"));
+    let with = builtin_registry_for_test(&catalog, &stocks);
+    let states = runtime(&with, &[]);
+    let router = Router::new(&with, &policy, &states);
+    let picked = resolve(&router, &table(vec![]), &ask, true).unwrap();
+    assert_eq!(
+        picked.decision.selected.exact_model,
+        "deploy-7:reasoning-high@a"
+    );
+    assert!(!picked.coverage);
+    for model in wrong {
+        for layers in layers_of(model) {
+            let decision = resolve(&router, &layers, &ask, true).unwrap().decision;
+            assert_eq!(decision.selected.exact_model, "deploy-7:reasoning-high@a");
+            let trace = decision.trace.usecase.unwrap();
+            assert_eq!(trace.skipped_models[0].reason, "not_a_usecase_model");
+        }
+    }
+    // Another preset of the same model may be chosen.
+    let medium = resolve(
+        &router,
+        &layers_of("deploy-7:reasoning-medium@a")[1],
+        &ask,
+        true,
+    );
+    assert_eq!(
+        medium.unwrap().decision.selected.exact_model,
+        "deploy-7:reasoning-medium@a"
+    );
+
+    // The Provider fails: no other model takes over, another Provider of Astra does.
+    let search_none = |_: &str| None;
+    let faulty = BTreeSet::new();
+    for policy in [
+        OnUnavailable::NextModel,
+        OnUnavailable::SameModel,
+        OnUnavailable::NotPricier,
+    ] {
+        let backup = unavailable_fallback(
+            &router,
+            &table(vec![]),
+            &ask,
+            false,
+            &picked.decision.selected,
+            policy,
+            &search(&search_none, &[], &faulty),
+        );
+        assert!(backup.unwrap().is_none(), "{policy:?}");
+    }
+    stocks.push(astra("astra", "b"));
+    let twice = builtin_registry_for_test(&catalog, &stocks);
+    let states = runtime(&twice, &["deploy-7:reasoning-high@a"]);
+    let router = Router::new(&twice, &policy, &states);
+    let decision = resolve(&router, &table(vec![]), &ask, true)
+        .unwrap()
+        .decision;
+    assert_eq!(decision.selected.exact_model, "astra:reasoning-high@b");
+
+    // An administrator directory cannot add a model either.
+    let widened: AiccRouteOverlay =
+        serde_json::from_value(json!({"logical_tree": {"llm": {"children": {
+            "compose": {"items": [
+                {"name": "gpt_compose", "target": "llm.gpt-compose", "weight": 5.0},
+                {"name": "max", "target": "llm.gpt-max", "weight": 9.0}
+            ]}
+        }}}}))
+        .unwrap();
+    let (tasks, factory) = default_logical_tree_for_test(&catalog);
+    let registry = ModelRegistry::build(
+        &catalog,
+        &others,
+        tasks,
+        RegistryLayers {
+            factory: Some(&factory),
+            system: Some(&widened),
+        },
+    )
+    .unwrap();
+    let states = runtime(&registry, &[]);
+    let router = Router::new(&registry, &policy, &states);
+    let Err(RoutingError::NoCandidate { filtered, .. }) =
+        resolve(&router, &table(vec![]), &ask, true)
+    else {
+        panic!("another model composes");
+    };
+    assert!(filtered.iter().all(|candidate| candidate
+        .reasons
+        .iter()
+        .any(|r| r.code == "not_a_usecase_model")));
+
+    // A project that stays in the Zone gets the local reason, not another model.
+    let local = buckyos_api::RoutePolicy {
+        local_only: true,
+        ..buckyos_api::RoutePolicy::default()
+    };
+    let policy = crate::routing::policy::policy_engine_for_route(
+        &with,
+        COMPOSE,
+        None,
+        Some(&local),
+        OpenQuota,
+    )
+    .unwrap();
+    let states = runtime(&with, &[]);
+    let router = Router::new(&with, &policy, &states);
+    let Err(RoutingError::NoCandidate { filtered, .. }) =
+        resolve(&router, &table(vec![]), &ask, true)
+    else {
+        panic!("a cloud model composes for a local project");
+    };
+    assert_eq!(filtered[0].reasons[0].code, "local_provider_required");
+}

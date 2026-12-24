@@ -195,6 +195,12 @@ impl RuntimeInferencePort {
         if !registered.api_types.contains(&api_type) {
             return Err(invalid(format!("`{model}` does not serve {usecase}")));
         }
+        if !registry.admits(usecase, registered) {
+            return Err(invalid(format!(
+                "`{model}` cannot serve {usecase}: {}",
+                usecase_members(registry, usecase)
+            )));
+        }
         if usecase != AICC_FALLBACK_LLM {
             let missing = crate::model::missing_requirements(
                 &registry.logical_requirement(usecase),
@@ -692,6 +698,20 @@ impl RuntimeInferencePort {
     }
 }
 
+fn usecase_members(registry: &ModelRegistry, usecase: &str) -> String {
+    let members = registry
+        .closed_members(usecase)
+        .into_iter()
+        .flatten()
+        .map(|(_, origin)| origin.as_str())
+        .collect::<Vec<_>>();
+    if members.is_empty() {
+        "metadata lists no model for it".to_owned()
+    } else {
+        format!("only {} can", members.join(", "))
+    }
+}
+
 fn coverage_of(path: &PreviewedPath) -> (Option<String>, UsecaseCoverage) {
     match &path.route {
         Ok(route) => (
@@ -838,10 +858,13 @@ fn layer_values(
     skipped: &[crate::routing::FallbackTraceStep],
 ) -> Vec<UsecaseLayerValue> {
     let model_state = |model: &str| {
-        if snapshot.models.exact_model(model).is_none() {
-            UsecaseModelState::Missing
-        } else if !access.allows_model(model) {
+        let Some(registered) = snapshot.models.exact_model(model) else {
+            return UsecaseModelState::Missing;
+        };
+        if !access.allows_model(model) {
             UsecaseModelState::NotPermitted
+        } else if !snapshot.models.admits(usecase, registered) {
+            UsecaseModelState::Unsuitable
         } else if skipped.iter().any(|step| step.from == model) {
             UsecaseModelState::Unsuitable
         } else {

@@ -31,8 +31,9 @@ export interface GenerateSpec {
   instead?: string
 }
 
-/** A clip or a track a model made: the file, what was measured of it, and the paid task it came from. */
-export interface Made { file: FileRef; duration_ms: number; model?: string; task_id?: string; key: string }
+/** A clip or a track a model made: the file, what was measured of it, and the paid task it came from. For a score,
+ * how long the music written in it is. */
+export interface Made { file: FileRef; duration_ms: number; model?: string; task_id?: string; key: string; cost?: { amount: number; currency: string } }
 
 export interface Shot {
   id: string
@@ -61,6 +62,27 @@ export interface Shot {
 /** A point of the film: in a shot, or (only when the person fixed it there) of the whole film. */
 export type Anchor = { shot: string; offset_ms: number } | { at_ms: number }
 
+export const TURNS = ['enter', 'lift', 'open', 'soften', 'stop', 'close'] as const
+/** What the music does at a moment of the film. */
+export interface Turn { shot: string; offset_ms: number; change: typeof TURNS[number] }
+
+/** Music a model is asked for: the words sent, never footage. How long it has to be follows from the time line. */
+export interface MusicSpec {
+  prompt: string
+  instrumental: boolean
+  /** `score`: a model writes the notes, the Zone plays them. `audio`: a music model gives the sound. Whichever the Zone
+   * has when it is left out, the score first. */
+  by?: 'score' | 'audio'
+  /** Instruments of the score played by others: `{ strings: 'piano' }`. The notes stay. */
+  voices?: Record<string, string>
+  turns?: Turn[]
+}
+
+/** Where the track steps back for what is heard in the footage; to the end of the shot when no length is given. */
+export interface Quiet { shot: string; offset_ms: number; length_ms?: number; gain_db: number }
+/** This far down nothing of the track is left. */
+export const SILENT_DB = -60
+
 export interface Track {
   id: string
   kind: 'music' | 'voice'
@@ -76,8 +98,12 @@ export interface Track {
   fade_out_ms: number
   /** How long the file is, as measured. */
   duration_ms?: number
-  /** Ask a model for it (M2): the words sent, never footage. */
-  generate?: { prompt: string; instrumental: boolean; duration_ms: number }
+  quiet?: Quiet[]
+  /** The person wants music here: without it the film waits. */
+  required?: boolean
+  generate?: MusicSpec
+  /** The notes, once written: other instruments or a lost sound file are played from them, not written again. */
+  score?: Made
   made?: Made
 }
 

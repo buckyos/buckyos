@@ -3,7 +3,7 @@ import { openFromAllApps } from './fixtures/desktop'
 
 // The usecase table, routing groups and the Add Provider coverage step against the mock usecase world
 // (src/app/ai-center/mock/usecases.ts): in the populated scenario the Zone default locks llm.plan to
-// gpt-5.1@openai-main and gives llm.code the "next model" policy; no mock model meets llm.vision. 19 of the 35
+// gpt-5.1@openai-main and gives llm.code the "next model" policy; no mock model meets llm.vision. 19 of the 36
 // usecases are essential (the mock marks them as the preinstalled default tree does); only those are warned about.
 
 async function openAiCenter(page: Page, options: { user?: string; populated?: boolean } = {}) {
@@ -58,13 +58,13 @@ test('usecase table: sources, locks and coverage; edit a usecase, Zone default w
 
   // The Essential tab is first and selected: only essential usecases.
   const filter = page.getByTestId('usecase-filter')
-  await expect(filter.getByRole('radio')).toHaveText(['Essential (19)', 'All (35)', 'Needs attention (7)'])
+  await expect(filter.getByRole('radio')).toHaveText(['Essential (19)', 'All (36)', 'Needs attention (7)'])
   await expect(filter.getByRole('radio', { name: /^Essential/ })).toHaveAttribute('aria-checked', 'true')
   await expect(page.getByTestId('usecase-row')).toHaveCount(19)
   await expect(page.locator('[data-testid="usecase-row"][data-essential="false"]')).toHaveCount(0)
   await filter.getByRole('radio', { name: /^All/ }).click()
 
-  await expect(page.getByTestId('usecase-row')).toHaveCount(35)
+  await expect(page.getByTestId('usecase-row')).toHaveCount(36)
   await expect(page.locator('[data-testid="usecase-row"][data-essential="true"]')).toHaveCount(19)
   await expect(row(page, 'llm.chat')).toHaveAttribute('data-essential', 'true')
   await expect(row(page, 'llm.plan')).toHaveAttribute('data-essential', 'true')
@@ -84,12 +84,17 @@ test('usecase table: sources, locks and coverage; edit a usecase, Zone default w
     expect(description.trim().length).toBeGreaterThan(0)
     expect(description).not.toContain('requests for this usecase')
   }
-  await expect(page.getByTestId('usecase-description')).toHaveCount(35)
+  await expect(page.getByTestId('usecase-description')).toHaveCount(36)
   await expect(page.getByTestId('usecase-table').locator('table')).toHaveCount(0)
   await expect(row(page, 'llm.plan').getByTestId('usecase-source')).toHaveText('Zone default')
   await expect(row(page, 'llm.plan').getByTestId('usecase-lock')).toBeVisible()
   await expect(row(page, 'llm.code').getByTestId('usecase-policy')).toContainText('Next model')
   await expect(row(page, 'llm.code').getByTestId('usecase-policy')).toContainText('would switch to gpt-5.1@openai-main')
+  // Composing is served by one model alone; an ordinary LLM does not cover it.
+  await expect(row(page, 'llm.compose').locator('h3')).toHaveText('Compose')
+  await expect(row(page, 'llm.compose')).toHaveAttribute('data-coverage', 'uncovered')
+  await expect(row(page, 'llm.compose').getByTestId('usecase-reason')).toContainText('Only gpt-6.3-astra can do this')
+  await expect(row(page, 'audio.music').locator('h3')).toHaveText('Generate music')
   await expect(row(page, 'llm.vision')).toHaveAttribute('data-coverage', 'uncovered')
   await expect(row(page, 'llm.vision').getByTestId('usecase-reason')).toContainText('none meets what this usecase needs')
   await expect(row(page, 'video.generate').getByTestId('usecase-reason')).toContainText('No connected Provider offers a model of this type')

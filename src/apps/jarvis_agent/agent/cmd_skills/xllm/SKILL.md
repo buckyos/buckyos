@@ -40,7 +40,7 @@ json_schema:
 - `llm.vision`: a question about an image.
 - `llm.chat` (default): anything else; may search the web.
 
-Media files and PDFs go to `llm_understand_media`. AICC requires vision for every image sent to a model, including images in conversation history and tool results. This applies to exact models and fallbacks too. A text reference alone does not require vision. If no permitted model can read the images, report the failure. `llm.plan` belongs to plan sessions. `buckyos ai routing` shows the model each usecase uses in this Zone.
+Media files and PDFs go to `llm_understand_media`. AICC requires vision for every image sent to a model, including images in conversation history and tool results. This applies to exact models and fallbacks too. A text reference alone does not require vision. If no permitted model can read the images, report the failure. `llm.plan` belongs to plan sessions, `llm.compose` to `video_edit`: it writes a score, not sound. `buckyos ai routing` shows the model each usecase uses in this Zone.
 
 #### Web search
 

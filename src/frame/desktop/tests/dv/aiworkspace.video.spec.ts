@@ -9,24 +9,28 @@
  * AIWS_DV_FFMPEG). AIWS_DV_VIDEO_WS=<id> goes on with a Workspace kept by an earlier run (AIWS_DV_KEEP=1); the test of
  * second thoughts needs one. AIWS_DV_RESTART=<shell command> restarts something in the
  * middle of a film — the Agent's container, or the Workflow service with AIWS_DV_RESTART_WHEN=cutting. AIWS_DV_LOOK_DIR
- * is look/ of the samples, AIWS_DV_STYLE=<video> an edited one. Times of the steps and the identities of the runs are attached as `record.json`. */
+ * is look/ of the samples, AIWS_DV_STYLE=<video> an edited one. AIWS_DV_SCORE=1: in a Zone without a model for music a
+ * score written by the test is played and mixed. AIWS_DV_MUSIC_WS=<id> goes on with a Workspace kept by the test of music. Times of the steps and the identities of the runs are attached as `record.json`. */
 
 import { execFileSync, execSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { devices, type TestInfo } from '@playwright/test'
-import { canvasOf, CLIPS, ENDED, FILM_LIST, FILMS, HOME, insert, JOBS, MATERIALS, MOMENTS, PAGES, RAW, setFile, shotsOf, STORIES, storyOf, studioOps, type JobState, type Row } from '@video/studio.ts'
+import { canvasOf, change, CLIPS, ENDED, FILM_LIST, FILMS, HOME, insert, JOBS, MADE, MATERIALS, MOMENTS, PAGES, RAW, setFile, shotsOf, STORIES, storyOf, studioOps, type JobState, type Row } from '@video/studio.ts'
+import { digestOf } from '@video/digest.ts'
 import { parseManifest } from '@video/manifest.ts'
+import type { Made } from '@video/model.ts'
 import { timelineOf } from '@video/timeline.ts'
 import type { Operation, WorkspaceInfo, WorkspaceSummary } from '../../src/app/aiworkspace/api/types'
+import { sampleScore } from '../../../../tools/buckyos-agent/lib/music/testing.ts'
 import { expect, screenshot, test, workspaceOrigin, type Actor } from './aiworkspace.fixtures'
 
 const FOOTAGE = process.env.AIWS_DV_FOOTAGE_DIR
 const TOOLS = process.env.AIWS_DV_FFMPEG ?? '/opt/buckyos/tools/bin'
 type Ws = Pick<WorkspaceInfo, 'workspace_id' | 'epoch'>
 
-test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, userAgent: devices['Pixel 7'].userAgent })
+test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, userAgent: devices['Pixel 7'].userAgent, actionTimeout: 60_000 })
 test.skip(!FOOTAGE, 'AIWS_DV_FOOTAGE_DIR: a directory of videos the owner may use')
 
 /** The board on a phone, where nothing says who is signed in. */
@@ -34,7 +38,10 @@ async function openOnPhone(actor: Actor, ws: Ws) {
   await actor.page.goto(`${workspaceOrigin(actor, ws)}/w/s?id=${HOME}`)
   await expect(actor.page.getByTestId('aiws-workspace')).toHaveAttribute('data-workspace-id', ws.workspace_id)
   await expect(actor.page.getByTestId('aiws-conn')).toHaveAttribute('data-status', 'live')
+  await clear(actor)
 }
+/** An account that keeps the status panel open has it over the buttons of a phone; its preference stays as it is. */
+const clear = ({ page }: Actor) => page.addStyleTag({ content: '.aiws-status-panel { display: none }' })
 const rows = async (actor: Actor, ws: Ws, table: string) =>
   (await actor.client.ok<{ rows: (string | Row)[][] }>('doc.query', { workspace_id: ws.workspace_id, sql: `SELECT _record FROM "~${table}"` })).rows.map(([r]) => (typeof r === 'string' ? JSON.parse(r) as Row : r))
 
@@ -70,12 +77,20 @@ async function ask(owner: Actor, ws: Ws, what: () => Promise<void>) {
   await expect.poll(async () => (await rows(owner, ws, JOBS)).find((r) => r.record_id === made!.record_id)!.values.state, { timeout: 60_000 }).not.toBe('saved')
   return made!.record_id
 }
+/** Bytes as an object of the Workspace. */
+async function upload(owner: Actor, ws: Ws, data: Buffer): Promise<string> {
+  const [bucket_id, key] = [`user/aiworkspace/${owner.userId}/assets`, `${ws.workspace_id}/dv-${randomUUID()}`]
+  const put = await owner.page.request.put(`/bucket/v1/${bucket_id}/${key}`, { headers: { Authorization: `Bearer ${owner.client.token}` }, data })
+  expect(put.ok(), await put.text()).toBe(true)
+  return (await owner.client.ok<{ object_id: string }>('asset.import_object', { workspace_id: ws.workspace_id, bucket_id, key })).object_id
+}
 const stories = async (actor: Actor, ws: Ws) => (await rows(actor, ws, STORIES)).sort((a, b) => String(a.values.created_at).localeCompare(String(b.values.created_at)))
 const storyRead = async (actor: Actor, ws: Ws, id: string) => storyOf((await rows(actor, ws, STORIES)).find((r) => r.record_id === id)!, await rows(actor, ws, shotsOf(id)))
 async function openStory(actor: Actor, ws: Ws, id: string) {
   await openOnPhone(actor, ws)
   await actor.page.goto(`${workspaceOrigin(actor, ws)}/w/s?id=${canvasOf(id)}`)
   await expect(actor.page.getByTestId('aiws-video-story')).toHaveAttribute('data-story', id, { timeout: 30_000 })
+  await clear(actor)
 }
 async function newBoard({ client }: Actor): Promise<Ws> {
   const ws = await client.ok<WorkspaceSummary>('ws.create', { title: `video-dv ${new Date().toISOString().slice(0, 16)}` })
@@ -301,6 +316,97 @@ test('a video given for its style only is not in the story', async ({ owner }, i
   }
 })
 
+/* V13a–c, by what the Zone has: with a model for `llm.compose` or `audio.music` the film has music made once; without
+ * one it says which are missing. */
+test('music is written into the story, made with the film, and only mixed again when a cut moves', async ({ owner }, info) => {
+  test.setTimeout(90 * 60_000)
+  const { page, client } = owner
+  const { record, step, ended } = follow(owner, info)
+  const kept = process.env.AIWS_DV_MUSIC_WS
+  const ws: Ws = kept ? await client.ok<WorkspaceInfo>('ws.get_info', { workspace_id: kept }) : await newBoard(owner)
+  record.workspace = ws.workspace_id
+  const files = readdirSync(FOOTAGE!).filter((f) => /\.(mp4|mov|webm)$/.test(f)).sort()
+  const way = async (api_type: string, logical_model: string) => client.service<{ selected_exact_model?: string }>('aicc', 'route.resolve', { api_type, logical_model, requirements: {}, disable: {}, policy: { no_fallback: true } }).then((r) => r.selected_exact_model ?? null, () => null)
+  const made = async () => Object.keys((await client.ok<{ members: Record<string, unknown> }>('dir.list', { workspace_id: ws.workspace_id, entity_id: MADE })).members).sort()
+  const musicOf = async (id: string) => (await storyRead(owner, ws, id)).tracks.find((x) => x.kind === 'music')!
+  const film = async (id: string) => {
+    await openStory(owner, ws, id)
+    const asked = await ask(owner, ws, () => page.getByTestId('aiws-video-make').tap())
+    const job = await ended(ws, asked, 30)
+    expect(job.values.state, String(job.values.detail)).toBe('done')
+    const row = (await rows(owner, ws, FILM_LIST)).find((r) => r.values.job === asked)!
+    step(`film ${JSON.stringify({ origin: row.values.origin, warnings: row.values.warnings, used: job.values.used })}`)
+    return { job, row, origin: row.values.origin as { generated: string[]; tracks: { id: string; from: string; model?: string; task_id?: string }[] } }
+  }
+  try {
+    record.ways = { 'llm.compose': await way('llm', 'llm.compose'), 'audio.music': await way('audio.music', 'audio.music') }
+    step(JSON.stringify(record.ways))
+    if (!(await stories(owner, ws)).length) {
+      const asked = await start(owner, ws, files.map((f) => join(FOOTAGE!, f)), '23 秒左右。想要一段安静的器乐，但说话的声音要听得清', () => page.getByTestId('aiws-video-music').check({ timeout: 30_000 }))
+      const job = await ended(ws, asked, 30)
+      expect(job.values.state, String(job.values.detail)).toBe('done')
+      record.story_job = job.values
+    }
+    const id = (await stories(owner, ws))[0].record_id
+    const planned = await musicOf(id)
+    record.planned = planned
+    step(JSON.stringify(planned))
+    expect(planned?.generate, 'the story asks for music').toBeTruthy()
+    const placed = timelineOf(await storyRead(owner, ws, id)).tracks.find((x) => x.track === planned.id)!
+    const lowered = (placed.quiet ?? []).reduce((sum, q) => sum + q.end_ms - q.start_ms, 0)
+    expect(lowered, 'most of the music is heard').toBeLessThan((placed.end_ms - placed.start_ms) / 2)
+    if (!planned.score && !planned.made) expect(await made(), 'and none was made for it').toEqual([])
+    await openStory(owner, ws, id)
+    await expect(page.getByTestId('aiws-video-cue').first()).toBeVisible()
+    await screenshot(page, info, 'story')
+
+    let first = await film(id)
+    record.first = { film: first.row.values, used: first.job.values.used, tasks: first.job.values.tasks }
+    expect(first.origin.generated, 'no picture was generated').toEqual([])
+    await openOnPhone(owner, ws)
+    await screenshot(page, info, 'film')
+    if (!planned.score && !Object.values(record.ways as object).some(Boolean)) {
+      expect(JSON.stringify(first.row.values.warnings)).toContain('no_way_to_music')
+      await expect(page.getByTestId('aiws-video-no-music').first()).toBeVisible()
+      expect([first.origin.tracks, await made()]).toEqual([[], []])
+      if (!process.env.AIWS_DV_SCORE) return
+      // a score written here stands in for the model's: the rest is done by the Agent and the Zone
+      const [story, row] = [await storyRead(owner, ws, id), (await stories(owner, ws))[0]]
+      const plays = timelineOf(story).tracks.find((x) => x.track === planned.id)!
+      const duration_ms = plays.end_ms - plays.start_ms + planned.in_ms
+      const object_id = await upload(owner, ws, Buffer.from(JSON.stringify(sampleScore(duration_ms))))
+      const score: Made = { file: { entity_id: MADE, member: 'score-dv.json', object_id }, duration_ms, model: 'none: written by the test', task_id: '', key: digestOf([planned.generate!.prompt, planned.generate!.instrumental]).slice(0, 24) }
+      const put = await client.commit(ws, [setFile(MADE, 'score-dv.json', object_id), ...change(STORIES, row, { tracks: { list: story.tracks.map((x) => (x.id === planned.id ? { ...x, score } : x)) } })] as Operation[])
+      expect(put.status, JSON.stringify(put)).toBe('accepted')
+      first = await film(id)
+      record.simulated = { film: first.row.values, used: first.job.values.used }
+      await openOnPhone(owner, ws)
+    }
+    expect(first.origin.tracks.map((x) => x.id)).toEqual([planned.id])
+    const saved = page.waitForEvent('download', { timeout: 120_000 })
+    await page.locator(`[data-testid="aiws-video-film"][data-film="${first.row.record_id}"]`).getByTestId('aiws-video-download').tap()
+    await (await saved).saveAs(info.outputPath('film.mp4'))
+    const [had, there] = [await musicOf(id), await made()]
+
+    // half a second less in the first shot: the same sound, mixed again
+    const out = (await storyRead(owner, ws, id)).shots[0].out_ms
+    await openStory(owner, ws, id)
+    const opening = page.getByTestId('aiws-video-shot').first()
+    await opening.getByTestId('aiws-video-adjust').tap()
+    await opening.getByTestId('aiws-video-out_ms-less').tap()
+    await expect.poll(async () => (await storyRead(owner, ws, id)).shots[0].out_ms, { timeout: 30_000 }).toBe(out - 500)
+    const second = await film(id)
+    record.second = { film: second.row.values, used: second.job.values.used }
+    const now = await musicOf(id)
+    expect([now.score?.file.object_id, now.made?.file.object_id, await made()]).toEqual([had.score?.file.object_id, had.made?.file.object_id, there])
+    expect(second.origin.tracks[0].task_id).toBe(first.origin.tracks[0].task_id)
+    expect((second.job.values.used as { compose_ms?: number }).compose_ms).toBeUndefined()
+  } finally {
+    await info.attach('record', { body: JSON.stringify(record, null, 2), contentType: 'application/json' })
+    if (!process.env.AIWS_DV_KEEP && !kept) await client.ok('ws.delete', { workspace_id: ws.workspace_id })
+  }
+})
+
 /* `look/` of video-edit/tools/samples.ts: a child looks round at 0:08, until 0:13 in one of them and 0:15 in the other. */
 test('a look round of a few seconds is found where it is, and is not said to go on where it does not', async ({ owner }, info) => {
   const dir = process.env.AIWS_DV_LOOK_DIR
@@ -407,16 +513,12 @@ test('a film is cut only from originals its maker may take out, all of them or n
   const ws = await owner.client.ok<WorkspaceSummary>('ws.create', { title: owner.client.prefix })
   owner.client.owned.add(ws.workspace_id)
   expect((await owner.client.commit(ws, studioOps('zh-CN') as Operation[])).status).toBe('accepted')
-  const bucket = `user/aiworkspace/${owner.userId}/assets`
   const small = readdirSync(FOOTAGE!).filter((f) => f.endsWith('.mp4')).sort((a, b) => statSync(join(FOOTAGE!, a)).size - statSync(join(FOOTAGE!, b)).size).slice(0, 2)
   const originals: string[] = []
   for (const [i, name] of small.entries()) {
-    const key = `${ws.workspace_id}/dv-${randomUUID()}`
     // a few bytes of their own: what this user read in an earlier run stays theirs
     const mark = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('free'), Buffer.from(randomUUID().replaceAll('-', ''), 'hex')])
-    const put = await owner.page.request.put(`/bucket/v1/${bucket}/${key}`, { headers: { Authorization: `Bearer ${owner.client.token}` }, data: Buffer.concat([readFileSync(join(FOOTAGE!, name)), mark]) })
-    expect(put.ok(), await put.text()).toBe(true)
-    originals.push((await owner.client.ok<{ object_id: string }>('asset.import_object', { workspace_id: ws.workspace_id, bucket_id: bucket, key })).object_id)
+    originals.push(await upload(owner, ws, Buffer.concat([readFileSync(join(FOOTAGE!, name)), mark])))
     const added = await owner.client.commit(ws, [setFile(RAW, `${i}.mp4`, originals[i]) as Operation])
     expect(added.status, JSON.stringify(added)).toBe('accepted')
   }

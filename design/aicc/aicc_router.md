@@ -71,7 +71,7 @@ AICC 的核心职责是为不同类型的 AI 能力定义统一的标准输入�
 | 逻辑模型名 | 面向能力、用途或模型家族的模型名，如 `llm.gpt-pro`、`llm.plan`、`llm.code`。需要解析为候选精确模型集合。 |
 | 模型目录树 | 逻辑模型名构成的树状结构。目录越精细，候选范围越窄；目录越宽，候选范围越大。 |
 | 候选列表 | 逻辑模型名解析后得到的一组可执行候选项，每个候选项包含 Provider、精确模型名、能力元数据和动态状态。 |
-| 用途 | 默认逻辑树里标为 `usecase` 的任务节点（预装 35 个），如 `llm.code`、`image.txt2img`，见 §11.1。用户在 AI Center 看到和调整的就是用途。 |
+| 用途 | 默认逻辑树里标为 `usecase` 的任务节点（预装 36 个），如 `llm.code`、`image.txt2img`，见 §11.1。用户在 AI Center 看到和调整的就是用途。 |
 | 用途表 | 用途 → 一个精确模型 `model@provider`，外加“不可用时”策略。每一格由设了它的最高一层决定，见 §11。 |
 | “不可用时”策略 | 用途的 `on_unavailable`：`none`（不切换，默认）、`same_model`、`not_pricier`、`next_model`。只在选中模型的 Provider 不可用时生效，每次请求最多换一次，见 §9.3。 |
 | 兜底 LLM | `llm.fallback`。默认关闭；管理员打开后，为静态上没有模型的 LLM 用途提供模型，见 §9.5。 |
@@ -685,7 +685,7 @@ Zone 接了直连的 `openai` 和 SN，两边都有 `gpt-codex-5.2`。管理员�
 兜底 LLM 是目录之间唯一内置的边，处理的是“没有模型”，不是“模型故障”。
 
 1. 用途表里保留一行“兜底 LLM”，**默认关闭**，只有管理员层能打开（`usecases."llm.fallback".enabled = true`）。打开的含义是：这个 Zone 至少有一个 LLM 可以用来维护系统。
-2. 打开后，默认逻辑树里标了 `fallback_llm` 的 LLM 用途（预装版本是全部 12 个 LLM 用途）中**静态上没有候选**的，由兜底 LLM 提供。已覆盖的用途不受影响；只是这次请求的上下文放不下时也不转过去（返回上下文超长）；Provider 故障不会转到兜底 LLM（故障走 §9.3）。其它 API 类型的用途没有兜底。
+2. 打开后，默认逻辑树里标了 `fallback_llm` 的 LLM 用途（预装版本是除 `llm.compose` 外的 12 个 LLM 用途）中**静态上没有候选**的，由兜底 LLM 提供。已覆盖的用途不受影响；只是这次请求的上下文放不下时也不转过去（返回上下文超长）；Provider 故障不会转到兜底 LLM（故障走 §9.3）。其它 API 类型的用途没有兜底。
 3. 转过去以后按 `llm.fallback` 这一行路由：只带请求自身的硬要求（tool call、视觉、上下文长度、`local_only` 等），不带原用途的门槛。兜底 LLM 自己像普通用途一样展开，内置的小模型规格（按“廉价快速档 > 性价比档 > 标准档 > 高档”分层）是它的默认内容；各层也可以给它选模型、设“不可用时”策略，经兜底提供的请求用的是兜底这一行的配置。
 4. 请求也可以直接使用 `llm.fallback`。
 5. 必须看得见：响应 `route_trace.fallback = {kind: "coverage", from: <原用途>, to: "llm.fallback", reason: "usecase_has_no_model"}`，`user_summary.was_fallback = true`；使用它的会话显示警告（例如“规划没有配置模型，正在使用兜底模型 X”）；用途表里该用途显示“未覆盖，由兜底 LLM 提供”（`coverage = fallback_llm`）。
@@ -913,10 +913,10 @@ Provider 动态健康状态用于展示、告警和报错，不参与选择模�
 
 ### 11.1 用途与配置格
 
-**用途**是默认逻辑树（元数据配置项 `logical_tree/default`，见 [逻辑模型目录](aicc%20逻辑模型目录.md#默认逻辑树配置项2026-11-29)）里标为 `usecase` 的任务节点，按树里的顺序列出。预装版本有 35 个（加粗的 19 个是**必备用途**）：
+**用途**是默认逻辑树（元数据配置项 `logical_tree/default`，见 [逻辑模型目录](aicc%20逻辑模型目录.md#默认逻辑树配置项2026-11-29)）里标为 `usecase` 的任务节点，按树里的顺序列出。预装版本有 36 个（加粗的 19 个是**必备用途**）：
 
 - `decision`
-- **`llm.chat`**、**`llm.plan`**、**`llm.code`**、**`llm.write`**、**`llm.find`**、**`llm.research`**、**`llm.explore`**、**`llm.translate`**、**`llm.summarize`**、**`llm.swift`**、**`llm.vision`**、**`llm.media`**
+- **`llm.chat`**、**`llm.plan`**、**`llm.code`**、**`llm.write`**、**`llm.find`**、**`llm.research`**、**`llm.explore`**、**`llm.translate`**、**`llm.summarize`**、**`llm.swift`**、**`llm.vision`**、**`llm.media`**、`llm.compose`
 - `embedding.text`、`embedding.multimodal`、`rerank`
 - **`image.txt2img`**、**`image.img2img`**、`image.inpaint`、`image.upscale`、`image.bg_remove`
 - **`vision.ocr`**、**`vision.caption`**、`vision.detect`、`vision.segment`
@@ -956,6 +956,10 @@ Provider 动态健康状态用于展示、告警和报错，不参与选择模�
 字段只是配置，不保证资源存在。所选模型后来不在库存里、对调用者不可见、或不再满足用途要求时，配置保留，这一格跟随下一层；用途表在该层标出原因（`model_state`：`missing` / `not_permitted` / `unsuitable`），trace 的 `usecase.skipped_models` 记录被跳过的模型。管理员层选的模型离开所有库存时记一次事件 `usecase_model_missing`，回来时记 `usecase_model_recovered`。系统不把配置迁移到别的模型。
 
 用途本身也可能被订阅更新删除或改名（整棵树一起更新）。各层里引用它的设置同样保留，不删除，请求不再使用；`routing.usecases` 在表尾为它给出一行（`removed: true`，`coverage_reason: usecase_removed`，`layers` 列出各层保留的值），用途卡片标“这个用途已不存在”。这一行只能清除（`routing.usecase.set` 只带 `clear`），其余写入报 `unknown usecase`。管理员层引用的用途不在树里时记一次事件 `usecase_removed`，回来时记 `usecase_restored`。
+
+**专用用途**（2026-12-23，目前只有 `llm.compose`）：LLM 用途不标 `fallback_llm`，表示别的 LLM 不能代替它。这类用途只接受逻辑树给它引用的规格在模型目录里声明的成员，按 `(model_driver_id, origin_model_id)` 判断；渠道里的模型名、Provider 实例名和思考预设都不影响。`llm.compose` 引用规格 `gpt-compose`，成员只有标准版 `gpt-6.3-astra`。规则对所有入口相同：默认展开、各层和策略组选的模型、管理员在目录里加的 item、“不可用时”换到的模型，以及带用途指定精确模型。不是成员的模型以 `not_a_usecase_model` 跳过；`routing.usecases` 不把它列为可选，`routing.usecase.set` 拒绝保存；没有成员可用时显示未覆盖，兜底 LLM 也不接手。增加成员只改模型目录里的 `additional_specs`，随订阅更新下发。
+
+`llm.compose`（作曲）返回乐谱文本，由调用方在 Zone 里渲染成音频；`audio.music`（生成音乐）由音乐模型直接返回音频文件。两者互不代替。
 
 ### 11.2 层次与存放
 

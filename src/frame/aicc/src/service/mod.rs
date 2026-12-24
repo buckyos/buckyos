@@ -2364,7 +2364,7 @@ fn logical_definitions_json(models: &crate::model::ModelRegistry) -> Value {
             .into_iter()
             .filter(|logical| visible_paths.contains(&logical.path))
             .map(|logical| {
-                json!({
+                let mut definition = json!({
                     "path": logical.path,
                     "kind": logical.kind,
                     "api_type": logical.api_type,
@@ -2372,7 +2372,16 @@ fn logical_definitions_json(models: &crate::model::ModelRegistry) -> Value {
                     "disable_line": logical.disable_line,
                     "default_options": logical.default_options,
                     "scheduler_profile": logical.scheduler_profile,
-                })
+                });
+                if let Some(members) = models.closed_members(&logical.path) {
+                    definition["only_models"] = members
+                        .iter()
+                        .map(|(driver, origin)| {
+                            json!({"model_driver_id": driver, "origin_model_id": origin})
+                        })
+                        .collect();
+                }
+                definition
             })
             .collect(),
     )

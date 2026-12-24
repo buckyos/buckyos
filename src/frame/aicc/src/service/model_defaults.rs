@@ -34,9 +34,11 @@
 //    llm 根只作命名空间，不使用 Auto 收集模型；通用请求须明确选 llm.chat 等任务。
 //    目录之间没有 fallback：任务无合格候选时返回无候选，不回退到父目录或其他目录。
 //    唯一的例外是兜底 LLM（llm.fallback）：默认关闭；管理员在用途表里打开后，标了
-//    fallback_llm 的 LLM 用途（预装版本是全部 12 个 llm.* 用途）静态上没有候选时改用
+//    fallback_llm 的 LLM 用途（预装版本是除 llm.compose 外的 12 个）静态上没有候选时改用
 //    llm.fallback，只带请求自身的硬要求，不带原用途的门槛；Provider 故障不会转到兜底。
 //    这一步在用途表求值（routing/usecase.rs）里做，注册表本身不含回退边。
+//    没标 fallback_llm 的 LLM 用途（llm.compose）是专用用途：任何一层都只能选默认树给它引用的
+//    规格在 metadata 里的成员（ModelRegistry::admits）。
 //    llm.fallback 只引用非 direct_only 规格，按“廉价快速档 4.0 > 通用性价比档 3.0 >
 //    标准档 2.0 > 高档/特化 1.0”分层；每层取第一个仍有合格候选的权重组，组内由调度策略排序。
 //    选中的模型执行失败时不换模型，只有用途配置了“不可用时”策略才换一次（router §9）。

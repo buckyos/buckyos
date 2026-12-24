@@ -3,8 +3,8 @@
  * another order of the rows on somebody's screen — cannot reach a film already asked for. */
 
 import { canonical, digestOf } from './digest.ts'
-import { sizeOf, type FileRef, type Join, type Limits, type Problem, type Shot, type Sound, type Story, type Track } from './model.ts'
-import { blocking, problemsOf, timelineOf, type Timeline } from './timeline.ts'
+import { sizeOf, type FileRef, type Join, type Limits, type Made, type Problem, type Shot, type Sound, type Story, type Track, type Turn } from './model.ts'
+import { blocking, placeShots, problemsOf, timelineOf, type PlacedQuiet, type PlacedTrack, type Timeline } from './timeline.ts'
 
 export const MANIFEST_SCHEMA = 'buckyos.video-edit@1'
 /** Raised when the same edit list would be rendered into another film. */
@@ -15,9 +15,12 @@ export interface ManifestShot {
   id: string; title: string; kind: Shot['kind']; source: string | null; in_ms: number; out_ms: number
   join: Join; sound: Sound; fit: 'contain' | 'cover'; generate?: Shot['generate']
 }
+/** What music that is not there yet has to do, in times from its own beginning. */
+export interface MusicBrief { duration_ms: number; turns: { at_ms: number; change: Turn['change'] }[]; quiet: { from_ms: number; to_ms: number }[] }
 export interface ManifestTrack {
   id: string; kind: Track['kind']; source: string | null; in_ms: number; from: Track['from']; to?: Track['to']
-  gain_db: number; fade_in_ms: number; fade_out_ms: number; generate?: Track['generate']
+  gain_db: number; fade_in_ms: number; fade_out_ms: number; quiet?: Track['quiet']; required?: boolean
+  generate?: Track['generate']; brief?: MusicBrief; score?: Made; made?: Made
 }
 export interface Manifest {
   schema: typeof MANIFEST_SCHEMA
@@ -64,17 +67,33 @@ export function manifestOf(story: Story, lengths?: ReadonlyMap<string, number>):
     in_ms: s.in_ms, out_ms: s.out_ms, join: s.join, sound: s.sound, fit: s.fit ?? 'contain',
     ...(s.kind === 'generated' ? { generate: s.generate } : {}),
   }))
-  const tracks = story.tracks.map((t): ManifestTrack => ({
-    id: t.id, kind: t.kind, source: use(t.made?.file ?? t.file, t.kind), in_ms: t.in_ms, from: t.from, ...(t.to ? { to: t.to } : {}),
-    gain_db: t.gain_db, fade_in_ms: t.fade_in_ms, fade_out_ms: t.fade_out_ms, ...(t.generate ? { generate: t.generate } : {}),
-  }))
+  const timeline = timelineOf(story)
+  const tracks = story.tracks.map((t): ManifestTrack => {
+    const file = t.made?.file ?? t.file
+    const at = timeline.tracks.find((p) => p.track === t.id)
+    return {
+      id: t.id, kind: t.kind, source: use(file, t.kind), in_ms: t.in_ms, from: t.from, ...(t.to ? { to: t.to } : {}),
+      gain_db: t.gain_db, fade_in_ms: t.fade_in_ms, fade_out_ms: t.fade_out_ms, ...(t.quiet?.length ? { quiet: t.quiet } : {}), ...(t.required ? { required: true } : {}),
+      ...(t.generate ? { generate: t.generate, ...(!file && at ? { brief: briefOf(t, at, story) } : {}) } : {}), ...(t.score ? { score: t.score } : {}), ...(t.made ? { made: t.made } : {}),
+    }
+  })
   return {
     schema: MANIFEST_SCHEMA, rules: RENDER_RULES,
     story: { id: story.id, title: story.title, revision: revisionOf(story) },
     limits: story.limits,
     output: { width, height, fps: story.output.fps, fade_out_ms: story.output.fade_out_ms },
-    sources, shots, tracks, events: story.events, timeline: timelineOf(story),
+    sources, shots, tracks, events: story.events, timeline,
   }
+}
+
+function briefOf(track: Track, at: PlacedTrack, story: Story): MusicBrief {
+  const own = (ms: number) => ms - at.start_ms + track.in_ms
+  const placed = placeShots(story.shots)
+  const turns = (track.generate?.turns ?? []).flatMap(({ shot, offset_ms, change }) => {
+    const film = (placed.find((p) => p.shot === shot)?.start_ms ?? NaN) + offset_ms
+    return film >= at.start_ms && film < at.end_ms ? [{ at_ms: own(film), change }] : []
+  })
+  return { duration_ms: own(at.end_ms), turns: turns.sort((a, b) => a.at_ms - b.at_ms), quiet: (at.quiet ?? []).map((q) => ({ from_ms: own(q.start_ms), to_ms: own(q.end_ms) })) }
 }
 
 export const manifestText = (m: Manifest): string => canonical(m)
@@ -96,7 +115,7 @@ export function missingOf(m: Manifest): { shots: ManifestShot[]; tracks: Manifes
 export interface MontageInput {
   sources: { id: string; obj_id: string }[]
   shots: { id: string; source: string; in_ms: number; out_ms: number; join: Join; sound: Sound; fit: 'contain' | 'cover' }[]
-  tracks: { id: string; kind: Track['kind']; source: string; in_ms: number; start_ms: number; end_ms: number; gain_db: number; fade_in_ms: number; fade_out_ms: number }[]
+  tracks: { id: string; kind: Track['kind']; source: string; in_ms: number; start_ms: number; end_ms: number; gain_db: number; fade_in_ms: number; fade_out_ms: number; quiet?: PlacedQuiet[] }[]
   output: Manifest['output']
   name: string
 }
@@ -123,7 +142,7 @@ export function montageInput(m: Manifest, made: ReadonlyMap<string, string> = ne
     const p = at.get(t.id)
     // generated music that could not be had leaves the shots with their own sound
     if (!p || (!t.source && !made.has(t.id))) return []
-    return [{ id: t.id, kind: t.kind, source: of(t.id, t.source), in_ms: t.in_ms, start_ms: p.start_ms, end_ms: p.end_ms, gain_db: t.gain_db, fade_in_ms: t.fade_in_ms, fade_out_ms: t.fade_out_ms }]
+    return [{ id: t.id, kind: t.kind, source: of(t.id, t.source), in_ms: t.in_ms, start_ms: p.start_ms, end_ms: p.end_ms, gain_db: t.gain_db, fade_in_ms: t.fade_in_ms, fade_out_ms: t.fade_out_ms, ...(p.quiet ? { quiet: p.quiet } : {}) }]
   })
   const used = new Set([...shots.map((s) => s.source), ...tracks.map((t) => t.source)])
   return { sources: sources.filter((s) => used.has(s.id)), shots, tracks, output: m.output, name: fileName(m.story.title) }

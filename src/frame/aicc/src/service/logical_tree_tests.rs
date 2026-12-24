@@ -231,7 +231,7 @@ fn the_default_tree_lists_the_usecases_and_the_fallback_llm_edge() {
     let registry =
         assemble_registry(&crate::model::llm_tests::builtin_catalog(), &[], None).unwrap();
     let usecases = registry.usecases();
-    assert_eq!(usecases.len(), 36);
+    assert_eq!(usecases.len(), 37);
     assert_eq!(usecases[0], "decision");
     assert!(registry.is_usecase(AICC_FALLBACK_LLM));
     assert!(!registry.is_usecase("llm") && !registry.is_usecase("image.txt2img.flux"));
@@ -280,7 +280,12 @@ fn the_default_tree_lists_the_usecases_and_the_fallback_llm_edge() {
     );
     assert_eq!(essential, expected);
     assert!(!registry.is_essential(AICC_FALLBACK_LLM));
-    for optional in ["image.inpaint", "audio.music", "audio.caption"] {
+    for optional in [
+        "image.inpaint",
+        "audio.music",
+        "audio.caption",
+        "llm.compose",
+    ] {
         assert!(!registry.is_essential(optional), "{optional}");
     }
     // Web search is offered only where the tree says so.
@@ -293,6 +298,20 @@ fn the_default_tree_lists_the_usecases_and_the_fallback_llm_edge() {
         searching,
         ["llm.chat", "llm.research", "llm.explore", "llm.vision"]
     );
+    // Composing admits the models of the specification metadata binds to it.
+    let composers = registry.closed_members("llm.compose").unwrap();
+    assert_eq!(
+        composers.iter().collect::<Vec<_>>(),
+        [&("openai".to_owned(), "gpt-6.3-astra".to_owned())]
+    );
+    assert!(registry.logical_requirement("llm.compose").json_schema);
+    for usecase in usecases {
+        assert_eq!(
+            registry.closed_members(usecase).is_some(),
+            usecase == "llm.compose",
+            "{usecase}"
+        );
+    }
 }
 
 fn assert_rejected(tree: Value, needle: &str) {
@@ -573,6 +592,71 @@ async fn references_to_undeclared_specifications_are_ignored_and_reported() {
     );
 }
 
+/// The Model Driver and the logical tree of a composing usecase take effect
+/// together: a merged set with only one of them is refused or leaves the
+/// usecase uncovered, and the other usecases route as before.
+#[test]
+fn composing_needs_the_model_driver_and_the_tree_of_the_same_release() {
+    let mut old_tree = tree_value();
+    let compose = task_index(&old_tree, "llm.compose");
+    old_tree["tasks"].as_array_mut().unwrap().remove(compose);
+    old_tree["overlay"]["logical_tree"]["llm"]["children"]
+        .as_object_mut()
+        .unwrap()
+        .remove("compose");
+    let mut old_drivers = crate::model::llm_tests::documents();
+    for driver in &mut old_drivers {
+        driver.specs.retain(|spec| spec.id != "gpt-compose");
+        for model in &mut driver.models {
+            if let Some(llm) = &mut model.llm {
+                llm.additional_specs
+                    .retain(|binding| binding.spec != "gpt-compose");
+            }
+        }
+    }
+    let astra = [crate::model::llm_tests::inventory(
+        "openai",
+        "gpt-6.3-astra",
+        "astra",
+        "a",
+        &["medium", "high"],
+    )];
+    let build = |drivers: &[_], tree: &Value| {
+        assemble_registry(
+            &catalog_with(drivers.to_vec(), tree.clone()).unwrap(),
+            &astra,
+            None,
+        )
+    };
+    let new_drivers = crate::model::llm_tests::documents();
+    let both = build(&new_drivers, &tree_value()).unwrap();
+    assert_eq!(table_pool(&both, "llm.compose"), ["gpt-6.3-astra:high"]);
+    let before = build(&old_drivers, &old_tree).unwrap();
+    assert!(!before.is_usecase("llm.compose"));
+    let refused = build(&new_drivers, &old_tree).unwrap_err().to_string();
+    assert!(
+        refused.contains("llm.gpt-compose is neither referenced"),
+        "{refused}"
+    );
+    let uncovered = build(&old_drivers, &tree_value()).unwrap();
+    assert!(uncovered.is_usecase("llm.compose"));
+    assert!(table_pool(&uncovered, "llm.compose").is_empty());
+    assert!(uncovered.closed_members("llm.compose").unwrap().is_empty());
+    for usecase in before
+        .usecases()
+        .iter()
+        .filter(|usecase| before.fallback_llm_serves(usecase))
+    {
+        for registry in [&both, &uncovered] {
+            assert_eq!(
+                table_pool(registry, usecase),
+                table_pool(&before, usecase),
+                "{usecase}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_removed_usecase_keeps_its_zone_settings_and_is_reported() {
     let mut tree = tree_value();
@@ -682,6 +766,7 @@ fn astra_6_3_binds_each_gpt_spec_and_keeps_healthcare_direct_only() {
         ("llm.gpt-pro", "high"),
         ("llm.gpt-codex", "xhigh"),
         ("llm.gpt-max", "max"),
+        ("llm.gpt-compose", "high"),
         ("llm.gpt-6-3-astra", "medium"),
         ("llm.swift", "low"),
         ("llm.summarize", "low"),
@@ -696,7 +781,7 @@ fn astra_6_3_binds_each_gpt_spec_and_keeps_healthcare_direct_only() {
     assert!(table_pool(&registry, "llm.gpt-nano:none").is_empty());
     assert_eq!(table_pool(&registry, "llm.gpt-healthcare"), [format!("{healthcare}:native")]);
     let special = assemble_registry(&catalog, &stocks[1..], None).unwrap();
-    for path in ["llm.chat", "llm.plan", "llm.fallback"] {
+    for path in ["llm.chat", "llm.plan", "llm.compose", "llm.fallback"] {
         assert!(table_pool(&special, path).is_empty(), "{path}");
     }
 }
@@ -733,6 +818,7 @@ fn the_default_tree_follows_the_essential_model_table() {
         ("llm.swift", one("gpt-6.3-astra:low"), deepseek("none")),
         ("llm.vision", one("gpt-6.3-astra:low"), one("qwen3.8-flash:low")),
         ("llm.media", one("gemini-4-hydrogen:low"), one("qwen3.8-omni-flash:low")),
+        ("llm.compose", one("gpt-6.3-astra:high"), Vec::new()),
     ] {
         assert_eq!(table_pool(&us, usecase), us_pool, "US {usecase}");
         assert_eq!(table_pool(&global, usecase), global_pool, "global {usecase}");
@@ -740,7 +826,8 @@ fn the_default_tree_follows_the_essential_model_table() {
 }
 
 /// Every LLM vendor with a usable specification serves every LLM usecase
-/// on its own (unless the usecase's requirements rule its models out).
+/// the fallback LLM serves on its own (unless the usecase's requirements rule
+/// its models out).
 #[test]
 fn every_llm_vendor_is_mounted_in_every_llm_usecase() {
     let catalog = crate::model::llm_tests::builtin_catalog();
@@ -757,7 +844,7 @@ fn every_llm_vendor_is_mounted_in_every_llm_usecase() {
     };
     let mut gaps = Vec::new();
     for usecase in registry.usecases() {
-        if !usecase.starts_with("llm.") || usecase == AICC_FALLBACK_LLM {
+        if !registry.fallback_llm_serves(usecase) {
             continue;
         }
         let view = registry

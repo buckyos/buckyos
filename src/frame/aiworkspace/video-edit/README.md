@@ -22,6 +22,8 @@ Rules that hold across the files:
   `fixtures/pyramid.ts`.
 - Analysis belongs to the original's object id, not to a story: a second story pays for nothing twice.
 - A film is made from the manifest frozen when it was asked for. Later changes to the story make another film.
+- A story says what its music does (where it enters, turns, steps back and ends); the notes and the sound come with the
+  film. Both are kept on the track, so a cut that moves only places the same sound anew.
 - Everything is an ordinary Workspace entity, so tables, directories, comments, history and permissions work as usual.
 
 ```bash

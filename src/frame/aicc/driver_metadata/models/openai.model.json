@@ -11,6 +11,7 @@
     {"id": "gpt-pro"},
     {"id": "gpt-max"},
     {"id": "gpt-codex"},
+    {"id": "gpt-compose"},
     {"id": "gpt-healthcare", "direct_only": true}
   ],
   "models": [
@@ -63,7 +64,8 @@
           {"spec": "gpt-mini", "effort": "low", "weight": 63},
           {"spec": "gpt-standard", "effort": "medium", "weight": 63},
           {"spec": "gpt-pro", "effort": "high", "weight": 63},
-          {"spec": "gpt-codex", "effort": "xhigh", "weight": 63}
+          {"spec": "gpt-codex", "effort": "xhigh", "weight": 63},
+          {"spec": "gpt-compose", "effort": "high", "weight": 63}
         ],
         "stability": "stable",
         "weight": 63,

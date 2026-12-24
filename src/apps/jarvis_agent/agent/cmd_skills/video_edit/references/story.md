@@ -13,7 +13,29 @@ Choose by what is there: a child's face before the thing it looks at, the line s
 
 #### Sound
 
-Decide shot by shot. `keep` a line, a laugh, footsteps, the countdown; `under` for a place's murmur below music; `mute` wind and chatter that say nothing. Name what must be heard in `sound_note`. Start and end a cut outside a spoken line (`clips` gives their times). Music comes in with a shot, not at a time: `"from": {"shot": "view"}`; it then follows that shot when an earlier one changes. Use music from the material. Without any, the shots' own sound carries the film. `generate` a track only when `take` says music may be generated: describe mood, pace, instruments; never the family.
+Decide shot by shot. `keep` a line, a laugh, footsteps, the countdown; `under` for a place's murmur below music; `mute` wind and chatter that say nothing. Name what must be heard in `sound_note`. Start and end a cut outside a spoken line (`clips` gives their times).
+
+#### Music
+
+Ask first whether the film needs any. Where the owner wants none, or somebody sings or plays in the footage, the shots' own sound carries it. Otherwise look in the material: a `[music]` file that fits comes before anything new. New music only when `take` says it may be generated; when it may not and would help, leave the story without and say that the owner can allow it on the page.
+
+Then decide, by what is heard and seen:
+
+- **Where it enters.** After the line or the look the story starts from, usually with the answer: the first words are heard alone, the view brings the music. A track is tied to a shot, `"from": {"shot": "view"}`, and follows it when an earlier one changes.
+- **Where it steps back.** Every line, laugh, countdown or footstep that has to be understood while it plays gets a `quiet` place on its shot, with its `offset` and `length` from `clips`. About -15 dB under a line, -60 where it should stop. Only a voice track lowers the music by itself; what people say in the footage does not.
+- **Where it is heard.** `gain_db` is its level everywhere else, and most of it must play at that level: quiet places over whole shots make music nobody hears. When nothing tells where somebody speaks (no transcript), set no quiet place, take -15 for the whole track, which leaves a soft voice above it, and say in `why` that you could not place the lines — in plain words, as everywhere in `why`: levels and settings are not for the reader.
+- **What turns in it.** `turns` tie the story to the music: `enter`, `lift` before the answer, `open` with the reveal, `soften`, `stop`, `close`. Two to four in a short film.
+- **How it ends.** Let it `close` in the last shot and `fade_out` over 2 to 4 s, so that the last sound of the place is heard.
+
+`generate.prompt` says mood, tempo and instruments, and nothing else: “warm and unhurried, about 76 bpm, fingerpicked guitar, soft piano, strings from the turn on”. Keep out names, places and what anybody said: this text leaves the footage behind. `write` refuses a spoken line or a link. Turns, quiet places and the length are told to the model by the command. Instruments of a score: piano, guitar, strings, bass, drums.
+
+Changing a story, keep `prompt` as it is, word for word, unless the owner wants another tune: other words are a new order. “Softer” is `gain_db`, “later” is `from`, “with piano instead of guitar” is `voices`. `required: true` only when they said the film must have music.
+
+```json
+"tracks": [{ "id": "music", "kind": "music", "from": { "shot": "view" }, "gain_db": -12, "fade_in": "0.5", "fade_out": "3",
+  "quiet": [{ "shot": "back", "offset": "0:06" }],
+  "generate": { "prompt": "warm and unhurried, about 76 bpm, fingerpicked guitar, soft piano, strings when it opens", "turns": [{ "shot": "view", "change": "open" }, { "shot": "back", "change": "close" }] } }]
+```
 
 #### Joins
 

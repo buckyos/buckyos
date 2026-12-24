@@ -2142,7 +2142,8 @@ fn usecase_reachable_models(
         }
     }
     let mut seen = BTreeSet::new();
-    reachable.retain(|model| seen.insert(model.exact_model.to_string()));
+    reachable
+        .retain(|model| models.admits(path, model) && seen.insert(model.exact_model.to_string()));
     Ok(reachable)
 }
 

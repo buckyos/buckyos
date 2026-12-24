@@ -3,7 +3,7 @@
   "contract_revision": "2026-12-18.1",
   "capability_baseline_revision": "2026-12-18.1",
   "capability_cells_sha256": "095bec8ff9d7378aa4324f42aaca9ea3988b66e189b1050cd30769ebad696afb",
-  "logical_entrypoint_baseline_revision": "2026-12-18.1",
+  "logical_entrypoint_baseline_revision": "2026-12-23.1",
   "profiles": [
     {
       "provider_driver": "typesafe",

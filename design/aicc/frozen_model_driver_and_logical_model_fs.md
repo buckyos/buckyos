@@ -195,7 +195,7 @@ Beta 2.2 采用 **No-compat**：旧 `provider_driver`、根级 `provider_options
 
 ```text
 llm, llm.chat, llm.plan, llm.code, llm.swift, llm.summarize,
-llm.translate, llm.vision, llm.fallback,
+llm.translate, llm.vision, llm.compose, llm.fallback,
 embedding.text, embedding.multimodal, rerank, decision,
 image.txt2img, image.img2img, image.inpaint, image.upscale, image.bg_remove,
 vision.ocr, vision.caption, vision.detect, vision.segment,

@@ -1,10 +1,12 @@
 # BuckyOS 智能视频剪辑实施 TODO
 
-2026-12-22 · 代码已实施、本机 Zone 已部署，未提交。24 项已勾选；A1、B3、E2、E3、F4、F5 的代码已完成，还差真人、真机或真实模型的证据，见 [§9](#9-实施记录)。代码核对基线为 BuckyOS 0.7.1 `main` 的 `f11d619d3`。依据[工作需求](buckyos_智能视频剪辑工作需求.md)和[实现评审](buckyos_智能视频剪辑工作需求_review.md)。§8 保留了 Q1–Q8 的原答复。实施范围以答复为准，字段草案和技术细节由实验验证。现有接口以链接指向的源码为准。
+2026-12-23 · 更新 [F5 智能配乐](#f5-智能配乐)。首版剪辑已在 `652aeec17` 提交，24 项已勾选。A1、B3、E2、E3、F4 还缺部分验收证据。F5 已有直接生成音频的流程，新增的 [LLM 作曲与本地渲染](aicc-llm-compose-todo.md)代码已实施、本机 Zone 已部署，真实 Astra 已作曲出片。首版核对基线为 BuckyOS 0.7.1 `main` 的 `f11d619d3`，本次补充核对到 `9aab92f3b`。依据[工作需求](buckyos_智能视频剪辑工作需求.md)和[实现评审](buckyos_智能视频剪辑工作需求_review.md)。§8 保留 Q1–Q8 的原答复，§9 分开记录已完成和未验证的部分。
 
 ## 0. 接手先读
 
 **先让用户用手机剪出一段自己拍的家庭视频。** 选一批素材，主题可以留空。点「生成」看到一个可直接采用的故事，想改时可以说话或手改。点「生成成片」才开始制作。用户可以保存旧成片，继续改台本，再回头选旧版。全过程不要求逐镜确认、手写提示词或操作专业时间线。
+
+**每份台本都要安排声音。** 大多数短片需要配乐，用户不用特意说“帮我配一首”。写故事时主动决定哪里起音乐、哪里让对白或现场声出来、哪里留白。先让用户看到安排，点「生成成片」后才为已授权的段落制作音乐。全实拍画面也可以有原创配乐。
 
 **第一个 Agent 从 A1、A2 开始。** 先用固定台本和两段测试视频打通“工作区取材 → 按区间剪接 → 成片回到工作区”。A1 的测试素材就绪后，B1、B2 可与 A2 并行。A3 再让 Agent 的工作会话（work session）接手制作，验证关页后能找到同一份成片。
 
@@ -12,7 +14,7 @@
 | --- | --- | --- |
 | M0 技术验证 | A1–A3 | 固定台本可离线验算。两段授权原片能剪成 MP4，未授权的第二段被拒绝。Agent 接单后关页能找回结果 |
 | M1 全实拍首版 | B1–B4、C1–C5、D1–D5、E1–E3、H1–H2 | 手机选材、两种故事、局部修订、分别出片、比较选用、独立保存和普通分享 |
-| M2 参考与生成 | F1–F5 | 按授权学习风格、生成缺镜或过渡、生成配乐，复用 M1 合成 |
+| M2 参考与生成 | F1–F5 | 按授权学习风格、生成缺镜或过渡。配乐可沿用素材、作曲后本地渲染或直接生成音频，复用 M1 合成 |
 | M3 交互交付 | G1–G3 | 家人打开链接播放，暂停后看到自己有权访问的相关事件 |
 
 里程碑是建议实施顺序，完整需求覆盖 M1–M3。M1 就要记录事件锚点和画面来源，G 可以在 D 的时间表稳定后和 F 并行。Three.js 运镜示意按需求 §4.2 保持可选。
@@ -31,7 +33,7 @@
 | [流式画布](../src/frame/desktop/src/app/aiworkspace/ui/canvas/FlowSurface.tsx)、[表格卡片](../src/frame/desktop/src/app/aiworkspace/ui/table/CardContent.tsx#L37)、[场景请求](../src/frame/desktop/src/app/aiworkspace/ui/shell/sceneWizard.tsx#L91) | 图文阅读、记录编辑、向 Agent 发送任务 | 有序分镜、请求范围、局部修改和版本固定 |
 | [打印导出](../src/frame/desktop/src/app/aiworkspace/ui/print/generate.ts#L125)、[Workflow 媒体函数](../src/kernel/workflow/src/functions/media/mod.rs#L38)、[Jarvis 合成示例](../src/apps/jarvis_agent/agent/cmd_skills/aigc_video/references/assembly.md#L9) | 交付对象、运行工作流、FFmpeg/ffprobe 用法 | 多原片授权、确定性剪接混音、长任务恢复、备选成片 |
 | [AI 短片模板](../src/frame/desktop/src/i18n/aiworkspace/demos.ts#L200)、[AIWS 视频桥接](../src/frame/aiworkspace/aiws/host.js#L211)、[AICC 视频条件](../src/kernel/buckyos-api/src/aicc_video.rs#L38) | 故事板与生成预览、参考图、按模型支持的参考视频等 | 按分镜授权生成并校验，和实拍一起合成 |
-| [AICC 音乐路由](../src/frame/aicc/driver_metadata/logical-tree/default.logical-tree.json#L63)、[生成音乐命令](../src/tools/buckyos-agent/commands/gen_music.ts#L82) | `audio.music`、`gen_music`、任务和音频文件 | 根据台本生成配乐，按实测音频长度混音，核验候选模型 |
+| [剪辑生成入口](../src/tools/buckyos-agent/lib/video_edit/connect.ts#L103)、[音乐用途](../src/frame/aicc/driver_metadata/logical-tree/default.logical-tree.json#L63) | `video_edit film` 通过 SDK 直接请求 `audio.music`，独立命令 `gen_music` 也使用该用途 | 增加 `llm.compose` 作曲和本地渲染。两条路径交付同样的音频对象给剪辑器 |
 | [文件分享](../src/frame/nfs_server/src/share/serving.rs#L338)、[工作区站点](../src/frame/aiworkspace/server/src/pages.rs)、[分享范围](../src/frame/desktop/src/app/aiworkspace/ui/shell/shareScope.ts#L54) | 文件播放与下载、页面入口、权限管理 | 隔离创作数据的观众页面和逐事件鉴权 |
 
 [AIWS 默认设置](../src/kernel/buckyos-api/src/aiworkspace_client.rs#L201)中单个音视频上限为 2 GiB。首版通过对象引用传递原片和成片。许愿格的 64 MiB 快照下载限制、[32 MiB 本地结果限制](../src/frame/aiworkspace/store/src/wish/results.rs#L17)仅在后续接入许愿格时适用。保留大文件回归样例。
@@ -139,12 +141,32 @@ M1 完成时，A–E 和 H 全部有验证记录，§7 的 V1–V8 通过。一�
 - [x] **F2 生成前核对用途、授权和模型能力。** 依赖 C5、H1。台本列出缺镜或生成过渡的位置、用途、时长、参考范围、画面描述、运动意图和实拍替代方案。依照 [AICC 条件校验](../src/frame/aicc/src/video/mod.rs#L1010)核对模型是否接受首尾帧、参考视频、时长、分辨率、画幅和音频。5–15 秒只作示例。全实拍时计划和执行都禁止生成画面及生成过渡。配乐按独立授权处理，无需设置剪辑项目预算。
 - [x] **F3 只交付授权的参考素材。** 依赖 F2。[AIWS 现有桥接](../src/frame/aiworkspace/aiws/host.js#L211)会组装首尾帧和参考图片，[AICC 当前测试](../src/frame/aicc/src/video/tests.rs#L149)要求参考视频时间范围覆盖整条输入。需要局部参考时，按需生成仅含授权区间的独立短片或边界帧，检查实际起止、音轨和文件元数据。未同意原声外发时移除音轨。不得用整段家庭录像替代局部参考。预处理阶段无需预切所有片段。
 - [ ] **F4 生成、恢复并合成。** 依赖 D3、F2、F3。按分镜保存请求标识、AICC 任务 ID、实际模型与结果。[恢复任务](../src/tools/buckyos-agent/commands/resume_aicc_task.ts)优先于重发。实测生成片的音画轨道及时长，按已声明规则裁短，长度不足或改变故事时让用户查看修订。切换模型和外发范围均须符合原授权。未改镜头沿用已选产物，重新生成是独立决定。确认配乐来源及使用范围，旁白可用已有音频或经允许生成配音。最终走 D2–D4，实拍与生成标识保留到成片详情。
-- [ ] **F5 接入 AICC 配乐生成并核验 GPT‑6.3 路由。** 依赖 C5、D2–D4、H1，可与 F1–F4 并行。用户允许生成配乐时，work session 按台本提供情绪、节奏、是否纯音乐和目标时长。通过 [`gen_music`](../src/tools/buckyos-agent/commands/gen_music.ts#L106) 调用已有的 [`audio.music`](../src/frame/aicc/src/service/logical_tree_tests.rs#L283)。按 [AudioMusicRequest](../src/kernel/buckyos-api/src/aicc_client.rs#L3384) 传必要的文字和参数，勿附带家庭原片。按音轨和请求 ID 记录任务，沿用 F4 的恢复方式。登记音频对象，复用 D2 混音。无路由或失败时保留原声，可换已有配乐。
-
-  - 先在目标 Zone 执行 `ai_provider models --api-type audio.music`。仓库里的 [GPT‑6.3 模型声明](../src/frame/aicc/driver_metadata/models/openai.model.json#L45)和 [OpenAI 操作绑定](../src/frame/aicc/driver_metadata/providers/openai.provider.json#L8)都未列出音乐生成。核对实际接口和获准样例，确认能返回可解码音乐后再补模型声明、操作绑定、请求和响应转换、路由与契约测试。若未证实，将核验结果单列，剪辑可使用其他已支持的音乐路由。
-  - 按实测长度处理音轨。初版第 9 秒进入，需覆盖 21 秒。修改后第 11 秒进入，优先沿用同一音乐对象裁到 19 秒并渐弱。时长不足时标明缺口，保留原声。用户仅改剪点时不自动重新生成音乐。
 
 可选运镜示意先用静态图或首尾帧对比测试。只有用户仍无法理解且演示能改善判断时，再单独评估 Three.js 的体积、手机性能和维护成本。
+
+### F5 智能配乐
+
+- [ ] **把配乐纳入写故事和出片的常规流程。** 依赖 C2、C5、D2–D4、H1，可与 F1–F4 并行。B3 有结果时用它定位对白，转写不可用时仍可按镜头和手工标记安排声音。按[作曲 TODO 的 L1–L6](aicc-llm-compose-todo.md)接入。先跑通「没有 `audio.music`，只有可用的 `llm.compose`」的 23 秒器乐场景。
+
+**写台本时决定哪里需要音乐。** 更新 [`video_edit take`](../src/tools/buckyos-agent/commands/video_edit.ts#L81)、[写故事手册](../src/apps/jarvis_agent/agent/cmd_skills/video_edit/references/story.md)和[手机台本](../src/frame/desktop/src/app/aiworkspace/ui/video/StoryBlock.tsx)。结合原声分析、镜头节奏和故事转折，标明配乐来源、起止镜头、情绪变化、应听清的原声和淡出位置。以 §3.2 为例，车窗和回头先让观众听清“到了没有”和“快看”，全景出现才起乐，末镜渐弱露出脚步声。用户选择不要音乐或现场演奏本身就是重点时，直接保留原声。写台本和改台本时只预检配乐能力，作曲、生成音频和渲染的调用次数均为零。
+
+| 条件 | 如何执行 |
+| --- | --- |
+| 用户明确不要配乐，或决定只保留现场声 | 保留原声或留白，不自动选曲或生成音乐 |
+| 用户选定配乐或已有合适且获准使用的音乐 | 复用音频文件，检查读取权、使用范围和实测时长。仅供风格参考的音频不能入片 |
+| 需新配乐且用户允许生成 | 默认器乐，优先预检 `llm.compose` 和本地渲染能力。按实际用户、Agent、策略组和本地限制检查。即便 `audio.music` 未覆盖，也可经 Astra 作曲 |
+| 作曲预检无候选、本地渲染器缺失或用户选择直接生成音频 | 允许生成时预检 `audio.music`，可用时走现有路径。遵守用户指定的模型、外发限制和账户策略。标明实际来源，模型调用已受理或结果未知时不另发付费请求 |
+| 禁止生成、两种途径都不可用或明确失败 | 采用获准的已有素材或按台本保留原声与留白。说明具体限制和缺口，不能只凭 `audio.music` 缺失就宣告无法配乐。用户明确要求必须有配乐时保留进度，允许换曲或恢复 |
+
+[项目设置](../src/frame/desktop/src/app/aiworkspace/ui/video/BoardBlock.tsx#L113)保留独立的 `music_generation` 授权。主动规划不改变[默认授权](../src/frame/aiworkspace/video-edit/model.ts#L101)。未授权时可提示「允许生成配乐」，不得写入待生成音轨或调用生成模型。`footage_only` 只限制画面。`local_only` 在预检与执行时都生效，本地渲染不能作为把作曲请求发往云端的理由。
+
+**点「生成成片」后的执行顺序**
+
+1. **冻结输入。** 复用 [Track](../src/frame/aiworkspace/video-edit/model.ts#L64) 的 `from/to`、`in_ms`、增益、淡入淡出和 `generate`。把配乐要求和相对转折点固定到[出片清单](../src/frame/aiworkspace/video-edit/manifest.ts)，勿从后来改过的台本补读。按[最终时间表](../src/frame/aiworkspace/video-edit/timeline.ts#L45)计算 `end_ms − start_ms`，已扣除叠化。新曲默认从文件起点用，非零入点要额外覆盖 `in_ms`。改已发布格式时按 §7.2 处理版本与迁移。
+2. **制作音轨。** [`makeMissing`](../src/tools/buckyos-agent/lib/video_edit/film.ts#L117) 在核验权限、查既有文件和任务后，按轨调用 [`connect.ts`](../src/tools/buckyos-agent/lib/video_edit/connect.ts)。器乐作曲采用 `llm.compose → 校验乐谱 → Zone 内渲染 WAV`。直接生成仍走 `audio.music`。无论哪条路径，都要先验证音频、登记 AIWS 资产，取得真实 `FileRef`、实测时长和来源，再交给 `montageInput`。
+3. **对齐原声。** 复用 [`media.montage`](../src/kernel/workflow/src/functions/media/montage.rs#L609) 对齐采样、裁短、调增益、渐入渐出和混音。当前自动压低背景声只由独立旁白轨触发。原片中的对白、倒数和脚步声需按台本分段让音乐减弱或停下。音乐短于使用区间时标出 `track_short` 和缺口，不自动循环或覆盖原声。验收时听最终 MP4。
+4. **改剪点优先复用。** 统一 [`story.ts`](../src/tools/buckyos-agent/lib/video_edit/story.ts#L177) 和 [`film.ts`](../src/tools/buckyos-agent/lib/video_edit/film.ts#L128) 的复用判断。已采用的乐谱和音频随音轨保留。调整入点、音量或淡出只重混，改渲染音色可复用乐谱，明确要求换曲才另起作曲任务。§3.2 从第 9 秒起乐改到第 11 秒时，同一音乐对象由 21 秒裁至 19 秒，末尾仍能听见脚步声。
+5. **恢复和记录。** 在 `vs-jobs` 按请求、音轨和步骤保存幂等键、任务 ID 与产物。乐谱和 WAV 分开命名，在 `vs-made` 取缓存时核对文件类型，避免同名前缀的 JSON 被当成音频。任务仍运行或结果未知时查原任务，不能把 `still_generating` 吞成 `no_music` 提前交付。渲染或混音中断只补缺失步骤。按实际 `cut.tracks` 和来源填写成片记录，未混入的计划音轨只记警告。
 
 ## 6. M3 · 交互页面与家庭分享
 
@@ -156,7 +178,7 @@ M1 完成时，A–E 和 H 全部有验证记录，§7 的 V1–V8 通过。一�
 
 ### 7.1 验收矩阵
 
-V1–V8 覆盖首版。V9、V10、V13 覆盖风格、画面和配乐生成。V11–V12 覆盖交互交付。按[需求 §8](buckyos_智能视频剪辑工作需求.md#L244)逐条验收，保留实际操作和结果。以下编号也用于记录失败和回归。
+V1–V8 覆盖首版。V9、V10、V13a–c 覆盖风格、画面和配乐生成。V11–V12 覆盖交互交付。按[需求 §8](buckyos_智能视频剪辑工作需求.md#L244)逐条验收，保留实际操作和结果。以下编号也用于记录失败和回归。
 
 | 编号 | 操作 | 可观察、可复查的通过条件 |
 | --- | --- | --- |
@@ -172,7 +194,9 @@ V1–V8 覆盖首版。V9、V10、V13 覆盖风格、画面和配乐生成。V11
 | V10 | 分别生成缺镜和过渡，模拟模型不支持、账户拒绝及生成中断 | 无需设置项目预算。能核对实际授权范围、任务 ID、产物和最终落点。支持回退实拍，恢复或改其他镜头不重做已选生成段 |
 | V11 | 分享 A 的文件快照和观众页，制作并选用 B，再明确更新同一观众页。另测独立分享两版 | 文件快照始终为 A。只选用 B 时页面仍为 A。更新页面后重开，画面和事件一起从 A 的 9 秒切到 B 的 11 秒。独立分享的两页各自保持对应版本。连续播放不打断，暂停、跳转时边界正确 |
 | V12 | 用三种身份访问。分别测试文件链接过期、关闭加入入口、撤回成员授权和单独撤销事件权限 | 新加入、既有成员及独立授权按各自权限生效。核对页面、媒体与事件的实际响应，失权后不能再次读取。未授权的原片、台本、备选和事件信息不可见 |
-| V13 | 全实拍画面搭配获准生成的音乐。测试生成中断、时长与请求不符、无路由、禁用生成音乐和更改剪点 | 画面生成调用为零。音乐可解码，按实测长度混音，9→11 秒改点复用已有音轨且保留最后脚步声。无授权不调用，失败可保留原声。确认实际返回音乐的模型和任务 ID |
+| V13a | 全实拍、允许配乐，未特别要求作曲。仅接入合格 Astra，关闭 `audio.music`，让音乐覆盖整段 23 秒短片 | 台本主动安排音乐，写台本时作曲调用为零。出片时一次作曲，记录实际型号、任务 ID、乐谱与 23 秒 WAV，画面和 `audio.music` 生成调用均为零。成片可解码且能听清重点原声 |
+| V13b | 分别测试已有曲目、仅有 `audio.music`、禁用生成、明确无配乐、仅本地、两路均缺失和余额不足 | 各自遵守选择、授权与策略。无授权时两种生成调用均为零。来源、提示和成片实听一致，不把账户错误写成缺模型 |
+| V13c | 生成中断、乐谱无效、渲染中断、音轨过短、§3.2 改剪点后再出片 | 可查原任务并恢复，不重复计费。无效乐谱不执行，缺口有提示。第 9→11 秒改点只重混，沿用原音轨且片尾脚步声可辨 |
 
 ### 7.2 仓库验证入口
 
@@ -190,8 +214,16 @@ pnpm --dir src/frame/desktop exec playwright test --config=playwright.aiworkspac
 ```
 
 - [Workflow 媒体真实工具用例](../src/kernel/workflow/src/functions/media/tests.rs#L1660)可能因缺工具而提前返回，检查日志和实际产物。新增系统定义时同步 [system_defs](../src/kernel/workflow/src/system_defs.rs#L178)、[服务测试](../src/kernel/workflow/src/server/tests.rs#L306)、[DV 定义列表](../test/workflow_test/workflow_dv.ts#L156)与[用例说明](../test/workflow_test/testcases.md)。复用 [runMediaVideoNdnCase](../test/workflow_test/workflow_dv.ts#L1281) 的临时授权和缓存检查。
-- A3、D3 对照 [Agent 重启与恢复测试](../src/frame/lib_opendan/tests/plan_wait.rs#L225)，补验剪辑请求的认领、恢复和唯一交付。F5 从 [AICC 音乐验收样例](../test/aicc_test/acceptance/payloads.ts#L194)和 [Agent 音频手册](../src/apps/jarvis_agent/agent/cmd_skills/aigc_audio/references/audio.md#L3)起步，分别记录路由发现、请求和实际音频验证结果。
-- AIWS 固定版本回归可扩展 [format1.rs](../src/frame/aiworkspace/store/tests/format1.rs#L93)。改动共享内核且影响浏览器时运行 `bash src/frame/aiworkspace/wasm/build.sh`。在 [Playwright 工作区测试目录](../src/frame/desktop/tests/aiworkspace/) 新增 `smart-video-editing.spec.ts`，再用同一配置单跑该文件。对照 [真实 Zone 打印测试](../src/frame/desktop/tests/dv/aiworkspace.print.spec.ts)增加从上传到成片的真实链路，单列浏览器模拟、真实 Zone、真机三类证据。
+- A3、D3 对照 [Agent 重启与恢复测试](../src/frame/lib_opendan/tests/plan_wait.rs#L225)，补验剪辑请求的认领、恢复和唯一交付。F5 扩展 [Agent 的配乐测试](../src/tools/buckyos-agent/lib/video_edit/video_edit_test.ts#L323)和[真实 Zone 用例](../src/frame/desktop/tests/dv/aiworkspace.video.spec.ts)。按 [V13](#71-验收矩阵) 分别记录真实调用和模拟结果。先构建 `aiworkspace` 与 `nfs_server`，检查用例没有被跳过。
+
+  ```bash
+  cargo build --manifest-path src/Cargo.toml -p aiworkspace -p nfs_server
+  deno test --no-config --allow-read src/frame/aiworkspace/video-edit
+  (cd src/tools/buckyos-agent && deno test -A lib/video_edit)
+  pnpm --dir src/frame/desktop exec playwright test --config=playwright.aiworkspace.config.ts smart-video-editing.spec.ts
+  ```
+
+- AIWS 固定版本回归可扩展 [format1.rs](../src/frame/aiworkspace/store/tests/format1.rs#L93)。改动共享内核且影响浏览器时运行 `bash src/frame/aiworkspace/wasm/build.sh`。扩展[剪辑面板测试](../src/frame/desktop/tests/aiworkspace/smart-video-editing.spec.ts)和上传到成片的真实链路，单列浏览器模拟、真实 Zone、真机三类证据。
 - 真实 Zone 先执行 `uv run src/check.py` 确认运行状态，再用 `uv run test/run.py --list` 核对模块。按[工作流测试前提](../test/workflow_test/testcases.md)运行 `uv run test/run.py -p workflow_test`。真实模型测试使用获准样本和账户，无权限或模型时继续本地验证并明确记录未测项。
 - 按 [AGENTS.md](../AGENTS.md#L154) 和 [触发规则](../harness/trigger_rules.md) 核对变更影响。沿用既有实体能表达时优先复用。涉及新的持久格式或桶时说明保留方与清理策略，核对 [Node Updater](../src/kernel/node_updater/readers.toml)。修改已发布格式时同步版本、迁移与测试。新增 RPC 联查共享协议、SDK、前后端、权限和兼容性。按实际变更联动中文文档和 [Agent 手册](../AGENTS.md#L209)，特别是 `ui_core`、`aiworkspace_template_dev`、`aigc_video` 和 `aigc_audio`，同步核对 `llm_understand_media` 帮助及工作会话指令。引入新依赖或通用组件前遵守仓库的确认要求。
 
@@ -233,7 +265,7 @@ pnpm --dir src/frame/desktop exec playwright test --config=playwright.aiworkspac
 
 > 按建议，我记得GPT6.3的音乐生成能力也非常强了，可以补一下现在的aicc 的usecase
 
-**D2、F5、V7、V13**　优先保留完整画面，必要时留边。配乐优先用可用素材，缺失时可保留原声。允许生成时走 AICC 已有的 `audio.music`。GPT‑6.3 列为待核验的候选，F5 记录实际接口和接入结果。
+**D2、F5、V7、V13**　优先保留完整画面，必要时留边。每份台本都规划配乐与留白。授权新增器乐时，GPT‑6.3 Astra 通过独立用途 `llm.compose` 交付乐谱，由 Zone 内的渲染器产出音频。直接返回音频的音乐模型保留 `audio.music` 路径。详见 [F5](#f5-智能配乐)。
 
 ### Q7 生成费用和自动化程度
 
@@ -249,7 +281,7 @@ pnpm --dir src/frame/desktop exec playwright test --config=playwright.aiworkspac
 
 ## 9. 实施记录
 
-改动都在工作树里，没有提交。三类证据分开写：**模拟**是单元测试和浏览器自动化，Agent 与模型由脚本代替；**真实 Zone** 是本机 Zone 上的真实 Agent、模型、Workflow 和手机尺寸的 Chromium；**真机**一项都还没有做。
+以下保留首版实施记录，新增作曲流程单独验收。三类证据分开写：**模拟**是单元测试和浏览器自动化，Agent 与模型由脚本代替；**真实 Zone** 是本机 Zone 上的真实 Agent、模型、Workflow 和手机尺寸的 Chromium；**真机**一项都还没有做。
 
 ### 9.1 还没有勾选的
 
@@ -260,7 +292,7 @@ pnpm --dir src/frame/desktop exec playwright test --config=playwright.aiworkspac
 | E2 | 20 段以上、切换工作区、断线重发、录音随请求保存、麦克风被拒改用文字，均为模拟通过。文字融合 A 开头和 B 中段已在真实 Zone 通过 | 同上，语音要转写后才能执行，真实语音融合未验 |
 | E3 | 台本、出片、比较、选用、保存、分享已在手机尺寸的 Chromium 里走通 | iPhone / Android 真机的键盘遮挡、旋转、后台恢复、视频拖动 |
 | F4 | 只发授权片段、任务恢复、合成、不重复生成，均为模拟通过 | 本机 Zone 没有 `video.generate` 路由，没有真实生成过画面 |
-| F5 | 授权检查、改剪点后沿用同一音乐，均为模拟通过。GPT‑6.3 已核验，结论见 9.3 | 本机 Zone 没有 `audio.music` 路由，没有真实生成过音乐 |
+| F5 | `llm.compose`、本地渲染和剪辑调用已实施。V13a–c 模拟通过。真实 Zone 走通了：台本安排配乐、无模型时说明原因、用测试写好的乐谱渲染并混音、改剪点只重混 | 真实 Astra 已经官方 API 作曲出片，配乐 13 秒，见[作曲 TODO §5.3](aicc-llm-compose-todo.md#53-真实-astra-调用12-24)。还差整段 23 秒的真实作曲、专业音乐模型出片、真实转写下的对白让位，以及真人试听 |
 
 M1 的完成条件里，“一个从未用过的人只用手机走到保存成片”还没有做，需要真人参加。V5 里请未读台本的人看片、V2 里请读者复述理由也是这样。
 
@@ -283,6 +315,10 @@ M1 的完成条件里，“一个从未用过的人只用手机走到保存成�
 | 12-21 | F1，V9 | 素材用途 `style` | 真实 Zone：520 秒，台本写明借鉴了“结尾回到开场画面”，镜头和音轨都没有用到参考视频 | — |
 | 12-21 | F2–F4，V10 | `media.piece`、生成镜头的字段和检查 | 模拟：`a missing shot is made from the allowed piece alone, once`、`ffmpeg_passes_on_the_allowed_piece_and_nothing_else` 过 | 缺真实生成 |
 | 12-21 | F5，V13 | 配乐授权、按镜头定位和裁短 | 模拟：`music is composed only when allowed, kept, and cut to a new length instead of composed again` 过 | 缺真实生成 |
+| 12-23 | F5，V13a | `lib/music/`（乐谱、渲染、作曲请求）、`film.ts`、`connect.ts`、`story.ts`、写故事手册的 Music 一节 | 模拟：`without a music model a score is written once, played here, and cut to a new length instead of written again` 过，写台本时作曲 0 次、出片 1 次。真实 Zone：`aiworkspace.video.spec.ts` 的 “music is written into the story…” 过，台本自动安排配乐，`vs-made` 在出片前为空 | 真实 Zone 里的乐谱由测试写好，**没有调用 Astra** |
+| 12-23 | F5，V13b | `take` 预检两条路径，成片警告 `no_music` 带原因 `no_way_to_music` / `account` / `bad_score`，台本页可直接允许配乐 | 模拟：`music comes by the way the person allows and the Zone has`、`a score that cannot be played is neither played nor ordered again, and an account that is empty is said to be empty` 过，浏览器 9 过。真实 Zone：两路均缺失时照样出片，页面写明原因 | 仅有 `audio.music`、仅本地、余额不足只有模拟证据 |
+| 12-23 | F5，V13c | `vs-jobs` 按音轨和步骤记录任务与产物，`media.montage` 增加 `quiet` | 模拟：`music that is on its way is waited for; what was paid for is never ordered again`、`ffmpeg_lowers_the_music_where_something_has_to_be_heard` 过。真实 Zone：首镜短 0.5 秒后再出片，乐谱和 WAV 是同一对象，没有再渲染 | 9→11 秒改点和片尾脚步声只有模拟证据。生成中断没有在真实 Zone 测 |
+| 12-24 | F5，V13a、V13c | `requests.ts` 按出片清单读授权，`message.ts` 和 `video_edit` 手册写明以 `take` 为准 | 模拟：配乐用例补上先 `take` 再 `film`，29 过，浏览器 9 过。真实 Astra 经 `codex-proxy`：乐谱无声，校验拦下，成片保留原声并标出 `bad_score`，没有重发。真实 Astra 经官方 API：作曲 1 次 53.7 秒、0.0854 美元，成片带配乐，改剪点后只重混 | V13a 只差音乐覆盖整段 23 秒。Codex 账号这条通道不能用来作曲 |
 | 12-21 | G1–G3，V11、V12 | `media.moments`、观众页 `vs-watch-*` | 模拟：创作者、能看事件的家人、访客三种身份，以及把新成片放上原页面，均过。真实 Zone：家人只看到有权看的事件，撤权后事件、页面和已发出的播放地址都失效 | 链接过期、关闭加入入口沿用现有实现，这次没有重测 |
 
 真实 Zone 的复跑方法在 `src/frame/desktop/tests/dv/aiworkspace.video.spec.ts` 的文件头。工作区 `ws_2612ljui` 留着没删，里面有 3 个故事和多份成片。
@@ -292,5 +328,8 @@ M1 的完成条件里，“一个从未用过的人只用手机走到保存成�
 - **耗时**：首份台本 697 秒，看素材用掉 74,223 token；第二份台本 282 秒，看素材 0 token；融合 42 秒；出片 15–40 秒。
 - **内存**：合成时 ffmpeg 峰值 896 MB（两个 1 分钟的 1080p 镜头加叠化，22 线程）。改成逐段处理之前，40 个镜头用到 8.6 GB，单个 1 分钟镜头用到 6.3 GB。workflow 服务自身 29–95 MB，临时盘约 200 MB。
 - **召回**：默认采样每分钟 4 帧，会漏掉第 8 秒的回头。新的粗筛加精查能找到。
-- **GPT‑6.3 配乐**：[模型说明](https://developers.openai.com/api/docs/models/gpt-6.3-astra)只列文字输出，[模型目录](https://developers.openai.com/api/docs/models)里也没有生成音乐的模型，所以没有补声明。AICC 目录里能生成音乐的是 Gemini、MiniMax 和 fal。
+- **12-22 核验直接音频输出。** [Astra 模型说明](https://developers.openai.com/api/docs/models/gpt-6.3-astra)列出文本输出，未将它挂到 `audio.music`。首版测试 Zone 当时没有可用的直接音乐路由。该结果仅覆盖直接音频输出。
+- **12-23 作曲验证。** 《沿湖慢车》用固定乐谱在本地渲染出五条分轨和 23 秒立体声 WAV，验证了从乐谱到文件的步骤。未通过 AICC 调用 Astra，也未走视频工作区出片。后续按 [作曲 TODO](aicc-llm-compose-todo.md) 和 V13a–c 补证。
+- **12-23 配乐出片（真实 Zone，乐谱由测试写好）**：点出片到完成 21–76 秒（11 次），其中渲染 14–23 秒的音乐用 0.4–0.6 秒，剪接混音 10.8 秒。首份台本 237–307 秒（3 次），看素材 4.4–4.7 万 token。真实 Astra 作曲 53.7 秒，校验 63 ms。
+- **12-23 配乐音量**：第一次跑出来的配乐几乎听不见（−45 至 −54 dBFS）。Agent 听不出哪里有人说话，就把两个镜头整段又压了 15 dB。手册改成只在需要听清的几秒让位，定位不到人声时整条用 −15 dB，重跑后台本照此安排。−12 dB 时，测试素材里较轻的人声只比配乐高 8.8 dB，这是改用 −15 的依据。以上是电平测量，没有真人试听。
 - **本来就不过的用例**，和这次改动无关：`album-upload.spec.ts:310`、`media.spec.ts` 的 MD-04、buckyos-api 的 `download_notify_revision_is_the_latest_and_marked`、AIWS 文案检查里地图和表格的缺译。

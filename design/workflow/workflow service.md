@@ -134,7 +134,7 @@ task_manager task tree
   - `media.shots`：按时间取截图。`survey` 覆盖全长并在画面、声音变化处加密，`windows` 在给定的时间段里密集取；每张带请求时间、实际时间和原因，张数不够覆盖的部分列在 `gaps`。
   - `media.speech`：把整段或给定时间段的声音切段送 AICC `audio.asr`，返回落在原片时间线上的句子，`precision` 说明时间有多准。
   - `media.piece`：量时长，或切出要交给外部服务的那一段（首帧、尾帧、片段），不带元数据，默认不带声音。
-  - `media.montage`：按编辑清单（`sources`、`shots`、`tracks`、`output`，都是 id、整数毫秒和枚举）剪成 H.264 / AAC 的 MP4。`sources` 的每个 `obj_id` 都按调用者自己的令牌检查读权限；清单里没有路径、网址和滤镜参数，ffmpeg 的参数全部由服务构造。成片交出前整段解码一遍，并核对帧数。
+  - `media.montage`：按编辑清单（`sources`、`shots`、`tracks`、`output`，都是 id、整数毫秒和枚举）剪成 H.264 / AAC 的 MP4。`sources` 的每个 `obj_id` 都按调用者自己的令牌检查读权限；清单里没有路径、网址和滤镜参数，ffmpeg 的参数全部由服务构造。音轨可带 `quiet`（成片时间里的区间和降低的分贝，0 到 -60）：配乐在区间前 0.4 秒内减弱，区间后 0.8 秒内恢复，给原片里的对白和现场声让位；独立的旁白轨仍自动压低配乐。成片交出前整段解码一遍，并核对帧数。
 - `revision` 是不可变的定义身份：Run 固定绑定创建时的 `revision`（`WorkflowRun.definition_revision`）和 compiled 快照；`plan_version` 只是 Run 内 amendment 版本。
 - `trigger.input_schema` 声明 `create_run` 输入及默认值，`trigger.output_schema`（缺省同 input）是步骤可引用的 `${trigger.output.*}`。
 

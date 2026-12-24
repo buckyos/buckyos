@@ -71,11 +71,11 @@ API Type 决定 request/response schema。**Provider 不能自定义 api_type**,
 
 ## 二、一级逻辑目录与 API Type 对应
 
-每个一级目录是一个 namespace,声明该 namespace 下叶子节点支持的 api_type 集合。目录之间没有 fallback：目录无候选就返回无候选，不扩大到父目录或其他目录；唯一内置的例外是默认关闭的兜底 LLM `llm.fallback`。其中默认逻辑树标为 `usecase` 的 35 个任务节点是用户在用途表里看到和调整的“用途”，其中 19 个标为必备（`essential`，只有它们没有模型时报警）（预装版本的数目；订阅更新可以增删用途，见文末）；系统不自动换模型，换模型只来自用途上手工打开的“不可用时”策略，且只在同 api_type 内进行（见 [aicc_router.md §9](aicc_router.md#9-fallback-与失败处理)、[§11](aicc_router.md#11-用途表与配置层次)）。
+每个一级目录是一个 namespace,声明该 namespace 下叶子节点支持的 api_type 集合。目录之间没有 fallback：目录无候选就返回无候选，不扩大到父目录或其他目录；唯一内置的例外是默认关闭的兜底 LLM `llm.fallback`。其中默认逻辑树标为 `usecase` 的 36 个任务节点是用户在用途表里看到和调整的“用途”，其中 19 个标为必备（`essential`，只有它们没有模型时报警）（预装版本的数目；订阅更新可以增删用途，见文末）；系统不自动换模型，换模型只来自用途上手工打开的“不可用时”策略，且只在同 api_type 内进行（见 [aicc_router.md §9](aicc_router.md#9-fallback-与失败处理)、[§11](aicc_router.md#11-用途表与配置层次)）。
 
 | 一级目录 | 默认 api_type | 换模型的注意事项 | 默认调度 profile |
 |---|---|---|---|
-| `llm` | `llm` | namespace-only；12 个功能目录是用途，静态无模型时可由兜底 LLM 提供 | 功能目录分别配置 |
+| `llm` | `llm` | namespace-only；13 个功能目录是用途，除 `compose` 外静态无模型时可由兜底 LLM 提供 | 功能目录分别配置 |
 | `embedding` | `embedding.text`、`embedding.multimodal` | 向量空间不通用：不可用时策略宜只用 `same_model` | latency_first |
 | `decision` | `decision` | — | balanced |
 | `rerank` | `rerank` | — | latency_first |
@@ -101,10 +101,11 @@ llm
 ├── swift      # 极速响应(一次性判断，关闭或降低思考)
 ├── vision     # 需要传图的对话(VLM)，可联网搜索
 ├── media      # 媒体文件理解（音视频输入尚未进入 LLM 接口，目前按图片/文档门槛）
-└── fallback   # 兜底 LLM：默认关闭；管理员打开后为静态无模型的 LLM 用途提供模型
+├── compose    # 作曲：返回乐谱文本，不是音频；专用用途，只接受规格 gpt-compose 的成员（aicc_router.md §11.1）
+└── fallback   # 兜底 LLM：默认关闭；管理员打开后为静态无模型的 LLM 用途提供模型（compose 除外）
 ```
 
-2026-11-30 起每个用途的默认排序按“必备模型”表：权重分档 5 = 各家都能用时（美国）的默认，4 = 因 KYC 可能用不了的厂商（OpenAI、Anthropic、Google、xAI）的其余候选，3 = 这四家都用不了时（全球）的默认，2 = 其他厂商，1 及以下 = 开放权重部署组。每家 LLM 厂商原则上挂入所有 `llm.*` 用途；用途门槛（`min_line`）不满足的在运行时筛掉。
+2026-11-30 起每个用途的默认排序按“必备模型”表：权重分档 5 = 各家都能用时（美国）的默认，4 = 因 KYC 可能用不了的厂商（OpenAI、Anthropic、Google、xAI）的其余候选，3 = 这四家都用不了时（全球）的默认，2 = 其他厂商，1 及以下 = 开放权重部署组。每家 LLM 厂商原则上挂入所有 `llm.*` 用途（`llm.compose` 除外）；用途门槛（`min_line`）不满足的在运行时筛掉。
 
 支持的 api_type：`llm`。纯文本 completion 由调用方转换为单条 message，不定义独立 api_type。
 
@@ -185,7 +186,7 @@ agent_runtime
 
 ### 3.1 `llm` 规格、家族与实例
 
-以下是 OpenAI 目标结构的局部示意。五个通用规格为 `gpt-nano/mini/standard/pro/max`，`gpt-codex` 是额外的专用规格。具体归档以 `model_defaults.rs` 头部设计为准，规格由 metadata 声明，功能权重在默认逻辑树配置项的 `overlay` 里。
+以下是 OpenAI 目标结构的局部示意。五个通用规格为 `gpt-nano/mini/standard/pro/max`，`gpt-codex` 是额外的专用规格；`gpt-compose` 只供 `llm.compose` 引用，成员是经过作曲验证的模型。具体归档以 `model_defaults.rs` 头部设计为准，规格由 metadata 声明，功能权重在默认逻辑树配置项的 `overlay` 里。
 
 ```text
 llm

@@ -198,7 +198,7 @@ pub(crate) fn definition(path: &str) -> LogicalModelDefinition {
 }
 
 pub(crate) fn gpt_overlay() -> AiccRouteOverlay {
-    let items = ["nano", "mini", "standard", "pro", "max", "codex"]
+    let items = ["compose", "nano", "mini", "standard", "pro", "max", "codex"]
         .into_iter()
         .enumerate()
         .map(|(index, spec)| LogicalItem::new(spec, format!("llm.gpt-{spec}"), index as f64 + 1.0))
@@ -275,7 +275,7 @@ fn z01_z02_real_openai_catalog_and_empty_specifications_need_no_provider() {
     assert!(catalog.provider_rules("openai").is_none());
     assert!(catalog.known_provider("openai").is_none());
     let specs = &catalog.model_driver("openai").unwrap().specs;
-    assert_eq!(specs.len(), 7);
+    assert_eq!(specs.len(), 8);
     assert!(specs
         .iter()
         .any(|spec| spec.id == "gpt-healthcare" && spec.direct_only));
@@ -302,11 +302,11 @@ fn z01_z02_real_openai_catalog_and_empty_specifications_need_no_provider() {
             .is_empty());
     }
     let chat = views.iter().find(|node| node.path == "llm.chat").unwrap();
-    assert_eq!(chat.items.len(), 6);
+    assert_eq!(chat.items.len(), 7);
     assert!(chat
         .items
         .iter()
-        .any(|item| item.target == "llm.gpt-pro" && item.weight == 4.0));
+        .any(|item| item.target == "llm.gpt-pro" && item.weight == 5.0));
     for path in ["llm", "llm.plan", "llm.chat", "llm.missing"] {
         let result = registry.resolve_candidates(path, ApiType::Llm).unwrap();
         assert!(result.candidates.is_empty());
@@ -962,6 +962,7 @@ fn routing_commands_scale_and_pin_item_weights_after_every_rebuild() {
         "gpt-standard",
         "gpt-max",
         "gpt-codex",
+        "gpt-compose",
         "claude-fable",
         "claude-haiku",
         "claude-sonnet",

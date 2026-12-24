@@ -384,7 +384,7 @@ mod tests {
         assert_eq!(model.capabilities["tool_call"], true);
         assert_eq!(model.capabilities["json_schema"], true);
         assert_eq!(model.capabilities["max_context_tokens"], 1_050_000);
-        assert_eq!(catalog.model_driver("openai").unwrap().specs.len(), 7);
+        assert_eq!(catalog.model_driver("openai").unwrap().specs.len(), 8);
         assert!(inventory.models.iter().all(|model| model
             .logical_mounts
             .iter()

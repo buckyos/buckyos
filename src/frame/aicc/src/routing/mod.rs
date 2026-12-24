@@ -455,6 +455,16 @@ impl<'a, Q: QuotaSource> Router<'a, Q> {
         let request = &normalized(self.registry, request);
         validate_request(request)?;
         let usecase = request.model.clone();
+        if self
+            .registry
+            .exact_model(exact_model)
+            .is_some_and(|model| !self.registry.admits(&usecase, model))
+        {
+            return Err(RoutingError::ExactModelUnavailable {
+                exact_model: exact_model.to_owned(),
+                reasons: vec![not_a_usecase_model(&usecase)],
+            });
+        }
         let mut pinned = with_task_requirements(self.registry, request, &usecase);
         pinned.model = exact_model.to_owned();
         let mut decision = self.route_exact(&pinned)?;
@@ -571,6 +581,11 @@ impl<'a, Q: QuotaSource> Router<'a, Q> {
         let exact_model = candidate.model.exact_model.as_str();
         let provider = &candidate.model.identity.provider_instance_name;
         let mut reasons = hard_filter_model(request, &candidate.model, directory_disable);
+        if let Some(path) =
+            logical_path.filter(|path| !self.registry.admits(path, &candidate.model))
+        {
+            reasons.push(not_a_usecase_model(path));
+        }
         if request.excluded_providers.contains(provider) {
             reasons.push(filter_reason(
                 "provider_unavailable",
@@ -782,6 +797,13 @@ fn normalized(registry: &ModelRegistry, request: &RoutingRequest) -> RoutingRequ
         && !registry.is_task(&request.model)
         && !(request.model.contains('@') && request.requirements.web_search);
     request
+}
+
+fn not_a_usecase_model(usecase: &str) -> FilterReasonTrace {
+    filter_reason(
+        "not_a_usecase_model",
+        format!("{usecase} is served only by the models metadata lists for it"),
+    )
 }
 
 /// The request with the hard requirements and disabled features of the task

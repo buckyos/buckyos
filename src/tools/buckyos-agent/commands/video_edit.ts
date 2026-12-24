@@ -53,7 +53,12 @@ Story file:
                 "reveal"?: true (nothing before it may let it through), "id": keep it when changing a story,
                 "generate"?: { "prompt", "length", "purpose": missing|bridge, "motion"?, "instead"?, "refs"? } }],
     "tracks"?: [{ "id", "kind": music|voice, "material": "m5", "from": {"shot": id, "offset": "0:00"}, "to"?, "start"?,
-                  "gain_db"?, "fade_in"?, "fade_out"?, "generate"?: { "prompt", "instrumental", "length" } }],
+                  "gain_db"?, "fade_in"?, "fade_out"?, "required"?: true (the person wants music: no film without it),
+                  "quiet"?: [{ "shot", "offset"?, "length"?, "gain_db"?: -15; -60 is silence }] (steps back for the
+                  seconds of a line or a sound, not for whole shots; to the end of the shot without a length),
+                  "generate"?: { "prompt": mood, tempo, instruments, "instrumental"?: true, "by"?: score|audio,
+                                 "voices"?: {"strings": "piano"} (same notes, other instruments),
+                                 "turns"?: [{ "shot", "offset"?, "change": enter|lift|open|soften|stop|close }] } }],
     "events"?: [{ "shot", "offset", "target": {"entity_id"} }] }
   Give shots that a track or an event points at an "id". Times: 0:08, 1:02.5, 62.5 or 8100ms, from the start of the original.
 `;
@@ -78,12 +83,18 @@ function chosen(material: Material[], text: string | undefined): Material[] {
 const allowed = (r: Request) => [
   r.limits.footage_only ? "only the person's own pictures: no generated shot or transition" : "a missing shot or transition may be generated",
   r.limits.local_only ? "the footage stays in the Zone: local models only" : "the Zone's usual models may look at the footage",
-  r.limits.music_generation ? "music may be generated" : "no generated music: use what is in the material, else the shots' own sound",
+  r.limits.music_generation ? "music may be generated; what a model is told is mood, tempo and instruments, never the footage" : "no generated music: use what is in the material, else the shots' own sound; where new music would help, tell the person that they can allow it (允许生成配乐)",
 ];
+
+/** What the routes say of music now; nothing is made. */
+async function musicWays(zone: Zone, r: Request): Promise<string> {
+  const { score, audio } = await zone.musicWays(r.limits.local_only);
+  return ["ways to new music here now, used in this order when the film is made:", ..."model" in score ? [`  a score written by ${score.model} and played in the Zone (instrumental, up to 5 minutes)`] : [`  no score: ${score.why}`], ..."model" in audio ? [`  sound from ${audio.model}`] : [`  no music model: ${audio.why}`]].join("\n");
+}
 
 async function describe(zone: Zone, r: Row, request: Request): Promise<string> {
   const analysed = await rows(zone, ANALYSIS);
-  const lines = [`request ${r.record_id} (${r.values.kind}): ${r.values.title}`, `asked: ${request.words || "(nothing said: propose one story yourself)"}`, `language: ${request.language}`, ...allowed(request).map((a) => `- ${a}`)];
+  const lines = [`request ${r.record_id} (${r.values.kind}): ${r.values.title}`, `asked: ${request.words || "(nothing said: propose one story yourself)"}`, `language: ${request.language}`, ...allowed(request).map((a) => `- ${a}`), ...(r.values.kind === "film" ? ["- `film` makes what its edit list still lacks, music too, within these limits"] : request.limits.music_generation ? [await musicWays(zone, request)] : [])];
   if (request.story) lines.push(`changes story ${request.story}${request.shots?.length ? `, at shots ${request.shots.join(", ")}` : ""}`);
   for (const f of request.from ?? []) {
     if (f.story !== request.story) {

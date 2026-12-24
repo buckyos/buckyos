@@ -20,7 +20,7 @@ import { askStory, choose, FILMS, footageDirs, isEnded, putOnPage, RAW, startPro
 import { FilmTools, JobLine, Say, seconds, Still, useAct } from './pieces'
 import { Player, type Playing } from './Player'
 import { draftKey, NOTHING, readDraft, roleOf, withPicks, writeDraft, type Draft, type Picked } from './start'
-import { ROLE_TEXT } from './words'
+import { NO_MUSIC_TEXT, ROLE_TEXT } from './words'
 import './video.css'
 
 export function BoardBlock(context: RenderContext) {
@@ -261,7 +261,7 @@ function FilmList({ films, chosen, canChoose, canExport, onChoose, onPlay, pages
           <div>
             <b>{film.title}</b> <span>{seconds(film.duration_ms)} · {formatBytes(film.size)}</span>
             {(film.generated > 0 || film.music) && <small>{t(film.generated > 0 ? 'aiworkspace.video.hasGenerated' : 'aiworkspace.video.hasMusic')}</small>}
-            {film.warnings.some((w) => w.code === 'no_music') && <small>{t('aiworkspace.video.noMusic')}</small>}
+            {film.warnings.filter((w) => w.code === 'no_music').slice(0, 1).map((w) => <small key={w.code} data-testid="aiws-video-no-music">{t(NO_MUSIC_TEXT[w.reason ?? ''] ?? 'aiworkspace.video.noMusic')}</small>)}
             {film.id === chosen ? <p className="aiws-video-chosen" data-testid="aiws-video-chosen"><Check size={15} aria-hidden="true" />{t('aiworkspace.video.inUse')}</p>
               : canChoose && <button type="button" data-testid="aiws-video-choose" onClick={() => onChoose(film.id)}>{t('aiworkspace.video.use')}</button>}
             <FilmTools film={film} canExport={canExport} />

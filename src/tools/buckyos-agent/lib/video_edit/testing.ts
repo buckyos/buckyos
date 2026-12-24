@@ -4,7 +4,9 @@
 import { AiwsFailure } from "buckyos";
 import type { Content } from "@video/analysis.ts";
 import { type Op, studioOps } from "./types.ts";
-import type { Asked, MadeFile, MakeRequest, Question, RunOutput, Zone } from "./zone.ts";
+import { readWav } from "../music/render.ts";
+import { sampleScore } from "../music/testing.ts";
+import type { Asked, Composed, ComposeRequest, MadeFile, MakeRequest, MusicWays, Question, RunOutput, Zone } from "./zone.ts";
 import { commit } from "./zone.ts";
 
 const bin = (name: string) => Deno.env.get(name === "aiworkspace" ? "AIWS_BIN" : "NFS_BIN") ?? new URL(`../../../../target/debug/${name}`, import.meta.url).pathname;
@@ -86,12 +88,20 @@ export interface Script {
   lent: Set<string>;
   onRun?: (workflow: string) => Promise<void>;
   makeResult?: (r: MakeRequest) => Promise<MadeFile>;
+  /** How music can be made; a score only, as in a Zone without a music model. */
+  ways: MusicWays;
+  /** Times the routes were asked. */
+  waysAsked: number;
+  composed: ComposeRequest[];
+  composeResult?: (r: ComposeRequest) => Promise<Composed>;
+  /** Bytes that were kept, by object. */
+  kept: { name: string; bytes: Uint8Array; obj_id: string }[];
 }
 
 export interface Bench {
   zone: Zone;
   script: Script;
-  upload(name: string, text: string): Promise<string>;
+  upload(name: string, content: string | Uint8Array): Promise<string>;
   as(session: string): Zone;
   call: Zone["aiws"]["call"];
 }
@@ -108,12 +118,12 @@ export async function bench(service: Service): Promise<Bench> {
     return body.result as T;
   };
   const workspace = String((await call("ws.create", { title: "金字塔" })).workspace_id);
-  const upload = async (name: string, text: string): Promise<string> => {
-    const response = await fetch(`${service.nfs}/bucket/v1/user/aiworkspace/author/assets/upload/${crypto.randomUUID()}/${encodeURIComponent(name)}`, { method: "PUT", body: text });
+  const upload = async (name: string, content: string | Uint8Array): Promise<string> => {
+    const response = await fetch(`${service.nfs}/bucket/v1/user/aiworkspace/author/assets/upload/${crypto.randomUUID()}/${encodeURIComponent(name)}`, { method: "PUT", body: content as BodyInit });
     if (!response.ok) throw new Error(await response.text());
     return (await response.json()).obj_id;
   };
-  const script: Script = { runs: [], asked: [], pictures: 40, made: [], fail: new Map(), noModel: null, lines: [], duration: new Map(), lent: new Set(), answer: (frames) => ({ clips: [{ first: frames[0].index, last: frames.at(-1)!.index, key: frames[0].index, text: "一段画面", certainty: "seen" }] }) };
+  const script: Script = { runs: [], asked: [], pictures: 40, made: [], fail: new Map(), noModel: null, lines: [], duration: new Map(), lent: new Set(), ways: { score: { model: "openai/gpt-6.3-astra@test" }, audio: { why: "audio.music: no_candidate_model" } }, waysAsked: 0, composed: [], kept: [], answer: (frames) => ({ clips: [{ first: frames[0].index, last: frames.at(-1)!.index, key: frames[0].index, text: "一段画面", certainty: "seen" }] }) };
   const results = new Map<string, RunOutput>();
   // every moment ends in `0` when it is written in base 36: what is made from the time has to stand that
   let clock = Math.ceil(Date.parse("2026-12-21T20:00:00Z") / 36) * 36;
@@ -140,7 +150,7 @@ export async function bench(service: Service): Promise<Bench> {
           end = start_ms + s.out_ms - s.in_ms;
           return { id: s.id, start_ms, end_ms: end };
         });
-        return { montage: { film_obj_id: await upload("film.mp4", `film ${JSON.stringify(input)}`), bytes: 1000, duration_ms: end, width: 1080, height: 1920, fps: 30, video_codec: "h264", audio_codec: "aac", shots: placed, tracks: [], warnings: [] } };
+        return { montage: { film_obj_id: await upload("film.mp4", `film ${JSON.stringify(input)}`), bytes: 1000, duration_ms: end, width: 1080, height: 1920, fps: 30, video_codec: "h264", audio_codec: "aac", shots: placed, tracks: (input.tracks as { id: string; start_ms: number; end_ms: number }[]).map(({ id, start_ms, end_ms }) => ({ id, start_ms, end_ms })), warnings: [] } };
       }
     }
     throw new Error(`no stand-in for ${workflow}`);
@@ -185,6 +195,22 @@ export async function bench(service: Service): Promise<Bench> {
       if (script.makeResult) return await script.makeResult(r);
       await r.onTask(`t-${script.made.length}`);
       return { obj_id: await upload(`${r.kind}.bin`, `${r.kind} ${r.prompt}`), task_id: `t-${script.made.length}`, model: `${r.kind}@test` };
+    },
+    musicWays: () => Promise.resolve((script.waysAsked++, script.ways)),
+    compose: async (r) => {
+      script.composed.push(r);
+      if (script.composeResult) return await script.composeResult(r);
+      return { text: JSON.stringify(sampleScore(r.brief.duration_ms)), model: "openai/gpt-6.3-astra@test", task_id: `c-${script.composed.length}`, tokens: 5000, cost: { amount: .1, currency: "USD" } };
+    },
+    keep: async (name, bytes) => {
+      const obj_id = await upload(name, bytes);
+      script.kept.push({ name, bytes, obj_id });
+      if (name.endsWith(".wav")) script.duration.set(obj_id, Math.round(readWav(bytes).frames / 48));
+      return obj_id;
+    },
+    read: (file) => {
+      const held = script.kept.find((k) => k.obj_id === file.object_id);
+      return held ? Promise.resolve(held.bytes) : Promise.reject(new Error(`${file.member} cannot be read`));
     },
     now: () => (clock += 36),
     id: (prefix) => prefix + crypto.randomUUID().replaceAll("-", "").slice(0, 16),

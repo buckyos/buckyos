@@ -1,4 +1,4 @@
-import { USECASES, modelChoices, modelFits, modelServesUsecase, needsAttention, summarizeCoverage, targetOfView, usecaseHealth, usecaseImpact, type UsecaseRow } from '../../src/app/ai-center/datamodel/usecases.ts'
+import { FALLBACK_LLM, LLM_USECASES, USECASES, modelChoices, modelFits, modelServesUsecase, needsAttention, summarizeCoverage, targetOfView, toUsecaseRequirement, usecaseHealth, usecaseImpact, type UsecaseRow } from '../../src/app/ai-center/datamodel/usecases.ts'
 import type { ModelMetadata } from '../../src/app/ai-center/mock/types.ts'
 import { MockDataStore } from '../../src/app/ai-center/mock/store.ts'
 import { MockUsecaseWorld } from '../../src/app/ai-center/mock/usecases.ts'
@@ -143,6 +143,39 @@ Deno.test('the usecases one model can serve: its API type and the usecase\'s req
   assert(!serves('llm.chat', 'llm', 'gone@local'), 'a model AI Center does not list')
 })
 
+Deno.test('composing is offered the models the service allows for it, whatever the channel calls them', () => {
+  const schema = { json_schema: true, max_context_tokens: 1000000 }
+  const named = (exact: string, driver: string, origin?: string) => ({ ...model(exact, driver, ['llm'], schema), provider_actual_model_id: origin })
+  const models = [
+    named('deploy-7:reasoning-high@a', 'openai', 'gpt-6.3-astra'),
+    named('deploy-7:reasoning-medium@a', 'openai', 'gpt-6.3-astra'),
+    named('gpt-6.3-astra@old', 'openai', 'gpt-6-astra'),
+    named('astra-healthcare@b', 'openai', 'gpt-6.3-astra-healthcare'),
+    named('gpt-6.3-astra@custom', 'custom', 'gpt-6.3-astra'),
+    named('opus@claude', 'claude', 'claude-opus-5-5'),
+  ]
+  const requirement = toUsecaseRequirement({ json_schema: true }, [{ model_driver_id: 'openai', origin_model_id: 'gpt-6.3-astra' }])
+  const choices = modelChoices(models, 'llm', requirement)
+  assert(choices.length === 1 && choices[0].name === 'deploy-7' && choices[0].variants.length === 2, 'only the standard Astra, at every level')
+  assert(modelChoices(models, 'llm', toUsecaseRequirement({ json_schema: true })).length === 5, 'a usecase without a list takes any capable model')
+  assert((USECASES as readonly string[]).includes('llm.compose') && !LLM_USECASES.includes('llm.compose'), 'the fallback LLM does not compose')
+
+  const world = new MockUsecaseWorld(true)
+  const snapshot = new MockDataStore('populated').getSnapshot()
+  const admin = { user_id: 'alice', admin: true }
+  const zone = () => world.table(snapshot, admin, { view: 'zone' })
+  world.set(snapshot, admin, { target: 'zone', usecase: FALLBACK_LLM, enabled: true, revision: zone().revision })
+  const compose = zone().rows.find((entry) => entry.usecase === 'llm.compose')!
+  assert(compose.coverage === 'uncovered' && !compose.essential && !needsAttention(compose), 'uncovered with the fallback LLM on, and no alarm')
+  let refused = ''
+  try {
+    world.set(snapshot, admin, { target: 'zone', usecase: 'llm.compose', model: 'gpt-5.1@openai-main', revision: zone().revision })
+  } catch (error) {
+    refused = (error as Error).message
+  }
+  assert(refused.includes('llm.compose'), 'another model cannot be set')
+})
+
 Deno.test('views write their own layer; attention covers essential rows without their own model and skipped layers', () => {
   assert(targetOfView('self') === 'user' && targetOfView('zone') === 'zone' && targetOfView('group:g1') === 'group:g1', 'targets')
   assert(targetOfView('app:aiworkspace') === null, 'an App view is read-only')
@@ -183,7 +216,7 @@ Deno.test('the mock table follows the default tree: its usecases in order, 19 of
     assert(!essential.includes(usecase), `${usecase} is not essential`)
   }
   const health = usecaseHealth(table.rows)
-  assert(health.alarm === 'error' && health.essentialUncovered === 7 && health.optionalUncovered === 15, JSON.stringify(health))
+  assert(health.alarm === 'error' && health.essentialUncovered === 7 && health.optionalUncovered === 16, JSON.stringify(health))
 
   const coverage = world.coverage(snapshot, snapshot)
   assert(coverage.find((change) => change.usecase === 'video.generate')?.essential === true, 'the coverage preview marks essential usecases')

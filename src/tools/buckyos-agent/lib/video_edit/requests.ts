@@ -2,6 +2,7 @@
 // message in the conversation and the session only point to it, so that a lost answer or a second message finds the same
 // request — and the same session — again.
 
+import { parseManifest } from "@video/manifest.ts";
 import { ENDED, JOBS, type JobState, type Request, requestOf, requestText, type Row, WORKING } from "./types.ts";
 import { dictation } from "./look.ts";
 import { projectMaterials } from "./story.ts";
@@ -19,7 +20,8 @@ export interface Taken {
 export async function requestIn(zone: Zone, row: Row): Promise<Request> {
   const request = requestOf(row);
   if (!request && row.values.kind !== "film") throw new EditError("bad_request", `request ${row.record_id} cannot be read`);
-  const read = request ?? { words: "", limits: { footage_only: true, local_only: false, music_generation: false }, language: "zh-CN" };
+  // a film is asked for by its edit list, which carries what the owner allowed
+  const read = request ?? { words: "", limits: parseManifest(String(row.values.manifest ?? "")).limits, language: "zh-CN" };
   return read.materials?.length ? read : { ...read, materials: await projectMaterials(zone, String(row.values.project ?? "")) };
 }
 

@@ -33,6 +33,9 @@ const END_SLACK_MS: u64 = 250;
 const DECLICK_MS: f64 = 8.0;
 /// How much lower a shot's own sound lies when it is kept `under` music or voice.
 const UNDER_DB: f64 = -14.0;
+/// Seconds a track takes to step back before a quiet place, and to return after it.
+const QUIET_IN: f64 = 0.4;
+const QUIET_OUT: f64 = 0.8;
 
 /// The trigger also resolved its object id, size and name; only the content is read.
 #[derive(Debug, Clone, Deserialize)]
@@ -136,6 +139,17 @@ pub struct Track {
     pub gain_db: f64,
     pub fade_in_ms: u64,
     pub fade_out_ms: u64,
+    /// Where it steps back for what is heard in the shots, in the film's time.
+    #[serde(default)]
+    pub quiet: Vec<Quiet>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Quiet {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub gain_db: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -257,6 +271,9 @@ impl EditList {
             }
             if !track.gain_db.is_finite() || track.gain_db.abs() > 40.0 {
                 return Err(at("its gain is within ±40 dB"));
+            }
+            if track.quiet.iter().any(|q| q.start_ms < track.start_ms || q.end_ms > track.end_ms || q.end_ms <= q.start_ms || !(-60.0..=0.0).contains(&q.gain_db)) {
+                return Err(at("its quiet places lie in it and lower it by up to 60 dB"));
             }
         }
         Ok(())
@@ -542,6 +559,8 @@ pub struct Laid {
     pub gain_db: f64,
     pub fade_in_ms: f64,
     pub fade_out_ms: f64,
+    /// `(from, to, dB)` in its own time.
+    pub quiet: Vec<(f64, f64, f64)>,
 }
 
 /// Which sound each shot gives and how it is faded: over a dissolve the two cross, at a fade it goes with the picture,
@@ -578,6 +597,7 @@ pub fn shot_sounds(list: &EditList, placed: &[Placed]) -> Vec<Option<Laid>> {
                 gain_db: gain,
                 fade_in_ms: edge(i.checked_sub(1).map(|p| &list.shots[p]), Some(shot), i == 0).min(length_ms / 2.0),
                 fade_out_ms: fade_out_ms.min(length_ms),
+                quiet: Vec::new(),
             })
         })
         .collect()
@@ -592,6 +612,15 @@ fn sound_chain(input: usize, sound: &Laid, label: &str) -> String {
     let mut chain = vec![format!("[{input}:a:0]aresample={RATE}:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=0:{}", seconds(sound.length_ms))];
     if sound.gain_db != 0.0 {
         chain.push(format!("volume={:.2}dB", sound.gain_db));
+    }
+    if !sound.quiet.is_empty() {
+        // On its way down before the place begins and back up after it, the lowest where two meet. The gain is worked
+        // out once for each frame: frames of 5 ms make no steps one could hear.
+        let place = |&(from, to, db): &(f64, f64, f64)| {
+            format!("{db:.2}*clip((t-{})/{QUIET_IN}+1,0,1)*clip(({}-t)/{QUIET_OUT}+1,0,1)", seconds(from), seconds(to))
+        };
+        let lowest = sound.quiet.iter().map(place).reduce(|all, one| format!("min({all},{one})")).unwrap_or_default();
+        chain.push(format!("asetnsamples=n=240:p=0,volume='pow(10,({lowest})/20)':eval=frame"));
     }
     if sound.fade_in_ms > 0.0 {
         chain.push(format!("afade=t=in:st=0:d={}:curve=qsin", seconds(sound.fade_in_ms)));
@@ -820,6 +849,7 @@ impl NativeFunction for Montage {
                 gain_db: track.gain_db,
                 fade_in_ms: (track.fade_in_ms as f64).min(plays as f64 / 2.0),
                 fade_out_ms: (track.fade_out_ms as f64).min(plays as f64 / 2.0).max(DECLICK_MS),
+                quiet: track.quiet.iter().map(|q| ((q.start_ms - track.start_ms) as f64, (q.end_ms - track.start_ms) as f64, q.gain_db)).collect(),
             };
             laid_tracks.push(json!({"id": track.id, "start_ms": track.start_ms, "end_ms": track.start_ms + plays}));
             if track.kind == TrackKind::Music { &mut music } else { &mut voice }.push((next, laid));

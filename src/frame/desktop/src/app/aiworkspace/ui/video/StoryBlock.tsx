@@ -20,7 +20,7 @@ import { EventDialog } from './EventDialog'
 import { MomentCard } from './FilmBlock'
 import { FilmTools, JobLine, Say, seconds, Still, useAct } from './pieces'
 import { Player, type Playing } from './Player'
-import { JOIN_TEXT, PROBLEM_TEXT, SOUND_TEXT } from './words'
+import { JOIN_TEXT, musicIn, PROBLEM_TEXT, SOUND_TEXT } from './words'
 import './video.css'
 
 /** One step of the hand: half a second. */
@@ -52,6 +52,7 @@ function StoryView({ context, studio, row, rows, table }: { context: RenderConte
   const [tying, setTying] = useState<string | null>(null)
   const [removing, setRemoving] = useState<Shot | null>(null)
   const [playing, setPlaying] = useState<Playing | null>(null)
+  const [allowed, setAllowed] = useState(false)
   const { busy, error, act } = useAct()
   const canEdit = context.mode !== 'show' && context.mode !== 'print' && !readOnly && Boolean(entity?.capabilities.includes('update'))
   const project = String(row.values.project ?? '')
@@ -86,7 +87,6 @@ function StoryView({ context, studio, row, rows, table }: { context: RenderConte
       <ol className="aiws-video-shots">
         {story.shots.map((shot, i) => {
           const at = line.shots[i]
-          const music = line.tracks.filter((track) => { const own = story.tracks.find((x) => x.id === track.track); return own && 'shot' in own.from && own.from.shot === shot.id })
           const difference = changed.get(shot.id)
           return (
             <li key={shot.id} className={picked.includes(shot.id) ? 'is-picked' : undefined} data-testid="aiws-video-shot" data-shot={shot.id}>
@@ -101,7 +101,7 @@ function StoryView({ context, studio, row, rows, table }: { context: RenderConte
                   <span data-testid="aiws-video-range">{shot.kind === 'footage' ? t('aiworkspace.video.from', { name: shot.source?.member ?? '', range: `${seconds(shot.in_ms)}–${seconds(shot.out_ms)}`, length: seconds(lengthOf(shot)) }) : t(shot.made ? 'aiworkspace.video.generated' : 'aiworkspace.video.toGenerate', { length: seconds(lengthOf(shot)) })}</span>
                   <SoundWord shot={shot} />
                   {shot.join.type !== 'cut' && <span>{t(JOIN_TEXT[shot.join.type])}</span>}
-                  {music.map((m) => <span key={m.track}><Music size={13} aria-hidden="true" />{t('aiworkspace.video.musicFrom', { time: seconds(m.start_ms) })}</span>)}
+                  {musicIn(story, line, shot.id).map((cue, n) => <span key={n} data-testid="aiws-video-cue"><Music size={13} aria-hidden="true" />{t(cue.text, { time: seconds(cue.time ?? 0) })}{cue.file || cue.from ? ` · ${cue.file ?? t(cue.from!)}` : ''}</span>)}
                 </p>
                 {difference && difference.change === 'changed' && (difference.keys.includes('in_ms') || difference.keys.includes('out_ms')) && (
                   <p className="aiws-video-diff" data-testid="aiws-video-diff">{t('aiworkspace.video.wasNow', { was: rangeOf(difference.before, shot), now: rangeOf(difference.after, shot) })}</p>
@@ -132,6 +132,9 @@ function StoryView({ context, studio, row, rows, table }: { context: RenderConte
       </ol>
       {problems.filter((p) => !p.shot).map((p) => <p key={p.code + (p.track ?? p.event ?? '')} className="aiws-error">{problemText(p)}</p>)}
       {[...new Map(story.tracks.flatMap((x) => (x.file ? [[x.file.object_id, x.file] as const] : []))).values()].map((file) => <div key={file.object_id}>{lost(file)}</div>)}
+      {canEdit && !story.tracks.some((x) => x.kind === 'music') && (!story.limits.music_generation
+        ? <p className="aiws-video-lead"><span>{t('aiworkspace.video.musicNone')}</span><button type="button" disabled={busy} data-testid="aiws-video-allow-music" onClick={() => void change({ ...story, limits: { ...story.limits, music_generation: true } }, t('aiworkspace.video.musicAllow')).then(setAllowed)}><Music size={15} aria-hidden="true" />{t('aiworkspace.video.musicAllow')}</button></p>
+        : allowed && <p className="aiws-video-lead" role="status">{t('aiworkspace.video.musicAsk')}</p>)}
       {jobs.map((job) => <JobLine key={job.id} job={job} />)}
       {error && <p className="aiws-error" role="alert" data-testid="aiws-video-error">{error}</p>}
       {canEdit && (

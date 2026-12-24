@@ -6,10 +6,11 @@ import * as a from "@video/analysis.ts";
 import { differences, type Difference, mergeStory, newStretches, writeStory } from "@video/edits.ts";
 import { revisionOf } from "@video/manifest.ts";
 import { blocking, problemsOf, timelineOf } from "@video/timeline.ts";
+import { INSTRUMENTS } from "../music/score.ts";
 import { type Material, materialsOf, stillsOf } from "./look.ts";
 import {
-  ANALYSIS, canvasOf, CLIPS, clock, CUT, DEFAULT_OUTPUT, type EventLink, type FileRef, type Json, JOBS, JOINS, type Join, type Limits, MATERIALS, type Op, parseClock, type Problem,
-  type Request, type Row, SHAPES, type Shot, shotsOf, SOUND_MODES, STORIES, type Story, storyOf, storyOps, setFile, STILLS, type Track, change,
+  ANALYSIS, canvasOf, CLIPS, clock, CUT, DEFAULT_OUTPUT, type EventLink, type FileRef, type Json, JOBS, JOINS, type Join, type Limits, MATERIALS, type MusicSpec, type Op, parseClock, type Problem,
+  type Request, type Row, SHAPES, type Shot, shotsOf, SOUND_MODES, STORIES, type Story, storyOf, storyOps, setFile, STILLS, type Track, TURNS, change,
 } from "./types.ts";
 import { bring, commit, EditError, nowText, row, rows, run, storyRows, type Zone } from "./zone.ts";
 import { digestOf } from "@video/digest.ts";
@@ -56,7 +57,10 @@ interface TrackFile {
   gain_db?: number;
   fade_in?: string;
   fade_out?: string;
-  generate?: { prompt: string; instrumental?: boolean; length?: string };
+  /** Where the track steps back for what is heard in a shot. */
+  quiet?: { shot: string; offset?: string; length?: string; gain_db?: number }[];
+  required?: boolean;
+  generate?: { prompt: string; instrumental?: boolean; by?: "score" | "audio"; voices?: Record<string, string>; turns?: { shot: string; offset?: string; change: typeof TURNS[number] }[] };
 }
 
 const seconds = (ms: number) => clock(ms).replace(/^0:(\d\d\.?\d*)$/, "0:$1");
@@ -91,7 +95,8 @@ export function toFile(story: Story, material: Material[], why = ""): StoryFile 
     })),
     tracks: story.tracks.map((t) => ({
       id: t.id, kind: t.kind, title: t.title, ...(t.file ? { material: label(t.file) } : {}), start: exact(t.in_ms), from: anchor(t.from), ...(t.to ? { to: anchor(t.to) } : {}), gain_db: t.gain_db, fade_in: exact(t.fade_in_ms), fade_out: exact(t.fade_out_ms),
-      ...(t.generate ? { generate: { prompt: t.generate.prompt, instrumental: t.generate.instrumental, length: exact(t.generate.duration_ms) } } : {}),
+      ...(t.quiet?.length ? { quiet: t.quiet.map((q) => ({ ...anchor(q), ...(q.length_ms !== undefined ? { length: exact(q.length_ms) } : {}), gain_db: q.gain_db })) as TrackFile["quiet"] } : {}), ...(t.required ? { required: true } : {}),
+      ...(t.generate ? { generate: { ...t.generate, ...(t.generate.turns ? { turns: t.generate.turns.map((x) => ({ ...anchor(x), change: x.change })) as NonNullable<TrackFile["generate"]>["turns"] } : { turns: undefined }) } } : {}),
     })),
     ...(story.events.length ? { events: story.events.map((e) => ({ id: e.id, shot: e.shot, offset: exact(e.offset_ms), ...(e.length_ms ? { length: exact(e.length_ms) } : {}), target: e.target })) } : {}),
   };
@@ -177,14 +182,16 @@ export function fromFile(input: unknown, ctx: ReadContext): { story: Story; prob
   const tracks = (f.tracks ?? []).map((t, i): Track => {
     const m = t.generate ? undefined : find(t.material, `track ${i + 1}`, t.kind === "voice" ? ["voice", "music"] : ["music", "voice"]);
     const old = ctx.base?.tracks.find((x) => x.id === t.id);
-    const generate = t.generate ? { prompt: t.generate.prompt, instrumental: t.generate.instrumental ?? true, duration_ms: time(t.generate.length, "generate.length") } : undefined;
+    const at = `track ${i + 1}`;
+    const place = (p: { shot: string; offset?: string }, what: string) => anchor({ shot: p.shot, offset: p.offset }, `${at}, ${what}`) as { shot: string; offset_ms: number };
+    const quiet = (t.quiet ?? []).map((q) => ({ ...place(q, "quiet"), ...(q.length ? { length_ms: time(q.length, "quiet.length") } : {}), gain_db: q.gain_db ?? -15 }));
+    const generate = t.generate ? musicSpec(t.generate, (what) => say(`${at}: ${what}`), (x) => place(x, "turns")) : undefined;
     const length = m && ctx.lengths.get(m.file.object_id);
     return {
       id: t.id && /^[\w-]{1,40}$/.test(t.id) ? t.id : `t${i + 1}`, kind: t.kind === "voice" ? "voice" : "music", ...(t.title ? { title: t.title } : {}), ...(m ? { file: m.file } : {}), in_ms: time(t.start, "start"),
       from: anchor(t.from, `track ${i + 1}`), ...(t.to ? { to: anchor(t.to, `track ${i + 1}`) } : {}), gain_db: Number.isFinite(t.gain_db) ? t.gain_db! : t.kind === "voice" ? 0 : -12,
-      fade_in_ms: time(t.fade_in, "fade_in"), fade_out_ms: time(t.fade_out, "fade_out"), ...(length ? { duration_ms: length } : {}), ...(generate ? { generate } : {}),
-      // music already made is cut to a new length, not made again, as long as what was asked for is the same
-      ...(old?.made && generate && old.generate?.prompt === generate.prompt && old.generate.instrumental === generate.instrumental ? { made: old.made } : {}),
+      fade_in_ms: time(t.fade_in, "fade_in"), fade_out_ms: time(t.fade_out, "fade_out"), ...(length ? { duration_ms: length } : {}), ...(quiet.length ? { quiet } : {}), ...(t.required ? { required: true } : {}),
+      ...(generate ? { generate, ...keptMusic(old, generate) } : {}),
     };
   });
   const events = (f.events ?? []).map((e, i): EventLink => ({ id: e.id ?? `e${i + 1}`, ...(anchor({ shot: e.shot, offset: e.offset }, `event ${i + 1}`) as { shot: string; offset_ms: number }), ...(e.length ? { length_ms: time(e.length, "length") } : {}), target: e.target }));
@@ -198,6 +205,38 @@ export function fromFile(input: unknown, ctx: ReadContext): { story: Story; prob
   const base = ctx.base?.output ?? DEFAULT_OUTPUT;
   const output = { ...base, ...(shape && SHAPES.includes(shape as never) ? { shape: shape as Story["output"]["shape"], height: shape === "portrait" ? 1920 : 1080 } : {}), fade_out_ms: time(f.output?.fade_out, "fade_out", undefined, base.fade_out_ms) };
   return { story: { id: ctx.id, title: f.title?.trim() ?? "", summary: f.summary?.trim() ?? "", shots, tracks, events, output, limits }, problems, why: f.why?.trim() ?? "", ...(f.overview ? { overview: f.overview } : {}), stillAt };
+}
+
+function musicSpec(g: NonNullable<TrackFile["generate"]>, say: (what: string) => void, place: (at: { shot: string; offset?: string }) => { shot: string; offset_ms: number }): MusicSpec {
+  if (!g.prompt?.trim()) say("generate.prompt: the mood, tempo and instruments of the music");
+  if (g.by && g.by !== "score" && g.by !== "audio") say(`generate.by: "${g.by}" is neither score nor audio`);
+  const pitched = Object.keys(INSTRUMENTS).filter((n) => n !== "drums");
+  for (const name of Object.entries(g.voices ?? {}).flat()) if (!pitched.includes(name)) say(`generate.voices: "${name}" is none of ${pitched.join(", ")}`);
+  const turns = (g.turns ?? []).map((x) => {
+    if (!TURNS.includes(x.change)) say(`generate.turns: "${x.change}" is none of ${TURNS.join(", ")}`);
+    return { ...place(x), change: x.change };
+  });
+  return { prompt: g.prompt ?? "", instrumental: g.instrumental ?? true, ...(g.by ? { by: g.by } : {}), ...(Object.keys(g.voices ?? {}).length ? { voices: g.voices } : {}), ...(turns.length ? { turns } : {}) };
+}
+
+/** What in the words for a music model comes from the footage: a line somebody says in it, or an address. */
+function carries(prompt: string, clips: readonly Row[]): string | undefined {
+  const plain = (s: string) => s.toLowerCase().replace(/[\p{P}\p{Z}\s]+/gu, "");
+  const words = plain(prompt);
+  const said = clips.map((r) => (r.values.kind === "line" ? String(r.values.text ?? "") : "")).find((line) => plain(line).length >= 4 && words.includes(plain(line)));
+  return said ?? /\S*(?::\/\/|@|\bdid:|\bcyfile:|\bws_)\S*/i.exec(prompt)?.[0];
+}
+
+/** The tune: the words it was asked for with. Where it turns, how long it plays and how loud are no part of it: a cut
+ * that moved lays the same music otherwise. Another tune is asked for in other words. */
+export const tuneKey = (g: MusicSpec): string => digestOf([g.prompt, g.instrumental]).slice(0, 24);
+/** The tune on its instruments: one file of sound. */
+export const soundKey = (g: MusicSpec): string => digestOf([g.prompt, g.instrumental, g.voices ?? {}]).slice(0, 24);
+/** What a track has that still answers `generate`: the sound, or only the notes when other instruments are to play them. */
+export function keptMusic(has: Pick<Track, "score" | "made"> | undefined, generate: MusicSpec): Pick<Track, "score" | "made"> {
+  const score = has?.score?.key === tuneKey(generate) && generate.by !== "audio" ? has.score : undefined;
+  const made = has?.made?.key === soundKey(generate) && (!generate.by || generate.by === (has.score ? "score" : "audio")) ? has.made : undefined;
+  return { ...(score ? { score } : {}), ...(made ? { made } : {}) };
 }
 
 export const generationKey = (g: NonNullable<Shot["generate"]>): string => digestOf(g).slice(0, 24);
@@ -274,6 +313,10 @@ export async function write(zone: Zone, jobRow: Row, request: Request, input: un
   const unknown = material.filter((m) => mine.shots.some((s) => s.source?.object_id === m.file.object_id) && !known.lengths.has(m.file.object_id));
   const problems = [
     ...read.problems, ...(read.problems.length ? [] : blocking(problemsOf(mine, known.lengths))),
+    ...mine.tracks.flatMap((t): Problem[] => {
+      const told = t.generate && carries(t.generate.prompt, known.clips);
+      return told ? [{ code: "private", message: `generate.prompt: “${told}” is from the footage or an address; a request for music says mood, tempo and instruments and nothing of who or what is filmed`, track: t.id }] : [];
+    }),
     ...unknown.map((m): Problem => ({ code: "not_looked_at", message: `${m.label} ${m.title} has not been looked through: \`video_edit look\` first` })),
   ];
   if (problems.length) throw new EditError("story_refused", problems.map((p) => (p.shot ? `[${p.shot}] ` : p.track ? `[${p.track}] ` : "") + p.message).join("\n"), { problems });
@@ -296,6 +339,10 @@ export async function write(zone: Zone, jobRow: Row, request: Request, input: un
     if (s.sound_note && known.analysis.filter((r) => r.values.object === s.source!.object_id).every((r) => !["ok", "no_speech"].includes(String(r.values.speech ?? "")))) notes.push(`[${s.id}] the sound of this original could not be examined: “${s.sound_note}” is not confirmed`);
   }
   for (const p of problemsOf(merged.story, known.lengths)) notes.push(p.message);
+  if (merged.story.tracks.some((t) => t.generate && !t.made)) {
+    const ways = await zone.musicWays(merged.story.limits.local_only);
+    if ("why" in ways.score && "why" in ways.audio) notes.push(`the music of this story cannot be made here now, and its film would have the shots' own sound: ${ways.score.why}; ${ways.audio.why}`);
+  }
   const line = timelineOf(merged.story);
   const result = { story: id, created: !target, revision: "", duration_ms: line.duration_ms, canvas: canvasOf(id), changes: now ? differences(now.story, merged.story) : [], notes };
   if (dryRun) return { ...result, revision: revisionOf(merged.story) };

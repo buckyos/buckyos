@@ -17,6 +17,7 @@
     {"path": "llm.swift", "api_type": "llm", "usecase": true, "essential": true, "fallback_llm": true, "mount_mode": "manual", "scheduler_profile": "latency_first", "tier": "fast"},
     {"path": "llm.vision", "api_type": "llm", "usecase": true, "essential": true, "fallback_llm": true, "web_search": true, "min_line": {"min_context_tokens": 32768, "vision": true}, "mount_mode": "manual", "scheduler_profile": "balanced", "tier": "multimodal"},
     {"path": "llm.media", "api_type": "llm", "usecase": true, "essential": true, "fallback_llm": true, "min_line": {"min_context_tokens": 32768, "vision": true}, "mount_mode": "manual", "scheduler_profile": "balanced", "tier": "multimodal"},
+    {"path": "llm.compose", "api_type": "llm", "usecase": true, "min_line": {"json_schema": true}, "mount_mode": "manual", "scheduler_profile": "quality_first", "tier": "pro"},
     {"path": "llm.fallback", "api_type": "llm", "usecase": true, "mount_mode": "manual", "scheduler_profile": "balanced", "tier": "fallback"},
     {"path": "embedding.text", "api_type": "embedding.text", "usecase": true, "mount_mode": "hybrid", "scheduler_profile": "latency_first", "tier": "general"},
     {"path": "embedding.multimodal", "api_type": "embedding.multimodal", "usecase": true, "mount_mode": "hybrid", "scheduler_profile": "latency_first", "tier": "multimodal"},
@@ -197,6 +198,11 @@
               {"name": "qwen_moe_400b", "target": "llm.qwen-moe-400b", "weight": 1.2},
               {"name": "qwen_moe_120b", "target": "llm.qwen-moe-120b", "weight": 1.1},
               {"name": "qwen_moe_35b", "target": "llm.qwen-moe-35b", "weight": 1.0}
+            ]
+          },
+          "compose": {
+            "items": [
+              {"name": "gpt_compose", "target": "llm.gpt-compose", "weight": 5.0}
             ]
           },
           "explore": {

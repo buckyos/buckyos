@@ -13,5 +13,6 @@ export function requestMessage({ id, workspace, kind, title, words, zh }: { id: 
     `${what}${title ? (zh ? `：${title}` : `: ${title}`) : ''}`, ...(words.trim() ? [zh ? `「${words.trim()}」` : `“${words.trim()}”`] : []),
     '',
     `Create one work session for it: --key video-edit-${id} --cmd-skill video_edit --behavior work_simple --model ${kind === 'film' ? 'llm.chat' : 'llm.write'} --workspace none. Its first command: video_edit take ${id} --workspace ${workspace}`,
+    'That command prints what may be used and generated. Pass on no limits of your own.',
   ].join('\n')
 }

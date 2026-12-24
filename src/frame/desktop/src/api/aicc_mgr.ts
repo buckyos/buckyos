@@ -370,6 +370,7 @@ interface RawLogicalDefinition {
   kind?: unknown
   api_type?: unknown
   min_line?: unknown
+  only_models?: unknown
   route_policy?: unknown
   scheduler_profile?: unknown
 }
@@ -2438,7 +2439,7 @@ function toStoreSnapshot(
     settingsRevision: asNumber(providerList.settings_revision, 0),
     usecaseRequirements: Object.fromEntries((directory.logical_definitions ?? [])
       .filter((definition) => definition.kind === 'task' && typeof definition.path === 'string')
-      .map((definition) => [definition.path as string, toUsecaseRequirement(definition.min_line)])),
+      .map((definition) => [definition.path as string, toUsecaseRequirement(definition.min_line, definition.only_models)])),
   }
 }
 

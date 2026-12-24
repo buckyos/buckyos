@@ -50,6 +50,34 @@ Deno.test('music and events hang on their shot and are never moved to another', 
   equal([codes(short), blocking(problemsOf(short, LENGTHS))], [[['track_short', 'music']], []])
 })
 
+Deno.test('music steps back where its shot has to be heard, wherever the shot goes', () => {
+  const quiet = [{ shot: 'view', offset_ms: 1000, length_ms: 2000, gain_db: -15 }, { shot: 'back', offset_ms: 6000, gain_db: -60 }, { shot: 'car', offset_ms: 0, gain_db: -15 }]
+  const s: Story = { ...first(), tracks: [{ ...first().tracks[0], quiet }] }
+  equal(codes(s), [])
+  // before the music there is nothing to lower
+  equal(timelineOf(s).tracks[0].quiet, [{ start_ms: 10_000, end_ms: 12_000, gain_db: -15 }, { start_ms: 27_000, end_ms: 30_000, gain_db: -60 }])
+  const m = manifestOf(s, LENGTHS)
+  equal(montageInput(m).tracks[0].quiet, timelineOf(s).tracks[0].quiet)
+  // two seconds more before it: it moves along; its shot gone: so is the quiet place
+  equal(timelineOf(patched(s, 'look', { out_ms: s.shots[1].out_ms + 2000 })).tracks[0].quiet?.map((q) => q.start_ms), [12_000, 29_000])
+  equal(timelineOf(editShots(s, { back: null })).tracks[0].quiet?.length, 1)
+  equal(codes({ ...s, tracks: [{ ...s.tracks[0], quiet: [{ shot: 'view', offset_ms: 0, gain_db: 6 }] }] }), [['bad_quiet', 'music']])
+})
+
+Deno.test('music that has to be made is told its length and its moments from its own beginning', () => {
+  const generate = { prompt: 'warm', instrumental: true, turns: [{ shot: 'people', offset_ms: 500, change: 'lift' as const }, { shot: 'view', offset_ms: 0, change: 'enter' as const }, { shot: 'car', offset_ms: 0, change: 'open' as const }, { shot: 'gone', offset_ms: 9500, change: 'open' as const }] }
+  const s: Story = { ...first(), limits: { ...first().limits, music_generation: true }, tracks: [{ ...first().tracks[0], file: undefined, in_ms: 0, generate, quiet: [{ shot: 'back', offset_ms: 6000, gain_db: -20 }] }] }
+  const brief = { duration_ms: 21_000, turns: [{ at_ms: 0, change: 'enter' }, { at_ms: 7500, change: 'lift' }], quiet: [{ from_ms: 18_000, to_ms: 21_000 }] }
+  const m = manifestOf(s, LENGTHS)
+  equal([m.tracks[0].source, m.tracks[0].brief], [null, brief])
+  // entered two seconds into the file, the file has to be two seconds longer
+  equal(manifestOf({ ...s, tracks: [{ ...s.tracks[0], in_ms: 2000 }] }, LENGTHS).tracks[0].brief, { duration_ms: 23_000, turns: [{ at_ms: 2000, change: 'enter' }, { at_ms: 9500, change: 'lift' }], quiet: [{ from_ms: 20_000, to_ms: 23_000 }] })
+  // once it is there nothing is asked for
+  const file = { entity_id: 'vs-made', member: 'music.wav', object_id: 'cyfile:music' }
+  const made = manifestOf({ ...s, tracks: [{ ...s.tracks[0], made: { file, duration_ms: 21_000, key: 'k' } }] }, LENGTHS)
+  equal([missingOf(made).tracks.length, made.tracks[0].brief, made.tracks[0].made?.key], [0, undefined, 'k'])
+})
+
 Deno.test('in a dissolve the scene coming in answers first', () => {
   const s = { ...dissolved(), events: [{ id: 'boy', shot: 'look', offset_ms: 0, target: { entity_id: 'a' } }, { id: 'pyramid', shot: 'view', offset_ms: 0, target: { entity_id: 'b' } }] }
   const { events } = timelineOf(s)
@@ -66,7 +94,7 @@ Deno.test('nothing is generated where only footage is allowed', () => {
   const m = manifestOf(open, LENGTHS)
   equal([missingOf(m).shots.map((s) => s.id), m.timeline.duration_ms], [['bridge'], 35_000])
   equal(montageInput(m, new Map([['bridge', 'cyfile:made']])).shots[1].source, 'g5')
-  const music = { ...first(), tracks: [{ ...first().tracks[0], file: undefined, generate: { prompt: 'warm', instrumental: true, duration_ms: 21_000 } }] }
+  const music = { ...first(), tracks: [{ ...first().tracks[0], file: undefined, generate: { prompt: 'warm', instrumental: true } }] }
   equal(codes(music), [['music_not_allowed', 'music']])
 })
 

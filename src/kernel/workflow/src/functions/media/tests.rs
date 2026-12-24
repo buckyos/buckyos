@@ -1787,6 +1787,9 @@ mod editing {
             ("joins take", Box::new(|p| { p["shots"][1]["join"] = json!({"type": "dissolve", "ms": 3000}); p["shots"][2]["join"] = json!({"type": "dissolve", "ms": 3000}); })),
             ("a cut has no length", Box::new(|p| p["shots"][1]["join"] = json!({"type": "cut", "ms": 5}))),
             ("the picture is even", Box::new(|p| p["output"]["width"] = json!(181))),
+            ("quiet places lie in it", Box::new(|p| {
+                p["tracks"] = json!([{"id": "m", "kind": "music", "source": "s4", "in_ms": 0, "start_ms": 9000, "end_ms": 30000, "gain_db": 0, "fade_in_ms": 0, "fade_out_ms": 0, "quiet": [{"start_ms": 8000, "end_ms": 10000, "gain_db": -20}]}]);
+            })),
             ("plays inside the film", Box::new(|p| p["tracks"] = json!([{"id": "m", "kind": "music", "source": "s4", "in_ms": 0, "start_ms": 9000, "end_ms": 31000, "gain_db": 0, "fade_in_ms": 0, "fade_out_ms": 0}]))),
             // What only the renderer may decide has no place in the list.
             ("unknown field `filter`", Box::new(|p| p["shots"][0]["filter"] = json!("movie=/etc/passwd"))),
@@ -2034,13 +2037,51 @@ mod editing {
         }
     }
 
+    /// The music steps back for a line and is gone under the steps at the end; what is heard in the shots stays as loud.
+    #[tokio::test]
+    #[ignore]
+    async fn ffmpeg_lowers_the_music_where_something_has_to_be_heard() {
+        let Some(e) = ready() else { return };
+        let ids = originals(&e).await;
+        let shots = vec![shot("a", "s2", 0, 12_000), shot("b", "s3", 0, 8000)];
+        let loud = |quiet: Value| {
+            let mut track = music(0, 20_000);
+            track["fade_out_ms"] = json!(0);
+            track["quiet"] = quiet;
+            sourced(list(shots.clone(), vec![track]), &ids)
+        };
+        let ffmpeg = e.ctx.env.tool(tools::FFMPEG).unwrap().path.clone();
+        // The level of a tone in one second of the film.
+        let level = async |path: &Path, tone: u32, second: u32| -> f64 {
+            let args = ["-v", "error", "-ss", &second.to_string(), "-t", "1", "-i", path.to_str().unwrap(), "-af", &format!("bandpass=f={tone}:w=200,bandpass=f={tone}:w=200"), "-ac", "1", "-f", "s16le", "-"].map(String::from);
+            let sound = e.ctx.run_tool(&ffmpeg, &args, 200_000).await.unwrap().stdout;
+            let peak = sound.chunks_exact(2).map(|s| f64::from(i16::from_le_bytes([s[0], s[1]])).abs()).fold(1.0, f64::max);
+            20.0 * (peak / 32768.0).log10()
+        };
+        const AT: [(u32, u32); 6] = [(3000, 2), (3000, 5), (3000, 7), (3000, 10), (3000, 17), (1500, 17)];
+        let mut levels = Vec::new();
+        for quiet in [json!([]), json!([{"start_ms": 5000, "end_ms": 8000, "gain_db": -20}, {"start_ms": 7000, "end_ms": 8000, "gain_db": -12}, {"start_ms": 16_000, "end_ms": 20_000, "gain_db": -60}])] {
+            let (_, path) = film(&e, &loud(quiet)).await;
+            let mut film = Vec::new();
+            for (tone, second) in AT {
+                film.push(level(&path, tone, second).await);
+            }
+            levels.push(film);
+        }
+        let lower: Vec<f64> = levels[1].iter().zip(&levels[0]).map(|(quiet, plain)| quiet - plain).collect();
+        for (i, want) in [(0, 0.0), (1, -20.0), (2, -20.0), (3, 0.0), (5, 0.0)] {
+            assert!((lower[i] - want).abs() < 1.5, "{:?}: want {want}, {lower:?}", AT[i]);
+        }
+        assert!(lower[4] < -35.0, "{lower:?}");
+    }
+
     /// One round in three never ended with ffmpeg 7.1 while the pads of the graph had no length of their own.
     #[tokio::test]
     #[ignore]
     async fn ffmpeg_ends_the_sound_of_a_film_every_time() {
         let Some(e) = ready() else { return };
         let ffmpeg = e.ctx.tool_path(tools::FFMPEG).unwrap();
-        let laid = |at_ms| montage::Laid { at_ms, length_ms: 1000.0, gain_db: 0.0, fade_in_ms: 8.0, fade_out_ms: 8.0 };
+        let laid = |at_ms| montage::Laid { at_ms, length_ms: 1000.0, gain_db: 0.0, fade_in_ms: 8.0, fade_out_ms: 8.0, quiet: Vec::new() };
         let (graph, out) = montage::sound_graph(&[(0, laid(0.0)), (1, laid(1000.0))], &[], &[], 2000.0);
         let (graph, out) = (graph.as_str(), format!("[{out}]"));
         // It took files of sound, as the shots leave them; made on the fly, the same sound always ended.

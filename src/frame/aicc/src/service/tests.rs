@@ -1857,7 +1857,7 @@ fn builtin_logical_tree_is_not_an_inventory_snapshot() {
             .model_drivers()
             .map(|driver| driver.specs.len())
             .sum::<usize>(),
-        58
+        59
     );
     // The directory carries every LLM item of the default tree unchanged.
     let tree = crate::model::llm_tests::builtin_logical_tree();
@@ -1933,15 +1933,12 @@ fn builtin_logical_tree_is_not_an_inventory_snapshot() {
     );
 }
 
+/// The usecases any capable LLM serves.
 fn llm_usecases() -> Vec<String> {
     crate::model::llm_tests::builtin_logical_tree()
         .tasks
         .into_iter()
-        .filter(|task| {
-            task.usecase
-                && task.api_type == buckyos_api::ApiType::Llm
-                && task.path != "llm.fallback"
-        })
+        .filter(|task| task.fallback_llm)
         .map(|task| task.path)
         .collect()
 }

@@ -1,6 +1,7 @@
 import { useI18n } from '../../../../i18n/provider'
 import type { ModelMetadata, SchedulerProfile } from '../../mock/types'
 import type { OnUnavailable, UsecaseModelState, UsecaseRow } from '../../datamodel/usecases'
+import { useUsecaseRequirements } from '../../hooks/use-aicc-store'
 import type { toneColor } from '../policy/policy-labels'
 
 type Tone = keyof typeof toneColor
@@ -94,7 +95,9 @@ export function useFallbackText() {
 
 export function useCoverageStatus() {
   const { t } = useI18n()
+  const requirements = useUsecaseRequirements()
   return (row: UsecaseRow): { tone: Tone; label: string; detail?: string } => {
+    const only = requirements[row.usecase]?.only_models
     if (row.removed) {
       return {
         tone: 'warning',
@@ -114,7 +117,9 @@ export function useCoverageStatus() {
     return {
       tone: row.essential ? 'error' : 'muted',
       label: t('aiCenter.usecases.status.uncovered', 'Uncovered'),
-      detail: row.coverage_reason === 'requirements_unmet'
+      detail: only
+        ? t('aiCenter.usecases.reason.onlyModels', 'Only {{models}} can do this, and no connected Provider can serve it now.', { models: only.map((model) => model.origin_model_id).join(', ') })
+        : row.coverage_reason === 'requirements_unmet'
         ? t('aiCenter.usecases.reason.requirementsUnmet', 'Models of this type are connected, but none meets what this usecase needs (for example context length or tool calls).')
         : t('aiCenter.usecases.reason.noModel', 'No connected Provider offers a model of this type.'),
     }
