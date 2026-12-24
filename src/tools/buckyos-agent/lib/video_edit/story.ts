@@ -10,7 +10,7 @@ import { INSTRUMENTS } from "../music/score.ts";
 import { type Material, materialsOf, stillsOf } from "./look.ts";
 import {
   ANALYSIS, canvasOf, CLIPS, clock, CUT, DEFAULT_OUTPUT, type EventLink, type FileRef, type Json, JOBS, JOINS, type Join, type Limits, MATERIALS, type MusicSpec, type Op, parseClock, type Problem,
-  type Request, type Row, SHAPES, type Shot, shotsOf, SOUND_MODES, STORIES, type Story, storyOf, storyOps, setFile, STILLS, type Track, TURNS, change,
+  type Request, type Row, SHAPES, type Shot, SOUND_MODES, STORIES, type Story, storyOf, storyOps, setFile, STILLS, type Track, TURNS, change,
 } from "./types.ts";
 import { bring, commit, EditError, nowText, row, rows, run, storyRows, type Zone } from "./zone.ts";
 import { digestOf } from "@video/digest.ts";
@@ -341,7 +341,11 @@ export async function write(zone: Zone, jobRow: Row, request: Request, input: un
   for (const p of problemsOf(merged.story, known.lengths)) notes.push(p.message);
   if (merged.story.tracks.some((t) => t.generate && !t.made)) {
     const ways = await zone.musicWays(merged.story.limits.local_only);
-    if ("why" in ways.score && "why" in ways.audio) notes.push(`the music of this story cannot be made here now, and its film would have the shots' own sound: ${ways.score.why}; ${ways.audio.why}`);
+    if ("why" in ways.score && "why" in ways.audio) {
+      const fallback = merged.story.tracks.some((t) => t.kind === "music" && t.generate?.instrumental && !t.made)
+        ? "the film can use instrumental music from the local CC0 library" : "the local library has no vocals";
+      notes.push(`music generation is unavailable, ${fallback}. ${ways.score.why}. ${ways.audio.why}`);
+    }
   }
   const line = timelineOf(merged.story);
   const result = { story: id, created: !target, revision: "", duration_ms: line.duration_ms, canvas: canvasOf(id), changes: now ? differences(now.story, merged.story) : [], notes };

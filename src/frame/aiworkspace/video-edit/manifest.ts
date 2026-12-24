@@ -8,7 +8,7 @@ import { blocking, placeShots, problemsOf, timelineOf, type PlacedQuiet, type Pl
 
 export const MANIFEST_SCHEMA = 'buckyos.video-edit@1'
 /** Raised when the same edit list would be rendered into another film. */
-export const RENDER_RULES = 1
+export const RENDER_RULES = 2
 
 export interface ManifestSource { id: string; file: FileRef; role: 'footage' | 'generated' | 'music' | 'voice' }
 export interface ManifestShot {

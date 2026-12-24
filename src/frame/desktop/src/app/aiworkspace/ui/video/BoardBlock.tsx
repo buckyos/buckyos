@@ -261,6 +261,7 @@ function FilmList({ films, chosen, canChoose, canExport, onChoose, onPlay, pages
           <div>
             <b>{film.title}</b> <span>{seconds(film.duration_ms)} · {formatBytes(film.size)}</span>
             {(film.generated > 0 || film.music) && <small>{t(film.generated > 0 ? 'aiworkspace.video.hasGenerated' : 'aiworkspace.video.hasMusic')}</small>}
+            {film.warnings.filter((w) => w.code === 'music_fallback').map((w) => <small key={w.track} data-testid="aiws-video-music-fallback">{t('aiworkspace.video.musicFallback', { title: w.title ?? '' })}</small>)}
             {film.warnings.filter((w) => w.code === 'no_music').slice(0, 1).map((w) => <small key={w.code} data-testid="aiws-video-no-music">{t(NO_MUSIC_TEXT[w.reason ?? ''] ?? 'aiworkspace.video.noMusic')}</small>)}
             {film.id === chosen ? <p className="aiws-video-chosen" data-testid="aiws-video-chosen"><Check size={15} aria-hidden="true" />{t('aiworkspace.video.inUse')}</p>
               : canChoose && <button type="button" data-testid="aiws-video-choose" onClick={() => onChoose(film.id)}>{t('aiworkspace.video.use')}</button>}

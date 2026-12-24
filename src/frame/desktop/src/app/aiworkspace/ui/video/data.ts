@@ -32,7 +32,8 @@ export interface Material { id: string; title: string; role: Role; file: FileRef
 export interface Job { row: Row; id: string; kind: JobKind; state: JobState; project: string; story: string; detail: string; agent: string; session: string; film: string; at: number; updated: number; attempt: number; request: Request | null }
 /** A page a film is shown on to others. */
 export interface Page { row: Row; id: string; title: string; project: string; film: string }
-export interface Film { row: Row; id: string; title: string; project: string; story: string; file: FileRef; duration_ms: number; size: number; timeline: Timeline | null; warnings: { code?: string; reason?: string }[]; generated: number; music: boolean; at: string; width: number; height: number; revision: string }
+interface FilmWarning { code?: string; reason?: string; track?: string; title?: string }
+export interface Film { row: Row; id: string; title: string; project: string; story: string; file: FileRef; duration_ms: number; size: number; timeline: Timeline | null; warnings: FilmWarning[]; generated: number; music: boolean; at: string; width: number; height: number; revision: string }
 
 /** The studio of this Workspace, live. `ready` once every table was read. */
 export function useStudio(more: readonly string[] = []) {
@@ -80,7 +81,7 @@ function filmOf(row: Row): Film[] {
   const origin = (v.origin ?? {}) as { generated?: string[]; music?: string[] }
   let timeline: Timeline | null = null
   try { timeline = JSON.parse(text(v.timeline)) as Timeline } catch { /* a film without its times still plays */ }
-  return [{ row, id: row.record_id, title: text(v.title), project: text(v.project), story: text(v.story), file, duration_ms: Number(v.duration_ms ?? 0), size: Number(v.size ?? 0), timeline, warnings: listOf<{ code?: string; reason?: string }>(v.warnings), generated: origin.generated?.length ?? 0, music: Boolean(origin.music?.length), at: text(v.made_at), width: media.width ?? 0, height: media.height ?? 0, revision: text(v.revision) }]
+  return [{ row, id: row.record_id, title: text(v.title), project: text(v.project), story: text(v.story), file, duration_ms: Number(v.duration_ms ?? 0), size: Number(v.size ?? 0), timeline, warnings: listOf<FilmWarning>(v.warnings), generated: origin.generated?.length ?? 0, music: Boolean(origin.music?.length), at: text(v.made_at), width: media.width ?? 0, height: media.height ?? 0, revision: text(v.revision) }]
 }
 
 export const isWorking = (j: Job) => WORKING.includes(j.state)

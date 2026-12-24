@@ -238,7 +238,7 @@ test.describe('on a phone', () => {
     expect((await saved).suggestedFilename()).toMatch(/^f-[ab]\.webm$/)
   })
 
-  test('music in a story: allowed by the person, said shot by shot, and a film without it says why', async ({ page, api }) => {
+  test('music in a story: the film names its library track or says why music is missing', async ({ page, api }) => {
     const { ws, story, objects } = await told(api)
     await openWorkspacePage(page, ALICE, ws.workspace_id, canvasOf(story.id))
     const view = page.getByTestId('aiws-video-story')
@@ -268,14 +268,23 @@ test.describe('on a phone', () => {
     await expect.poll(async () => (await asked()).length).toBe(1)
     const m = parseManifest(String((await asked())[0].values.manifest))
     expect(m.tracks[0].brief).toMatchObject({ duration_ms: 6500 })
-    for (const [id, reason] of [['f-model', 'no_way_to_music'], ['f-account', 'account'], ['f-score', 'bad_score']]) {
-      await commit(api, ws, filmOps(id, (await asked())[0], m, { name: `${id}.webm`, file: { entity_id: FILMS, member: `${id}.webm`, object_id: objects.a }, duration_ms: 7500, size: 1000, media: { width: 240, height: 426 }, timeline: timelineOf(music), origin: { footage: [], generated: [], music: [] }, warnings: [{ code: 'no_music', tracks: ['bgm'], reason }], made_at: new Date().toISOString() } as never, {}))
+    for (const [id, warning] of Object.entries({
+      'f-model': { code: 'no_music', reason: 'no_way_to_music' },
+      'f-account': { code: 'no_music', reason: 'account' },
+      'f-score': { code: 'no_music', reason: 'bad_score' },
+      'f-library': { code: 'music_fallback', reason: 'bad_score', title: 'Morning Walk' },
+    })) {
+      await commit(api, ws, filmOps(id, (await asked())[0], m, { name: `${id}.webm`, file: { entity_id: FILMS, member: `${id}.webm`, object_id: objects.a }, duration_ms: 7500, size: 1000, media: { width: 240, height: 426 }, timeline: timelineOf(music), origin: { footage: 3, generated: [], music: [] }, warnings: [{ track: 'bgm', ...warning }], made_at: new Date().toISOString() }, {}))
     }
     await openWorkspacePage(page, ALICE, ws.workspace_id, 'vs-home')
     const said = (id: string) => page.locator(`[data-film="${id}"]`).getByTestId('aiws-video-no-music')
     await expect(said('f-model')).toContainText('没有能作曲或生成音乐的模型')
     await expect(said('f-account')).toContainText('AI 额度或余额不足')
     await expect(said('f-score')).toContainText('无法演奏')
+    const library = page.locator('[data-film="f-library"]')
+    await expect(library.getByTestId('aiws-video-music-fallback')).toHaveText('已改用曲库配乐《Morning Walk》')
+    await expect(said('f-library')).toHaveCount(0)
+    await expect(library).not.toContainText('含生成的配乐')
   })
 
   test('an original that is gone is said at its shots, and only the same content brings it back', async ({ page, api }) => {

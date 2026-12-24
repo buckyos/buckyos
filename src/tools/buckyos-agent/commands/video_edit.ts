@@ -61,6 +61,7 @@ Story file:
                                  "turns"?: [{ "shot", "offset"?, "change": enter|lift|open|soften|stop|close }] } }],
     "events"?: [{ "shot", "offset", "target": {"entity_id"} }] }
   Give shots that a track or an event points at an "id". Times: 0:08, 1:02.5, 62.5 or 8100ms, from the start of the original.
+  If instrumental music generation fails, film uses the local CC0 library and reports music_fallback with the track title and reason.
 `;
 
 const PAGE = 60;
@@ -89,7 +90,12 @@ const allowed = (r: Request) => [
 /** What the routes say of music now; nothing is made. */
 async function musicWays(zone: Zone, r: Request): Promise<string> {
   const { score, audio } = await zone.musicWays(r.limits.local_only);
-  return ["ways to new music here now, used in this order when the film is made:", ..."model" in score ? [`  a score written by ${score.model} and played in the Zone (instrumental, up to 5 minutes)`] : [`  no score: ${score.why}`], ..."model" in audio ? [`  sound from ${audio.model}`] : [`  no music model: ${audio.why}`]].join("\n");
+  return [
+    "ways to new music here now, used in this order when the film is made:",
+    "model" in score ? `  a score written by ${score.model} and played in the Zone (instrumental, up to 5 minutes)` : `  no score: ${score.why}`,
+    "model" in audio ? `  sound from ${audio.model}` : `  no music model: ${audio.why}`,
+    "  local CC0 library for instrumental music if generation fails or is unavailable",
+  ].join("\n");
 }
 
 async function describe(zone: Zone, r: Row, request: Request): Promise<string> {

@@ -50,17 +50,21 @@ The owner asked for this film with the music in its edit list, and `film` itself
 - `made_too_short`, `cannot_generate`: offer the shot's `instead`, or another cut.
 - `credit_insufficient`, `quota_exhausted`: say so; nothing was lost.
 
-New music comes in one of two ways, chosen by the command:
+The command chooses how to generate music.
 
 - `llm.compose` writes a score as text, and the Zone plays it into a WAV file. Instrumental, up to 5 minutes. It needs no music model.
 - `audio.music` returns the sound itself from a music model. Used when nothing can compose, for singing, or with `"by": "audio"`.
 
-The score and the sound are kept. Moved cuts, another volume or another fade only mix again; other instruments (`voices`) play the same score again; other words in `prompt` are a new tune and are paid for. Music that cannot be had leaves the film with the shots' own sound and a `no_music` warning with its reason. Tell the owner that reason, not another one:
+The command keeps the score and the sound. Moving a cut or changing the volume or a fade only changes the mix. Changing instruments (`voices`) reuses the score. Changing `prompt` orders a new tune.
+
+When an allowed instrumental track cannot be generated or its score fails validation, `film` picks a loop from the local CC0 library. This also covers `required` instrumental tracks. A `music_fallback` warning gives the reason, title, artist, license and source. Tell the owner which library track they hear and why. The choice applies to this film. A new request can try generation again and incur a charge.
+
+The library does not replace a song with vocals, a voice track, a file the owner selected or an unfinished model task. When no suitable music is available, `no_music` means the film keeps the shots' own sound. Report the specific reason.
 
 - `no_way_to_music`: neither way is there. Name both. The absence of a music model alone is none: a score may still do.
 - `account`: Credit or a limit is used up. No model is missing.
 - `bad_score`: the score could not be played, and it was paid for. When the owner asks for the film again, that is a new order.
-- `music_needed`: the owner wants music in this film (`required`), so it was not made. Run `film` again once they have changed what was in the way; that too is a new order.
+- `music_needed` means the required track is still missing. Run `film` again once the owner resolves the problem. This can place a new order.
 
 #### Report
 

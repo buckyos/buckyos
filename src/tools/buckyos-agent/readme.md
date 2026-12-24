@@ -41,6 +41,9 @@ canvas、不连 LibreOffice：裁剪保留整图、图表 / EMF 等成占位框�
 台本里只写配乐的要求，点出片才产生音乐。先用 `llm.compose` 写乐谱，在本地演奏成 WAV；没有作曲模型时用 `audio.music`。乐谱格式、校验和
 渲染器在 `lib/music/`：纯计算、离线，同一份乐谱得到同样的字节。改了合成结果要加 `RENDERER_VERSION`，已有的声音不重做。乐谱、声音和模型任务都
 记在 `vs-jobs.tasks`，下订单只发生一次。
+
+器乐生成没有可用模型、明确失败或乐谱无效时，`film` 从[随工具分发的 CC0 配乐库](lib/music/library/README.md)选一段循环配乐。按本次清单的配乐描述、故事标题和轨道覆盖的镜头标题在本地选曲。按含入点的时长备足整圈，交给 `media.montage` 裁剪、淡出和避让对白。曲库文件以 `library-*.mp3` 存入 `vs-made`，成片的 `origin.tracks` 标记 `from: "library"`，`music_fallback` 保留失败原因和曲目来源。故事上的乐谱和生成音频缓存保持独立。任务进行中、通信结果未知或用户取消时不切换曲库。
+
 手册是 `cmd_skills/video_edit`，参数见 `video_edit --help`。测试：`deno test -A lib/video_edit lib/music`（要先 `cargo build -p aiworkspace
 -p nfs_server`，用真实的工作区服务，Workflow 和模型是替身）。
 

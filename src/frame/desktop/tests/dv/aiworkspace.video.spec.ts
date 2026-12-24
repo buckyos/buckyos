@@ -17,7 +17,7 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { devices, type TestInfo } from '@playwright/test'
-import { canvasOf, change, CLIPS, ENDED, FILM_LIST, FILMS, HOME, insert, JOBS, MADE, MATERIALS, MOMENTS, PAGES, RAW, setFile, shotsOf, STORIES, storyOf, studioOps, type JobState, type Row } from '@video/studio.ts'
+import { canvasOf, change, CLIPS, ENDED, FILM_LIST, FILMS, HOME, insert, JOBS, listOf, MADE, MATERIALS, MOMENTS, PAGES, RAW, setFile, shotsOf, STORIES, storyOf, studioOps, type JobState, type Row } from '@video/studio.ts'
 import { digestOf } from '@video/digest.ts'
 import { parseManifest } from '@video/manifest.ts'
 import type { Made } from '@video/model.ts'
@@ -336,7 +336,7 @@ test('music is written into the story, made with the film, and only mixed again 
     expect(job.values.state, String(job.values.detail)).toBe('done')
     const row = (await rows(owner, ws, FILM_LIST)).find((r) => r.values.job === asked)!
     step(`film ${JSON.stringify({ origin: row.values.origin, warnings: row.values.warnings, used: job.values.used })}`)
-    return { job, row, origin: row.values.origin as { generated: string[]; tracks: { id: string; from: string; model?: string; task_id?: string }[] } }
+    return { job, row, origin: row.values.origin as { generated: string[]; music: string[]; tracks: { id: string; from: string; model?: string; task_id?: string; title?: string }[] } }
   }
   try {
     record.ways = { 'llm.compose': await way('llm', 'llm.compose'), 'audio.music': await way('audio.music', 'audio.music') }
@@ -355,7 +355,7 @@ test('music is written into the story, made with the film, and only mixed again 
     const placed = timelineOf(await storyRead(owner, ws, id)).tracks.find((x) => x.track === planned.id)!
     const lowered = (placed.quiet ?? []).reduce((sum, q) => sum + q.end_ms - q.start_ms, 0)
     expect(lowered, 'most of the music is heard').toBeLessThan((placed.end_ms - placed.start_ms) / 2)
-    if (!planned.score && !planned.made) expect(await made(), 'and none was made for it').toEqual([])
+    if (!kept && !planned.score && !planned.made) expect(await made(), 'and none was made for it').toEqual([])
     await openStory(owner, ws, id)
     await expect(page.getByTestId('aiws-video-cue').first()).toBeVisible()
     await screenshot(page, info, 'story')
@@ -365,11 +365,20 @@ test('music is written into the story, made with the film, and only mixed again 
     expect(first.origin.generated, 'no picture was generated').toEqual([])
     await openOnPhone(owner, ws)
     await screenshot(page, info, 'film')
-    if (!planned.score && !Object.values(record.ways as object).some(Boolean)) {
-      expect(JSON.stringify(first.row.values.warnings)).toContain('no_way_to_music')
-      await expect(page.getByTestId('aiws-video-no-music').first()).toBeVisible()
-      expect([first.origin.tracks, await made()]).toEqual([[], []])
-      if (!process.env.AIWS_DV_SCORE) return
+    const noModel = !planned.score && !planned.made && !Object.values(record.ways as object).some(Boolean)
+    const library = first.origin.tracks.find((t) => t.id === planned.id && t.from === 'library')
+    if (noModel || library) {
+      expect(library).toMatchObject({ kind: 'music', title: expect.any(String), license: 'CC0-1.0' })
+      expect(first.origin.music).not.toContain(planned.id)
+      const warning = listOf<{ code: string; track: string; reason: string }>(first.row.values.warnings).find((w) => w.code === 'music_fallback' && w.track === planned.id)
+      expect(warning).toMatchObject({ reason: noModel ? 'no_way_to_music' : expect.any(String), title: library!.title })
+      const card = page.locator(`[data-film="${first.row.record_id}"]`)
+      await expect(card.getByTestId('aiws-video-music-fallback')).toContainText(library!.title!)
+      await expect(card.getByTestId('aiws-video-no-music')).toHaveCount(0)
+      expect(await made()).toContainEqual(expect.stringMatching(/^library-.+\.mp3$/))
+      expect((await musicOf(id)).made).toBeUndefined()
+    }
+    if (noModel && process.env.AIWS_DV_SCORE) {
       // a score written here stands in for the model's: the rest is done by the Agent and the Zone
       const [story, row] = [await storyRead(owner, ws, id), (await stories(owner, ws))[0]]
       const plays = timelineOf(story).tracks.find((x) => x.track === planned.id)!
@@ -379,6 +388,7 @@ test('music is written into the story, made with the film, and only mixed again 
       const put = await client.commit(ws, [setFile(MADE, 'score-dv.json', object_id), ...change(STORIES, row, { tracks: { list: story.tracks.map((x) => (x.id === planned.id ? { ...x, score } : x)) } })] as Operation[])
       expect(put.status, JSON.stringify(put)).toBe('accepted')
       first = await film(id)
+      expect(first.origin.tracks[0].from).toBe('score')
       record.simulated = { film: first.row.values, used: first.job.values.used }
       await openOnPhone(owner, ws)
     }
@@ -386,6 +396,7 @@ test('music is written into the story, made with the film, and only mixed again 
     const saved = page.waitForEvent('download', { timeout: 120_000 })
     await page.locator(`[data-testid="aiws-video-film"][data-film="${first.row.record_id}"]`).getByTestId('aiws-video-download').tap()
     await (await saved).saveAs(info.outputPath('film.mp4'))
+    if (first.origin.tracks[0].from === 'library') return
     const [had, there] = [await musicOf(id), await made()]
 
     // half a second less in the first shot: the same sound, mixed again

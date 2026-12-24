@@ -4,6 +4,7 @@ import { act } from "../../commands/video_edit.ts";
 import { manifestDigest, manifestOf, manifestText, revisionOf } from "@video/manifest.ts";
 import { clock } from "@video/model.ts";
 import { ArgError } from "../cli.ts";
+import { ModelError } from "../model.ts";
 import { composeRequest } from "../music/compose.ts";
 import { readWav } from "../music/render.ts";
 import { sampleScore } from "../music/testing.ts";
@@ -441,10 +442,10 @@ async function written2(b: Bench): Promise<string> {
   return await written(b, "j9", { ...pyramid(), title: "另一个", tracks: score({ generate: { prompt: "quiet morning, solo guitar" } }) });
 }
 
-scenario("a score that cannot be played is neither played nor ordered again, and an account that is empty is said to be empty", async (b) => {
+scenario("an unusable score falls back to a local loop, even after an interrupted cut or an exhausted account", async (b) => {
   const { ask } = await batch(b, "", { music_generation: true });
   const f = pyramid();
-  f.tracks = score();
+  f.tracks = score({ start: "3", fade_in: "0.5", quiet: [{ shot: "people", offset: "1", length: "2", gain_db: -18 }] });
   const story = await written(b, "j1", f);
   const wrong = sampleScore(21_000);
   wrong.parts[1].notes[3][2] = 200;
@@ -455,9 +456,18 @@ scenario("a score that cannot be played is neither played nor ordered again, and
   b.script.fail.set("media.montage", { code: "interrupted", message: "the service restarted" });
   await refused("interrupted", run(b, "film f1"));
   const film = await run(b, "film f1");
-  assert.match(film.output, /no_music.*part 2 \(guitar\), note 4: key 200 is outside 40 to 84.*bad_score/);
-  assert.deepEqual([b.script.composed.length, b.script.made.length, montages(b).at(-1), (await reads(b, /./)).length], [1, 0, [], 0]);
-  assert.deepEqual((await rows(b.zone, FILM_LIST))[0].values.origin, { footage: 5, generated: [], music: [], tracks: [] });
+  assert.match(film.output, /music_fallback.*part 2 \(guitar\), note 4: key 200 is outside 40 to 84.*bad_score/);
+  assert.deepEqual([b.script.composed.length, b.script.made.length, b.script.kept.length], [1, 0, 1]);
+  const [saved] = await reads(b, /./);
+  assert.match(saved, /^library-heart-shaped-\w+-2\.mp3$/);
+  assert.deepEqual(montages(b).at(-1), [{
+    id: "music", source: "g4", kind: "music", in_ms: 3000, start_ms: 9000, end_ms: 30000, gain_db: -12, fade_in_ms: 500, fade_out_ms: 3000,
+    quiet: [{ start_ms: 17000, end_ms: 19000, gain_db: -18 }],
+  }]);
+  assert.deepEqual((await rows(b.zone, FILM_LIST))[0].values.origin, { footage: 5, generated: [], music: [], tracks: [{
+    id: "music", kind: "music", from: "library", title: "Heart-Shaped", scene: "warm", artist: "Abstraction", license: "CC0-1.0", source: "https://tallbeard.itch.io/music-loop-bundle",
+  }] });
+  assert.equal((await current(b.zone, story)).story.tracks[0].made, undefined);
 
   // no Credit: said as such, and no other model is asked instead
   b.script.ways = { score: { model: "m" }, audio: { model: "suno@test" } };
@@ -466,16 +476,80 @@ scenario("a score that cannot be played is neither played nor ordered again, and
   assert.match((await run(b, "film f2")).output, /credit_insufficient.*"account"/);
   assert.deepEqual([b.script.composed.length, b.script.made.length], [2, 0]);
 
-  // where the person wants music the film waits, and going on is a new order
   await ask("j2", { story, words: "一定要有配乐" }, "revise");
   await revise(b, "j2", story, (g) => { g.tracks![0].required = true; });
   await askFilm(b, "f3", story);
-  assert.match((await refused("music_needed", run(b, "film f3"))).message, /credit_insufficient/);
-  assert.equal((await rows(b.zone, FILM_LIST)).length, 2);
-  b.script.composeResult = undefined;
-  await run(b, "film f3");
-  assert.equal(montages(b).at(-1)!.length, 1);
-  assert.notEqual(b.script.composed.at(-1)!.key, b.script.composed.at(-2)!.key);
+  b.script.fail.set("media.montage", { code: "interrupted", message: "restart" });
+  await refused("interrupted", run(b, "film f3"));
+  assert.match((await run(b, "film f3")).output, /music_fallback.*credit_insufficient/);
+  assert.deepEqual([b.script.composed.length, b.script.kept.length, (await rows(b.zone, FILM_LIST)).length], [3, 1, 3]);
+});
+
+scenario("no model uses local music only for an allowed instrumental track", async (b) => {
+  const { ask } = await batch(b, "", { music_generation: true, local_only: true });
+  b.script.ways = { score: { why: "no_candidate_model" }, audio: { why: "no_candidate_model" } };
+  const tracks = [
+    ...score({ generate: { prompt: "strings" } }),
+    ...score({ id: "voice", kind: "voice" }),
+    ...score({ id: "singing", generate: { prompt: "song", instrumental: false } }),
+  ];
+  const story = await written(b, "j1", { ...pyramid(), title: "公路旅行", tracks });
+  await askFilm(b, "f1", story);
+  const film = await run(b, "film f1");
+  assert.match(film.output, /music_fallback.*no_way_to_music.*Freefall/);
+  assert.equal(film.output.match(/no_music/g)?.length, 2);
+  assert.deepEqual(montages(b).at(-1)?.map((t) => t.id), ["music"]);
+  assert.deepEqual([b.script.composed.length, b.script.made.length, b.script.kept.length], [0, 0, 1]);
+  await ask("j2", { story, words: "一定要有演唱" }, "revise");
+  await revise(b, "j2", story, (g) => { g.tracks![2].required = true; });
+  await askFilm(b, "f2", story);
+  await refused("music_needed", run(b, "film f2"));
+  assert.equal(montages(b).length, 1);
+  b.script.ways.audio = { model: "test" };
+  await run(b, "film f2");
+  assert.equal(b.script.made[0].instrumental, false);
+  assert.deepEqual(montages(b).at(-1)?.map((t) => t.id), ["music", "singing"]);
+});
+
+scenario("a pending order or a stopped film never triggers library music", async (b) => {
+  await batch(b, "", { music_generation: true });
+  const story = await written(b, "j1", { ...pyramid(), tracks: score() });
+  await askFilm(b, "f1", story);
+  b.script.composeResult = async (request) => {
+    await request.onTask("pending");
+    throw new EditError("still_generating", "waiting", {}, true);
+  };
+  await refused("still_generating", run(b, "film f1"));
+  b.script.composeResult = () => Promise.reject(new ModelError("budget", "token limit", "model_budget"));
+  await refused("still_generating", run(b, "film f1"));
+  b.script.composeResult = async () => {
+    await mark(b.zone, "f1", { state: "stopped" });
+    throw new EditError("generation_failed", "stopped");
+  };
+  await refused("stopped", run(b, "film f1"));
+  assert.deepEqual([b.script.kept.length, montages(b).length], [0, 0]);
+});
+
+scenario("an exhausted model budget uses a verified local file and a new film can still use the model", async (b) => {
+  await batch(b, "", { music_generation: true });
+  const story = await written(b, "j1", { ...pyramid(), tracks: score() });
+  b.script.composeResult = () => Promise.reject(new ModelError("budget", "token limit", "model_budget"));
+  await askFilm(b, "f1", story);
+  assert.match((await run(b, "film f1")).output, /music_fallback.*token limit.*"account"/);
+  const original = b.script.kept[0];
+  const read = b.zone.read;
+  b.zone.read = (file) => file.object_id === original.obj_id ? Promise.resolve(new Uint8Array(original.bytes.length)) : read(file);
+  await askFilm(b, "f2", story);
+  await run(b, "film f2");
+  assert.equal(b.script.kept.length, 2);
+  assert.notEqual(b.script.kept[1].name, original.name);
+  assert.deepEqual(b.script.kept[1].bytes, original.bytes);
+  b.zone.read = read;
+  b.script.ways = { score: { why: "no_candidate_model" }, audio: { model: "test" } };
+  await askFilm(b, "f3", story);
+  assert.doesNotMatch((await run(b, "film f3")).output, /music_fallback/);
+  assert.equal(b.script.made.length, 1);
+  assert.equal((await current(b.zone, story)).story.tracks[0].made?.model, "music@test");
 });
 
 scenario("music comes by the way the person allows and the Zone has", async (b) => {
@@ -498,9 +572,8 @@ scenario("music comes by the way the person allows and the Zone has", async (b) 
   assert.deepEqual((await film(tune("three", { instrumental: false }), both)).calls, [0, 1]);
   assert.deepEqual((await film(tune("four"), both)).calls, [1, 0]);
   assert.equal(b.script.composed.at(-1)!.localOnly, false);
-  // neither way: the film keeps the sound of the shots and says what was missing
   const none = await film(tune("five"), { score: { why: "llm.compose: no_candidate_model" }, audio: { why: "audio.music: policy_denied" } });
-  assert.deepEqual([none.calls, none.heard], [[0, 0], 0]);
+  assert.deepEqual([none.calls, none.heard], [[0, 0], 1]);
   assert.match(none.output, /llm\.compose: no_candidate_model.*audio\.music: policy_denied.*no_way_to_music/);
   // music from the material, or none: no model is even asked about
   const asked = b.script.waysAsked;

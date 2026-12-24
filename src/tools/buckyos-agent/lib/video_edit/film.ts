@@ -3,8 +3,10 @@
 // crash, a restart, a lost answer — goes on where it stopped and pays nothing twice.
 
 import { manifestDigest, manifestText, type Manifest, type ManifestTrack, montageInput, missingOf, parseManifest } from "@video/manifest.ts";
-import { type Instrument, LIMITS, parseScore, type Score, ScoreError } from "../music/score.ts";
+import { type Instrument, LIMITS, parseScore, ScoreError } from "../music/score.ts";
 import { revoice } from "../music/compose.ts";
+import { libraryMusic } from "../music/library.ts";
+import { ModelError } from "../model.ts";
 import { render, RENDERER_VERSION } from "../music/render.ts";
 import { generationKey, keptMusic, soundKey, tuneKey } from "./story.ts";
 import { asList, change, type EventLink, FILM_LIST, FILMS, type FileRef, filmOps, type Json, MADE, type Made, type MusicSpec, type Op, type Row, setFile, type Shot, STORIES, type Track } from "./types.ts";
@@ -70,6 +72,14 @@ export async function makeFilm(zone: Zone, id: string): Promise<FilmResult> {
   const cutting = zone.now();
   const cut = await run<Cut>(zone, "media.montage", { ...input }, ["montage"], { files: sources, stopped, started: async (runId) => { await mark(zone, id, { run: runId }); } });
   const off = manifest.timeline.shots.find((s, i) => cut.shots[i]?.id !== s.shot || cut.shots[i].start_ms !== s.start_ms || cut.shots[i].end_ms !== s.end_ms);
+  for (const track of input.tracks) {
+    const source = music.get(track.id);
+    if (!source || !("library" in source)) continue;
+    const placed = cut.tracks.find((c) => c.id === track.id);
+    if (placed?.start_ms !== track.start_ms || placed.end_ms !== track.end_ms) {
+      throw new EditError("not_as_asked", "the film is missing part of its library music", { track: track.id });
+    }
+  }
   if (off || Math.abs(cut.duration_ms - manifest.timeline.duration_ms) > 100) {
     throw new EditError("not_as_asked", "the film did not come out on the times of the edit list", { shot: off?.shot, duration_ms: cut.duration_ms, wanted_ms: manifest.timeline.duration_ms });
   }
@@ -77,7 +87,9 @@ export async function makeFilm(zone: Zone, id: string): Promise<FilmResult> {
   const cut_ms = zone.now() - cutting;
   // what is heard in the film, not what was planned for it
   const heard = manifest.tracks.filter((t) => cut.tracks.some((c) => c.id === t.id)).map((t) => {
-    const { score, made } = music.get(t.id) ?? t;
+    const source = music.get(t.id) ?? t;
+    if ("library" in source) return { id: t.id, kind: t.kind, from: "library", ...source.library };
+    const { score, made } = source;
     return { id: t.id, kind: t.kind, from: !t.generate ? "file" : score ? "score" : "audio", ...(t.generate ? { model: (score ?? made)?.model ?? null, task_id: (score ?? made)?.task_id ?? null, ...(score ? { renderer: RENDERER_VERSION } : {}) } : {}) };
   });
   await mark(zone, id, { state: "filing", stage: "filing" });
@@ -89,7 +101,7 @@ export async function makeFilm(zone: Zone, id: string): Promise<FilmResult> {
     const record = {
       name, file: { entity_id: FILMS, member: name, object_id: asset.object_id }, duration_ms: cut.duration_ms, size: cut.bytes,
       media: { width: cut.width, height: cut.height, fps: cut.fps, video_codec: cut.video_codec, audio_codec: cut.audio_codec }, timeline: manifest.timeline,
-      origin: { footage: manifest.shots.filter((s) => s.kind === "footage").length, generated: manifest.shots.filter((s) => s.kind === "generated").map((s) => s.id), music: heard.filter((t) => t.from !== "file").map((t) => t.id), tracks: heard },
+      origin: { footage: manifest.shots.filter((s) => s.kind === "footage").length, generated: manifest.shots.filter((s) => s.kind === "generated").map((s) => s.id), music: heard.filter((t) => t.from === "score" || t.from === "audio").map((t) => t.id), tracks: heard },
       warnings: [...warnings, ...cut.warnings], made_at: nowText(zone),
     };
     const used = { ...(now.values.used as Record<string, Json> | undefined), film_ms: zone.now() - started, cut_ms, temp_bytes: cut.temp_bytes ?? null, bytes: cut.bytes };
@@ -123,18 +135,17 @@ async function freeName(zone: Zone, wanted: string): Promise<string> {
   return name;
 }
 
-/** The shots and tracks the edit list has no file for: made by a model, each once. A track that cannot be had leaves the
- * shots their own sound; a shot that cannot be had is said, for the person to choose something else. */
-async function makeMissing(zone: Zone, id: string, m: Manifest, stopped: () => Promise<boolean>): Promise<{ files: Map<string, FileRef>; music: Map<string, Music>; warnings: Json[] }> {
+type LibraryTrack = NonNullable<Awaited<ReturnType<typeof libraryMusic>>>;
+
+async function makeMissing(zone: Zone, id: string, m: Manifest, stopped: () => Promise<boolean>) {
   const files = new Map<string, FileRef>();
-  const music = new Map<string, Music>();
+  const music = new Map<string, Music | { library: LibraryTrack["credit"] }>();
   const warnings: Json[] = [];
   const { shots, tracks } = missingOf(m);
   if (shots.length + tracks.length === 0) return { files, music, warnings };
   if (shots.length && m.limits.footage_only) throw new EditError("footage_only", "only pictures the person took may be in this film");
   if (tracks.length && !m.limits.music_generation) throw new EditError("music_not_allowed", "the person has not allowed music to be generated");
   const make = zone.make;
-  if (!make) throw new EditError("cannot_generate", "this session cannot generate video or music");
   await mark(zone, id, { state: "generating", stage: "generating" });
   const aspect = m.output.width > m.output.height ? "16:9" : m.output.width < m.output.height ? "9:16" : "1:1";
 
@@ -150,6 +161,7 @@ async function makeMissing(zone: Zone, id: string, m: Manifest, stopped: () => P
     }
     zone.say(`making the shot “${shot.title}”`);
     const step = await stepOf(zone, id, shot.id);
+    if (!make) throw new EditError("cannot_generate", "this session cannot generate video");
     const made = await make.call(zone, {
       kind: "video", prompt: [spec.prompt, spec.motion].filter(Boolean).join("\n"), duration_ms: spec.duration_ms, aspect, refs: await cutRefs(zone, m, spec, stopped), localOnly: m.limits.local_only,
       key: `video-edit:${zone.workspace}:${key}`, ...(step?.key === key && step.task ? { task: step.task } : {}),
@@ -166,26 +178,64 @@ async function makeMissing(zone: Zone, id: string, m: Manifest, stopped: () => P
     files.set(shot.id, file);
   }
   for (const track of tracks) {
+    if (!track.brief) continue;
     if (await stopped()) throw new Stopped();
     try {
       const got = await makeMusic(zone, id, m, track);
       files.set(track.id, got.made.file);
       music.set(track.id, got);
     } catch (e) {
-      // only what is certain not to come leaves the film without music; anything else is waited for or taken up again
       if (!(e instanceof EditError) || e instanceof Stopped || e.retry) throw e;
+      const account = ACCOUNT.includes((e.details as { code?: string } | undefined)?.code ?? "");
+      const why = { track: track.id, reason: account ? "account" : e.code, message: e.message.slice(0, 300) };
+      const loop = await substitute(m, track, e.code);
+      if (loop) {
+        if (await stopped()) throw new Stopped();
+        const file = await useLibrary(zone, loop, track.brief.duration_ms);
+        files.set(track.id, file);
+        music.set(track.id, { library: loop.credit });
+        warnings.push({ code: "music_fallback", ...why, ...loop.credit });
+        zone.say(`using “${loop.credit.title}” from the local music library: ${why.reason}`);
+        continue;
+      }
       if (track.required) throw new EditError("music_needed", `the person wants music in this film and it could not be had: ${e.message}`, { track: track.id, reason: e.code, details: e.details });
       zone.say(`no music: ${e.message}`);
-      const account = ACCOUNT.includes((e.details as { code?: string } | undefined)?.code ?? "");
-      warnings.push({ code: "no_music", track: track.id, reason: account ? "account" : e.code, message: e.message.slice(0, 300) });
+      warnings.push({ code: "no_music", ...why });
     }
   }
   return { files, music, warnings };
 }
 
+async function substitute(m: Manifest, track: ManifestTrack, code: string) {
+  if (track.kind !== "music" || !track.generate?.instrumental || !track.brief) return;
+  if (!["no_way_to_music", "generation_failed", "cannot_generate", "bad_score"].includes(code)) return;
+  const at = m.timeline.tracks.find((t) => t.track === track.id);
+  if (!at) return;
+  const titles = m.shots.filter((_, i) => m.timeline.shots[i].end_ms > at.start_ms && m.timeline.shots[i].start_ms < at.end_ms).map((s) => s.title);
+  return await libraryMusic(track.generate.prompt, [m.story.title, ...titles].join(" "), track.brief.duration_ms);
+}
+
+async function useLibrary(zone: Zone, loop: LibraryTrack, need: number): Promise<FileRef> {
+  const members = await madeMembers(zone);
+  let member = loop.member;
+  for (let i = 2; members[member]; i++) {
+    const object_id = members[member].object_id;
+    if (object_id) {
+      const file = { entity_id: MADE, member, object_id };
+      if (loop.matches(await zone.read(file))) return file;
+    }
+    member = loop.member.replace(".mp3", `-${i}.mp3`);
+  }
+  const asset = await bring(zone, await zone.keep(member, loop.bytes(), "audio/mpeg"));
+  const duration_ms = await probe(zone, asset.object_id);
+  if (!(duration_ms >= need)) throw new EditError("library_short", `${member} plays ${duration_ms} ms, expected at least ${need}`);
+  await commit(zone, [setFile(MADE, member, asset.object_id)], "music library");
+  return { entity_id: MADE, member, object_id: asset.object_id };
+}
+
 type Music = { made: Made; score?: Made };
 /** Refusals that are about the account and not about models: said as such. */
-const ACCOUNT = ["credit_insufficient", "quota_exhausted", "budget_exceeded", "provider_balance_exhausted"];
+const ACCOUNT = ["credit_insufficient", "quota_exhausted", "budget_exceeded", "provider_balance_exhausted", "model_budget"];
 
 /** What was done for one shot or track of a request, kept on its row before and after everything that is paid for. */
 interface Step {
@@ -205,9 +255,13 @@ const stepsOf = async (zone: Zone, id: string) => ((await job(zone, id)).values.
 const stepOf = async (zone: Zone, id: string, item: string): Promise<Step | undefined> => (await stepsOf(zone, id))[item];
 const keepStep = async (zone: Zone, id: string, item: string, step: Step) => { await mark(zone, id, { tasks: { ...await stepsOf(zone, id), [item]: step } }); };
 
-async function madeBefore(zone: Zone, name: RegExp): Promise<FileRef | undefined> {
+async function madeMembers(zone: Zone) {
   const dir = await zone.aiws.call<{ content: { payload: { members?: Record<string, { object_id?: string }> } } }>("doc.read", { workspace_id: zone.workspace, entity_id: MADE });
-  const held = Object.entries(dir.content.payload.members ?? {}).find(([n, f]) => name.test(n) && f.object_id);
+  return dir.content.payload.members ?? {};
+}
+
+async function madeBefore(zone: Zone, name: RegExp): Promise<FileRef | undefined> {
+  const held = Object.entries(await madeMembers(zone)).find(([n, f]) => name.test(n) && f.object_id);
   return held && { entity_id: MADE, member: held[0], object_id: held[1].object_id! };
 }
 
@@ -223,8 +277,7 @@ async function makeMusic(zone: Zone, id: string, m: Manifest, track: ManifestTra
   if (step.made) return { made: step.made, ...(step.score ? { score: step.score } : {}) };
   const keep = async (more: Partial<Step>) => await keepStep(zone, id, track.id, step = { ...step, ...more });
   if (step.over) {
-    // asked again for a film that has to have music: that is a new order. Any other film goes on without it.
-    if (!track.required) throw new EditError(step.over.code, step.over.message, step.over.details);
+    if (!track.required || await substitute(m, track, step.over.code)) throw new EditError(step.over.code, step.over.message, step.over.details);
     step = { key, tries: (step.tries ?? 0) + 1 };
   }
   try {
@@ -244,15 +297,21 @@ async function makeMusic(zone: Zone, id: string, m: Manifest, track: ManifestTra
       const notes = score ? { score, text: new TextDecoder().decode(await zone.read(score.file)) } : await written(zone, id, m, track, brief, key, order, keep);
       return await played(zone, id, m, track, notes.score, notes.text, key, keep);
     }
+    if (!zone.make) throw new EditError("cannot_generate", "this session cannot generate audio");
     zone.say("a model is making the music");
-    const made = await zone.make!({
+    const made = await zone.make({
       kind: "music", prompt: spec.prompt, duration_ms: brief.duration_ms, instrumental: spec.instrumental, refs: [], localOnly: m.limits.local_only, key: order, ...(step.task ? { task: step.task } : {}),
       onTask: (task) => keep({ task }),
     });
     return await filed(zone, m, track, made.obj_id, key, { model: made.model, task_id: made.task_id }, undefined, keep);
-  } catch (e) {
-    if (e instanceof EditError && !(e instanceof Stopped) && !e.retry) await keep({ over: { code: e.code, message: e.message, details: e.details } });
-    throw e;
+  } catch (cause) {
+    let error = cause;
+    if (cause instanceof ModelError && cause.code === "model_budget") {
+      if (step.task) throw new EditError("still_generating", cause.message, { task_id: step.task }, true);
+      error = new EditError("generation_failed", cause.message, { code: cause.code });
+    }
+    if (error instanceof EditError && !(error instanceof Stopped) && !error.retry) await keep({ over: { code: error.code, message: error.message, details: error.details } });
+    throw error;
   }
 }
 

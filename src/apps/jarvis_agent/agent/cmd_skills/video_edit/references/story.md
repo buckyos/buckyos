@@ -19,7 +19,9 @@ Decide shot by shot. `keep` a line, a laugh, footsteps, the countdown; `under` f
 
 Ask first whether the film needs any. Where the owner wants none, or somebody sings or plays in the footage, the shots' own sound carries it. Otherwise look in the material: a `[music]` file that fits comes before anything new. New music only when `take` says it may be generated; when it may not and would help, leave the story without and say that the owner can allow it on the page.
 
-Then decide, by what is heard and seen:
+When generation is allowed and the story calls for instrumental music, keep the intended `generate` track even if `take` finds no model. At film time the local CC0 library can supply a loop for that track. Its selection uses mood words in the prompt first, then the story title and the titles of shots during the track. Preserve the same timing, fades and quiet places. The loop cannot follow individual musical turns. Leave the track out when the owner wants no music.
+
+Plan the music around what is heard and seen.
 
 - **Where it enters.** After the line or the look the story starts from, usually with the answer: the first words are heard alone, the view brings the music. A track is tied to a shot, `"from": {"shot": "view"}`, and follows it when an earlier one changes.
 - **Where it steps back.** Every line, laugh, countdown or footstep that has to be understood while it plays gets a `quiet` place on its shot, with its `offset` and `length` from `clips`. About -15 dB under a line, -60 where it should stop. Only a voice track lowers the music by itself; what people say in the footage does not.
