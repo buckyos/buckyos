@@ -1027,6 +1027,11 @@ fn workspace_folder(ctx: &mut Context, dir: &Path, id: Option<&str>) -> Result<(
     if upgraded {
         aiworkspace_store::workspace::empty_formula_cells(&doc.conn).map_err(|e| ctx.unsupported(dir.display(), e))?;
     }
+    // storage 8 only writes rich text changes shorter; what 7 wrote is read as it is
+    let restamped = doc.conn.execute(
+        "UPDATE workspace_meta SET value='8' WHERE key='storage_schema_version' AND value='7'",
+        [],
+    ).map_err(|e| ctx.unsupported(dir.display(), e))? == 1;
     aiworkspace_store::workspace::validate_workspace_storage(&doc.conn, &local.conn)
         .map_err(|e| ctx.unsupported(dir.display(), e))?;
     let stored_id = doc
@@ -1047,7 +1052,7 @@ fn workspace_folder(ctx: &mut Context, dir: &Path, id: Option<&str>) -> Result<(
         &[("session_events", aiworkspace_store::session::EVENTS_DDL)],
     )?;
     check_layout(ctx, &local, &reference(ctx, &[LOCAL_DDL])?)?;
-    if upgraded {
+    if upgraded || restamped {
         doc.stage(ctx)?;
     }
     Ok(())

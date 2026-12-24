@@ -1629,7 +1629,7 @@ pub fn plan_commit<'a>(
         return Err(reject(WsError::limit(format!("more than {} operations", env.limits.max_ops)), None));
     }
     let mut p = Planner::new(base, env, access);
-    p.viewport_protocol = req.protocol_version == PROTOCOL_VERSION;
+    p.viewport_protocol = !matches!(req.protocol_version.as_str(), "1.0" | "1.1" | "1.2");
     check_preconditions(&mut p, &req.preconditions).map_err(|e| reject(e, None))?;
     let mut ops = Vec::with_capacity(req.operations.len());
     for (i, op) in req.operations.iter().enumerate() {

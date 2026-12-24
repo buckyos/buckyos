@@ -448,7 +448,7 @@ fn v20_unknown_content_is_preserved() {
     env.svc.close(&id);
     let doc = dir.join("doc.sqlite");
     let local = dir.join("local.sqlite");
-    for (storage, local_version) in [("5", 1), ("6", 1), ("99", 1), ("7", 0), ("7", 2)] {
+    for (storage, local_version) in [("6", 1), ("7", 1), ("99", 1), ("8", 0), ("8", 2)] {
         {
             let conn = rusqlite::Connection::open(&doc).unwrap();
             conn.execute("UPDATE workspace_meta SET value = ?1 WHERE key = 'storage_schema_version'", [storage]).unwrap();

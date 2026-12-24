@@ -815,6 +815,10 @@ fn workspaces_require_current_explicit_versions_for_both_databases() {
     ).unwrap();
     assert_eq!(version(&staged), "1.4");
     assert_eq!(version(&doc), "1.0");
+    let storage = |db: &Connection| db.query_row(
+        "SELECT value FROM workspace_meta WHERE key='storage_schema_version'", [], |r| r.get::<_, String>(0)
+    ).unwrap();
+    assert_eq!((storage(&staged), storage(&doc)), ("8".to_string(), "7".to_string()));
     // a 1.1 document converts the same way
     let note = r##"{"kind":"note","body":"旧便签","style":{"color":"#dbe8ff","size":"l"}}"##;
     doc.execute(
@@ -862,6 +866,17 @@ fn workspaces_require_current_explicit_versions_for_both_databases() {
     assert_eq!(record(&upgraded, "r3").0, serde_json::json!({ "title": "午饭", "ext": { "$formula": { "lang": "aiws" }, "other": 1 } }), "an object that only holds such a key is a value");
     assert!(record(&doc, "r1").0["total"].is_object(), "the live database is not touched");
     doc.execute_batch("DELETE FROM table_records; DELETE FROM entities WHERE entity_id='budget'; UPDATE workspace_meta SET value='1.4' WHERE key='format_version'").unwrap();
+    // a 1.4 document of storage 7: only the version moves, the history it holds stays as written
+    doc.execute("INSERT INTO commits (seq,commit_id,principal,origin,idem_key,request_digest,accepted_at,result_json) VALUES (1,'cm','alice','human','k','d','2026-12-23T00:00:00.000Z','{}')", []).unwrap();
+    doc.execute("INSERT INTO commit_deltas VALUES (1, '{\"richtext_states\":[{\"ast_json\":\"{}\"}]}')", []).unwrap();
+    let work = tempdir().unwrap();
+    let changes = run(root.path(), work.path()).unwrap();
+    assert_eq!(changes.len(), 1);
+    let staged = Connection::open(changes[0].staged.as_ref().unwrap()).unwrap();
+    assert_eq!((version(&staged), storage(&staged)), ("1.4".to_string(), "8".to_string()));
+    let delta = |db: &Connection| db.query_row("SELECT rows_json FROM commit_deltas WHERE seq=1", [], |r| r.get::<_, String>(0)).unwrap();
+    assert_eq!(delta(&staged), delta(&doc));
+    doc.execute_batch("DELETE FROM commit_deltas; DELETE FROM commits; UPDATE workspace_meta SET value='8' WHERE key='storage_schema_version'").unwrap();
     assert!(probe().unwrap().is_empty());
     local
         .execute_batch("INSERT INTO entry_acceptances VALUES ('share', 'member', 0, 1)")
@@ -909,7 +924,7 @@ fn workspaces_require_current_explicit_versions_for_both_databases() {
     assert!(probe().unwrap_err().unsupported);
     local.execute_batch(&acceptances).unwrap();
     assert!(probe().unwrap().is_empty());
-    for old in ["5", "6", "8"] {
+    for old in ["5", "6", "9"] {
         doc.execute(
             "UPDATE workspace_meta SET value=? WHERE key='storage_schema_version'",
             [old],

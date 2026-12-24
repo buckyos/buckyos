@@ -1774,7 +1774,7 @@ count on the owner's app pool (`storage_quota_mib`).
 (revoking there ends the audience's access here); any write right, a subtree's included, locks the Workspace
 for the show; a Workspace runs at most 4 clones at once and each counts on its quota (`clones`).
 
-This Desktop release uses `workspace_meta.storage_schema_version = 7` and `format_version = 1.1` in
+This Desktop release uses `workspace_meta.storage_schema_version = 8` and `format_version = 1.4` in
 `doc.sqlite`. Its paired `local.sqlite` and the service's sessions, users and library databases each carry
 `PRAGMA user_version = 1`. Opening an existing workspace requires its explicit current versions.
 
@@ -1789,7 +1789,9 @@ rich text states and update bytes, references added and deleted, assets). `doc.g
 accepted Commit, so the planner can change freely (`ws.get_info.planner_version` is diagnostic only). The fixed
 vector `fixtures/vectors/apply-log.json` (`core/tests/apply_log.rs`) proves a recorded history still applies to
 its digest without any planner. Local, not-yet-accepted submissions are still planned on the replica for its
-provisional view.
+provisional view. The delta of a rich text that was there before carries only the CRDT update: the replica makes `ast_json` and
+`block_index_json` from it with the functions the service uses (`core/tests/richtext_delta.rs` proves them byte for byte the same);
+a new rich text comes with its snapshot, and recorded deltas of the earlier shape still apply.
 
 The order source (`buckyos.order@1`) and directories created with `payload.meta.private = true` use independent
 entity grants. The owner can read them. Access on an ancestor or a linked record does not confer access.

@@ -6,7 +6,7 @@ import type { OnBindStep, OnInitStep } from 'buckyos'
 import type { ContentSelector } from 'buckyos/content'
 import type { Composition } from '@controls/composite'
 
-export const PROTOCOL_VERSION = '1.3'
+export const PROTOCOL_VERSION = '1.4'
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
 

@@ -611,15 +611,19 @@ fn jtext(v: &impl serde::Serialize) -> Value {
 
 /// The pure-application delta of one Commit (D20): the rows it wrote, in the shape of [`dump_rows`], plus
 /// `refs_deleted` and the rich text update bytes in application order. A rich text created in the Commit
-/// carries its snapshot; an existing one carries its new ast / block index and is advanced by `richtext_updates`.
+/// carries its snapshot, ast and block index; an existing one is advanced by `richtext_updates` and carries only
+/// what the document does not say: the `struct_revs` this Commit gave (内核性能 H2).
 pub fn changes_to_rows(c: &Changes) -> WsResult<Value> {
     let mut rich = Vec::new();
     for (id, st) in &c.richtexts {
-        let mut row = richtext_row(id, st)?;
-        if !c.rt_created.contains(id) {
-            row.as_object_mut().unwrap().remove("snapshot");
+        if c.rt_created.contains(id) {
+            rich.push(richtext_row(id, st)?);
+            continue;
         }
-        rich.push(row);
+        let seq = c.entities.get(id).map(|e| e.content_rev).ok_or_else(|| WsError::io(format!("rich text {id} changed without its entity")))?;
+        let placed: BTreeMap<&String, u64> = st.meta.block_index.iter().filter(|(_, b)| b.struct_rev == seq).map(|(b, i)| (b, i.struct_rev)).collect();
+        rich.push(json!({ "entity_id": id, "lineage_id": st.meta.lineage_id, "engine": st.meta.engine, "engine_version": st.meta.engine_version,
+            "encoding": st.meta.encoding, "struct_revs_json": jtext(&placed) }));
     }
     Ok(json!({
         "entities": c.entities.values().map(entity_row).collect::<Vec<_>>(),
@@ -635,7 +639,8 @@ pub fn changes_to_rows(c: &Changes) -> WsResult<Value> {
 }
 
 /// A recorded delta as the `Changes` to apply over `base`: rows are upserts by their primary key; a rich
-/// text without a snapshot continues the document `base` holds, with the delta's update bytes.
+/// text without a snapshot continues the document `base` holds, with the delta's update bytes. Its ast and block
+/// index are read off the document; deltas written before storage schema 8 carry them.
 pub fn rows_to_changes(base: &MemStore, rows: &Value) -> WsResult<Changes> {
     let mut plain = rows.clone();
     let rich_rows = plain.as_object_mut().and_then(|o| o.remove("richtext_states")).unwrap_or(Value::Null);
@@ -648,9 +653,12 @@ pub fn rows_to_changes(base: &MemStore, rows: &Value) -> WsResult<Changes> {
     }
     for r in rich_rows.as_array().into_iter().flatten() {
         let id = text(r, "entity_id")?;
-        let doc = match col(r, "snapshot") {
-            Value::Null => {
-                let current = base.richtexts.get(&id).ok_or_else(|| WsError::new(Code::BaseUnknown, format!("delta continues rich text {id} this replica does not hold")))?;
+        let continued = match col(r, "snapshot") {
+            Value::Null => Some(base.richtexts.get(&id).ok_or_else(|| WsError::new(Code::BaseUnknown, format!("delta continues rich text {id} this replica does not hold")))?),
+            _ => None,
+        };
+        let doc = match continued {
+            Some(current) => {
                 let doc = richtext::fork(&current.doc);
                 for (uid, u) in &rt_updates {
                     if *uid == id {
@@ -659,10 +667,19 @@ pub fn rows_to_changes(base: &MemStore, rows: &Value) -> WsResult<Changes> {
                 }
                 doc
             }
-            _ => {
+            None => {
                 rt_created.insert(id.clone());
                 richtext::load_doc(&bytes(r, "snapshot")?, std::iter::empty())?
             }
+        };
+        let (ast, block_index) = match continued {
+            Some(current) if !col(r, "struct_revs_json").is_null() => {
+                let placed: BTreeMap<String, u64> = parsed(r, "struct_revs_json")?;
+                let ast = richtext::decode_ast(&doc)?;
+                let index = richtext::block_index_of(&ast, |b| placed.get(b).copied().or_else(|| current.meta.block_index.get(b).map(|i| i.struct_rev)))?;
+                (ast, index)
+            }
+            _ => (parsed(r, "ast_json")?, parsed(r, "block_index_json")?),
         };
         let meta = RichTextMeta {
             entity_id: id.clone(),
@@ -670,8 +687,8 @@ pub fn rows_to_changes(base: &MemStore, rows: &Value) -> WsResult<Changes> {
             engine: text(r, "engine")?,
             engine_version: text(r, "engine_version")?,
             encoding: text(r, "encoding")?,
-            ast: parsed(r, "ast_json")?,
-            block_index: parsed(r, "block_index_json")?,
+            ast,
+            block_index,
         };
         richtexts.insert(id, RichTextState { meta, doc });
     }

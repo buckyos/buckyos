@@ -3,9 +3,11 @@
 //! the retention roots and the usage ledger, `user_state.revision`; version 5 keeps objects in the named
 //! store, retained by bucket bindings (`bucket_key` / `bucket_version`, design/workspace `BuckyOS AiWorkspace
 //! Durable Data Schema.md`); version 6 gives every entity but the root a name (核心 API 调整 R14, R19); version 7
-//! records who created each entity and how each Commit was attributed (权限需求 R6, R16, R31). Only the current document and local formats are accepted.
+//! records who created each entity and how each Commit was attributed (权限需求 R6, R16, R31); version 8 keeps in
+//! `commit_deltas` only the updates and position versions of a changed rich text (内核性能 H2; rows written before hold
+//! its ast and block index too and still apply). Only the current document and local formats are accepted.
 
-pub const STORAGE_SCHEMA_VERSION: u32 = 7;
+pub const STORAGE_SCHEMA_VERSION: u32 = 8;
 pub const LOCAL_SCHEMA_VERSION: u32 = 1;
 
 /// The document database: the working form of one portable Workspace.

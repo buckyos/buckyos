@@ -79,8 +79,10 @@ pub fn format_supported(version: &str) -> bool {
 /// 1.1: Block-controls (`mindmap` containers, `"auto"` placement components, Blocks under Blocks inside a control,
 /// `slot`; 脑图方案 R12). 1.2: finding, reading and querying (核心 API 调整): `doc.list`, `doc.find`, `doc.read { as,
 /// path }`, `doc.query` takes `text` or `sql` only (the table query moved to SQL, URL tables to `doc.source_query`),
-/// every entity has a name. Commit requests of an older minor are still accepted.
-pub const PROTOCOL_VERSION: &str = "1.3";
+/// every entity has a name. 1.3: `placement.viewport`. 1.4: a rich text change in `doc.get_changes` carries its update
+/// bytes and the position versions it gave, no longer the whole ast and block index (内核性能 H2). Commit requests of
+/// an older minor are still accepted.
+pub const PROTOCOL_VERSION: &str = "1.4";
 
 /// Requests speaking `version` are understood: the same major version, a minor not newer than ours.
 pub fn supports_protocol(version: &str) -> bool {

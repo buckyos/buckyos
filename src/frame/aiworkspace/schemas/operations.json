@@ -1,5 +1,5 @@
 {
- "protocol_version": "1.3",
+ "protocol_version": "1.4",
  "description": "Operation catalogue of a Commit (`operations[].op`). class: create|append|merge = auto-merge, overwrite|structural = version check (`expect` required), internal = undo path only. Checked against the code by core/tests/schemas.rs. types: the entity types an operation acts on (its entity_id / source_id; for entity.create the parent), [\"*\"] = any entity, [] = internal; `meta.ops` of `doc.read { as: \"meta\" }` is this column filtered by the entity's type. params: the JSON Schema of the operation's parameters, given for the operations the websdk's write helpers build (核心 API 调整 §4); the others are described by their note and the README.",
  "operations": [
   {

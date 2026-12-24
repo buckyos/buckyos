@@ -379,14 +379,16 @@ depends = []
 # format 1.4：ver0 是 1.0，reader 把 1.0、1.1、1.2 的文档改成 1.4，公式单元格变空（1.1、1.2 从未发布，
 # 留着给开发环境的 Zone）。1.4 新增讨论的结论、投票与表决、图片、清单、表情回应、便签墙的格位与置顶、
 # 表格的视图部分与显示默认值；对 1.0 的文档都是只增不减。
+# doc 8：commit_deltas 里已有富文本的改动只写更新字节和块的位置版本，不再带整篇 ast 和 block_index；ver0 是 7，
+# 旧的行仍按原样读，reader 只改版本号。
 [[reader]]
 id = "aiworkspace"
 library = "aiworkspace-store"
 rust = "sql::workspaces"
 owner = "aiworkspace"
 areas = ["file/data/aiworkspace/workspaces/*", "file/data/aiworkspace/sessions.sqlite", "file/data/aiworkspace/users.sqlite", "file/data/aiworkspace/library.sqlite"]
-schema = "format 1.4, doc 7, local 1, library 2, users 1, sessions 1"
-audit = ["kernel/sqlite_schema/src/lib.rs", "frame/aiworkspace/store/src/users.rs", "frame/aiworkspace/store/src/session/registry.rs", "frame/aiworkspace/store/src/workspace.rs", "frame/aiworkspace/store/src/schema.rs", "frame/aiworkspace/store/src/entries.rs", "frame/aiworkspace/store/src/acl.rs", "frame/aiworkspace/store/src/users.sql", "frame/aiworkspace/store/src/library.rs", "frame/aiworkspace/store/src/session/mod.rs", "frame/aiworkspace/store/src/session/sessions.sql", "frame/aiworkspace/store/src/service.rs", "frame/aiworkspace/core/src/model.rs", "frame/aiworkspace/core/src/types.rs", "frame/aiworkspace/core/src/plan.rs", "frame/aiworkspace/core/src/materialize.rs", "frame/aiworkspace/core/src/tableview.rs", "frame/aiworkspace/core/src/value.rs"]
+schema = "format 1.4, doc 8, local 1, library 2, users 1, sessions 1"
+audit = ["kernel/sqlite_schema/src/lib.rs", "frame/aiworkspace/store/src/users.rs", "frame/aiworkspace/store/src/session/registry.rs", "frame/aiworkspace/store/src/workspace.rs", "frame/aiworkspace/store/src/schema.rs", "frame/aiworkspace/store/src/entries.rs", "frame/aiworkspace/store/src/acl.rs", "frame/aiworkspace/store/src/users.sql", "frame/aiworkspace/store/src/library.rs", "frame/aiworkspace/store/src/session/mod.rs", "frame/aiworkspace/store/src/session/sessions.sql", "frame/aiworkspace/store/src/service.rs", "frame/aiworkspace/core/src/model.rs", "frame/aiworkspace/core/src/types.rs", "frame/aiworkspace/core/src/plan.rs", "frame/aiworkspace/core/src/replica.rs", "frame/aiworkspace/core/src/materialize.rs", "frame/aiworkspace/core/src/tableview.rs", "frame/aiworkspace/core/src/value.rs"]
 depends = []
 
 # 回收站里的工作区（删除的、恢复时换下来的）单独成一类：保留 30 天，到期时 aiworkspace 打开它释放对象，只认当前格式。
@@ -396,8 +398,8 @@ library = "aiworkspace-store"
 rust = "sql::trash"
 owner = "aiworkspace"
 areas = ["file/data/aiworkspace/trash/*"]
-schema = "format 1.4, doc 7, local 1"
-audit = ["frame/aiworkspace/store/src/service.rs", "frame/aiworkspace/store/src/workspace.rs", "frame/aiworkspace/store/src/schema.rs", "frame/aiworkspace/store/src/entries.rs", "frame/aiworkspace/store/src/acl.rs", "frame/aiworkspace/store/src/session/mod.rs", "frame/aiworkspace/core/src/model.rs", "frame/aiworkspace/core/src/types.rs", "frame/aiworkspace/core/src/plan.rs", "frame/aiworkspace/core/src/materialize.rs", "frame/aiworkspace/core/src/tableview.rs", "frame/aiworkspace/core/src/value.rs", "frame/aiworkspace/core/src/id.rs"]
+schema = "format 1.4, doc 8, local 1"
+audit = ["frame/aiworkspace/store/src/service.rs", "frame/aiworkspace/store/src/workspace.rs", "frame/aiworkspace/store/src/schema.rs", "frame/aiworkspace/store/src/entries.rs", "frame/aiworkspace/store/src/acl.rs", "frame/aiworkspace/store/src/session/mod.rs", "frame/aiworkspace/core/src/model.rs", "frame/aiworkspace/core/src/types.rs", "frame/aiworkspace/core/src/plan.rs", "frame/aiworkspace/core/src/replica.rs", "frame/aiworkspace/core/src/materialize.rs", "frame/aiworkspace/core/src/tableview.rs", "frame/aiworkspace/core/src/value.rs", "frame/aiworkspace/core/src/id.rs"]
 depends = []
 
 [[reader]]

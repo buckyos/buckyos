@@ -490,6 +490,20 @@ pub(crate) fn block_index_with_moves(old_index: &BlockIndex, new: &Validated, se
         .collect()
 }
 
+/// The block index of an accepted document (an ast that is not judged again), each block with the `struct_rev` the
+/// caller knows for it.
+pub fn block_index_of(ast: &Value, struct_rev: impl Fn(&str) -> Option<u64>) -> WsResult<BlockIndex> {
+    let unlimited = Limits { max_blocks: usize::MAX, max_text_utf16: usize::MAX, max_depth: usize::MAX, max_update_bytes: usize::MAX };
+    validate_ast(ast, &unlimited)?
+        .blocks
+        .into_iter()
+        .map(|(id, (parent, node_type, hash))| {
+            let struct_rev = struct_rev(&id).ok_or_else(|| WsError::new(Code::BaseUnknown, format!("block {id} has no known position version")))?;
+            Ok((id, BlockInfo { parent, node_type, hash, struct_rev }))
+        })
+        .collect()
+}
+
 pub fn initial_block_index(v: &Validated, seq: u64) -> BlockIndex {
     next_block_index(&BlockIndex::new(), &Validated::default(), v, seq)
 }
