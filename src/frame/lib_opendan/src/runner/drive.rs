@@ -27,6 +27,7 @@ use crate::error::{OpenDanError, Result};
 use crate::lock::{Acquire, Lease};
 use crate::protocol::*;
 use crate::runtime::{bind_or_verify, SessionEnv, SessionEnvCtx};
+use crate::session::runs::RunHandle;
 use crate::session::{Session, SessionDir};
 
 use super::assembler::InputMaterial;
@@ -817,7 +818,13 @@ async fn end_open_work(
     // caller just resumed after its sub context) ends through the normal
     // finish path.
     if live.is_none() && sh.session.lock().await.state.live_run.is_some() {
-        live = Some(open_state_live_run(sh, env).await?);
+        live = match open_state_live_run(sh, env).await {
+            Ok(lc) => Some(lc),
+            Err(OpenDanError::RecoveryBlocked(b)) => {
+                return Box::pin(end_blocked_run(sh, next, stop_sub_sessions, &b)).await;
+            }
+            Err(e) => return Err(e),
+        };
     }
     while let Some(mut lc) = live.take() {
         let Some(report) = super::reports::final_report(&lc.run)? else {
@@ -1070,6 +1077,59 @@ async fn end_open_work(
             Ok(())
         }
     }
+}
+
+/// Whether this drive ends the open Turn or the session before anything is
+/// inferred: a stop was asked for, or the Goal ended this session.
+async fn is_ending(sh: &Arc<Shared>) -> Result<bool> {
+    {
+        let s = sh.session.lock().await;
+        if s.state.stop_requested || s.state.turn_stop_requested {
+            return Ok(true);
+        }
+    }
+    Ok(matches!(Box::pin(super::goal::gate(sh)).await?, Some(Gate::End(_))))
+}
+
+/// End a live run whose tools cannot be rebuilt (`recovery_blocked`): nothing
+/// of it is executed any more, so ending it needs no context — without this a
+/// session that cannot go on could not be stopped or superseded either. What
+/// the run did up to its last snapshot is kept.
+async fn end_blocked_run(
+    sh: &Arc<Shared>,
+    next: Next,
+    stop_sub_sessions: bool,
+    blocked: &crate::error::RecoveryBlocked,
+) -> Result<()> {
+    let run_id = {
+        let s = sh.session.lock().await;
+        s.state.live_run.as_ref().map(|l| l.run_id.clone())
+    }
+    .ok_or_else(|| OpenDanError::Other("no live run to end".into()))?;
+    let runs = sh.dir.runs();
+    let lock = runs
+        .try_lock(&run_id)?
+        .ok_or_else(|| OpenDanError::RunBusy { run_id: run_id.clone() })?;
+    let (record, snapshot) = runs.load_checked(&run_id)?;
+    let snapshot =
+        snapshot.ok_or_else(|| OpenDanError::blocked("the run has no snapshot", Some(&run_id)))?;
+    log::warn!("session {}: ends without resuming its run: {blocked}", sh.dir.sid());
+    let behavior = record.config.loop_model == agent_tool::xllm::LoopModel::Behavior;
+    let run = RunHandle::new(runs.store().clone(), record, lock);
+    if next.finished && stop_sub_sessions {
+        stop_children(sh, Some(Outcome::Stopped)).await;
+    }
+    let resolver = task_resolver(sh);
+    for task_id in run.noted_tasks() {
+        if !task_id.starts_with(super::children::SESSION_TASK_PREFIX)
+            && matches!(resolver.peek(&task_id).await, TaskState::Running { cancellable: true, .. })
+        {
+            let _ = resolver.cancel(&task_id).await;
+        }
+    }
+    run.checkpoint_with_results(&snapshot, Some(RunStatus::Interrupted))?;
+    Box::pin(finish_run(sh, &run, &snapshot, behavior, next)).await?;
+    clear_turn_stop(sh).await
 }
 
 /// The Turn stop was carried out (or there was no Turn to stop).
@@ -1696,13 +1756,20 @@ async fn drive_inner(sh: &Arc<Shared>, until: StopWhen) -> Result<DriveResult> {
         return Ok(finished_result(&*sh.session.lock().await));
     }
     if let Reconciled::Resume(run, snapshot) = reconciled {
-        let mut l = Box::pin(resume_live_run(sh, run, snapshot, &env)).await?;
-        // A run kept for the work it started goes on with that work's
-        // result (or another input), not by itself.
-        if sh.session.lock().await.state.run_state == RunState::Waiting {
-            l.ready = l.filled;
+        match Box::pin(resume_live_run(sh, run, snapshot, &env)).await {
+            Ok(mut l) => {
+                // A run kept for the work it started goes on with that work's
+                // result (or another input), not by itself.
+                if sh.session.lock().await.state.run_state == RunState::Waiting {
+                    l.ready = l.filled;
+                }
+                live = Some(l);
+            }
+            // Only a run that goes on has to be rebuilt: the stop path below
+            // ends this one as it is.
+            Err(OpenDanError::RecoveryBlocked(_)) if is_ending(sh).await? => {}
+            Err(e) => return Err(e),
         }
-        live = Some(l);
     }
     let started = Instant::now();
     let mut outcomes_handled = 0u64;

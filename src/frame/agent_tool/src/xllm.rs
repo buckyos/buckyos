@@ -2121,6 +2121,20 @@ pub fn session_program_stamp(path: &Path) -> std::io::Result<String> {
     Ok(format!("{}:{modified}", meta.len()))
 }
 
+/// A Session Bin manifest as a run records it (`host.env_check.bin_manifest`):
+/// its programs by name. Their stamps change with every installed build; the
+/// run needs the commands.
+pub fn recorded_session_bin(mut manifest: Value) -> Value {
+    let names: Option<std::collections::BTreeSet<String>> = manifest
+        .get("programs")
+        .and_then(Value::as_object)
+        .map(|p| p.keys().cloned().collect());
+    if let Some(names) = names {
+        manifest["programs"] = json!(names);
+    }
+    manifest
+}
+
 /// 读取所有显式附件，保留顺序；任一附件不可用即报错，不会丢弃附件继续。
 pub fn load_attachments(
     attachments: &[Attachment],
@@ -8309,9 +8323,10 @@ fn restore_host_environment(
             .map_err(|e| blocked(format!("Session bin manifest unavailable: {e}")))?,
     )
     .map_err(|e| blocked(e.to_string()))?;
-    if manifest["entries"] != check["bin_manifest"]["entries"]
-        || manifest["programs"] != check["bin_manifest"]["programs"]
-        || manifest["tool_plan"] != check["bin_manifest"]["tool_plan"]
+    let current = recorded_session_bin(manifest.clone());
+    if ["entries", "programs", "tool_plan"]
+        .iter()
+        .any(|key| current[key] != check["bin_manifest"][key])
     {
         return Err(blocked("Session bin manifest changed".into()));
     }

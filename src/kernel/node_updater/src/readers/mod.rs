@@ -22,6 +22,9 @@ pub(crate) const MSG_CENTER_STORAGE_V13: i64 = 13;
 /// The `aiworkspace` schema ver0 wrote into its backup manifests, compared as is.
 pub(crate) const AIWORKSPACE_VER0: &str = "format 1.0, doc 7, local 1, library 2, users 1, sessions 1";
 
+/// The `agent-storage` schema ver0 wrote into its backup manifests, compared as is.
+pub(crate) const AGENT_STORAGE_VER0: &str = "session 7/6/3, goal 1, goal job opendan.goal_job/1, todo list opendan.todo_list/1, skills 2/1, memory 4.0, root identity opendan.root_identity/1, rootfs sync 2, runtime 5, workspace 2, perception kind observation";
+
 /// A data change a reader hands to the transaction.
 #[derive(Debug)]
 pub struct Change {

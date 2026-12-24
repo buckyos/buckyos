@@ -420,9 +420,51 @@ fn session_record_exists(ctx: &Context, path: &Path) -> Result<bool, Failure> {
     }
 }
 
+/// The runs a session goes on with whose record names the installed programs by
+/// their stamps (ver0 on Windows), which end with that installation. A run that
+/// is over is not resumed and stays as it is, as does a session outside the
+/// installation; a record that cannot be read is left to its session.
+fn stamped_runs(
+    ctx: &Context,
+    session: &libopendan::session::SessionDir,
+    state: &libopendan::protocol::SessionState,
+) -> Result<Vec<(PathBuf, serde_json::Value)>, Failure> {
+    let open: BTreeSet<&str> = state
+        .live_run
+        .iter()
+        .map(|run| run.run_id.as_str())
+        .chain(state.process_stack.iter().map(|frame| frame.run_id.as_str()))
+        .collect();
+    let mut out = Vec::new();
+    for id in open {
+        let path = session.runs().dir().join(id).join("run.json");
+        if !component(id) || !session_record_exists(ctx, &path)? {
+            continue;
+        }
+        let path = path.canonicalize().map_err(|e| ctx.error(path.display(), e))?;
+        if !path.starts_with(ctx.root) {
+            continue;
+        }
+        let bytes = fs::read(&path).map_err(|e| ctx.error(path.display(), e))?;
+        let Ok(mut record) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            continue;
+        };
+        let Some(manifest) = record
+            .pointer_mut("/host/env_check/bin_manifest")
+            .filter(|manifest| manifest["programs"].is_object())
+        else {
+            continue;
+        };
+        *manifest = agent_tool::xllm::recorded_session_bin(manifest.take());
+        out.push((path, record));
+    }
+    Ok(out)
+}
+
 pub(super) fn agents(ctx: &mut Context) -> Result<(), Failure> {
     use agent_tool::agent_memory::{AgentMemory, AgentMemoryConfig};
     use libopendan::protocol::*;
+    let mut runs = Vec::new();
     for agent in &ctx.agents {
         use libopendan::skills;
         if ctx.exists(&agent.join(skills::SKILLS_RECORD))? {
@@ -562,7 +604,14 @@ pub(super) fn agents(ctx: &mut Context) -> Result<(), Failure> {
                     "worklog truncated before committed boundary",
                 ));
             }
+            runs.extend(stamped_runs(ctx, &sd, &state)?);
         }
+    }
+    for (target, record) in runs {
+        let staged = ctx.copy_path();
+        let bytes = serde_json::to_vec_pretty(&record).map_err(|e| ctx.error(target.display(), e))?;
+        fs::write(&staged, bytes).map_err(|e| ctx.error(staged.display(), e))?;
+        ctx.changes.push(Change { target, staged: Some(staged), permissions_from: None });
     }
     Ok(())
 }
