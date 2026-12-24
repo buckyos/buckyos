@@ -33,10 +33,13 @@ fn free_port() -> u16 {
 
 impl Server {
     async fn start(dir: &std::path::Path, nfs: &Nfs, failpoint: Option<&str>) -> Server {
+        Self::start_by(Command::new(env!("CARGO_BIN_EXE_aiworkspace")), dir, nfs, failpoint).await
+    }
+
+    async fn start_by(mut cmd: Command, dir: &std::path::Path, nfs: &Nfs, failpoint: Option<&str>) -> Server {
         let auth = dir.join("tokens.json");
         std::fs::write(&auth, json!({ "tokens": { "tok-alice": { "principal": "alice" }, "tok-bob": { "principal": "bob", "app_id": "system:control-panel" } } }).to_string()).unwrap();
         let port = free_port();
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_aiworkspace"));
         cmd.arg("--data-dir").arg(dir.join("data")).arg("--listen").arg(format!("127.0.0.1:{port}")).arg("--auth-file").arg(&auth)
             .arg("--fixture-sources").args(nfs.args()).arg("--log-level").arg("warn").stdout(Stdio::null()).stderr(Stdio::null());
         if let Some(f) = failpoint {
@@ -433,5 +436,21 @@ async fn crash_recovery_at_three_positions() {
         assert_eq!(s.rpc("tok-alice", "diag.verify_refs", w.clone()).await["ok"], true, "{point}");
         assert_eq!(s.rpc("tok-alice", "doc.read", json!({ "workspace_id": id, "entity_id": "tasks",
             "selector": { "kind": "table_cell", "record_id": "task-42", "field_id": "status" } })).await["content"]["value"], "option-done");
+    }
+}
+
+/// 内核性能 Q4: every Workspace stays open with 6–7 files; launchd starts the service with a soft limit of 256.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn more_workspaces_stay_open_than_the_soft_limit_of_open_files_allows() {
+    let dir = tempfile::tempdir().unwrap();
+    let nfs = Nfs::start(dir.path()).await;
+    let mut limited = Command::new("sh");
+    limited.args(["-c", "ulimit -Sn 256 && exec \"$0\" \"$@\"", env!("CARGO_BIN_EXE_aiworkspace")]);
+    let server = Server::start_by(limited, dir.path(), &nfs, None).await;
+    for i in 0..60 {
+        let made = server.rpc("tok-alice", "ws.create", json!({ "title": format!("{i}") })).await;
+        let read = server.rpc("tok-alice", "doc.outline", json!({ "workspace_id": made["workspace_id"] })).await;
+        assert!(read["entities"].is_array(), "workspace {i}: {read}");
     }
 }
