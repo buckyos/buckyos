@@ -133,7 +133,6 @@ export const en: Record<string, string> = {
   // online session
   'aiworkspace.core.session.stop.versionMismatch': 'The server was upgraded to a newer version of AI Workspace and this page is older: sync has stopped, and uncommitted changes are kept in this window. Refresh the page.',
   'aiworkspace.core.session.stop.epochMismatch': 'This workspace’s history was replaced by a restore. The versions and uncommitted changes of this window are based on the old history and no longer apply; sync has stopped. Reopen the workspace.',
-  'aiworkspace.core.session.stop.baseTooOld': 'The change stream no longer covers this window’s base; sync has stopped. Reopen the workspace.',
   'aiworkspace.core.session.stop.permissionDenied': 'Your access to this workspace was revoked; sync has stopped.',
   'aiworkspace.core.session.stop.notFound': 'This workspace no longer exists or you no longer have access to it; sync has stopped.',
   'aiworkspace.core.error.quotaExceeded': 'This workspace is over its storage quota ({{needed}} needed, {{reclaimable}} reclaimable); nothing was saved. Ask a manager to release space or raise the limit.',
@@ -194,7 +193,6 @@ export const en: Record<string, string> = {
 
   // replica session
   'aiworkspace.core.replica.stop.epochMismatch': 'This workspace’s history was replaced by a restore: the local copy and its pending changes are based on the old history. Sending has stopped and nothing was discarded. Export the pending changes, then delete the local copy and make the workspace available offline again.',
-  'aiworkspace.core.replica.stop.baseTooOld': 'The server’s change stream no longer covers the local copy’s base: sending has stopped and nothing was discarded. Export the pending changes, then delete the local copy and make the workspace available offline again.',
   'aiworkspace.core.replica.stop.permissionDenied': 'Your access to this workspace was revoked: sending has stopped; all pending changes on this device are kept and can be viewed and exported.',
   'aiworkspace.core.replica.stop.notFound': 'This workspace no longer exists on the server, or you no longer have access to it: sending has stopped; all pending changes on this device are kept and can be viewed and exported.',
   'aiworkspace.core.replica.stop.replicaBroken': 'The local copy cannot apply a commit the server accepted: sync has stopped and nothing was discarded. Export the pending changes, then delete the local copy and make the workspace available offline again.',
@@ -347,7 +345,6 @@ export const zh: Record<string, string> = {
 
   'aiworkspace.core.session.stop.versionMismatch': '后台已升级到新版本的 AI 工作区，本页面是旧版本：已停止同步，未提交的修改仍保留在本窗口。请刷新页面。',
   'aiworkspace.core.session.stop.epochMismatch': '此工作区的历史已被恢复操作替换。本窗口基于旧历史的版本号与未提交修改不再适用，已停止同步；请重新打开工作区。',
-  'aiworkspace.core.session.stop.baseTooOld': '变化流已不覆盖本窗口的基准，已停止同步；请重新打开工作区。',
   'aiworkspace.core.session.stop.permissionDenied': '你对此工作区的访问权限已被撤回，已停止同步。',
   'aiworkspace.core.session.stop.notFound': '此工作区已不存在或你已无权访问，已停止同步。',
   'aiworkspace.core.error.quotaExceeded': '此工作区已超出存储额度（需要 {{needed}}，可释放 {{reclaimable}}），本次修改未保存。请管理者释放空间或提高额度。',
@@ -403,7 +400,6 @@ export const zh: Record<string, string> = {
   'aiworkspace.core.offline.assetTooLarge': '超过 {{size}} MiB 的上限',
 
   'aiworkspace.core.replica.stop.epochMismatch': '此工作区的历史已被恢复操作替换：本机副本与其中的待提交修改是针对旧历史的，已停止发送，什么都没有丢弃。请导出待提交内容，然后删除本机副本并重新准备离线。',
-  'aiworkspace.core.replica.stop.baseTooOld': '后台的变化流已不覆盖本机副本的基准：已停止发送，什么都没有丢弃。请导出待提交内容，然后删除本机副本并重新准备离线。',
   'aiworkspace.core.replica.stop.permissionDenied': '你对此工作区的访问权限已被撤回：已停止发送，本机的待提交修改全部保留，可以查看和导出。',
   'aiworkspace.core.replica.stop.notFound': '此工作区在后台已不存在，或你已无权访问：已停止发送，本机的待提交修改全部保留，可以查看和导出。',
   'aiworkspace.core.replica.stop.replicaBroken': '本机副本无法应用后台已接受的提交：已停止同步，什么都没有丢弃。请导出待提交内容，然后删除本机副本并重新准备离线。',

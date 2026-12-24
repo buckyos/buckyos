@@ -1758,7 +1758,13 @@ user/aiworkspace/<owner>/exports  (data, temp 7 d)  <ws>/export/<id>.bcanvas, <w
 **Retention and quota (内核架构改进 D06, D19).** What a Workspace keeps is a binding in its owner's buckets; the
 named store reclaims what no binding holds. An asset is bound from its upload on: while staged (24 h unless a Commit
 references it), while an alive entity references it (`assets.ended_seq IS NULL`) and through its retention period as
-history (`history_retention_days`, 30 by default); `ws.purge_deleted` ends it at once. Every snapshot (checkpoints, exports,
+history (`history_retention_days`, 30 by default); `ws.purge_deleted` ends it at once. The same period holds for the history
+itself: the hourly sweep drops `commit_ops` and `commit_deltas` of older Commits (at most 1000 a Workspace each time) and raises
+`base_seq` with them. The `commits` rows stay (idempotency, authors and times, when an asset ended). From then on such a Commit
+cannot be undone and its wish run not rolled back (`NOT_UNDOABLE`), the work log lists it without what it touched (to its author and
+whoever manages), and a change stream from below the floor answers `BASE_TOO_OLD`: an online window reads everything again, a
+replica downloads its confirmed layer again and replays what it has not sent. A session's run Workspace keeps its whole history
+(its recording is replayed from it). SQLite reuses the space, the file does not shrink. Every snapshot (checkpoints, exports,
 clone sources, import checks) and the versions a Commit generates are bound as one **retention set**: a DirObject naming every
 object of their closure, so the named store's cascade (which follows Dir / File / ChunkList, not `jobj`) keeps all of it.
 `ws.delete_checkpoint` / `ws.release_retention` unbind; the hourly sweep (`Service::sweep`) unbinds expired uploads and
@@ -2339,7 +2345,7 @@ run id: `proc.start { program: "source.refresh@1", params: { entity_id } }` (`ru
 - **Downstream** (B7): a refresh that changed the data makes the results reading it stale; nothing runs by itself. A source refreshed
   while a wish run ran does not stop the run's write: it is no precondition of it, the results record the version they read and read
   stale at once (inputs people edit still guard the write).
-- **Not yet**: the 50-version retention of refresh Commits (B5-2) — the history keeps every Commit until history compaction exists.
+- **Not yet**: the 50-version retention of refresh Commits (B5-2) — refresh Commits stay in the history like any other, for its retention period.
 
 Publishing (`ws.publish`) is the other side: the `public` subject reads the entity, and its link
 `https://aiws-<workspace_id>.<zonehost>/<workspace_name>/<name>` (or `GET /kapi/aiworkspace/pub/<workspace_id>/<name>`) answers the
@@ -2550,8 +2556,8 @@ browser-first execution and the three wish stages). The list is `server/src/meth
 | `doc.prepare` / `doc.commit` | stable | the Commit request (design §2.6) |
 | `doc.stage` | stable | one part of a Commit too large for one request: `{ epoch, idempotency_key, part, operations }` → `{ part, digest, operations, expires_at }`; the final `doc.commit` / `doc.prepare` names the digests in `staged` (design §2.6) |
 | `doc.get_submission` | stable | `epoch`, `idempotency_key`; with `source_id`, a table-action receipt rechecks current access to every recorded operation and returns `inserted` and `changed` record IDs. |
-| `doc.undo` | stable | `epoch`, `commit_id`, `idempotency_key`, `mode?`, `plan_digest?`, `session_id?` |
-| `doc.get_changes` | stable | `epoch`, `after_seq`, `limit?`, `filter: { detail?: "touched", notify_private?: boolean }?` — each visible change carries `touched`. Normal requests also carry public `ops` and the row delta `rows` (D20). Enable `notify_private` to include entity notifications for authorized readers. `after_seq` below `base_seq` is `BASE_TOO_OLD` |
+| `doc.undo` | stable | `epoch`, `commit_id`, `idempotency_key`, `mode?`, `plan_digest?`, `session_id?`. A Commit older than the history is kept is `NOT_UNDOABLE` |
+| `doc.get_changes` | stable | `epoch`, `after_seq`, `limit?`, `filter: { detail?: "touched" \| "ops" \| "rows", notify_private?: boolean }?` — each visible change carries `touched`. Without `detail` it also carries public `ops` and the row delta `rows` (D20), with `ops` or `rows` only that one. Enable `notify_private` to include entity notifications for authorized readers. `after_seq` below `base_seq` is `BASE_TOO_OLD`: read the Workspace again and go on from its `head_seq` |
 | `doc.wait_changes` | stable | `epoch?`, `after_seq`, `timeout_ms?` (long poll) → `epoch`, `head_seq`, `timed_out`, `show_lock`, `server_ms` (unix ms when answering: clients calibrate against half the round trip, 控件机制 TODO G16) |
 | `doc.checkpoint`, `doc.export` | experimental | `mode: "share" \| "personal_backup"`, `self_contained`, `include_notes?`; `doc.export` → `export_id`, `manifest`, `download: { bucket_id, key, version, obj_id, token }` (the package in the owner's `exports` bucket, 7 days; `GET /bucket/v1/<bucket_id>/<key>?token=`) |
 | `asset.import_object` | stable | `workspace_id` and either `bucket_id` + `key` (the uploader's own binding in `user/aiworkspace/<user>/assets`) or `obj_id` (an unbound, ready NDM FileObject the caller may read), `aspect?` (`W:H`: a PNG / JPEG / WebP more than 5% off it is staged as its centred crop, in its own format — WebP lossless — and answered with `original` `{ object_id, media_type, size, image }`, the picture as it came, staged too; any other picture as it came) → `object_id`, `media_type`, `size`, `image?` `{ width, height }`, `expires_at`, `bucket_id`, `key`, `version` (staged under `<workspace_id>/<object_id>` in the owner's `assets` bucket) |

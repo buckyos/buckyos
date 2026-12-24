@@ -402,11 +402,10 @@ export interface WorkspaceSession {
   whenClosed(): Promise<void>
 }
 
-const STOP_CODES = new Set(['EPOCH_MISMATCH', 'BASE_TOO_OLD', 'VERSION_MISMATCH'])
+const STOP_CODES = new Set(['EPOCH_MISMATCH', 'VERSION_MISMATCH'])
 const STOP_TEXT: Readonly<Record<string, string>> = localizedLabels({
   VERSION_MISMATCH: 'aiworkspace.core.session.stop.versionMismatch',
   EPOCH_MISMATCH: 'aiworkspace.core.session.stop.epochMismatch',
-  BASE_TOO_OLD: 'aiworkspace.core.session.stop.baseTooOld',
   PERMISSION_DENIED: 'aiworkspace.core.session.stop.permissionDenied',
   NOT_FOUND: 'aiworkspace.core.session.stop.notFound',
 })
@@ -416,6 +415,11 @@ export const SESSION_STOP_TEXT: Readonly<Record<string, string>> = STOP_TEXT
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms))
+}
+
+/** What a window learns when the history before its base is gone: the Workspace as it is at `seq`. */
+export function rereadEvent(seq: number, entities: readonly EntityEnvelope[]): CommitEvent {
+  return { seq, local: true, reread: true, touched: entities.map(({ entity_id, life_rev }) => ({ entity_id, change: 'restored', rev: life_rev })) }
 }
 
 /** A different protocol version on the other side (标准对象的交互改进 §7.1, 连接线方案 §10.3): this page must be
@@ -637,19 +641,27 @@ export class OnlineWorkspaceSession implements WorkspaceSession {
     return run
   }
 
+  private advance(event: CommitEvent) {
+    this.applied = event.seq
+    this.wsInfo = { ...this.wsInfo, head_seq: Math.max(this.wsInfo.head_seq, event.seq) }
+    for (const listener of [...this.changeListeners]) {
+      try { listener(event) } catch (error) { console.error('[aiworkspace] change listener failed', error) }
+    }
+  }
+
   private async catchUpNow() {
     for (;;) {
       if (this.closed || this.isStopped()) return
       const page = await this.client.getChanges(this.ws, this.epoch, this.applied, 200, { detail: 'ops', notify_private: this.wsInfo.order_version === 1 })
-      if (!page.ok) { this.handleStreamError(page.error.code, page.error.detail); return }
-      for (const event of page.changes) {
-        if (event.seq <= this.applied) continue // duplicate delivery
-        this.applied = event.seq
-        this.wsInfo = { ...this.wsInfo, head_seq: Math.max(this.wsInfo.head_seq, event.seq) }
-        for (const listener of [...this.changeListeners]) {
-          try { listener(event) } catch (error) { console.error('[aiworkspace] change listener failed', error) }
-        }
+      if (!page.ok && page.error.code === 'BASE_TOO_OLD') {
+        // away for longer than the history is kept
+        const read = await this.client.outline(this.ws)
+        if (!read.ok) { this.handleStreamError(read.error.code, read.error.detail); return }
+        this.advance(rereadEvent(read.head_seq, read.entities))
+        continue
       }
+      if (!page.ok) { this.handleStreamError(page.error.code, page.error.detail); return }
+      for (const event of page.changes) if (event.seq > this.applied) this.advance(event) // not a duplicate delivery
       for (let i = this.seqWaiters.length - 1; i >= 0; i--) {
         if (this.seqWaiters[i].seq <= this.applied) this.seqWaiters.splice(i, 1)[0].resolve()
       }

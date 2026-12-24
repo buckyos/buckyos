@@ -16,6 +16,7 @@
  * as pending rows; nothing else is persisted for it. */
 
 import { LoroDoc } from 'loro-crdt'
+import { ServiceFailure } from '../api/client'
 import { base64ToBytes, bytesToBase64, randomId } from '../api/ids'
 import type { SubmissionEvent } from '../api/session'
 import type { CollabState, CommitEvent, CommitOutcome, Operation } from '../api/types'
@@ -193,7 +194,26 @@ export class RichTextCollab {
     }
   }
 
+  /** What came in between is not to be had as changes: the state as it is now, with what is still unsent here on it. */
+  private async readAgain(): Promise<void> {
+    let state: CollabState
+    try {
+      state = await this.store.session.getCollabState(this.entityId)
+    } catch (error) {
+      if (error instanceof ServiceFailure) return // gone, or no longer readable: its view goes with the outline
+      await new Promise((resolve) => window.setTimeout(resolve, 3000))
+      return this.closed ? undefined : this.readAgain()
+    }
+    if (this.closed) return
+    const updates = [state.snapshot, ...state.pending_updates ?? []].map(base64ToBytes)
+    this.confirmedDoc.import(updates[0])
+    if (this.baseDoc !== this.confirmedDoc) for (const bytes of updates) this.baseDoc.import(bytes)
+    if (this.composing) this.deferredForWorking.push(...updates)
+    else for (const bytes of updates) this.workingDoc.import(bytes)
+  }
+
   private onRemote(event: CommitEvent) {
+    if (event.reread) void this.readAgain()
     for (const op of event.ops ?? []) {
       if (op.entity_id !== this.entityId) continue
       const encoded = op.op === 'richtext.apply_update' ? op.update : RICHTEXT_BLOCK_OPS.has(op.op) ? op.server_update : undefined

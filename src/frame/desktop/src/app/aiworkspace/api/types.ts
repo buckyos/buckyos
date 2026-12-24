@@ -1166,6 +1166,8 @@ export interface CommitEvent {
   seq: number
   /** Replica session only: not a commit — the local working view changed (a submission was saved, discarded or left the view). Without `rows`; `ops` only for the structure a saved one changed. */
   local?: boolean
+  /** Not a commit either: the history between what this window had and now is gone (`BASE_TOO_OLD`), and everything is read again. `touched` names every entity there is now. */
+  reread?: boolean
   commit_id?: string
   origin?: string
   run_id?: string | null

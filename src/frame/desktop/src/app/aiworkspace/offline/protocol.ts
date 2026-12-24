@@ -78,6 +78,9 @@ export interface ReplicaApi {
   init(options: { workspaceId: string; testHooks: boolean }): InitResult
   /** Replace the confirmed layer with a freshly downloaded replica database. Refused while pending rows exist unless `discardLocal`. */
   importReplica(args: { bytes: ArrayBuffer; principal: string; info: WorkspaceInfo; epoch: string; headSeq: number; preparedAt: string; discardLocal: boolean }): ReplicaMeta
+  /** The confirmed layer replaced by a freshly downloaded one, in one transaction; what this device has not sent, the drafts and the assets
+   * stay. `settled`: submissions the new one already holds, with the version each was accepted as. */
+  renewReplica(args: { bytes: ArrayBuffer; info: WorkspaceInfo; headSeq: number; preparedAt: string; settled: { key: string; seq: number }[] }): { meta: ReplicaMeta; pending: PendingRow[] }
   /** Rows → engine → restore pending. */
   open(): { meta: ReplicaMeta; pending: PendingRow[] }
   outline(): { head_seq: number; entities: EntityEnvelope[] }

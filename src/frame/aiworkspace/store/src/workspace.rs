@@ -394,6 +394,8 @@ pub struct Workspace {
 
 /// Default retention of resources only the history references: 30 days (D06).
 pub const HISTORY_RETENTION_MS: i64 = 30 * 24 * 3_600_000;
+/// How many Commits one sweep takes out of the history: the Workspace is locked meanwhile.
+const TRUNCATED_COMMITS: u64 = 1000;
 
 /// The records `sqlite_stat1` holds for `table_records`, if it has been analyzed.
 fn table_stats(doc: &Connection) -> Option<usize> {
@@ -923,17 +925,52 @@ impl Workspace {
         Ok(released)
     }
 
-    /// The periodic release of what nothing retains any more (the service's sweep): expired staged uploads and
-    /// history-only assets past their retention. A show clone holds the source's bindings and releases nothing.
+    /// The history before the retention period goes: what undoes, replays and lists the parts of a Commit
+    /// (`commit_ops`, `commit_deltas`), and the history floor rises with it (内核性能 H1). The Commits themselves stay:
+    /// idempotency, who wrote an annotation and when, and when an asset ended are read from them.
+    fn truncate_history(&mut self, now_ms: i64) -> WsResult<u64> {
+        let base = self.base_seq();
+        let since = format_utc_ms(now_ms - self.history_retention_ms);
+        let kept: Option<u64> = self
+            .doc
+            .query_row("SELECT seq FROM commits WHERE seq > ?1 AND accepted_at > ?2 ORDER BY seq LIMIT 1", params![base, since], |r| r.get(0))
+            .optional()
+            .map_err(db_err)?;
+        let floor = kept.map_or(self.head_seq, |seq| seq - 1).min(base + TRUNCATED_COMMITS);
+        if floor <= base {
+            return Ok(0);
+        }
+        let tx = self.doc.transaction().map_err(db_err)?;
+        tx.execute("DELETE FROM commit_ops WHERE seq <= ?1", [floor]).map_err(db_err)?;
+        tx.execute("DELETE FROM commit_deltas WHERE seq <= ?1", [floor]).map_err(db_err)?;
+        meta_set(&tx, "base_seq", &floor.to_string())?;
+        tx.commit().map_err(db_err)?;
+        Ok(floor - base)
+    }
+
+    /// Refuses to undo a Commit whose inverse operations went with the history before the retention period.
+    pub(crate) fn check_undo_kept(&self, seq: u64) -> WsResult<()> {
+        if seq <= self.base_seq() {
+            let days = self.history_retention_ms / (24 * 3_600_000);
+            return Err(WsError::new(Code::NotUndoable, format!("what was written more than {days} days ago can no longer be undone")));
+        }
+        Ok(())
+    }
+
+    /// The periodic release of what nothing retains any more (the service's sweep): expired staged uploads,
+    /// history-only assets and the history itself past their retention. A show clone holds the source's bindings and
+    /// releases nothing.
     pub fn release_expired(&mut self) -> WsResult<Value> {
         self.expire_map_locations()?;
         if self.purpose().is_some() {
-            return Ok(json!({ "staged": 0, "history": 0 }));
+            return Ok(json!({ "staged": 0, "history": 0, "truncated": 0 }));
         }
         let (staged, _) = self.drop_staged(Some(&self.now()))?;
         self.drop_staged_commits(Some(&self.now()))?;
-        let history = self.release_history((self.clock)())?;
-        Ok(json!({ "staged": staged, "history": history }))
+        let now = (self.clock)();
+        let history = self.release_history(now)?;
+        let truncated = self.truncate_history(now)?;
+        Ok(json!({ "staged": staged, "history": history, "truncated": truncated }))
     }
 
     /// `ws.purge_deleted { entity_ids? }` (maintenance, `manage`): deleted entities give up content and
@@ -1124,14 +1161,10 @@ impl Workspace {
         Ok(n)
     }
 
-    /// The history floor (D06): requests below it are `BASE_TOO_OLD`. 0 until history is truncated.
+    /// The history floor (D06): what a Commit up to it wrote is no longer kept in parts, a change stream from below it is
+    /// `BASE_TOO_OLD`. 0 until history is truncated.
     pub fn base_seq(&self) -> u64 {
         meta_get(&self.doc, "base_seq").ok().flatten().and_then(|s| s.parse().ok()).unwrap_or(0)
-    }
-
-    /// Raise the history floor (truncation, D06 / D07): requests below it are refused from now on.
-    pub fn set_base_seq(&self, seq: u64) -> WsResult<()> {
-        meta_set(&self.doc, "base_seq", &seq.to_string())
     }
 
     fn check_base(&self, seq: u64) -> WsResult<()> {
@@ -1850,7 +1883,7 @@ impl Workspace {
             .optional()
             .map_err(db_err)?;
         let (seq, author) = row.ok_or_else(|| WsError::not_found("commit not found"))?;
-        self.check_base(seq)?;
+        self.check_undo_kept(seq)?;
         if author != caller.principal && !access.ws_caps.has(Cap::Manage) {
             return Err(WsError::denied("only the author or a manager may undo this commit"));
         }

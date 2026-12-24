@@ -3,7 +3,7 @@
 
 mod common;
 
-use aiworkspace_store::workspace::Caller;
+use aiworkspace_store::workspace::{Caller, CommitOpts};
 use common::*;
 use serde_json::{json, Value};
 
@@ -39,12 +39,13 @@ fn the_sweep_unbinds_what_nothing_retains_any_more() {
     assert_eq!(env.bound("alice", "assets", &pic_key).as_deref(), Some(pic.as_str()));
     assert!(env.bound("alice", "objects", &snapshot_key).is_some());
     // delete the picture and the checkpoint: the snapshot goes at once, the history-only picture after its retention period
-    {
+    let deleted = {
         let mut ws = h.lock().unwrap();
         let rev = ws.read(&alice(), "pic", None).unwrap()["life_rev"].as_u64().unwrap();
-        ok(&mut ws, &alice(), json!([{ "op": "entity.delete", "entity_id": "pic", "expect": { "rev": rev } }]));
+        let deleted = ok(&mut ws, &alice(), json!([{ "op": "entity.delete", "entity_id": "pic", "expect": { "rev": rev } }]));
         ws.delete_checkpoint(&alice(), &cp.snapshot_id).unwrap();
-    }
+        deleted["commit_id"].clone()
+    };
     assert!(env.bound("alice", "objects", &snapshot_key).is_none(), "a deleted checkpoint releases its retention set");
     env.advance(2 * 24 * 3_600_000);
     env.svc.sweep().unwrap();
@@ -53,13 +54,11 @@ fn the_sweep_unbinds_what_nothing_retains_any_more() {
     let r = env.svc.sweep().unwrap();
     assert_eq!(r["history"], 1, "{r}");
     assert!(env.bound("alice", "assets", &pic_key).is_none(), "after the retention period it is unbound");
-    // the undo that would bring the picture back says so
+    // the undo that would bring the picture back went with the history
     let mut ws = h.lock().unwrap();
-    let changes = ws.get_changes(&alice(), &ws.epoch.clone(), 0, 10, false).unwrap();
-    let delete_commit = changes["changes"].as_array().unwrap().iter().rev().find(|c| c["commit_id"].is_string()).unwrap()["commit_id"].clone();
     let epoch = ws.epoch.clone();
-    let undone = ws.undo(&alice(), &json!({ "epoch": epoch, "commit_id": delete_commit, "idempotency_key": "undo-pic" }));
-    assert_eq!(undone["code"], "RESOURCE_RECLAIMED", "{undone}");
+    let undone = ws.undo(&alice(), &json!({ "epoch": epoch, "commit_id": deleted, "idempotency_key": "undo-pic" }));
+    assert_eq!(undone["code"], "NOT_UNDOABLE", "{undone}");
 }
 
 #[test]
@@ -153,25 +152,51 @@ fn a_restart_writes_nothing_into_a_workspace_of_another_format() {
     assert_eq!(env.svc.list_workspaces(&alice()).unwrap()["workspaces"], json!([]));
 }
 
+/// 内核性能 H1: past the retention period the sweep drops what undoes and replays a Commit and raises the floor; the
+/// Commit itself stays, with all that is read from it.
 #[test]
-fn the_history_floor_refuses_what_lies_below_it() {
+fn history_past_its_retention_goes_and_the_commits_stay() {
     let env = env();
-    let id = project(&env);
+    let id = env.svc.create_workspace(&alice(), "历史", None).unwrap()["workspace_id"].as_str().unwrap().to_string();
     let h = env.svc.workspace(&id).unwrap();
+    let folder = |id: &str| json!([{ "op": "entity.create", "entity_id": id, "type_id": "buckyos.container", "parent_id": "data", "order_key": id, "name": id,
+                                     "payload": { "kind": "folder", "title": id } }]);
+    let (early, floor, epoch, first_request) = {
+        let mut ws = h.lock().unwrap();
+        let mut req = request(&mut ws, folder("a"));
+        req["message"] = json!("the first folder");
+        let early = ws.commit(&req, &alice(), &CommitOpts::default());
+        assert_eq!(early["status"], "accepted", "{early}");
+        ok(&mut ws, &alice(), json!([{ "op": "entity.create", "entity_id": "note", "type_id": "buckyos.annotation", "parent_id": "a", "order_key": "n",
+                                      "payload": { "kind": "note", "target": { "entity_id": "a" }, "body": "old remark" } }]));
+        ok(&mut ws, &alice(), folder("b"));
+        (early, ws.head_seq, ws.epoch.clone(), req)
+    };
+    env.advance(20 * 24 * 3_600_000);
+    let late = ok(&mut h.lock().unwrap(), &alice(), folder("c"));
+    assert_eq!(env.svc.sweep().unwrap()["truncated"], 0);
+    env.advance(11 * 24 * 3_600_000);
+    let before = h.lock().unwrap().read(&alice(), "note", None).unwrap();
+    assert_eq!(env.svc.sweep().unwrap()["truncated"], floor);
+    assert_eq!(env.svc.sweep().unwrap()["truncated"], 0);
+
     let mut ws = h.lock().unwrap();
-    let epoch = ws.epoch.clone();
-    ws.set_base_seq(3).unwrap();
-    assert_eq!(ws.info(&alice()).unwrap()["base_seq"], 3);
-    assert_eq!(ws.get_changes(&alice(), &epoch, 1, 10, false).unwrap_err().code.as_str(), "BASE_TOO_OLD");
-    assert!(ws.get_changes(&alice(), &epoch, 3, 10, false).is_ok());
-    // undoing a commit below the floor is refused as well
-    let below: Vec<Value> = ws.get_changes(&alice(), &epoch, 0, 100, false).map(|v| v["changes"].as_array().cloned().unwrap_or_default()).unwrap_or_default();
-    let _ = below;
-    ws.set_base_seq(0).unwrap();
-    let early = ws.get_changes(&alice(), &epoch, 0, 2, false).unwrap()["changes"][1]["commit_id"].clone();
-    ws.set_base_seq(3).unwrap();
-    let undone = ws.undo(&alice(), &json!({ "epoch": epoch, "commit_id": early, "idempotency_key": "u" }));
-    assert_eq!(undone["code"], "BASE_TOO_OLD", "{undone}");
+    assert_eq!(ws.info(&alice()).unwrap()["base_seq"], floor);
+    let n = |sql: &str| -> u64 { rusqlite::Connection::open(ws.dir.join("doc.sqlite")).unwrap().query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!((n("SELECT COUNT(*) FROM commits"), n("SELECT MIN(seq) FROM commit_ops"), n("SELECT MIN(seq) FROM commit_deltas")), (ws.head_seq, floor + 1, floor + 1));
+    // a change stream from below the floor cannot be given, one from the floor on is whole
+    assert_eq!(ws.get_changes(&alice(), &epoch, floor - 1, 10, true).unwrap_err().code.as_str(), "BASE_TOO_OLD");
+    let after = ws.get_changes(&alice(), &epoch, floor, 10, true).unwrap();
+    assert!(after["changes"].as_array().unwrap().len() == 1 && after["changes"][0]["rows"].is_object(), "{after}");
+    // what is read from the Commits: the same answer to the same request, who wrote a note and when
+    assert_eq!(ws.commit(&first_request, &alice(), &CommitOpts::default())["seq"], early["seq"]);
+    assert_eq!(ws.read(&alice(), "note", None).unwrap(), before);
+    assert_eq!(ws.verify_refs().unwrap()["ok"], true);
+    // the old Commit can no longer be undone, the late one can
+    let undone = ws.undo(&alice(), &json!({ "epoch": epoch, "commit_id": early["commit_id"], "idempotency_key": "u1" }));
+    assert_eq!(undone["code"], "NOT_UNDOABLE", "{undone}");
+    let undone = ws.undo(&alice(), &json!({ "epoch": epoch, "commit_id": late["commit_id"], "idempotency_key": "u2" }));
+    assert_eq!(undone["status"], "accepted", "{undone}");
 }
 
 #[test]

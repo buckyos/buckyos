@@ -23,7 +23,7 @@ export function describeStorageFailure(failure: StorageFailure): string {
   return aiwsT('aiworkspace.core.storage.transaction', { error: failure.message })
 }
 
-const SLOW_OPS = new Set<ReplicaOp>(['init', 'importReplica', 'open', 'destroy', 'applyRemote', 'putAsset', 'exportLocal'])
+const SLOW_OPS = new Set<ReplicaOp>(['init', 'importReplica', 'renewReplica', 'open', 'destroy', 'applyRemote', 'putAsset', 'exportLocal'])
 const TIMEOUT_MS = 10_000
 const SLOW_TIMEOUT_MS = 120_000
 

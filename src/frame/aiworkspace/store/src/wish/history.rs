@@ -518,6 +518,7 @@ impl Workspace {
         let not_here = || WsError::new(Code::NotUndoable, "this run's Commit is not in this Workspace's history (a cloned or imported Workspace keeps the records, not the Commits)");
         let commit_id = record["commit_id"].as_str().ok_or_else(not_here)?;
         let seq: u64 = self.doc.query_row("SELECT seq FROM commits WHERE commit_id = ?1", [commit_id], |r| r.get(0)).optional().map_err(db_err)?.ok_or_else(not_here)?;
+        self.check_undo_kept(seq)?;
         let mut st = self.doc.prepare("SELECT inverse_json, touched_json FROM commit_ops WHERE seq = ?1 ORDER BY op_index DESC").map_err(db_err)?;
         let rows: Vec<(Option<String>, String)> = st.query_map([seq], |r| Ok((r.get(0)?, r.get(1)?))).map_err(db_err)?.collect::<rusqlite::Result<_>>().map_err(db_err)?;
         drop(st);

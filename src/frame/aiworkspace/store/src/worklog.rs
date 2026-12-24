@@ -241,6 +241,7 @@ impl Workspace {
         let ctx = self.ctx(&now);
         let mut readable = Readable { access: &access, ctx: &ctx, seen: BTreeMap::new() };
         let me = caller.principal.as_str();
+        let base = self.base_seq() as i64;
         let before = q.before.as_ref();
         let mut sources: Vec<Got> = Vec::new();
 
@@ -294,7 +295,8 @@ impl Workspace {
                         }
                     }
                 }
-                if count == 0 {
+                // past the history floor nothing says what it touched: its author and those who manage see that it was
+                if count == 0 && !(seq <= base && (principal == me || manages)) {
                     return Ok(None);
                 }
                 let target = match primary.or(first) {

@@ -111,6 +111,34 @@ fn handle_of(stage: &Stage, id: &str) -> String {
     stage.handles.get(id).unwrap().to_string()
 }
 
+/// 内核性能 H1: a run's writes are undone from the history; past the retention period the rollback says it cannot be.
+#[test]
+fn a_run_past_the_history_floor_cannot_be_rolled_back() {
+    let env = env();
+    let id = env.svc.create_workspace(&alice(), "季度", None).unwrap()["workspace_id"].as_str().unwrap().to_string();
+    let h = env.svc.workspace(&id).unwrap();
+    {
+        let mut ws = h.lock().unwrap();
+        setup(&mut ws);
+        let rename = |ws: &mut Workspace, name: &str| {
+            let rev = ws.read(&alice(), "rules", None).unwrap()["meta_rev"].clone();
+            ok(ws, &alice(), json!([{ "op": "entity.rename", "entity_id": "rules", "name": name, "expect": { "rev": rev } }]))
+        };
+        let run = rename(&mut ws, "a run's result");
+        let history = json!({ "run": [{ "id": "run-old", "stage": "run", "action": "run", "ok": true, "commit_id": run["commit_id"] }] });
+        rusqlite::Connection::open(ws.dir.join("doc.sqlite")).unwrap()
+            .execute("UPDATE entities SET payload_json = json_set(payload_json, '$.history', json(?1)) WHERE entity_id = 'wish-q3'", [history.to_string()]).unwrap();
+        rename(&mut ws, "changed since");
+        assert_eq!(ws.wish_rollback(&alice(), "run-old", false, None).unwrap()["status"], "needs_confirm");
+    }
+    env.advance(31 * 24 * 3_600_000);
+    env.svc.sweep().unwrap();
+    let mut ws = h.lock().unwrap();
+    let e = ws.wish_rollback(&alice(), "run-old", true, None).unwrap_err();
+    assert_eq!(e.code.as_str(), "NOT_UNDOABLE", "{e}");
+    assert_eq!(ws.read(&alice(), "rules", None).unwrap()["name"], "changed since");
+}
+
 #[test]
 fn map_tools_analysis_and_writeback() {
     let env = env();

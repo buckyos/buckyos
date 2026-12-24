@@ -105,7 +105,7 @@ api/
   session.ts              WorkspaceSession interface (+ SessionMode, OfflineControls) and
                           OnlineWorkspaceSession (online direct mode): commit envelope, idempotency
                           keys, per-tab session_id, unknown-result resolution, change-stream
-                          follower, EPOCH_MISMATCH / BASE_TOO_OLD stop
+                          follower (BASE_TOO_OLD: everything read again), EPOCH_MISMATCH stop
   tableQuery.ts           a table view's rows without a replica: the view compiled by the core (WASM view_sql) and run
                           with doc.query { sql } (URL tables: doc.source_query)
   paths.ts                the one path syntax (/data/销售, ~<id>/…) over the tab's outline (the HTML host's resolve)
@@ -785,7 +785,9 @@ sent by reference (`assetUploader`, Q22).
 - Offline replica (previous section): explicit preparation, cold start without the network, the four
   save states, pending submissions as undo entries (undo = removal from the queue, no network),
   conflicts / refusals / revoked access kept as "需要处理" with the backend's result (dismiss, resend,
-  or re-edit), stop on `EPOCH_MISMATCH` / `BASE_TOO_OLD` / lost access with everything kept, export of
+  or re-edit), the confirmed layer downloaded again when the
+  history before its base is gone (`BASE_TOO_OLD`; what is unsent is replayed on it), stop on `EPOCH_MISMATCH` / lost access with
+  everything kept, export of
   unsaved inputs and of the pending queue as a JSON file, storage failures (quota, transaction error,
   dead Worker) shown as "未保存" with an export, "browser offline" told apart from "BuckyOS
   unreachable", `lock_required` objects read-only without the backend, wish runs / uploads / URL query
@@ -806,8 +808,7 @@ sent by reference (`assetUploader`, Q22).
   - the service worker caches the application, not the Desktop shell's own backend calls: a cold
     offline start has only been exercised with the shell on its mock runtime; in a real zone the
     shell's login / session bootstrap would have to tolerate being offline first;
-  - re-authentication is whatever the transport does per request; `BASE_TOO_OLD` is handled like
-    `EPOCH_MISMATCH` but the backend never produced it in the tests;
+  - re-authentication is whatever the transport does per request;
   - lock holders of `lock_required` objects are not known offline.
 - Only the `immediate` commit strategy; no explicit drafts (`richtext_diff` is not used).
 - Wake-ups use the `doc.wait_changes` long poll only (no kevent). Lock holders are refreshed by re-reading

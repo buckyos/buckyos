@@ -76,6 +76,33 @@ fn setup(env: &Env) -> String {
     id
 }
 
+/// 内核性能 H1: of a Commit past the history floor the log keeps the summary, for its author and for those who manage.
+#[test]
+fn a_commit_past_the_history_floor_keeps_its_summary() {
+    let env = env();
+    let id = new_ws(&env);
+    let h = env.svc.workspace(&id).unwrap();
+    {
+        let mut ws = h.lock().unwrap();
+        ws.acl_set(&alice(), &json!([{ "subject": "bob", "allow": ["read", "append", "update", "structure"] }])).unwrap();
+        said(&env, &mut ws, &alice(), "hers", json!([folder("a", "data", "a")]));
+        said(&env, &mut ws, &bob(), "his", json!([folder("b", "data", "b")]));
+    }
+    let commits = |who: &Caller| -> Vec<Value> { log(&env, &id, who, json!({}))["entries"].as_array().unwrap().iter().filter(|e| e["kind"] == "commit" && !e["message"].is_null()).cloned().collect() };
+    assert_eq!(commits(&bob()).len(), 2);
+    let before = commits(&alice());
+    env.advance(31 * 24 * 3_600_000);
+    assert!(env.svc.sweep().unwrap()["truncated"].as_u64().unwrap() >= 2);
+    let after = commits(&alice());
+    assert_eq!(after.len(), 2, "{after:?}");
+    for (mut was, is) in before.into_iter().zip(after) {
+        was["target"] = Value::Null;
+        was["targets"] = json!(0);
+        assert_eq!(was, is);
+    }
+    assert_eq!(commits(&bob()).iter().map(|e| e["message"].as_str().unwrap()).collect::<Vec<_>>(), ["his"]);
+}
+
 #[test]
 fn the_log_is_newest_first_with_messages_and_what_the_reader_may_read() {
     let env = env();

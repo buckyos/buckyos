@@ -35,6 +35,8 @@ import {
 import { aiwsT, loadAiwsLocale, setAiwsLocale } from '../i18n'
 
 const DB_NAME = '/replica.sqlite'
+/** A downloaded confirmed layer on its way into the replica. */
+const RENEWAL_NAME = '/renewal.sqlite'
 const CONFIRMED_TABLES = ['entities', 'tree_edges', 'table_fields', 'table_records', 'richtext_states', 'refs', 'assets'] as const
 const REF_KEY = ['src_entity_id', 'src_selector', 'kind', 'dst_workspace_id', 'dst_entity_id', 'dst_object_id', 'dst_query_json']
 
@@ -419,6 +421,42 @@ const handlers: Handlers = {
     const written = readMeta()
     if (!written) throw new StorageError('transaction', 'the replica metadata could not be read back')
     return written
+  },
+
+  async renewReplica(args) {
+    if (!pool || !meta) throw new Error('the replica is not open')
+    try {
+      await pool.importDb(RENEWAL_NAME, new Uint8Array(args.bytes))
+    } catch (error) {
+      throw storageError(error)
+    }
+    try {
+      run('ATTACH DATABASE ? AS renewal', [RENEWAL_NAME])
+      transaction(() => {
+        // with the schema it was made with: the service may have been upgraded since this replica was prepared
+        const parts = select("SELECT type, name, sql FROM renewal.sqlite_master WHERE sql IS NOT NULL ORDER BY type = 'table' DESC")
+        for (const { type, name, sql } of parts) {
+          if (type === 'table') run(`DROP TABLE IF EXISTS main."${String(name)}"`)
+          run(String(sql))
+          if (type === 'table') run(`INSERT INTO main."${String(name)}" SELECT * FROM renewal."${String(name)}"`)
+        }
+        for (const { key, seq } of args.settled) {
+          run('DELETE FROM pending_submissions WHERE idem_key = ?', [key])
+          // a later edit that builds on it now builds on the version it was accepted as
+          run('UPDATE pending_submissions SET request_json = replace(request_json, ?, ?)', [JSON.stringify({ after: key }), JSON.stringify({ rev: seq })])
+        }
+        setMetaValue('confirmed_seq', String(args.headSeq))
+        setMetaValue('prepared_at', args.preparedAt)
+        setMetaValue('info', JSON.stringify(args.info))
+      })
+    } finally {
+      try { run('DETACH DATABASE renewal') } catch { /* it was not attached */ }
+      pool.unlink(RENEWAL_NAME)
+    }
+    loadEngine()
+    const rows = pendingRows()
+    transaction(() => writePendingStates(rows))
+    return { meta: meta as ReplicaMeta, pending: rows }
   },
 
   open() {

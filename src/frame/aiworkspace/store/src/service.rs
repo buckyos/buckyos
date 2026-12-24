@@ -173,12 +173,12 @@ impl Service {
     }
 
     /// The periodic release (D06), hourly: every Workspace unbinds its expired staged uploads and history-only
-    /// assets past their retention; a folder in `trash/` older than `TRASH_RETENTION_MS` releases its bindings
+    /// assets past their retention and drops the history before it; a folder in `trash/` older than `TRASH_RETENTION_MS` releases its bindings
     /// and goes. What the buckets no longer hold the named store reclaims. One that fails is logged, counted in `failed`
     /// and tried again the next hour; the others are swept all the same.
     pub fn sweep(&self) -> WsResult<Value> {
         let now = (self.clock)();
-        let (mut workspaces, mut staged, mut history, mut failed) = (0, 0, 0, 0);
+        let (mut workspaces, mut staged, mut history, mut truncated, mut failed) = (0, 0, 0, 0, 0);
         for id in self.workspace_ids()? {
             let Some(handle) = self.listed_workspace(&id) else { continue };
             let released = handle.lock().unwrap().release_expired();
@@ -192,6 +192,7 @@ impl Service {
             };
             staged += released["staged"].as_u64().unwrap_or(0);
             history += released["history"].as_u64().unwrap_or(0);
+            truncated += released["truncated"].as_u64().unwrap_or(0);
             workspaces += 1;
         }
         let mut trashed = 0;
@@ -214,7 +215,7 @@ impl Service {
                 trashed += 1;
             }
         }
-        Ok(json!({ "ok": true, "workspaces": workspaces, "staged": staged, "history": history, "trash_dropped": trashed, "failed": failed }))
+        Ok(json!({ "ok": true, "workspaces": workspaces, "staged": staged, "history": history, "truncated": truncated, "trash_dropped": trashed, "failed": failed }))
     }
 
     /// Unbind what a folder that goes for good (trash, a show clone, a failed import) holds under its own key

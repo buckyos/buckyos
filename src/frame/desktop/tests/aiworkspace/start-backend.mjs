@@ -25,6 +25,7 @@ if (!binary) {
 if (!existsSync(binary)) throw new Error(`aiworkspace binary not found: ${binary}`)
 
 const root = mkdtempSync(join(tmpdir(), 'aiws-e2e-'))
+const data = process.env.AIWS_E2E_DATA ?? join(root, 'data')
 const preinstalled = join(root, 'preinstalled')
 mkdirSync(preinstalled)
 const packagePath = process.env.AIWS_E2E_PIKG
@@ -100,7 +101,7 @@ const publicBase = process.env.AIWS_E2E_PUBLIC_BASE ? ['--public-base', process.
 // The suite builds its production print renderer while this service starts. It is read when a print package is requested.
 const webDir = process.env.AIWS_E2E_WEB ?? resolve(here, '../../dist')
 const web = ['--web', webDir]
-const startService = () => spawn(binary, ['--data-dir', join(root, 'data'), '--listen', `127.0.0.1:${port}`, '--auth-file', auth, '--preinstalled', preinstalled, '--fixture-sources', '--wish-config', wishConfig, '--nfs-server', ndmBase, '--named-store-config', storeConfig, '--zone-root', zone, ...publicBase, ...web, '--log-level', 'warn'], { stdio: 'inherit', env })
+const startService = () => spawn(binary, ['--data-dir', data, '--listen', `127.0.0.1:${port}`, '--auth-file', auth, '--preinstalled', preinstalled, '--fixture-sources', '--wish-config', wishConfig, '--nfs-server', ndmBase, '--named-store-config', storeConfig, '--zone-root', zone, ...publicBase, ...web, '--log-level', 'warn'], { stdio: 'inherit', env })
 
 let child = startService()
 let stopping = false
@@ -110,7 +111,7 @@ const stop = () => {
   child.kill('SIGKILL')
   nfs.kill('SIGKILL')
   llm.close()
-  try { rmSync(root, { recursive: true, force: true }); rmSync(zone, { recursive: true, force: true }) } catch { /* best effort */ }
+  try { rmSync(root, { recursive: true, force: true }); rmSync(zone, { recursive: true, force: true }); rmSync(data, { recursive: true, force: true }) } catch { /* best effort */ }
 }
 const exited = code => {
   if (!stopping) { stop(); process.exit(code || 1) }

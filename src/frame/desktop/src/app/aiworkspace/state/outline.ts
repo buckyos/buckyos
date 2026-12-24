@@ -246,6 +246,7 @@ export class OutlineModel {
 
   private apply(event: CommitEvent): boolean {
     if (!this.loaded) return false
+    if (event.reread) { this.scheduleReload(); return false }
     const touched = event.touched ?? []
     if (touched.length === 0) return true
     const ops = event.ops ?? []

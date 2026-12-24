@@ -16,10 +16,12 @@
  *      not_found → back to `queued`, to be resent unchanged
  *   5. send loop: one `queued` submission at a time; an accepted one is removed only when the change
  *      stream brings it back; `conflict` / `rejected` stay as "需要处理" and the loop continues.
- * `EPOCH_MISMATCH` / `BASE_TOO_OLD` / lost access stop everything; nothing is discarded. */
+ * The history before the replica's base may be gone (`BASE_TOO_OLD`, away for longer than it is kept): the confirmed layer
+ * is downloaded again, and what this device has not sent is replayed on it like at any catch-up.
+ * `EPOCH_MISMATCH` / lost access stop everything; nothing is discarded. */
 
 import { ServiceFailure, type AiwsClient } from '../api/client'
-import { OnlineWorkspaceSession, SESSION_STOP_CODES, SESSION_STOP_TEXT, refusedVersion, versionMismatch } from '../api/session'
+import { OnlineWorkspaceSession, SESSION_STOP_CODES, SESSION_STOP_TEXT, refusedVersion, rereadEvent, versionMismatch } from '../api/session'
 import type { CommitOptions, ImportedAsset, OfflineControls, ReadOk, SessionMode, SessionStatus, SubmissionEvent, UploadControl, WorkspaceSession } from '../api/session'
 import { TransportError } from '../api/transport'
 import { aiwsT, localizedLabels } from '../i18n'
@@ -35,7 +37,6 @@ import { ASSET_SIZE_CAP, type LocalExport, type LocalRefused, type LocalSaved, t
 
 const STOP_TEXT: Readonly<Record<string, string>> = localizedLabels({
   EPOCH_MISMATCH: 'aiworkspace.core.replica.stop.epochMismatch',
-  BASE_TOO_OLD: 'aiworkspace.core.replica.stop.baseTooOld',
   PERMISSION_DENIED: 'aiworkspace.core.replica.stop.permissionDenied',
   NOT_FOUND: 'aiworkspace.core.replica.stop.notFound',
   REPLICA_BROKEN: 'aiworkspace.core.replica.stop.replicaBroken',
@@ -336,7 +337,8 @@ export class ReplicaWorkspaceSession implements WorkspaceSession {
           // the replica cannot be written: nothing may be sent or confirmed until it can
           this.noteStorage(error)
           if (this.replica.dead !== null) break
-          await wait(3000, this.wakeAbort.signal)
+          await wait(Math.max(backoff, 3000), this.wakeAbort.signal)
+          backoff = Math.min(backoff * 2, 60_000)
           continue
         }
         if (!(error instanceof TransportError)) {
@@ -441,6 +443,7 @@ export class ReplicaWorkspaceSession implements WorkspaceSession {
     for (;;) {
       if (this.closed || this.isStopped()) return
       const page = await this.client.getChanges(this.ws, this.epoch, this.confirmedSeq, 200, { notify_private: this.wsInfo.order_version === 1 })
+      if (!page.ok && page.error.code === 'BASE_TOO_OLD') { await this.renew(); continue }
       if (!page.ok) { this.streamError(page.error.code, page.error.detail); return }
       if (page.changes.length > 0) {
         await this.exclusive(async () => {
@@ -469,6 +472,30 @@ export class ReplicaWorkspaceSession implements WorkspaceSession {
       }
       if (!page.more) return
     }
+  }
+
+  private async renew() {
+    const boot = await this.client.replicaBootstrap(this.ws)
+    if (!boot.ok) { this.streamError(boot.error.code, boot.error.detail); return }
+    if (boot.epoch !== this.epoch) { this.stop('EPOCH_MISMATCH'); return }
+    const bytes = await (await this.client.transport.fetchDownload(boot.download)).arrayBuffer()
+    // accepted before the download was made: it holds them, the change stream will not bring them back
+    const settled: { key: string; seq: number; commit_id?: string }[] = []
+    for (const row of this.rows.filter((item) => item.state !== 'conflict' && item.state !== 'rejected')) {
+      const submission = await this.client.getSubmission(this.ws, this.epoch, row.idempotency_key)
+      if (!submission.ok) { this.streamError(submission.error.code, submission.error.detail); return }
+      const result = submission.result
+      if (submission.status === 'accepted' && result?.status === 'accepted' && result.seq <= boot.head_seq) settled.push({ key: row.idempotency_key, seq: result.seq, commit_id: result.commit_id })
+    }
+    await this.exclusive(async () => {
+      const info = { ...this.wsInfo, head_seq: boot.head_seq }
+      const renewed = await this.replica.call('renewReplica', { bytes, info, headSeq: boot.head_seq, preparedAt: boot.prepared_at, settled })
+      this.clearStorageIssue()
+      this.wsInfo = info
+      this.confirmedSeq = boot.head_seq
+      this.emitChange(rereadEvent(boot.head_seq, (await this.replica.call('outline')).entities))
+      this.adopt(renewed.pending, settled.map((item) => item.key), settled.map((item) => ({ seq: item.seq, commit_id: item.commit_id, idempotency_key: item.key })))
+    })
   }
 
   // ---- reads: the working view

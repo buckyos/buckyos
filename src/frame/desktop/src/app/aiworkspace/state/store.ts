@@ -122,7 +122,7 @@ export class WorkspaceStore {
     this.wish = new WishService(this)
     this.userReady = this.userState.init()
     this.unsubscribe = session.subscribeChanges((event) => {
-      const keys = new Set<string>(['any'])
+      const keys = new Set<string>(event.reread ? ['any', 'annotations'] : ['any'])
       // what the annotations and their anchors are read from: annotations, what they are anchored to, and what is not known here
       const targets = this.outline.annotationTargets()
       const known = (event.touched ?? []).map((touched) => this.outline.get(touched.entity_id))
