@@ -27,10 +27,11 @@ export function getNotifyWatch(): NotifyWatch {
   if (instance && key === subject) return instance
   detach?.()
   subject = key
-  const watch = new NotifyWatch(isMessageHubMock() ? getMockNotifyBackend() : createApiNotifyBackend())
+  const isCurrent = (): boolean => instance === watch && key === currentSubject()
+  const watch = new NotifyWatch(isMessageHubMock() ? getMockNotifyBackend() : createApiNotifyBackend(isCurrent))
   instance = watch
   if (typeof window !== 'undefined') {
-    const resync = () => { if (key === currentSubject()) watch.resync() }
+    const resync = () => { if (isCurrent()) void watch.resync() }
     const onVisible = () => { if (document.visibilityState === 'visible') resync() }
     const stop = onZoneRecovered(resync)
     document.addEventListener('visibilitychange', onVisible)

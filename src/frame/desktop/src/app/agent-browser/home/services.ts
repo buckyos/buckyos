@@ -45,7 +45,7 @@ export async function sessionQuestions(sid: string): Promise<string[]> {
 }
 
 export async function answerQuestion(notifyId: string, answer: { text: string } | { dismiss: true }): Promise<void> {
-  await getNotifyWatch().answer(notifyId, answer)
+  if (await getNotifyWatch().answer(notifyId, answer) === 'unknown') throw Error('answer_unconfirmed')
 }
 
 function tokenCount(value: unknown): number {

@@ -111,7 +111,9 @@ msg-center 是 kRPC 服务，挂在 `/kapi/msg-center`。SDK 已经封装好了�
 | `notify.ack {notify_id}` | 把一条 `notice` 标为已读 |
 | `notify.dismiss {notify_id}` | 忽略一条 `notice` |
 
-`input` 不能 `ack` 或 `dismiss`，它的回答是提交给 TaskMgr 的任务结果，先提交的生效。用户在卡片上回答时就是这样提交的。
+`input` 不能 `ack` 或 `dismiss`，它的回答是提交给 TaskMgr 的任务结果，先提交的生效。MessageHub 在提交期间锁定同一问题的所有卡片，收到任务回执后显示实际生效的回答。
+
+如果提交后连接中断，卡片会区分“结果待核对”和已确认的“已提交”。点“重新核对”只查询原任务，不会再次提交。应用自行实现答题时，也应保留 `commit_result` 返回的任务。未收到回执时，按原 `task_id` 调用 `get_task` 核对结果，避免因通知刷新失败而重复提交。
 
 等待回答要给截止时间：SDK 的 `waitNotify()`（Rust 是 `runtime.wait_notify()`）先读一次状态，然后每隔 0.5 秒、逐次加倍、最长 30 秒轮询，通知结束或过了截止时间就返回最后的视图。给它一个 kevent（内核事件通知）客户端时，任务一有变化就会提前醒来。
 

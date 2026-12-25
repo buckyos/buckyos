@@ -136,6 +136,105 @@ test('a card answers by option and by text, dismisses an input, and acknowledges
   await expect(card(page, 'nt-app-import').getByTestId('notify-result')).toContainText('Expired without an answer')
 })
 
+test.describe('mobile notification answers', () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+  const id = 'nt-agent-work'
+
+  test.beforeEach(async ({ page }) => {
+    await openSession(page, 'sysnotify:agent')
+    await expect(card(page, id)).toHaveAttribute('data-status', 'open')
+  })
+
+  test('a tap during foreground recovery waits for the shared login before reading or writing the task', async ({ page }) => {
+    const work = card(page, id)
+    const login = await page.evaluateHandle(() => {
+      const backend = window.__messageHubMockNotify
+      let resume!: () => void
+      const pending = new Promise<string>(resolve => { resume = () => resolve('self') })
+      let signIns = 0, taskReads = 0
+      const getTask = backend.getTask.bind(backend)
+      backend.submitter = () => { signIns++; return pending }
+      backend.getTask = taskId => { taskReads++; return getTask(taskId) }
+      document.dispatchEvent(new Event('visibilitychange'))
+      document.dispatchEvent(new Event('visibilitychange'))
+      return { resume, counts: () => [signIns, taskReads] }
+    })
+    await work.locator('[data-option="main"]').tap()
+    await expect(work.getByTestId('notify-status')).toHaveText('Submitting…')
+    await expect(work.locator('[data-option="release"]')).toBeDisabled()
+    expect(await login.evaluate(l => l.counts())).toEqual([1, 0])
+    await login.evaluate(l => l.resume())
+    await expect(work.getByTestId('notify-answer')).toHaveText('Answer: main')
+    expect(await login.evaluate(l => l.counts())).toEqual([1, 1])
+  })
+
+  test('the card shows progress and allows retry when the pre-submit task read fails', async ({ page }) => {
+    const work = card(page, id)
+    const option = work.locator('[data-option="main"]')
+    const failRead = await page.evaluateHandle(() => {
+      const backend = window.__messageHubMockNotify
+      const getTask = backend.getTask
+      let fail!: () => void
+      const pending = new Promise<never>((_, reject) => { fail = () => reject(Error('timeout')) })
+      backend.getTask = () => { backend.getTask = getTask; return pending }
+      return fail
+    })
+    await option.tap()
+    await expect(work.getByTestId('notify-status')).toHaveText('Submitting…')
+    await expect(option).toBeDisabled()
+    await failRead.evaluate(fail => fail())
+    await expect(work.getByTestId('notify-error')).toBeVisible()
+    expect(await page.evaluate(id => window.__messageHubMockNotify.view(id).status, id)).toBe('open')
+    await expect(option).toBeEnabled()
+    await option.tap()
+    await expect(work.getByTestId('notify-answer')).toHaveText('Answer: main')
+    await expect(work.getByTestId('notify-error')).toHaveCount(0)
+  })
+
+  for (const outcome of ['confirmed', 'confirmed without result', 'lost receipt', 'unknown until rechecked'] as const) {
+    test(`answer with notify.get unavailable (${outcome})`, async ({ page }) => {
+      const work = card(page, id)
+      const control = await page.evaluateHandle(({ id, outcome }) => {
+        const backend = window.__messageHubMockNotify
+        const get = backend.get.bind(backend), getTask = backend.getTask, commit = backend.commitResult.bind(backend)
+        let attempts = 0
+        backend.commitResult = async (...args) => {
+          attempts++
+          backend.get = async key => {
+            if (key === id) throw Error('notify.get timed out')
+            return get(key)
+          }
+          if (outcome !== 'lost receipt') backend.getTask = async () => { throw Error('get_task timed out') }
+          if (outcome === 'unknown until rechecked') backend.answerElsewhere(id, { option: 'release' })
+          else {
+            const receipt = await commit(...args)
+            if (outcome === 'confirmed') return receipt
+            if (outcome === 'confirmed without result') return { ...receipt, result: undefined }
+          }
+          throw Error('commit_result timed out')
+        }
+        return { restoreTaskReads: () => { backend.getTask = getTask }, attempts: () => attempts }
+      }, { id, outcome })
+      await work.locator('[data-option="main"]').tap()
+      if (outcome === 'unknown until rechecked' || outcome === 'confirmed without result') {
+        const recheck = work.getByTestId('notify-recheck')
+        await expect(recheck).toBeEnabled()
+        await expect(work.getByTestId('notify-status')).toHaveText(outcome === 'unknown until rechecked' ? 'Result unknown' : 'Submitted')
+        await expect(work.getByTestId('notify-controls').locator(':enabled')).toHaveCount(0)
+        await expect(work.getByTestId('notify-error')).toHaveCount(0)
+        await control.evaluate(c => c.restoreTaskReads())
+        await recheck.tap()
+      }
+      await expect(work).toHaveAttribute('data-status', 'answered')
+      await expect(work.getByTestId('notify-answer')).toHaveText(outcome === 'unknown until rechecked' ? 'Answer: release-2.4' : 'Answer: main')
+      await expect(work.getByTestId('notify-controls')).toHaveCount(0)
+      await expect(work.getByTestId('notify-error')).toHaveCount(0)
+      await expect(work.getByTestId('notify-recheck')).toHaveCount(0)
+      expect(await control.evaluate(c => c.attempts())).toBe(1)
+    })
+  }
+})
+
 test('two cards of one notification submitted at once: one answer wins, the other card shows the final result', async ({ context }) => {
   // Two tabs of one browser stand for two devices: they share the scripted msg-center / TaskMgr.
   const home = await context.newPage()

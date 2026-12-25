@@ -336,7 +336,12 @@ export class MockNotifyBackend implements NotifyBackend {
   async getTask(taskId: string): Promise<NotifyTaskState> {
     this.reads.getTask++
     const { task } = this.byTask(taskId)[1]
-    return { revision: task.revision, phase: task.phase, ...(task.result ? { result: task.result } : {}) }
+    return this.taskState(task)
+  }
+
+  private taskState(task: MockTask): NotifyTaskState {
+    const [user_id, app_id] = task.committedBy?.split('|') ?? []
+    return { revision: task.revision, phase: task.phase, outcome: task.outcome, result: task.result, completed_at: task.completedAt, completed_by: user_id && app_id ? { user_id, app_id } : undefined }
   }
 
   async commitResult(taskId: string, result: unknown, expectedRevision: number) {
@@ -349,6 +354,7 @@ export class MockNotifyBackend implements NotifyBackend {
     const value = result as MockTask['result']
     Object.assign(task, { phase: 'Terminal', outcome: 'Succeeded', result: value, revision: task.revision + 1, completedAt: Date.now(), committedBy: `${value?.submitted_by ?? MOCK_SELF_USER}|control-panel` })
     this.save(state, notify.view.notify_id)
+    return this.taskState(task)
   }
 
   taskErrorCode(error: unknown) {

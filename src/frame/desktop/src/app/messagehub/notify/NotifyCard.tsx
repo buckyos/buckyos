@@ -13,11 +13,12 @@ import { openAgentBrowserLink } from '../../agent-browser/launch'
 import { openAppLink } from '../../openApp'
 import { committedApp, isNotifyClosed, promptOptions, promptTextInput, resultOption, resultText, type NotifyAnswer, type NotifyView } from './model'
 import { getNotifyWatch, NotificationArrival, useNotifyEntry } from './index'
+import type { NotifyCommit, NotifyEntry } from './watch'
 
 /** Links an App may put on a notification: web pages and paths of this zone. */
 function safeLink(link: string | undefined): string | undefined {
   if (!link) return undefined
-  if (/[\\\u0000-\u001f]/.test(link)) return undefined
+  for (const char of link) if (char === '\\' || char < ' ') return undefined
   if (link.startsWith('/') && !link.startsWith('//')) return link
   try { return ['http:', 'https:'].includes(new URL(link).protocol) ? link : undefined } catch { return undefined }
 }
@@ -26,13 +27,18 @@ function time(ms: number | undefined): string {
   return ms ? new Date(ms).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : ''
 }
 
-const statusTone: Record<NotifyStatus, string> = {
+const statusTone: Record<NotifyStatus | NonNullable<NotifyEntry['answerState']>, string> = {
   open: 'var(--cp-accent)',
   read: 'var(--cp-muted)',
   answered: 'var(--cp-success)',
   dismissed: 'var(--cp-muted)',
   expired: 'var(--cp-warning)',
   canceled: 'var(--cp-muted)',
+  submitting: 'var(--cp-accent)',
+  unknown: 'var(--cp-warning)',
+  committed: 'var(--cp-success)',
+  closed: 'var(--cp-muted)',
+  failed: 'var(--cp-danger)',
 }
 
 const knownReasons = new Set(['ask_timeout', 'turn_stopped', 'goal_dropped', 'expired'])
@@ -80,6 +86,14 @@ export function NotifyCard({ message, data, className, style, footer }: { messag
   const level = view?.level ?? data.level
   const status = view?.status
   const closed = status ? isNotifyClosed(status) : false
+  const answerState = entry?.answerState
+  const receipt = answerState === 'unknown' || answerState === 'committed' || answerState === 'closed' ? answerState : undefined
+  const locked = !!pending || answerState === 'submitting' || !!receipt
+  const chip = answerState ?? status
+  const statusKey = chip === 'submitting' ? 'messagehub.notify.submitting'
+    : chip ? `messagehub.notify.status.${kind === 'notice' && chip === 'open' ? 'unread' : chip}`
+    : !entry || entry.status === 'loading' ? 'messagehub.notify.status.loading' : `messagehub.notify.state.${entry.status}`
+  const failure = answerState === 'failed' ? t('messagehub.notify.failed') : error
   const options = promptOptions(prompt)
   const textInput = kind === 'input' ? promptTextInput(prompt) : undefined
   const nameOf = (did: string) => displayName?.(did) ?? friendlyDidName(did, true)
@@ -90,20 +104,23 @@ export function NotifyCard({ message, data, className, style, footer }: { messag
   const link = safeLink(source.link)
   const canAct = handleNotify === true && entry?.status === 'ready' && !!status && !closed
 
-  const run = (key: string, operation: () => Promise<'committed' | 'already_closed' | void>) => {
-    if (pending) return
+  const run = (key: string, operation: () => Promise<NotifyCommit | void>) => {
+    if (locked) return
     setPending(key); setError('')
     void operation().then(outcome => {
       if (outcome === 'already_closed') setLost(true)
-      else if (key === 'text') setText('')
-    }, failure => setError(failure instanceof Error && ['unknown_option', 'text_not_accepted', 'empty'].includes(failure.message) ? t(`messagehub.notify.invalid.${failure.message}`) : t('messagehub.notify.failed'))).finally(() => setPending(null))
+      else if (outcome === 'committed' && key === 'text') setText('')
+    }, reason => {
+      if (kind === 'notice') setError(t('messagehub.notify.failed'))
+      else if (reason instanceof Error && ['unknown_option', 'text_not_accepted', 'empty'].includes(reason.message)) setError(t(`messagehub.notify.invalid.${reason.message}`))
+    }).finally(() => setPending(null))
   }
   const answer = (key: string, value: NotifyAnswer) => run(key, () => watch.answer(data.notify_id, value))
   const who = (name: string | undefined) => !name ? '' : name === me ? t('messagehub.you') : name
   const optionLabel = (value: string | undefined) => value ? options.find(option => option.value === value)?.label ?? value : undefined
 
   const result = (() => {
-    if (!view || !status) return null
+    if (!view || !status || receipt) return null
     const at = time(view.result?.submitted_at ?? view.closed_at_ms)
     const by = who(view.result?.submitted_by)
     const proxy = view.result && source.agent_did && committedApp(view.result) && committedApp(view.result) === source.app_id ? nameOf(source.agent_did) : undefined
@@ -132,6 +149,7 @@ export function NotifyCard({ message, data, className, style, footer }: { messag
       data-kind={kind}
       data-home={data.home}
       data-status={status ?? entry?.status ?? 'loading'}
+      data-answer-state={answerState}
       data-message-id={messageObjId(message)}
     >
       <div className="flex items-center gap-2">
@@ -141,7 +159,7 @@ export function NotifyCard({ message, data, className, style, footer }: { messag
           <div className="mt-0.5 flex flex-wrap items-center gap-1">
             {/* Only a level above normal is worth a tag; every other card would carry the same "Normal". */}
             {level !== 'normal' ? <span className="mh-notify-chip" data-level={level} data-testid="notify-level" title={t('messagehub.notify.levelHint')}>{t(`messagehub.notify.level.${level}`)}</span> : null}
-            <span className="mh-notify-chip" style={{ '--mh-chip': status ? statusTone[status] : 'var(--cp-muted)' } as CSSProperties} data-testid="notify-status">{status ? t(`messagehub.notify.status.${kind === 'notice' && status === 'open' ? 'unread' : status}`) : t(entry?.status === 'loading' || !entry ? 'messagehub.notify.status.loading' : `messagehub.notify.state.${entry.status}`)}</span>
+            <span className="mh-notify-chip" style={{ '--mh-chip': chip ? statusTone[chip] : 'var(--cp-muted)' } as CSSProperties} data-testid="notify-status" role="status">{t(statusKey)}</span>
           </div>
         </div>
       </div>
@@ -153,18 +171,19 @@ export function NotifyCard({ message, data, className, style, footer }: { messag
         <div className="mt-3 flex flex-col gap-1.5" data-testid="notify-controls" data-no-details>
           {options.length > 0 ? <div role="group" aria-label={t('messagehub.notify.options')} className="flex flex-col gap-1.5">
             {options.map(option => (
-              <button key={option.value} type="button" className="mh-answer-option" aria-pressed={pending === `option:${option.value}`} disabled={!!pending} onClick={() => answer(`option:${option.value}`, { option: option.value })} data-testid="notify-option" data-option={option.value}>
+              <button key={option.value} type="button" className="mh-answer-option" aria-pressed={pending === `option:${option.value}`} disabled={locked} onClick={() => answer(`option:${option.value}`, { option: option.value })} data-testid="notify-option" data-option={option.value}>
                 {pending === `option:${option.value}` ? <CircleDot size={16} aria-hidden style={{ color: 'var(--cp-accent)' }} /> : <Circle size={16} aria-hidden style={{ color: 'var(--cp-muted)' }} />}
                 <span className="min-w-0 flex-1 break-words">{option.label}</span>
+                {pending === `option:${option.value}` && answerState === 'submitting' ? <span className="text-[12px]">{t('messagehub.notify.submitting')}</span> : null}
               </button>
             ))}
           </div> : null}
           {textInput ? <form className="flex flex-col gap-1.5" onSubmit={event => { event.preventDefault(); if (text.trim()) answer('text', { text }) }}>
             <label className="sr-only" htmlFor={`notify-text-${data.notify_id}-${messageObjId(message)}`}>{textInput.label ?? t('messagehub.notify.textLabel')}</label>
-            <textarea id={`notify-text-${data.notify_id}-${messageObjId(message)}`} className="mh-notify-input" rows={textInput.multiline === false ? 1 : 2} value={text} placeholder={textInput.placeholder ?? t(options.length ? 'messagehub.notify.textOther' : 'messagehub.notify.textPlaceholder')} disabled={!!pending} onChange={event => setText(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && text.trim()) { event.preventDefault(); answer('text', { text }) } }} data-testid="notify-text" />
-            <div className="flex justify-end"><button type="submit" className="mh-notify-primary" disabled={!!pending || !text.trim()} data-testid="notify-submit">{t(pending === 'text' ? 'messagehub.notify.submitting' : 'messagehub.notify.submit')}</button></div>
+            <textarea id={`notify-text-${data.notify_id}-${messageObjId(message)}`} className="mh-notify-input" rows={textInput.multiline === false ? 1 : 2} value={text} placeholder={textInput.placeholder ?? t(options.length ? 'messagehub.notify.textOther' : 'messagehub.notify.textPlaceholder')} disabled={locked} onChange={event => setText(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && text.trim()) { event.preventDefault(); answer('text', { text }) } }} data-testid="notify-text" />
+            <div className="flex justify-end"><button type="submit" className="mh-notify-primary" disabled={locked || !text.trim()} data-testid="notify-submit">{t(pending === 'text' && !receipt ? 'messagehub.notify.submitting' : 'messagehub.notify.submit')}</button></div>
           </form> : null}
-          <div className="flex justify-end"><button type="button" className="mh-answer-action" disabled={!!pending} onClick={() => { if (window.confirm(t('messagehub.notify.endQuestion'))) answer('dismiss', { dismiss: true }) }} data-testid="notify-dismiss">{t('messagehub.notify.dismiss')}</button></div>
+          <div className="flex justify-end"><button type="button" className="mh-answer-action" disabled={locked} onClick={() => { if (window.confirm(t('messagehub.notify.endQuestion'))) answer('dismiss', { dismiss: true }) }} data-testid="notify-dismiss">{t('messagehub.notify.dismiss')}</button></div>
         </div>
       ) : null}
       {canAct && kind === 'notice' ? (
@@ -175,14 +194,25 @@ export function NotifyCard({ message, data, className, style, footer }: { messag
       ) : null}
 
       {result ? <div className="mh-notify-result mt-3 rounded-xl px-3 py-2" data-testid="notify-result">{result}</div> : null}
-      {lost ? <p role="status" className="mt-2 text-[12px]" style={{ color: 'var(--cp-muted)' }} data-testid="notify-conflict">{t('messagehub.notify.handledElsewhere')}</p> : null}
-      {entry?.stale ? <p className="mt-2 text-[12px]" style={{ color: 'var(--cp-muted)' }}>{t('messagehub.notify.stale')}</p> : null}
-      {entry && entry.status !== 'ready' && entry.status !== 'loading' && !entry.view ? (
+      {receipt ? (
+        <div className="mh-notify-result mt-3 flex flex-wrap items-center justify-end gap-2 rounded-xl px-3 py-2" data-no-details>
+          <p className="min-w-0 flex-auto basis-40 text-[13px]" role="status" data-testid="notify-receipt">{t(`messagehub.notify.receipt.${receipt}`)}</p>
+          {handleNotify === true ? (
+            <button type="button" className="mh-notify-primary gap-1.5" disabled={entry?.checking} onClick={() => void watch.recheck(data.notify_id)} data-testid="notify-recheck">
+              <RefreshCw size={14} aria-hidden className={entry?.checking ? 'motion-safe:animate-spin' : undefined} />
+              {t(entry?.checking ? 'messagehub.notify.checking' : 'messagehub.notify.recheck')}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {lost && closed && !receipt ? <p role="status" className="mt-2 text-[12px]" style={{ color: 'var(--cp-muted)' }} data-testid="notify-conflict">{t('messagehub.notify.handledElsewhere')}</p> : null}
+      {entry?.stale && !answerState && !closed ? <p className="mt-2 text-[12px]" style={{ color: 'var(--cp-muted)' }}>{t('messagehub.notify.stale')}</p> : null}
+      {entry && !answerState && entry.status !== 'ready' && entry.status !== 'loading' && !entry.view ? (
         <div className="mt-2 flex items-center gap-2 text-[12px]" style={{ color: 'var(--cp-muted)' }}>
           {entry.status === 'error' ? <button type="button" className="mh-answer-action" onClick={() => void watch.refresh(data.notify_id)} data-testid="notify-retry"><RefreshCw size={12} aria-hidden />{t('messagehub.retry')}</button> : null}
         </div>
       ) : null}
-      {error ? <p role="alert" className="mt-2 text-[12px]" style={{ color: 'var(--cp-danger)' }} data-testid="notify-error">{error}</p> : null}
+      {failure && !closed && !locked ? <p role="alert" className="mt-2 text-[12px]" style={{ color: 'var(--cp-danger)' }} data-testid="notify-error">{failure}</p> : null}
       {footer}
     </div>
   )

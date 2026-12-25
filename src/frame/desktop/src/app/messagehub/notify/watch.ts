@@ -1,10 +1,13 @@
 import { newerStatus } from '../../../shared/activity/model.ts'
-import { isNotifyClosed, notifyTaskResult, TASK_ERR_ALREADY_COMPLETED, TASK_ERR_REVISION_CONFLICT, validateNotifyAnswer, type NotifyAnswer, type NotifyView } from './model'
+import { isNotifyClosed, NOTIFY_ACTION_ANSWER, NOTIFY_ACTION_DISMISS, notifyTaskResult, resultOption, resultText, TASK_ERR_ALREADY_COMPLETED, TASK_ERR_REVISION_CONFLICT, validateNotifyAnswer, type NotifyAnswer, type NotifyResult, type NotifyView } from './model'
 
 /** What answering needs of a notification's TaskMgr task. */
 export interface NotifyTaskState {
   revision: number
   phase: string
+  outcome?: string
+  completed_by?: { user_id: string; app_id: string }
+  completed_at?: number
   result?: unknown
 }
 
@@ -33,7 +36,7 @@ export interface NotifyBackend {
   ack(notifyId: string): Promise<NotifyView>
   dismiss(notifyId: string): Promise<NotifyView>
   getTask(taskId: string): Promise<NotifyTaskState>
-  commitResult(taskId: string, result: unknown, expectedRevision: number): Promise<void>
+  commitResult(taskId: string, result: unknown, expectedRevision: number): Promise<NotifyTaskState>
   /** TaskMgr error code of a failed call (`task_already_completed`, `revision_conflict`, …). */
   taskErrorCode(error: unknown): string | null
   failure(error: unknown): NotifyReadFailure
@@ -51,31 +54,56 @@ export interface NotifyEntry {
   view?: NotifyView
   /** A read failed after a good one, so `view` may be outdated. */
   stale: boolean
+  answerState?: 'submitting' | 'unknown' | 'committed' | 'closed' | 'failed'
+  checking?: boolean
 }
 
-/** `committed`: this answer is the result. `already_closed`: someone else was first, or the notification ended. */
-export type NotifyCommit = 'committed' | 'already_closed'
+export type NotifyCommit = 'committed' | 'already_closed' | 'unknown'
+type AnswerReceipt = { kind: NotifyCommit; task?: NotifyTaskState }
+
+function needsCheck(entry?: NotifyEntry) {
+  return entry?.answerState === 'unknown' || entry?.answerState === 'committed' || entry?.answerState === 'closed'
+}
+
+function taskAnswer(view: NotifyView, task: NotifyTaskState): NotifyView | undefined {
+  if (task.phase !== 'Terminal' || (task.outcome && task.outcome !== 'Succeeded')) return
+  const raw = task.result as Partial<NotifyResult> & { kind?: string } | undefined
+  if (raw?.kind !== 'human') return
+  const actor = task.completed_by
+  const result: NotifyResult = {
+    action: raw.action ?? NOTIFY_ACTION_ANSWER,
+    values: raw.values,
+    submitted_by: raw.submitted_by,
+    submitted_at: raw.submitted_at,
+    committed_by: actor ? `${actor.user_id}|${actor.app_id}` : undefined,
+  }
+  const status = result.action === NOTIFY_ACTION_DISMISS ? 'dismissed' : 'answered'
+  if (status === 'answered' && !resultOption(result) && !resultText(result)) return
+  return { ...view, status, result, closed_at_ms: task.completed_at ?? view.closed_at_ms }
+}
 
 /**
  * Commits an answer to the task of an `input` (`commit_notify_answer`): read
  * the latest snapshot, write with `expected_revision`; first wins. A lost
  * race is not an error: the caller re-reads and shows the final result.
  */
-export async function commitNotifyAnswer(backend: Pick<NotifyBackend, 'getTask' | 'commitResult' | 'taskErrorCode'>, taskId: string, answer: NotifyAnswer, submittedBy: string, nowMs: number): Promise<NotifyCommit> {
+export async function commitNotifyAnswer(backend: Pick<NotifyBackend, 'getTask' | 'commitResult' | 'taskErrorCode'>, taskId: string, answer: NotifyAnswer, submittedBy: string, nowMs: number): Promise<AnswerReceipt> {
   for (let attempt = 0; attempt < 3; attempt++) {
     const task = await backend.getTask(taskId)
-    if (task.phase === 'Terminal' || (task.result !== undefined && task.result !== null)) return 'already_closed'
+    if (task.phase === 'Terminal' || task.result != null) return { kind: 'already_closed', task }
     try {
-      await backend.commitResult(taskId, notifyTaskResult(answer, submittedBy, nowMs), task.revision)
-      return 'committed'
+      const committed = await backend.commitResult(taskId, notifyTaskResult(answer, submittedBy, nowMs), task.revision)
+      return { kind: 'committed', task: committed }
     } catch (error) {
       const code = backend.taskErrorCode(error)
-      if (code === TASK_ERR_ALREADY_COMPLETED) return 'already_closed'
+      if (code === TASK_ERR_ALREADY_COMPLETED) return { kind: 'already_closed' }
       if (code === TASK_ERR_REVISION_CONFLICT) continue
+      if (!code) return { kind: 'unknown' }
       throw error
     }
   }
-  if ((await backend.getTask(taskId)).phase === 'Terminal') return 'already_closed'
+  const task = await backend.getTask(taskId)
+  if (task.phase === 'Terminal' || task.result != null) return { kind: 'already_closed', task }
   throw Error('task_keeps_changing')
 }
 
@@ -108,7 +136,9 @@ export class NotifyWatch {
   private readonly maxConcurrentReads: number
   private entries = new Map<string, NotifyEntry>()
   private watches = new Map<string, Watch>()
-  private reading = new Map<string, { again: boolean; done: Promise<void> }>()
+  private reading = new Map<string, { again: boolean; manual: boolean; done: Promise<void> }>()
+  private restoring?: Promise<void>
+  private signingIn?: Promise<string>
   private listeners = new Set<() => void>()
   private activeReads = 0
   private waitingReads: Array<() => void> = []
@@ -129,7 +159,7 @@ export class NotifyWatch {
   async list(query: NotifyListQuery): Promise<NotifyView[]> {
     return (await this.backend.list(query)).map(view => {
       const current = this.entries.get(view.notify_id)?.view
-      return current && !newerStatus(current.status, view.status) ? current : view
+      return current && (!newerStatus(current.status, view.status) || (current.result && !view.result)) ? current : view
     }).filter(view => !query.status || query.status.includes(view.status))
   }
 
@@ -145,18 +175,27 @@ export class NotifyWatch {
 
   private viewer?: string
   private viewerLoading = false
+  private submitter() {
+    this.signingIn ??= this.backend.submitter().finally(() => { this.signingIn = undefined })
+    return this.signingIn
+  }
+
   /** The logged-in user as a submitter (`result.submitted_by`), once known; the first call starts loading it. */
   me(): string | undefined {
     if (this.viewer === undefined && !this.viewerLoading) {
       this.viewerLoading = true
-      void this.backend.submitter().then(name => { this.viewer = name; this.emit() }, () => { this.viewerLoading = false })
+      void this.submitter().then(name => { this.viewer = name; this.emit() }, () => { this.viewerLoading = false })
     }
     return this.viewer
   }
 
   private setView(view: NotifyView) {
-    if (!newerStatus(this.entries.get(view.notify_id)?.view?.status, view.status)) return
-    this.set({ notifyId: view.notify_id, status: 'ready', view, stale: false })
+    const previous = this.entries.get(view.notify_id)
+    if (!newerStatus(previous?.view?.status, view.status) || (previous?.view?.result && !view.result)) return this.afterRead(view.notify_id)
+    const incomplete = view.status === 'answered' && !view.result && !!view.task_id
+    const answerState = incomplete ? (previous?.answerState === 'committed' ? 'committed' : 'closed')
+      : isNotifyClosed(view.status) ? undefined : previous?.answerState
+    this.set({ notifyId: view.notify_id, status: 'ready', view, stale: false, answerState, checking: answerState && previous?.checking })
     this.afterRead(view.notify_id)
   }
 
@@ -169,7 +208,7 @@ export class NotifyWatch {
     if (entry.refs === 1) {
       const known = this.entries.get(notifyId)
       if (!known) this.set({ notifyId, status: 'loading', stale: false })
-      if (known?.view && isNotifyClosed(known.view.status)) this.afterRead(notifyId)
+      if (known?.view && isNotifyClosed(known.view.status) && !needsCheck(known)) this.afterRead(notifyId)
       else void this.refresh(notifyId)
     }
     let released = false
@@ -202,26 +241,40 @@ export class NotifyWatch {
 
   /** Reads again every watched notification that is still open (back online, page visible again). */
   resync() {
-    for (const [notifyId, watch] of this.watches) {
-      const view = this.entries.get(notifyId)?.view
-      if (view && isNotifyClosed(view.status)) continue
-      watch.polls = 0
-      void this.refresh(notifyId)
-    }
+    if (!this.watches.size) return
+    this.restoring ??= this.submitter().then(() => {
+      for (const [notifyId, watch] of this.watches) {
+        const entry = this.entries.get(notifyId)
+        if (entry?.view && isNotifyClosed(entry.view.status) && !needsCheck(entry)) continue
+        watch.polls = 0
+        void this.refresh(notifyId)
+      }
+    }, () => {
+      for (const id of this.watches.keys()) this.afterRead(id)
+    }).finally(() => { this.restoring = undefined })
+    return this.restoring
+  }
+
+  recheck(notifyId: string): Promise<void> {
+    const entry = this.entries.get(notifyId)
+    if (!needsCheck(entry) || entry?.checking) return Promise.resolve()
+    return this.refresh(notifyId, true)
   }
 
   /** Reads the notification now; concurrent calls share one read and a call during a read reads once more. */
-  refresh(notifyId: string): Promise<void> {
+  refresh(notifyId: string, manual = false): Promise<void> {
     const pending = this.reading.get(notifyId)
-    if (pending) { pending.again = true; return pending.done }
-    const state = { again: false, done: Promise.resolve() }
+    if (pending) { pending.again = true; pending.manual ||= manual; return pending.done }
+    const state = { again: false, manual, done: Promise.resolve() }
+    this.reading.set(notifyId, state)
     state.done = (async () => {
       do {
         state.again = false
-        await this.read(notifyId)
+        const explicit = state.manual
+        state.manual = false
+        await this.read(notifyId, explicit)
       } while (state.again)
     })().finally(() => { this.reading.delete(notifyId) })
-    this.reading.set(notifyId, state)
     return state.done
   }
 
@@ -234,8 +287,22 @@ export class NotifyWatch {
     }
   }
 
-  private async read(notifyId: string) {
+  private async read(notifyId: string, manual: boolean) {
+    const entry = this.entries.get(notifyId)
+    const taskId = entry?.view?.task_id
     try {
+      if (taskId && entry?.view && needsCheck(entry)) {
+        this.set({ ...entry, checking: true })
+        const task = await this.slot(() => this.backend.getTask(taskId)).catch(() => undefined)
+        if (task) {
+          const resolved = taskAnswer(entry.view, task)
+          if (resolved) return this.setView(resolved)
+          if (manual && entry.answerState === 'unknown' && task.phase === 'Waiting' && task.result == null) {
+            this.set({ ...entry, answerState: 'failed', stale: false })
+            return this.afterRead(notifyId)
+          }
+        }
+      }
       const view = await this.slot(() => this.backend.get(notifyId))
       const previous = this.entries.get(notifyId)
       if (previous?.status === 'ready' && !previous.stale && previous.view && JSON.stringify(previous.view) === JSON.stringify(view)) this.afterRead(notifyId)
@@ -243,9 +310,13 @@ export class NotifyWatch {
     } catch (error) {
       const failure = this.backend.failure(error)
       const previous = this.entries.get(notifyId)
+      if (previous?.answerState || (previous?.view && isNotifyClosed(previous.view.status))) return this.afterRead(notifyId)
       if (failure === 'error' && previous?.view) this.set({ ...previous, stale: true })
       else this.set({ notifyId, status: failure, stale: false })
       if (failure === 'error') this.schedulePoll(notifyId)
+    } finally {
+      const latest = this.entries.get(notifyId)
+      if (latest?.checking) this.set({ ...latest, checking: false })
     }
   }
 
@@ -253,8 +324,9 @@ export class NotifyWatch {
   private afterRead(notifyId: string) {
     const watch = this.watches.get(notifyId)
     if (!watch) return
-    const view = this.entries.get(notifyId)?.view
-    if (view && isNotifyClosed(view.status)) {
+    const entry = this.entries.get(notifyId)
+    const view = entry?.view
+    if (view && isNotifyClosed(view.status) && !needsCheck(entry)) {
       if (watch.timer) clearTimeout(watch.timer)
       watch.timer = undefined
       watch.close?.()
@@ -277,15 +349,6 @@ export class NotifyWatch {
     }, delay)
   }
 
-  private async current(notifyId: string): Promise<NotifyView> {
-    const view = this.entries.get(notifyId)?.view
-    if (view) return view
-    await this.refresh(notifyId)
-    const loaded = this.entries.get(notifyId)?.view
-    if (!loaded) throw Error(this.entries.get(notifyId)?.status ?? 'error')
-    return loaded
-  }
-
   /** `notice`: mark read. */
   async ack(notifyId: string) {
     this.setView(await this.backend.ack(notifyId))
@@ -296,29 +359,55 @@ export class NotifyWatch {
     this.setView(await this.backend.dismiss(notifyId))
   }
 
-  /**
-   * Answers (or dismisses) an `input` against its task, first one wins; a
-   * `notice` is acknowledged or dismissed. Either way the notification is
-   * read again, so every card shows the final state.
-   */
   async answer(notifyId: string, answer: NotifyAnswer): Promise<NotifyCommit> {
-    const view = await this.current(notifyId)
+    if (!this.entries.get(notifyId)?.view) await this.load(notifyId)
+    const entry = this.entries.get(notifyId)
+    const view = entry?.view
+    if (!view) throw Error(entry?.status ?? 'error')
     if (view.kind === 'notice') {
       if (answer.dismiss) await this.dismiss(notifyId)
       else await this.ack(notifyId)
       return 'committed'
     }
-    if (isNotifyClosed(view.status) || !view.task_id) {
+    if (entry.answerState === 'submitting') return 'unknown'
+    if (needsCheck(entry)) {
       await this.refresh(notifyId)
-      return 'already_closed'
+      return needsCheck(this.entries.get(notifyId)) ? 'unknown' : 'already_closed'
     }
+    if (isNotifyClosed(view.status) || !view.task_id) return 'already_closed'
     const invalid = validateNotifyAnswer(answer, view.prompt)
     if (invalid) throw Error(invalid)
-    const submittedBy = await this.backend.submitter()
+    this.set({ ...entry, answerState: 'submitting' })
+    let receipt: AnswerReceipt
     try {
-      return await commitNotifyAnswer(this.backend, view.task_id, answer, submittedBy, this.backend.now())
-    } finally {
+      const submittedBy = await this.submitter()
+      receipt = await commitNotifyAnswer(this.backend, view.task_id, answer, submittedBy, this.backend.now())
+    } catch (error) {
+      const latest = this.entries.get(notifyId)
+      if (latest?.answerState !== 'submitting') return 'already_closed'
+      this.set({ ...latest, answerState: 'failed' })
+      throw error
+    }
+    const latest = this.entries.get(notifyId)
+    if (latest?.view && (latest.answerState === 'submitting' || needsCheck(latest))) {
+      const resolved = receipt.task && taskAnswer(latest.view, receipt.task)
+      if (resolved) {
+        this.setView(resolved)
+        return receipt.kind
+      }
+      const answerState = receipt.kind === 'already_closed' || latest.answerState === 'closed' ? 'closed' : receipt.kind
+      this.set({ ...latest, answerState })
       await this.refresh(notifyId)
     }
+    if (receipt.kind === 'unknown') {
+      const checked = this.entries.get(notifyId)
+      if (checked?.view && isNotifyClosed(checked.view.status) && !needsCheck(checked)) {
+        const result = checked.view.result
+        const matches = answer.dismiss ? checked.view.status === 'dismissed'
+          : checked.view.status === 'answered' && resultOption(result) === answer.option && resultText(result) === answer.text
+        return matches ? 'committed' : 'already_closed'
+      }
+    }
+    return receipt.kind
   }
 }

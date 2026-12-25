@@ -1,4 +1,4 @@
-import { NOTIFY_INTENT, notifyCategoryFromSessionId, type NotifyMessageData } from 'buckyos'
+import { buckyos, NOTIFY_INTENT, notifyCategoryFromSessionId, RPCError, type NotifyMessageData } from 'buckyos'
 import { isStatusMessageObject, messageNotify, type MessageObject } from '../../src/components/conversation/model/msgobj.ts'
 import { creationReason, selectDefaultSession, sessionAccess, sortSessions, defaultPreferences } from '../../src/app/messagehub/sessionModel.ts'
 import { isMessageActivity } from '../../src/components/conversation/model/activity'
@@ -7,6 +7,7 @@ import { projectOwner, summarizeMessage, type ProjectionLabels } from '../../src
 import type { SessionSummary } from '../../src/app/messagehub/datamodel/sessionApi.ts'
 import { committedApp, notifyFilterMatches, notifyTaskResult, resultOption, validateNotifyAnswer, type NotifyView } from '../../src/app/messagehub/notify/model.ts'
 import { commitNotifyAnswer, NotifyWatch, type NotifyBackend, type NotifyTaskState } from '../../src/app/messagehub/notify/watch.ts'
+import { createApiNotifyBackend } from '../../src/app/messagehub/notify/api.ts'
 import type { MessageHubContext, Session } from '../../src/app/messagehub/types.ts'
 
 const ME = 'did:web:alice.zone.test', ZONE = 'did:web:zone.test', AGENT = 'did:web:jarvis.zone.test'
@@ -113,6 +114,7 @@ Deno.test('answers, results and filters follow the msg_notify.rs contract', () =
 class FakeBackend implements NotifyBackend {
   task: NotifyTaskState & { outcome?: string; committedBy?: string } = { revision: 4, phase: 'Waiting' }
   reads = 0
+  writes = 0
   commitDelayMs = 0
   hints = new Set<() => void>()
   view(): NotifyView {
@@ -125,12 +127,14 @@ class FakeBackend implements NotifyBackend {
   async ack() { return this.view() }
   async dismiss() { return this.view() }
   async getTask() { return { ...this.task } }
-  async commitResult(_taskId: string, result: unknown, expectedRevision: number) {
+  async commitResult(_taskId: string, result: unknown, expectedRevision: number): Promise<NotifyTaskState> {
+    this.writes++
     if (this.commitDelayMs) await sleep(this.commitDelayMs)
     if (this.task.phase === 'Terminal') throw Object.assign(Error('done'), { code: 'task_already_completed' })
     if (this.task.revision !== expectedRevision) throw Object.assign(Error('stale'), { code: 'revision_conflict' })
-    this.task = { revision: this.task.revision + 1, phase: 'Terminal', result, committedBy: 'alice|control-panel' }
+    this.task = { revision: this.task.revision + 1, phase: 'Terminal', outcome: 'Succeeded', result, completed_by: { user_id: 'alice', app_id: 'control-panel' }, committedBy: 'alice|control-panel' }
     this.hints.forEach(hint => hint())
+    return { ...this.task }
   }
   taskErrorCode(error: unknown) { return (error as { code?: string }).code ?? null }
   failure() { return 'error' as const }
@@ -168,14 +172,150 @@ Deno.test('every card of one notification reads one entry; a hint brings the fin
   releaseHome(); releaseCopy()
 })
 
-Deno.test('two cards submitting at once: the first commit wins, the other sees the final result', async () => {
+Deno.test('the API checks the current account again after renewal and distinguishes rejection from lost replies', async () => {
+  let current = true
+  const backend = createApiNotifyBackend(() => current)
+  const original = buckyos.getCurrentIdentity
+  try {
+    buckyos.getCurrentIdentity = async () => ({ kind: 'anonymous' })
+    await assertRejects(backend.submitter)
+    buckyos.getCurrentIdentity = async () => ({ kind: 'account', user_id: 'alice', show_name: 'Alice', user_type: 'admin', zone_host: 'zone.test', did: ME, restricted: false, password_set: true })
+    equal(await backend.submitter(), 'alice')
+    current = false
+    await assertRejects(backend.submitter)
+    await assertRejects(() => backend.commitResult('task-1', {}, 4))
+  } finally {
+    buckyos.getCurrentIdentity = original
+  }
+  equal(backend.taskErrorCode(new RPCError('rejected', 'http_error', { status: 401 })), 'permission_denied')
+  equal(backend.taskErrorCode(new RPCError('offline', 'transport')), null)
+  equal(backend.taskErrorCode(new RPCError('gateway', 'http_error', { status: 504 })), null)
+})
+
+Deno.test('resuming and answering share sign-in, lock every copy and refresh once after login', async () => {
+  const backend = new FakeBackend()
+  const watch = new NotifyWatch(backend, { maxPolls: 0 })
+  const release = watch.watch('nt-1'), releaseCopy = watch.watch('nt-1')
+  await until(() => watch.entry('nt-1')?.status === 'ready', 'first read')
+  const login = Promise.withResolvers<string>()
+  let signIns = 0
+  backend.submitter = () => { signIns++; return login.promise }
+  const resume = watch.resync()
+  watch.resync()
+  backend.hints.clear()
+  const answer = watch.answer('nt-1', { option: 'main' })
+  equal(watch.entry('nt-1')?.answerState, 'submitting')
+  equal(await watch.answer('nt-1', { option: 'release' }), 'unknown')
+  equal([signIns, backend.reads, backend.writes], [1, 1, 0])
+  login.resolve('alice')
+  await resume
+  equal(await answer, 'committed')
+  equal([backend.reads, backend.writes, resultOption(watch.entry('nt-1')?.view?.result)], [2, 1, 'main'])
+  release(); releaseCopy()
+})
+
+Deno.test('login failure and rejected task writes allow a fresh attempt, without a cached login failure', async () => {
+  const backend = new FakeBackend(), watch = new NotifyWatch(backend)
+  await watch.load('nt-1')
+  const answer = () => watch.answer('nt-1', { option: 'main' })
+  backend.submitter = async () => { throw Error('offline') }
+  await assertRejects(answer)
+  equal([watch.entry('nt-1')?.answerState, backend.writes], ['failed', 0])
+  backend.submitter = async () => 'alice'
+  const commit = backend.commitResult
+  backend.commitResult = async () => { throw Object.assign(Error('denied'), { code: 'permission_denied' }) }
+  await assertRejects(answer)
+  equal(watch.entry('nt-1')?.answerState, 'failed')
+  backend.commitResult = commit
+  equal(await answer(), 'committed')
+  equal([watch.entry('nt-1')?.answerState, backend.writes], [undefined, 1])
+})
+
+Deno.test('a completed task receipt survives late open, partial and failed notification reads', async () => {
+  const backend = new FakeBackend(), watch = new NotifyWatch(backend)
+  const open = backend.view()
+  await watch.load('nt-1')
+  const late = Promise.withResolvers<NotifyView>()
+  backend.get = () => late.promise
+  const refresh = watch.refresh('nt-1')
+  equal(await watch.answer('nt-1', { option: 'main' }), 'committed')
+  equal(resultOption(watch.entry('nt-1')?.view?.result), 'main')
+  late.resolve(open)
+  await refresh
+  backend.get = async () => ({ ...open, status: 'answered' })
+  await watch.refresh('nt-1')
+  backend.get = async () => { throw Error('timeout') }
+  const entry = await watch.load('nt-1')
+  equal([entry.view?.status, resultOption(entry.view?.result), committedApp(entry.view?.result), entry.stale], ['answered', 'main', 'control-panel', false])
+  equal(await watch.answer('nt-1', { option: 'release' }), 'already_closed')
+  equal(backend.writes, 1)
+})
+
+Deno.test('unknown writes stay locked on fallback open, even after remount, until the original task can be checked', async () => {
+  const backend = new FakeBackend(), watch = new NotifyWatch(backend, { maxPolls: 0 })
+  const open = backend.view()
+  await watch.load('nt-1')
+  const getTask = backend.getTask
+  backend.get = async () => open
+  backend.commitResult = async () => {
+    backend.writes++
+    backend.getTask = async () => { throw Error('offline') }
+    throw Error('timeout')
+  }
+  equal(await watch.answer('nt-1', { option: 'main' }), 'unknown')
+  equal(await watch.answer('nt-1', { option: 'release' }), 'unknown')
+  const release = watch.watch('nt-1')
+  await watch.refresh('nt-1')
+  equal(watch.entry('nt-1')?.answerState, 'unknown')
+  backend.getTask = getTask
+  await watch.refresh('nt-1')
+  equal(watch.entry('nt-1')?.answerState, 'unknown')
+  await watch.recheck('nt-1')
+  equal([watch.entry('nt-1')?.answerState, backend.writes], ['failed', 1])
+  release()
+})
+
+Deno.test('a successful submission with no result stays locked even if a subsequent task read still says Waiting', async () => {
+  const backend = new FakeBackend(), watch = new NotifyWatch(backend)
+  await watch.load('nt-1')
+  backend.commitResult = async () => { backend.writes++; return { revision: 5, phase: 'Terminal', outcome: 'Succeeded' } }
+  equal(await watch.answer('nt-1', { option: 'main' }), 'committed')
+  await watch.recheck('nt-1')
+  equal(watch.entry('nt-1')?.answerState, 'committed')
+  await watch.answer('nt-1', { option: 'release' })
+  backend.task = { revision: 5, phase: 'Terminal', result: notifyTaskResult({ option: 'main' }, 'alice', now) }
+  await watch.recheck('nt-1')
+  const entry = watch.entry('nt-1')
+  equal([entry?.answerState, resultOption(entry?.view?.result), backend.writes], [undefined, 'main', 1])
+})
+
+Deno.test('a lost write response resolves to the actual task result without a second write', async () => {
+  for (const option of ['main', 'release']) {
+    const backend = new FakeBackend(), watch = new NotifyWatch(backend)
+    await watch.load('nt-1')
+    const commit = backend.commitResult.bind(backend)
+    backend.commitResult = async (id, _result, revision) => {
+      await commit(id, notifyTaskResult({ option }, 'alice', now), revision)
+      throw Error('timeout')
+    }
+    backend.get = async () => { throw Error('unreachable') }
+    equal(await watch.answer('nt-1', { option: 'main' }), option === 'main' ? 'committed' : 'already_closed')
+    const entry = watch.entry('nt-1')
+    equal([entry?.answerState, entry?.view?.status, resultOption(entry?.view?.result), backend.writes], [undefined, 'answered', option, 1])
+  }
+})
+
+Deno.test('two devices submitting at once: the first commit wins, the other sees the final result', async () => {
   const backend = new FakeBackend()
   backend.commitDelayMs = 20
   const watch = new NotifyWatch(backend, { pollDelaysMs: [60_000] })
   const release = watch.watch('nt-1')
   await until(() => watch.entry('nt-1')?.status === 'ready', 'first read')
-  const outcomes = await Promise.all([watch.answer('nt-1', { option: 'main' }), watch.answer('nt-1', { text: 'use release' })])
+  const other = new NotifyWatch(backend)
+  await other.load('nt-1')
+  const outcomes = await Promise.all([watch.answer('nt-1', { option: 'main' }), other.answer('nt-1', { text: 'use release' })])
   equal(outcomes.sort(), ['already_closed', 'committed'])
+  equal(resultOption(other.entry('nt-1')?.view?.result), 'main')
   equal([watch.entry('nt-1')?.view?.status, resultOption(watch.entry('nt-1')?.view?.result), backend.task.revision], ['answered', 'main', 5])
   equal(backend.task.result, { kind: 'human', action: 'answer', values: { option: 'main' }, submitted_by: 'alice', submitted_at: now })
   // A late answer to a closed notification does not commit anything.
@@ -188,7 +328,7 @@ Deno.test('a stale snapshot loses the CAS, re-reads and still commits while the 
   const backend = new FakeBackend()
   let stale = true
   const racy = { ...backend, getTask: async () => { const task = await backend.getTask(); if (stale) { stale = false; return { ...task, revision: task.revision - 1 } } return task }, commitResult: backend.commitResult.bind(backend), taskErrorCode: backend.taskErrorCode.bind(backend) }
-  equal(await commitNotifyAnswer(racy, 'task-1', { dismiss: true }, 'alice', now), 'committed')
+  equal((await commitNotifyAnswer(racy, 'task-1', { dismiss: true }, 'alice', now)).kind, 'committed')
   equal([backend.task.phase, (backend.task.result as { action: string }).action], ['Terminal', 'dismiss'])
   await assertRejects(() => commitNotifyAnswer({ ...racy, getTask: async () => ({ revision: 1, phase: 'Waiting' }), commitResult: async () => { throw Object.assign(Error('down'), { code: 'internal' }) } }, 'task-1', { option: 'main' }, 'alice', now))
 })
