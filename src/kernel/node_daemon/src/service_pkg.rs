@@ -293,7 +293,10 @@ impl ServicePkg {
         env_vars: Option<&HashMap<String, String>>,
     ) -> Result<i32> {
         let spec = self.resolve_native_service_spec(media_root)?;
-        info!(
+        // The main loop asks for the status of every service all the time.
+        let level = if op_name == "status" { log::Level::Debug } else { log::Level::Info };
+        log!(
+            level,
             "service_pkg native fallback: pkg={} op={} executable={}",
             self.pkg_id,
             op_name,
