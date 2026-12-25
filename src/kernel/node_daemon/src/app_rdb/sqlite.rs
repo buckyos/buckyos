@@ -38,19 +38,17 @@ impl Database {
         let db = Connection::open_with_flags(path, flags).map_err(code)?;
         configure(&db).map_err(code)?;
 
+        // An existing database is checked under a read lock, so opening it does not wait for another
+        // connection's write transaction. Creation takes the write lock and checks again under it.
+        let tx = Transaction::new_unchecked(&db, TransactionBehavior::Deferred).map_err(code)?;
+        let ready = initialized(&tx, version)?;
+        tx.commit().map_err(code)?;
+        if ready {
+            return Ok(Self(db));
+        }
+
         let tx = Transaction::new_unchecked(&db, TransactionBehavior::Immediate).map_err(code)?;
-        let marker: i64 = tx
-            .pragma_query_value(None, "user_version", |r| r.get(0))
-            .map_err(code)?;
-        let generation: i64 = tx
-            .pragma_query_value(None, "schema_version", |r| r.get(0))
-            .map_err(code)?;
-        let populated: bool = tx
-            .query_row("SELECT EXISTS(SELECT 1 FROM main.sqlite_schema)", [], |r| {
-                r.get(0)
-            })
-            .map_err(code)?;
-        if marker == 0 && generation == 0 && !populated {
+        if !initialized(&tx, version)? {
             let ddl = ddl.ok_or("schema_required")?;
             restricted(&tx, ddl, true, || {
                 for statement in Batch::new(&tx, ddl) {
@@ -77,8 +75,6 @@ impl Database {
             }
             tx.pragma_update(None, "user_version", version)
                 .map_err(code)?;
-        } else if marker != i64::from(version) || !populated {
-            return Err("schema_mismatch");
         }
         tx.commit().map_err(code)?;
         Ok(Self(db))
@@ -128,6 +124,28 @@ impl Database {
             tx.commit().map_err(code)?;
         }
         Ok(result)
+    }
+}
+
+/// False for a database nobody has created yet. Anything other than the expected version is refused.
+fn initialized(db: &Connection, version: u32) -> Result<bool> {
+    let marker: i64 = db
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .map_err(code)?;
+    let generation: i64 = db
+        .pragma_query_value(None, "schema_version", |r| r.get(0))
+        .map_err(code)?;
+    let populated: bool = db
+        .query_row("SELECT EXISTS(SELECT 1 FROM main.sqlite_schema)", [], |r| {
+            r.get(0)
+        })
+        .map_err(code)?;
+    if marker == 0 && generation == 0 && !populated {
+        Ok(false)
+    } else if marker != i64::from(version) || !populated {
+        Err("schema_mismatch")
+    } else {
+        Ok(true)
     }
 }
 
@@ -629,5 +647,53 @@ mod tests {
             Some("partition_path_escape")
         );
         assert_eq!(&std::fs::read(other).unwrap(), b"untouched");
+    }
+
+    #[test]
+    fn existing_databases_open_while_another_connection_writes() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("games.db");
+        drop(Database::open(&path, 1, Some(DDL)).unwrap());
+        for mode in ["DELETE", "WAL"] {
+            Connection::open(&path)
+                .unwrap()
+                .pragma_update_and_check(None, "journal_mode", mode, |_| Ok(()))
+                .unwrap();
+            let writer = Database::open(&path, 1, None).unwrap();
+            writer.begin().unwrap();
+            writer
+                .statement(false, INSERT, &[json!("pending")])
+                .unwrap();
+            for ddl in [None, Some(DDL)] {
+                let reader = Database::open(&path, 1, ddl).unwrap();
+                assert_eq!(
+                    reader.statement(true, "SELECT * FROM claims", &[]).unwrap(),
+                    json!({"rows":[]})
+                );
+                assert_eq!(Database::open(&path, 2, ddl).err(), Some("schema_mismatch"));
+            }
+            writer.rollback().unwrap();
+        }
+    }
+
+    #[test]
+    fn opening_waits_for_an_unfinished_creation() {
+        for ddl in [None, Some("bad SQL")] {
+            let dir = tempdir().unwrap();
+            let path = dir.path().join("games.db");
+            let creator = Connection::open(&path).unwrap();
+            // A slow disk must not turn the wait into a timeout.
+            creator.execute_batch("PRAGMA synchronous=OFF").unwrap();
+            creator
+                .execute_batch(&format!("BEGIN IMMEDIATE; {DDL}; PRAGMA user_version=1"))
+                .unwrap();
+            std::thread::scope(|s| {
+                let opened = s.spawn(|| Database::open(&path, 1, ddl).map(|_| ()));
+                std::thread::sleep(Duration::from_millis(200));
+                assert!(!opened.is_finished());
+                creator.execute_batch("COMMIT").unwrap();
+                assert_eq!(opened.join().unwrap(), Ok(()));
+            });
+        }
     }
 }
