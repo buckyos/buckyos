@@ -388,7 +388,7 @@ async fn download(
         .get(&job.url)
         .send()
         .await
-        .map_err(|error| format!("request failed: {}", error))?;
+        .map_err(|error| format!("request failed: {}", describe_http_error(error)))?;
     if !response.status().is_success() {
         return Err(format!("the server answered {}", response.status()));
     }
@@ -435,7 +435,12 @@ async fn download(
                 }
             }
             Ok(Ok(None)) => break,
-            Ok(Err(error)) => return Err(format!("download interrupted: {}", error)),
+            Ok(Err(error)) => {
+                return Err(format!(
+                    "download interrupted: {}",
+                    describe_http_error(error)
+                ))
+            }
             Err(_) => {
                 if last_data.elapsed() >= STALL_TIMEOUT {
                     return Err(format!(
@@ -777,6 +782,23 @@ impl reqwest::dns::Resolve for DownloadResolver {
     }
 }
 
+/// The error with its causes, which say what failed (DNS, connect, TLS, …). The
+/// URL is left out: a share link is a credential, and this text is logged and
+/// stored in the task.
+fn describe_http_error(error: reqwest::Error) -> String {
+    let error = error.without_url();
+    let mut text = error.to_string();
+    let mut source = std::error::Error::source(&error);
+    while let Some(cause) = source {
+        let cause_text = cause.to_string();
+        if !text.contains(&cause_text) {
+            text = format!("{text}: {cause_text}");
+        }
+        source = cause.source();
+    }
+    text
+}
+
 fn download_client() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .no_proxy()
@@ -1026,6 +1048,50 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.is_redirect(), "{error:?}");
+        responder.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn http_errors_name_the_cause_but_not_the_url() {
+        use tokio::io::AsyncReadExt;
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = server.local_addr().unwrap();
+        let responder = tokio::spawn(async move {
+            // Closed during the TLS handshake.
+            let (mut stream, _) = server.accept().await.unwrap();
+            let mut request = [0; 4096];
+            stream.read(&mut request).await.unwrap();
+            drop(stream);
+            // Closed in the middle of the body.
+            let (mut stream, _) = server.accept().await.unwrap();
+            stream.read(&mut request).await.unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npart")
+                .await
+                .unwrap();
+        });
+        let get = |scheme: &str| {
+            download_client()
+                .resolve("share.test", origin)
+                .timeout(Duration::from_secs(3))
+                .build()
+                .unwrap()
+                .get(format!("{scheme}://share.test/s/secret-token/d?download=1"))
+                .send()
+        };
+
+        let error = get("https").await.unwrap_err();
+        assert!(error.to_string().contains("secret-token"), "{error}");
+        let outer = "error sending request";
+        let text = describe_http_error(error);
+        assert!(text.starts_with(outer) && text.len() > outer.len(), "{text}");
+        assert!(text.contains("Connect"), "{text}");
+        assert!(!text.contains("secret-token"), "{text}");
+
+        let error = get("http").await.unwrap().bytes().await.unwrap_err();
+        let text = describe_http_error(error);
+        assert!(text.contains("end of file before message length"), "{text}");
+        assert!(!text.contains("secret-token"), "{text}");
         responder.await.unwrap();
     }
 
