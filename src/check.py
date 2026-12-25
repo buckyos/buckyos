@@ -3,6 +3,10 @@
 # BuckyOS runtime check script.
 # This script is read-only: it only reports status and diagnosis suggestions.
 #
+# It is a quick look at the running system that points out obvious errors, not
+# a full diagnosis. Warn only about what is known to be wrong: something that
+# cannot be determined (e.g. a process this user may not see) is not a warning.
+#
 # Check logic:
 # 1. Resolve BUCKYOS_ROOT, then use BUCKYOS_ROOT/etc, BUCKYOS_ROOT/bin, BUCKYOS_ROOT/logs.
 # 2. Detect activation state:
@@ -15,14 +19,17 @@
 #    - Check core processes:
 #      node_daemon, cyfs_gateway, system_config, scheduler, verify_hub, control_panel.
 #    - Check key ports:
-#      80, 3180, 3200, 3300, 4020.
+#      80, 3180, 3200, 3300, 4020, 4070.
+#      A reachable port is a warning only when another program is seen listening on it.
 #    - If gateway-related processes or ports are missing, verify whether the cyfs_gateway binary exists.
-# 4. Scan logs under BUCKYOS_ROOT/logs and reuse existing runtime conventions for diagnosis:
+# 4. Scan the end of the newest logs under BUCKYOS_ROOT/logs. Apart from the churn check, only
+#    WARN and ERROR lines count: INFO lines may quote anything, AICC even logs whole prompts.
 #    - scheduler/node_daemon churn: more than two PIDs wrote logs within the last hour
 #    - permission errors in system_config/control_panel logs
 #    - AICC/provider failures in aicc logs
 #    - Message Center / Telegram failures in msg_center logs
-#    - generic "service login to system failed" failures in service logs
+#    - services that cannot log in to the system
+#    - services whose recent log is full of ERROR lines
 # 5. Print one-shot summary, itemized checks, common error analysis, and return non-zero on hard failures.
 
 from __future__ import annotations
@@ -51,6 +58,8 @@ DEFAULT_BUCKYOS_ROOT = Path("/opt/buckyos")
 TCP_TIMEOUT_SECS = 1.5
 HTTP_TIMEOUT_SECS = 2.0
 LOG_SCAN_LINE_LIMIT = 200
+LOG_MANY_ERRORS = 20
+LOG_QUOTE_MAX_CHARS = 300
 LOG_CHURN_WINDOW_SECS = 60 * 60
 LOG_CHURN_MAX_PIDS = 2
 
@@ -62,6 +71,9 @@ LOG_NAME_PID_PATTERNS = (
     re.compile(r"^.+?\.(\d{1,10})(?:\.r\d{8}_\d{6}_\d{6}(?:\.restart-\d{4})?)?\.log$"),
     re.compile(r"^[^.]+[_-](\d{1,10})\.log$"),
 )
+
+# buckyos-kit log_util writes "12-25 04:31:43.528 WARN  [lib.rs:328] message".
+LOG_PROBLEM_LINE = re.compile(r"^\d\d-\d\d \d\d:\d\d:\d\d\.\d+ +(WARN|ERROR) ")
 
 
 PROCESS_ALIASES = {
@@ -286,6 +298,10 @@ def probe_http(host: str, port: int, path: str = "/") -> tuple[bool, str]:
 
 
 def get_port_listener(port: int, processes: list[ProcessInfo] | None = None) -> str | None:
+    """Describe the process listening on a port, or None if it cannot be determined.
+
+    Without administrator rights the system often hides other users' processes.
+    """
     if platform.system() == "Windows":
         result = run_powershell(
             f"$conn = Get-NetTCPConnection -State Listen -LocalPort {port} -ErrorAction SilentlyContinue | "
@@ -307,9 +323,8 @@ def get_port_listener(port: int, processes: list[ProcessInfo] | None = None) -> 
                 owning_process = (row.get("OwningProcess") or "").strip()
                 local_address = (row.get("LocalAddress") or "").strip()
                 local_port = (row.get("LocalPort") or "").strip()
-                if process_name or owning_process:
-                    process_label = process_name or f"pid={owning_process}"
-                    return f"{process_label} pid={owning_process} {local_address}:{local_port}"
+                if process_name:
+                    return f"{process_name} pid={owning_process} {local_address}:{local_port}"
 
         result = run_command(["netstat", "-ano", "-p", "tcp"])
         if result and result.returncode == 0:
@@ -320,8 +335,8 @@ def get_port_listener(port: int, processes: list[ProcessInfo] | None = None) -> 
                     continue
                 pid = int(match.group(1))
                 proc = process_map.get(pid)
-                process_name = normalize_name(proc.command) if proc else f"pid={pid}"
-                return f"{process_name} pid={pid}"
+                if proc:
+                    return f"{normalize_name(proc.command)} pid={pid}"
         return None
 
     lsof = shutil.which("lsof")
@@ -337,7 +352,8 @@ def get_port_listener(port: int, processes: list[ProcessInfo] | None = None) -> 
         result = run_command([ss, "-lntp"])
         if result and result.returncode == 0:
             for line in result.stdout.splitlines():
-                if f":{port} " in line or line.rstrip().endswith(f":{port}"):
+                # ss leaves out users:(("name",pid=...)) for processes this user may not see.
+                if f":{port} " in line and "users:((" in line:
                     return line.strip()
 
     return None
@@ -359,6 +375,15 @@ def port_owned_by(listener: str | None, aliases: Iterable[str]) -> bool:
         if compact_alias.startswith(compact_head) or compact_head.startswith(compact_alias):
             return True
     return False
+
+
+def check_open_port(name: str, port: int, service: str, aliases: Iterable[str], processes: list[ProcessInfo]) -> CheckItem:
+    listener = get_port_listener(port, processes)
+    if not listener:
+        return build_check(name, "ok", f"{service} is reachable (listening process not visible)")
+    if port_owned_by(listener, aliases):
+        return build_check(name, "ok", f"{service} is reachable", f"Listener: {listener}")
+    return build_check(name, "warn", f"{service} is reachable, but another program is listening on it", f"Listener: {listener}")
 
 
 def find_log_dir(log_root: Path, service_key: str) -> Path | None:
@@ -394,13 +419,22 @@ def extract_pid_from_log_name(path: Path) -> str | None:
     return None
 
 
-def service_error_lines(lines: list[str]) -> list[str]:
-    hits: list[str] = []
-    for line in lines:
-        lowered = line.lower()
-        if "[error]" in lowered or " error!" in lowered or " error:" in lowered or " failed" in lowered:
-            hits.append(line.strip())
-    return hits
+def recent_problem_lines(log_root: Path, service_key: str) -> list[str]:
+    """WARN and ERROR lines at the end of a service's newest log."""
+    log_dir = find_log_dir(log_root, service_key)
+    files = list_log_files(log_dir) if log_dir else []
+    if not files:
+        return []
+    return [line for line in tail_lines(files[0]) if LOG_PROBLEM_LINE.match(line)]
+
+
+def error_lines(lines: list[str]) -> list[str]:
+    return [line for line in lines if (match := LOG_PROBLEM_LINE.match(line)) and match.group(1) == "ERROR"]
+
+
+def quote_line(line: str) -> str:
+    line = line.strip()
+    return line if len(line) <= LOG_QUOTE_MAX_CHARS else line[:LOG_QUOTE_MAX_CHARS] + "..."
 
 
 def find_first_matching_line(lines: list[str], patterns: Iterable[str]) -> str | None:
@@ -408,7 +442,7 @@ def find_first_matching_line(lines: list[str], patterns: Iterable[str]) -> str |
     for line in reversed(lines):
         for regex in compiled:
             if regex.search(line):
-                return line.strip()
+                return quote_line(line)
     return None
 
 
@@ -459,13 +493,7 @@ def analyze_logs(log_root: Path) -> list[Diagnostic]:
         ("system_config", "system_config"),
         ("control_panel", "control_panel"),
     ):
-        log_dir = find_log_dir(log_root, service_key)
-        if not log_dir:
-            continue
-        files = list_log_files(log_dir)
-        if not files:
-            continue
-        lines = tail_lines(files[0])
+        lines = recent_problem_lines(log_root, service_key)
         hit = find_first_matching_line(lines, [r"no permission", r"permission denied"])
         if hit:
             diagnostics.append(
@@ -479,58 +507,37 @@ def analyze_logs(log_root: Path) -> list[Diagnostic]:
                 )
             )
 
-    aicc_log_dir = find_log_dir(log_root, "aicc")
-    if aicc_log_dir:
-        files = list_log_files(aicc_log_dir)
-        if files:
-            lines = tail_lines(files[0])
-            hit = find_first_matching_line(
-                lines,
-                [
-                    r"openai api error",
-                    r"openai request failed",
-                    r"provider_start_failed",
-                    r"failed to parse openai response body",
-                    r"token_limit_exceeded",
-                ],
+    hit = find_first_matching_line(
+        recent_problem_lines(log_root, "aicc"),
+        [r"\bprovider_(start_failed|error|balance_exhausted)\b"],
+    )
+    if hit:
+        diagnostics.append(
+            Diagnostic(
+                severity="warn",
+                title="AICC/provider may be unhealthy",
+                detail=(
+                    f"Recent logs contain `{hit}`. This usually means the API key or the provider config is wrong, "
+                    "the provider account has no balance left, or requests to the provider are failing."
+                ),
             )
-            if hit:
-                diagnostics.append(
-                    Diagnostic(
-                        severity="warn",
-                        title="AICC/provider may be unhealthy",
-                        detail=(
-                            f"Recent logs contain `{hit}`. This usually means the API key is missing, the provider config is wrong, "
-                            "or requests to OpenAI / the cloud provider are failing."
-                        ),
-                    )
-                )
+        )
 
-    msg_center_log_dir = find_log_dir(log_root, "msg_center")
-    if msg_center_log_dir:
-        files = list_log_files(msg_center_log_dir)
-        if files:
-            lines = tail_lines(files[0])
-            hit = find_first_matching_line(
-                lines,
-                [
-                    r"msg-center service login to system failed",
-                    r"telegram.*failed",
-                    r"getme",
-                    r"bot.*failed",
-                ],
+    hit = find_first_matching_line(
+        recent_problem_lines(log_root, "msg_center"),
+        [r"telegram.*failed", r"\bgetme\b", r"\bbot\b.*failed"],
+    )
+    if hit:
+        diagnostics.append(
+            Diagnostic(
+                severity="warn",
+                title="Message Center / Telegram may be unhealthy",
+                detail=(
+                    f"Recent logs contain `{hit}`. This usually means the Bot Token or AccountId is wrong, "
+                    "or Telegram is unreachable, which often shows up as messages not being received."
+                ),
             )
-            if hit:
-                diagnostics.append(
-                    Diagnostic(
-                        severity="warn",
-                        title="Message Center / Telegram may be unhealthy",
-                        detail=(
-                            f"Recent logs contain `{hit}`. This usually means the Bot Token or AccountId is wrong, "
-                            "or Telegram is unreachable, which often shows up as messages not being received."
-                        ),
-                    )
-                )
+        )
 
     for service_key, label in (
         ("verify_hub", "verify_hub"),
@@ -542,14 +549,8 @@ def analyze_logs(log_root: Path) -> list[Diagnostic]:
         ("workflow", "workflow"),
         ("opendan", "opendan"),
     ):
-        log_dir = find_log_dir(log_root, service_key)
-        if not log_dir:
-            continue
-        files = list_log_files(log_dir)
-        if not files:
-            continue
-        lines = tail_lines(files[0])
-        hit = find_first_matching_line(lines, [r"service login to system failed"])
+        lines = recent_problem_lines(log_root, service_key)
+        hit = find_first_matching_line(lines, [r"login to system failed", r"login assertion failed"])
         if hit:
             diagnostics.append(
                 Diagnostic(
@@ -562,14 +563,14 @@ def analyze_logs(log_root: Path) -> list[Diagnostic]:
                 )
             )
 
-        errors = service_error_lines(lines)
-        if len(errors) >= 20:
+        errors = error_lines(lines)
+        if len(errors) >= LOG_MANY_ERRORS:
             diagnostics.append(
                 Diagnostic(
                     severity="warn",
-                    title=f"{label} has many error logs",
+                    title=f"{label} keeps logging errors",
                     detail=(
-                        f"Detected {len(errors)} error/failed-related log lines in the latest {LOG_SCAN_LINE_LIMIT} lines. "
+                        f"{len(errors)} of the latest {LOG_SCAN_LINE_LIMIT} log lines are ERROR, most recently `{quote_line(errors[-1])}`. "
                         "Review this service log first."
                     ),
                 )
@@ -666,16 +667,12 @@ def main() -> int:
 
     if not activated:
         port_3182_open = probe_tcp("127.0.0.1", 3182)
-        listener_3182 = get_port_listener(3182, processes)
         http_ok, http_detail = probe_http("127.0.0.1", 3182)
 
         if port_3182_open:
-            status = "ok" if port_owned_by(listener_3182, PROCESS_ALIASES["node_daemon"]) else "warn"
-            details = []
-            if listener_3182:
-                details.append(f"Listener: {listener_3182}")
-            details.append(f"HTTP Probe: {http_detail}")
-            checks.append(build_check("3182 Activation Port", status, "3182 is reachable", *details))
+            item = check_open_port("3182 Activation Port", 3182, "3182", PROCESS_ALIASES["node_daemon"], processes)
+            item.details.append(f"HTTP Probe: {http_detail}")
+            checks.append(item)
         else:
             checks.append(build_check("3182 Activation Port", "fail", "3182 is not reachable"))
 
@@ -705,15 +702,13 @@ def main() -> int:
         for port_name, port in ACTIVE_PORTS.items():
             is_open = probe_tcp("127.0.0.1", port)
             port_results[port] = is_open
-            listener = get_port_listener(port, processes)
-            aliases = PROCESS_ALIASES.get(port_name, PROCESS_ALIASES.get("cyfs_gateway", ()))
-            expected_ok = port_owned_by(listener, aliases) if listener else False
-            details = [f"Listener: {listener}"] if listener else []
             if is_open:
-                status = "ok" if not listener or expected_ok else "warn"
-                checks.append(build_check(f"Port {port}", status, f"{port_name} is reachable", *details))
+                aliases = PROCESS_ALIASES.get(port_name, PROCESS_ALIASES["cyfs_gateway"])
+                checks.append(check_open_port(f"Port {port}", port, port_name, aliases, processes))
             else:
+                listener = get_port_listener(port, processes)
                 severity = "warn" if port_name in ("control_panel", "workflow") else "fail"
+                details = [f"Listener: {listener}"] if listener else []
                 checks.append(build_check(f"Port {port}", severity, f"{port_name} is not reachable", *details))
 
         cyfs_bin_exists, cyfs_bin_candidates = cyfs_gateway_binary_exists(bin_dir)
