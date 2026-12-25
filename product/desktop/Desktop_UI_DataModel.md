@@ -8,15 +8,15 @@
   - 多窗口系统
   - 主题、语言、运行容器切换
   - 移动端重定向与状态栏模式
-  - mock-first 的应用目录与默认桌面数据
+  - 内置应用目录、账号授权应用与默认桌面数据
 - 本文以当前实现为准，不再描述已经下线或尚未落地的理想模型。
 
 参考实现：
 
 - 需求文档：[BuckyOS_Web_Desktop_需求文档.md](./BuckyOS_Web_Desktop_需求文档.md)
 - 核心类型：[ui.ts](../src/models/ui.ts)
-- mock 数据：[data.ts](../src/mock/data.ts)
-- mock Provider：[provider.ts](../src/mock/provider.ts)
+- 桌面默认值：[desktopDefaults.ts](../../src/frame/desktop/src/models/desktopDefaults.ts)
+- Mock Provider：[provider.ts](../../src/frame/desktop/src/mock/provider.ts)
 - 桌面路由/状态编排：[DesktopRoute.tsx](../src/desktop/DesktopRoute.tsx)
 - 窗口模型辅助：[model.ts](../src/desktop/windows/model.ts)
 - 应用注册：[registry.tsx](../src/app/registry.tsx)
@@ -223,7 +223,7 @@ export interface AppDefinition {
 - `contentPadding` 已用于窗口容器，`none` 表示内容全出血。
 - `desktopWindow` 定义桌面端窗口默认宽高与最小尺寸。
 - `instance`（缺省单窗口）、`resizable`（缺省可调整）与应用的窗口声明对应，互转在 `app/windowDeclaration.ts`（需求文档 §21.4）。
-- `supportedFormFactors` / `showInLauncher` 已被桌面逻辑消费，但当前 mock `appCatalog` 里还没有显式设置这些字段，默认行为分别是：
+- 桌面根据应用目录中的 `supportedFormFactors` 和 `showInLauncher` 决定设备支持范围和启动器可见性。
   - `supportedFormFactors` 未设置时，视为同时支持 desktop/mobile
   - `showInLauncher` 未设置时，视为显示在 launcher
 
@@ -310,7 +310,7 @@ export interface DataState<T> {
 }
 ```
 
-## 4. 当前 mock 默认数据
+## 4. 桌面默认数据
 
 ### 4.1 默认 Dead Zone 与 Wallpaper
 
@@ -334,7 +334,7 @@ const defaultWallpaper = {
 
 ### 4.2 当前应用目录
 
-当前 `appCatalog` 共 15 个应用：
+下表列出部分应用的目录配置。实际可用应用由内置应用和账号授权结果决定。
 
 | appId | tier | 备注 |
 | --- | --- | --- |
@@ -356,28 +356,9 @@ const defaultWallpaper = {
 
 ### 4.3 当前默认布局
 
-桌面端默认布局：
+`buildDesktopPayload()` 按设备类型过滤应用目录并提供一个空白初始页。桌面根据用户的 Desktop 文件夹和已保存的位置生成实际布局。新账号的默认快捷方式和小组件由 [desktopFolder.ts](../../src/frame/desktop/src/models/desktopFolder.ts) 中的 `desktopSeed()` 定义。
 
-- 共 2 页。
-- 第 1 页包含：
-  - `clock` widget
-  - `settings` / `files` / `studio` / `market` / `docs` / `demos` / `codeassistant` / `messagehub`
-  - `ai-center` / `homestation`
-  - `notepad` widget
-- 第 2 页包含：
-  - `diagnostics` / `users-agents` / `task-center` / `my-network` / `app-service`
-
-移动端默认布局：
-
-- 共 2 页。
-- 第 1 页包含 1 个 `clock` widget 和 15 个应用入口。
-- 第 2 页包含 1 个 `notepad` widget。
-
-补充：
-
-- `buildDesktopPayload()` 会先按 form factor 过滤应用，再基于 `showInLauncher` 过滤布局里的 app item。
-- 如果是 `empty` 场景，只返回 1 个空页面，不返回默认图标/Widget。
-- 当默认布局新增了 launcher app，而用户本地布局里还没有时，`reconcileLayoutWithDefaultApps()` 会把新增 app 以“未定位项”追加到最后一页。
+仅 Mock 模式支持 `?scenario=empty` 和 `?scenario=error`，分别用于检查空桌面和加载失败提示。
 
 ## 5. 输入模型
 
@@ -461,7 +442,7 @@ export const noteInputSchema = z.object({
 
 ## 6. 当前实现备注
 
-- `fetchDesktopPayload()` 当前只是 mock provider，正常场景延迟约 `360ms`，错误/空态场景约 `420ms`。
+- 桌面初始化和切换布局共用 `buildDesktopPayload()` 提供的默认值。真实模式通过 `apps.list` 获取账号授权应用，失败后不会切换到 Mock。仅 Mock 模式调用 `fetchDesktopPayload()`，正常场景延迟约 `360ms`，错误和空态场景约 `420ms`。
 - `resolveDesktopApps()` 会把 `AppDefinition[]` 映射为带 `loader` 的 `DesktopAppItem[]`；找不到 loader 的应用会回退到 `UnsupportedAppPanel`。
 - `docs` 是当前唯一明显的“外部容器型”应用：`placement: 'new-container'`，且默认最大化。
 - 窗口打开后，桌面端支持按视口和 dead zone 重新规范化几何信息；移动端则主要走全屏 sheet/redirect 行为。

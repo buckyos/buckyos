@@ -3,7 +3,7 @@
 import { buckyos } from 'buckyos'
 import { appWindowId, readAppOpenRequest, systemOpenAppUrl } from 'buckyos/open-app'
 import { fetchAppList } from '../../api/app_mgr'
-import { fetchDesktopPayload } from '../../mock/provider'
+import { loadDesktopMock } from '../../desktopMock'
 import { desktopUIStore, type OpenWindowRequest } from '../../models/DesktopUIDataModel'
 import { translateNow } from '../../i18n/translate'
 import { appTitleNow } from '../../presentation/appText'
@@ -34,9 +34,13 @@ function webAppAddress(host: string | undefined, path = '/'): string | null {
 
 /** The installed App an id names (its AppId or AppInstanceId), as the desktop lists it. */
 async function installedApp(appId: string): Promise<DesktopAppItem | undefined> {
-  const apps = isMockRuntime()
-    ? (await fetchDesktopPayload({ formFactor: 'desktop', scenario: 'normal' })).apps
-    : (await fetchAppList()).data?.apps.map(createBackendAppDefinitionMapper([])) ?? []
+  let apps: DesktopAppItem[]
+  if (isMockRuntime()) {
+    const { fetchDesktopPayload } = await loadDesktopMock()
+    apps = (await fetchDesktopPayload({ formFactor: 'desktop', scenario: 'normal' })).apps
+  } else {
+    apps = (await fetchAppList()).data?.apps.map(createBackendAppDefinitionMapper([])) ?? []
+  }
   return apps.find((app) => app.id === appId || app.logicalAppId === appId || app.appInstanceId === appId)
 }
 

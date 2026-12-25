@@ -13,7 +13,9 @@ pnpm run lint
 pnpm run build
 ```
 
-以上命令要求已准备依赖。Vite 开发端口为 5174；`.env.development` 默认启用 `VITE_CP_USE_MOCK=true`。可用 `/?scenario=normal` 观察 Mock 桌面，但这不证明真实系统身份或服务链路。
+以上命令要求已准备依赖。Vite 开发端口为 5174，`.env.development` 默认启用 `VITE_CP_USE_MOCK=true`。开发时可用 `/?scenario=empty` 和 `/?scenario=error` 检查桌面空状态和加载失败提示。
+
+生产构建默认关闭 Mock。桌面从[公共默认值](src/models/desktopDefaults.ts)读取内置应用目录、壁纸和布局参数，调用 `apps.list` 获取已授权应用。加载失败时点「重试」会重新请求真实服务。只有启用 Mock 时才加载[测试数据](src/mock/provider.ts)、模拟延迟和解析 `contentApps` 参数。离线 E2E 测试可以显式使用 `VITE_CP_USE_MOCK=true pnpm exec vite build`，发布时请使用默认构建。
 
 真实 Zone 开发代理由 [vite.config.ts](vite.config.ts) 的 `VITE_ZONE_PROXY`、`VITE_ZONE_HOST` 和 `VITE_ZONE_PROXY_IP` 控制，需关闭 Mock runtime。AI Workspace 的独立后台使用自己的 `AIWS_BACKEND` 与显式 dev override，详见 [AI Workspace README](src/app/aiworkspace/README.md)。HomeStation 的独立后台使用 `HS_BACKEND`。
 

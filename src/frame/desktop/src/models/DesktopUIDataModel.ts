@@ -17,10 +17,8 @@
  * └─────────────────────────────────────────────────────────┘
  *
  * Initialisation:
- *   调用 init(formFactor, scenario?) 即可，内部通过 isMockRuntime()
- *   (来�� runtime.ts) 自动判断走 mock 路径还是真实 API 路径。
- *   - MockRuntime (pnpm run dev / VITE_CP_USE_MOCK=true)  → initByMock
- *   - 正式环境                                              → initByReal
+ *   init(formFactor, scenario?) 通过 isMockRuntime() 选择初始化路径。
+ *   两种模式共用内置应用目录和布局默认值，只有 Mock 模式读取测试场景。
  */
 import { createContext, useContext, useSyncExternalStore } from 'react'
 import { getRuntimeEnvironment } from 'buckyos'
@@ -52,7 +50,7 @@ import {
   resolveDesktopWindowSizing,
 } from '../desktop/windows/model'
 import { desktopAvatarRowHeight, desktopWorkspaceInsets } from '../desktop/shell'
-import { buildDesktopPayload, defaultDeadZone } from '../mock/data'
+import { buildDesktopPayload, defaultDeadZone } from './desktopDefaults'
 import {
   buildDesktopLayout,
   desktopEntryTarget,
@@ -71,8 +69,8 @@ import {
   type DesktopEntry,
 } from './desktopFolder'
 import { clampWidgetSize, defaultWidgetSize, widgetDefinition } from '../desktop/widgets/catalog'
-import { fetchDesktopPayload } from '../mock/provider'
 import { isMockRuntime } from '../runtime'
+import { loadDesktopMock } from '../desktopMock'
 import { getBootIdentity } from '../sso/identity'
 import { WorkspaceDirectory } from './workspaceDirectory'
 import { isWorkspaceTargetQuery, workspaceAppId, workspaceTarget } from '../shared/workspaceApps'
@@ -643,12 +641,6 @@ export class DesktopUIStore {
   // Initialisation
   // ========================================================================
 
-  /**
-   * 统一入口 — 通过 `isMockRuntime()` 自动判断初始化路径。
-   *
-   * - MockRuntime (`pnpm run dev`)  → 走 mock 数据
-   * - 正式环境                       → 走真实 API（当前 stub）
-   */
   async init(formFactor: FormFactor, scenario: MockScenario = 'normal', accountChanged = false) {
     this.standalone = null
     const zone = currentZoneHost()
@@ -698,7 +690,8 @@ export class DesktopUIStore {
     }
     if (formFactor === this.snapshot.formFactor) return
     const seq = ++this.initSeq
-    const defaults = buildDesktopPayload(formFactor).layout
+    const defaultPayload = buildDesktopPayload(formFactor)
+    const defaults = defaultPayload.layout
     const definitions = this.snapshot.syncData.appItemConfig.apps
     const apps = this.composeApps(definitions, formFactor)
     const stored = scenario === 'normal' ? this.savedPositions(formFactor, defaults) : null
@@ -711,14 +704,15 @@ export class DesktopUIStore {
       runtime: { isSystemSidebarOpen: false, viewportProgress: 0, contextMenu: null, selectedItemId: null, resizingItemId: null },
     })
     try {
-      const payload = await fetchDesktopPayload({ formFactor, scenario })
-      if (this.isStaleInit(seq)) return
       if (isMockRuntime()) {
+        const { fetchDesktopPayload } = await loadDesktopMock()
+        const payload = await fetchDesktopPayload({ formFactor, scenario })
+        if (this.isStaleInit(seq)) return
         const catalog = withAccountBuiltins(payload.apps, { agentGuide: this.agentGuideAllowed })
         this.defaultPayload = { ...payload, apps: catalog }
         this.publishApps(catalog)
       } else {
-        this.defaultPayload = payload
+        this.defaultPayload = defaultPayload
         await this.refreshApps()
       }
     } catch (error) {
@@ -726,9 +720,6 @@ export class DesktopUIStore {
     }
   }
 
-  /**
-   * Mock 初��化 — 使用 mock/provider 获取模拟数据。
-   */
   private async initByMock(formFactor: FormFactor, scenario: MockScenario, seq: number) {
     this.update({
       status: 'loading',
@@ -744,6 +735,7 @@ export class DesktopUIStore {
     })
 
     try {
+      const { fetchDesktopPayload } = await loadDesktopMock()
       const [rawPayload, account, folder] = await Promise.all([
         fetchDesktopPayload({ formFactor, scenario }),
         desktopAccount(),
@@ -782,10 +774,6 @@ export class DesktopUIStore {
     }
   }
 
-  /**
-   * 真实初始化 — 生产环境从后端 API 获取数据。
-   * TODO: 对接真实后端后实现。
-   */
   private async initByReal(formFactor: FormFactor, seq: number) {
     this.update({
       status: 'loading',
@@ -801,8 +789,8 @@ export class DesktopUIStore {
     })
 
     try {
-      const [payload, appsResult, account, folder] = await Promise.all([
-        fetchDesktopPayload({ formFactor, scenario: 'normal' }),
+      const payload = buildDesktopPayload(formFactor)
+      const [appsResult, account, folder] = await Promise.all([
         fetchAppList(),
         desktopAccount(),
         this.listFolder(),

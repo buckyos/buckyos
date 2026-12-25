@@ -41,6 +41,7 @@ import { Pagination } from 'swiper/modules'
 import { Swiper, SwiperSlide } from 'swiper/react'
 import { globalSettingsStore } from '../app/settings/data/store'
 import { useZoneReachable } from '../api/useZoneReachable'
+import { isMockRuntime } from '../runtime'
 import { findDesktopAppById } from '../app/registry'
 import type { DesktopAppItem } from '../app/types'
 import {
@@ -243,9 +244,10 @@ export function DesktopRoute() {
   const [homeQuery, setHomeQuery] = useState('')
   const [clientAllApps, setClientAllApps] = useState(false)
   const [searchParams, setSearchParams] = useSearchParams()
-  const initialScenario =
-    (searchParams.get('scenario') as MockScenario | null) ?? 'normal'
-  const [scenario] = useState<MockScenario>(initialScenario)
+  const [scenario] = useState<MockScenario>(() => {
+    const value = isMockRuntime() ? searchParams.get('scenario') : null
+    return value === 'empty' || value === 'error' ? value : 'normal'
+  })
   const [isLoggingOut, setIsLoggingOut] = useState(false)
   const [logoutError, setLogoutError] = useState<string | null>(null)
   const currentUser = useCurrentUser()
@@ -391,16 +393,6 @@ export function DesktopRoute() {
       document.removeEventListener('visibilitychange', refresh)
     }
   }, [store, storeStatus])
-
-  // Sync scenario to URL
-  useEffect(() => {
-    const current = searchParams.get('scenario') ?? 'normal'
-    if (current === scenario) return
-    const params = new URLSearchParams(searchParams)
-    params.set('scenario', scenario)
-    setSearchParams(params, { replace: true })
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scenario])
 
   // Observe workspace size
   useEffect(() => {

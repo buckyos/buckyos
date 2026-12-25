@@ -433,7 +433,73 @@ test('empty and error states render', async ({ page }) => {
   await expect(page.getByText('Layout is empty')).toBeVisible()
 
   await page.goto('/?scenario=error')
-  await expect(page.getByText('Mock data failed')).toBeVisible()
+  await expect(page.getByText('Failed to load the desktop')).toBeVisible()
+  await expect(page.getByText('Please try again later.')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible()
+})
+
+test('real desktop ignores mock scenarios and retries a failed app list', async ({ page }) => {
+  const mockRequests: string[] = []
+  page.on('request', request => {
+    if (new URL(request.url()).pathname.startsWith('/src/mock/')) mockRequests.push(request.url())
+  })
+  await page.addInitScript(() => localStorage.setItem('buckyos.prototype.locale.v1', 'zh-CN'))
+  await page.route('**/src/runtime.ts*', route => route.fulfill({
+    contentType: 'text/javascript',
+    body: 'export const DESKTOP_USE_MOCK = false; export const isMockRuntime = () => false; export const waitForMockLatency = async () => {};',
+  }))
+
+  let available = false
+  let calls = 0
+  await page.exposeFunction('listDesktopApps', () => {
+    calls++
+    if (!available) throw new Error('apps.list unavailable')
+    return { user_id: 'alice', total: 0, apps: [] }
+  })
+  await page.route('**/src/main.tsx*', async route => {
+    const response = await route.fetch()
+    const setup = `
+      const account = { user_id: 'alice', user_name: 'alice', user_type: 'admin', session_token: 'fixture' }
+      Object.assign(buckyos, {
+        initBuckyOS: async () => {},
+        getZoneHostName: () => location.hostname,
+        getAppId: () => 'control-panel',
+        getTaskManagerClient: () => ({ listTaskSchemas: async () => [] }),
+        getCurrentIdentity: async () => ({ kind: 'account', ...account }),
+        getAccountInfo: async () => account,
+        getServiceRpcClient: () => ({ call: async method => {
+          if (method === 'apps.list') return window.listDesktopApps()
+          if (method === 'agent.list') return { agents: [] }
+          if (method === 'user.main_agent.get') return { agent_id: null, did: null, explicit: false }
+          if (method === 'notify.list') return { items: [], next_cursor: null }
+          if (method === 'user.get') return account
+          return {}
+        } }),
+      });
+    `
+    await route.fulfill({ response, body: setup + await response.text() })
+  })
+  await page.route('**/api/desktop', route => {
+    const data = route.request().postDataJSON().action === 'items.list'
+      ? { path: '/home/alice/Desktop', created: false, items: [] }
+      : { value: null, exists: false }
+    return route.fulfill({ json: { ok: true, data } })
+  })
+
+  await page.goto('/?scenario=error&contentApps=invalid')
+  await expect(page.getByText('桌面加载失败', { exact: true })).toBeVisible()
+  await expect(page.getByText('请稍后重试。', { exact: true })).toBeVisible()
+  expect(calls).toBeGreaterThan(0)
+  available = true
+  await page.getByRole('button', { name: '重试', exact: true }).click()
+  await expect(page.getByTestId('desktop-taskbar')).toBeAttached()
+
+  for (const width of [375, 1280]) {
+    const before = calls
+    await page.setViewportSize({ width, height: 800 })
+    await expect.poll(() => calls).toBeGreaterThan(before)
+  }
+  expect(mockRequests).toEqual([])
 })
 
 test('logout clears persisted desktop auth state before returning to login', async ({

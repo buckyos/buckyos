@@ -31,7 +31,7 @@ import { AppIcon } from '../../components/DesktopVisuals'
 import { appIconSurfaceStyle } from '../../components/DesktopVisualTokens'
 import { useSudoByPassword } from '../../components/sudo'
 import { useI18n } from '../../i18n/provider'
-import { localeLabels } from '../../mock/data'
+import { localeLabels } from '../../i18n/language'
 import {
   WindowDialogPermissionError,
   useWindowDialog,

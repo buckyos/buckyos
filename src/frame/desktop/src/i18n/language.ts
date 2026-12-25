@@ -1,5 +1,18 @@
 import { matchSupportedLocale, type SupportedLocale } from '../../../../apps/shared/locale'
 
+export const localeLabels = {
+  en: 'English',
+  'zh-CN': '简体中文',
+  'zh-TW': '繁體中文',
+  ja: '日本語',
+  ko: '한국어',
+  fr: 'Français',
+  de: 'Deutsch',
+  es: 'Español',
+  ru: 'Русский',
+  ar: 'العربية',
+} as const satisfies Record<SupportedLocale, string>
+
 const storageKey = 'buckyos.prototype.locale.v1'
 let pageLocale: SupportedLocale | undefined
 

@@ -1,6 +1,6 @@
 /* ── The system apps that have a page of their own (system-apps.json lists the same ones) ── */
 
-import { buildDesktopPayload } from '../../mock/data'
+import { buildDesktopPayload } from '../../models/desktopDefaults'
 import type { AppDefinition } from '../../models/ui'
 import { AGENT_GUIDE_APP_ID, AGENT_SETUP_APP_ID } from '../agent-setup/model'
 import { DESKTOP_BUILTIN_APP_IDS } from '../backend-apps'

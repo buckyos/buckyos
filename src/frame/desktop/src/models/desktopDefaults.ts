@@ -4,8 +4,8 @@ import type {
   DesktopWallpaper,
   DeadZone,
   FormFactor,
-} from '../models/ui'
-import { supportsFormFactor } from '../models/ui'
+} from './ui'
+import { supportsFormFactor } from './ui'
 
 export const defaultDeadZone: DeadZone = {
   top: 0,
@@ -588,7 +588,6 @@ function availableAppsForFormFactor(formFactor: FormFactor) {
  * The payload carries the app catalog, wallpaper and dead zone. What the desktop shows comes from the user's
  * Desktop folder (models/desktopFolder.ts), not from here.
  */
-// The empty scenario's desktop is empty because it lists no folder (DesktopUIDataModel.initByMock).
 export function buildDesktopPayload(formFactor: FormFactor): DesktopPayload {
   return {
     overview: {
@@ -605,16 +604,3 @@ export function buildDesktopPayload(formFactor: FormFactor): DesktopPayload {
     },
   }
 }
-
-export const localeLabels = {
-  en: 'English',
-  'zh-CN': '简体中文',
-  'zh-TW': '繁體中文',
-  ja: '日本語',
-  ko: '한국어',
-  fr: 'Français',
-  de: 'Deutsch',
-  es: 'Español',
-  ru: 'Русский',
-  ar: 'العربية',
-} as const

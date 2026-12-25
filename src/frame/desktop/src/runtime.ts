@@ -1,11 +1,5 @@
-const MOCK_FLAG_VALUES = new Set(['1', 'true', 'yes', 'mock'])
-
-const readMockFlag = () => {
-  const raw = String(import.meta.env?.VITE_CP_USE_MOCK ?? '').trim().toLowerCase()
-  return MOCK_FLAG_VALUES.has(raw)
-}
-
-export const DESKTOP_USE_MOCK = readMockFlag()
+import { DESKTOP_USE_MOCK } from './desktopMock.ts'
+export { DESKTOP_USE_MOCK }
 
 export const isMockRuntime = () => DESKTOP_USE_MOCK
 

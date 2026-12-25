@@ -5,7 +5,7 @@ import { desktopUIStore } from '../../models/DesktopUIDataModel'
 import { openPreview } from '../preview/launch'
 import type { PreviewOpenRequest } from '../preview/types'
 import { isMockRuntime } from '../../runtime'
-import { contentFixtureEnabled, mockContentRegistry } from '../../mock/content'
+import { loadDesktopMock } from '../../desktopMock'
 import { translateNow } from '../../i18n/translate'
 import { appTitleNow } from '../../presentation/appText'
 import { standaloneFrame } from '../standalone/frame'
@@ -15,6 +15,7 @@ let userId: string | undefined
 let refresh: Promise<void> | undefined
 export async function contentRegistry(): Promise<ContentRegistryClient | undefined> {
   if (isMockRuntime()) {
+    const { contentFixtureEnabled, mockContentRegistry } = await loadDesktopMock()
     if (!contentFixtureEnabled()) return undefined
     if (!mockContentRegistry.updatedAt) await mockContentRegistry.refresh()
     return mockContentRegistry
