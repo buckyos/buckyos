@@ -423,41 +423,95 @@ impl Station {
         Ok(state)
     }
 
-    /// Content of a file the owner is looking at but that was not prepared yet (e.g. a followed
-    /// candidate): fetch the chunk from a publisher of an object referencing it, check, keep it
-    /// in `following` under that object.
-    pub async fn fetch_content_on_demand(&self, file_id: &str) -> HsResult<Option<Vec<u8>>> {
-        let id = normalize_obj_id(file_id);
-        let id2 = id.clone();
-        let (file, referencing): (Option<crate::objects::StoredObject>, Vec<(String, FeedObject)>) = self
+    /// File descriptors a card of the owner needs that the zone store has and no preparation
+    /// brought in yet (Thread lists take objects unprepared, #928). Nothing is fetched.
+    pub(crate) async fn load_card_files(&self, obj_id: &str) -> HsResult<()> {
+        let id = obj_id.to_string();
+        let missing = self
             .db
             .call(move |c| {
-                let file = get_object(c, &id2)?;
+                let Some(feed) = crate::objects::get_feed(c, &id)? else { return Ok(vec![]) };
+                let mut files = crate::publish::file_parts(&feed);
+                for inner in [feed.wraps.as_deref().map(normalize_obj_id), feed.comment_target_key()].into_iter().flatten() {
+                    if let Some(inner) = crate::objects::get_feed(c, &inner)? {
+                        files.extend(crate::publish::file_parts(&inner));
+                    }
+                }
+                let mut missing = Vec::new();
+                for file in files {
+                    if !has_object(c, &file)? {
+                        missing.push(file);
+                    }
+                }
+                Ok(missing)
+            })
+            .await?;
+        for file in missing {
+            if let Err(e) = crate::objects::load_local(&self.db, &self.store, &file).await {
+                log::warn!("{file} of {obj_id} not loaded: {e}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Brings in the descriptor of a file the owner reads, if a Feed Object held here refers to
+    /// it: from the zone store, or from whoever that object came from.
+    pub(crate) async fn load_referenced_file(&self, file_id: &str) -> HsResult<bool> {
+        let id = normalize_obj_id(file_id);
+        if !matches!(obj_type_of(&id).as_deref(), Some(OBJ_TYPE_FILE | OBJ_TYPE_DIR)) {
+            return Ok(false);
+        }
+        let referencing = self.referencing(&id).await?;
+        if referencing.is_empty() {
+            return Ok(false);
+        }
+        let holders = self.holders_of_all(&referencing).await?;
+        self.ensure_object(&id, &holders).await
+    }
+
+    async fn referencing(&self, file_id: &str) -> HsResult<Vec<(String, FeedObject)>> {
+        let id = file_id.to_string();
+        self.db
+            .call(move |c| {
                 let mut stmt = c.prepare("SELECT obj_id FROM objects WHERE obj_type=?1 AND instr(body, ?2)>0 AND owner=?3 LIMIT 8")?;
-                let rows = stmt.query_map(params![OBJ_TYPE_FEED, id2, c.owner], |r| r.get(0))?.collect::<Result<Vec<String>, _>>()?;
+                let rows = stmt.query_map(params![OBJ_TYPE_FEED, id, c.owner], |r| r.get(0))?.collect::<Result<Vec<String>, _>>()?;
                 let mut feeds = Vec::new();
                 for row in rows {
                     if let Some(feed) = crate::objects::get_feed(c, &row)? {
                         feeds.push((row, feed));
                     }
                 }
-                Ok((file, feeds))
+                Ok(feeds)
             })
-            .await?;
-        let Some(file) = file else { return Ok(None) };
-        let Some(content) = file.body.get("content").and_then(Value::as_str).map(str::to_string) else { return Ok(None) };
-        if !crate::objects::is_chunk_id(&content) {
-            return Ok(None);
-        }
-        let Some(following) = referencing.iter().find_map(|(feed_id, feed)| self.following(feed, feed_id.clone())) else { return Ok(None) };
+            .await
+    }
+
+    async fn holders_of_all(&self, feeds: &[(String, FeedObject)]) -> HsResult<Vec<String>> {
         let mut holders = Vec::new();
-        for (feed, _) in &referencing {
+        for (feed, _) in feeds {
             for h in self.holders_of(feed).await? {
                 if !holders.contains(&h) {
                     holders.push(h);
                 }
             }
         }
+        Ok(holders)
+    }
+
+    /// Content of a file the owner is looking at but that was not prepared yet (e.g. a followed
+    /// candidate): fetch the chunk from a publisher of an object referencing it, check, keep it
+    /// in `following` under that object.
+    pub async fn fetch_content_on_demand(&self, file_id: &str) -> HsResult<Option<Vec<u8>>> {
+        let id = normalize_obj_id(file_id);
+        let id2 = id.clone();
+        let Some(file) = self.db.call(move |c| get_object(c, &id2)).await? else { return Ok(None) };
+        let Some(content) = file.body.get("content").and_then(Value::as_str).map(str::to_string) else { return Ok(None) };
+        if !crate::objects::is_chunk_id(&content) {
+            return Ok(None);
+        }
+        let referencing = self.referencing(&id).await?;
+        let Some(following) = referencing.iter().find_map(|(feed_id, feed)| self.following(feed, feed_id.clone())) else { return Ok(None) };
+        let holders = self.holders_of_all(&referencing).await?;
         for holder in holders {
             if let Ok(data) = self.fetch_chunk_from(&holder, &content, self.cfg.max_prefetch_bytes).await {
                 self.store.put_fetched_chunk(&content, &data).await?;

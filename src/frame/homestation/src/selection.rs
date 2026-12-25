@@ -813,26 +813,31 @@ impl Station {
     }
 
     /// `reading.opened`: the owner opened an object of the Inbox or a reading list; the first time
-    /// is kept. `None` for anything else.
+    /// is kept. `None` for anything else. What is not all local yet is prepared now (§8.3).
     pub async fn reading_opened(&self, obj_id: &str) -> HsResult<Option<i64>> {
         let id = normalize_obj_id(obj_id);
-        self.db
+        let opened = id.clone();
+        let found = self
+            .db
             .call(move |c| {
-                let known = c
-                    .query_row(
-                        "SELECT 1 WHERE EXISTS (SELECT 1 FROM candidates WHERE owner=?1 AND obj_id=?2) OR EXISTS (SELECT 1 FROM reading WHERE owner=?1 AND obj_id=?2)",
-                        params![c.owner, id],
-                        |_| Ok(()),
-                    )
-                    .optional()?
-                    .is_some();
-                if !known {
+                let states = c
+                    .prepare("SELECT resources FROM reading WHERE owner=?1 AND obj_id=?2 UNION SELECT resources FROM candidates WHERE owner=?1 AND obj_id=?2")?
+                    .query_map(params![c.owner, id], |r| r.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                if states.is_empty() {
                     return Ok(None);
                 }
                 mark_opened(c, &id, now_ms())?;
-                Ok(c.query_row("SELECT opened_at FROM admission_history WHERE owner=?1 AND obj_id=?2", params![c.owner, id], |r| r.get(0))?)
+                let at = c.query_row("SELECT opened_at FROM admission_history WHERE owner=?1 AND obj_id=?2", params![c.owner, id], |r| r.get::<_, i64>(0))?;
+                Ok(Some((at, states.iter().all(|s| s == "local"))))
             })
-            .await
+            .await?;
+        let Some((at, local)) = found else { return Ok(None) };
+        if !local {
+            let state = self.prepare_resources(&opened).await.unwrap_or(ResourceState::Unavailable);
+            self.set_resource_state(&opened, state).await?;
+        }
+        Ok(Some(at))
     }
 
     /// Add an opened candidate to the reading list by the user's choice (§9.5).

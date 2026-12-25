@@ -291,11 +291,11 @@ async fn find_object(state: &AppState, user: &str, headers: &HeaderMap, q: &Hash
     }
     let station = station_of(state, user).await?;
     let reader = reader(state, &station, headers, q).await?;
-    match station.read_object(&reader, id).await {
-        Ok(Some(obj)) => Ok(Some((station, reader, obj))),
-        Ok(None) => Ok(None),
-        Err(e) => Err(error_response(e)),
+    let mut found = station.read_object(&reader, id).await.map_err(error_response)?;
+    if found.is_none() && reader == Reader::Owner && station.load_referenced_file(id).await.map_err(error_response)? {
+        found = station.read_object(&reader, id).await.map_err(error_response)?;
     }
+    Ok(found.map(|obj| (station, reader, obj)))
 }
 
 /// `GET /home/<user>/objects/<id>`: knowing an ObjId grants nothing (§4.5, A32).

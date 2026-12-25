@@ -373,8 +373,12 @@ pub fn card_view(conn: &Conn, ctx: &ViewCtx, obj_id: &str, reading: Option<Value
 impl Station {
     pub async fn card(&self, obj_id: &str, reader: Reader) -> HsResult<Option<Value>> {
         let ctx = self.view_ctx(reader).await?;
-        let reading = if ctx.is_owner() { self.reading_entry(&normalize_obj_id(obj_id)).await? } else { None };
-        let id = obj_id.to_string();
+        let id = normalize_obj_id(obj_id);
+        let mut reading = None;
+        if ctx.is_owner() {
+            self.load_card_files(&id).await?;
+            reading = self.reading_entry(&id).await?;
+        }
         self.db.call(move |c| card_view(c, &ctx, &id, reading)).await
     }
 

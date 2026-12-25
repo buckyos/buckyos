@@ -5,6 +5,7 @@
 mod common;
 
 use common::*;
+use homestation::protocol::{obj_id_of, OBJ_TYPE_FILE};
 use serde_json::{json, Value};
 
 fn shell(publisher: &str, title: &str, nonce: &str, base_on: Option<&str>) -> Value {
@@ -156,6 +157,97 @@ async fn thread_rules_leave_the_default_feed_alone() {
     assert_eq!(feed["meta"][&other]["why"], "news-x news");
     assert!(net.try_rpc("alice", "rules.put", json!({ "rule": { "list": "th-nope", "when": { "sources": ["x"] } } })).await.unwrap_err().contains("noSuchList"));
     assert!(net.try_rpc("alice", "rules.put", json!({ "rule": { "list": "feed", "when": {} } })).await.unwrap_err().contains("emptyWhen"));
+}
+
+/// A picture another app of the zone keeps in the zone store: HomeStation has no record of it.
+async fn zone_picture(node: &Node, name: &str) -> String {
+    let data = format!("picture {name}").into_bytes();
+    let chunk = homestation::objects::chunk_id_of(&data).unwrap();
+    let mut body = serde_json::to_value(ndn_lib::FileObject::new(format!("{name}.jpg"), data.len() as u64, chunk.clone())).unwrap();
+    body["mime"] = json!("image/jpeg");
+    let (id, jcs) = obj_id_of(OBJ_TYPE_FILE, &body).unwrap();
+    let bucket = node.station.bucket(buckyos_api::HOMESTATION_BUCKET_SCRATCH).unwrap();
+    node.station.store.put_bound_file(&bucket, name, &chunk, &data, &id, &jcs, Some("image/jpeg".into()), None).await.unwrap();
+    id
+}
+
+async fn picture_capture(net: &Net, nonce: &str, picture: &str) -> String {
+    let mut object = shell(&net.n("alice").did, &format!("Wallpaper {nonce}"), nonce, None);
+    object["content"] = json!({ "type": "image", "title": format!("Wallpaper {nonce}"), "media": [{ "object": picture }] });
+    let article = format!("{:0>16}", nonce.bytes().map(|b| format!("{:x}", b % 16)).collect::<String>());
+    net.rpc("alice", "capture.put", json!({ "object": object, "spider": spider("wall", &article) })).await["obj_id"].as_str().unwrap().to_string()
+}
+
+fn card<'a>(page: &'a Value, id: &str) -> &'a Value {
+    page["cards"].as_array().unwrap().iter().find(|c| c["item"]["objId"] == id).unwrap()
+}
+
+/// #928: what only a Thread took shows its media without entering the default Feed: descriptors
+/// the zone store has come with the card, a friend's picture when it is read, the rest is
+/// prepared when the item is opened. Only the owner, and only files their objects refer to.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_shows_media_the_feed_never_prepared() {
+    let net = Net::new(&["alice", "bob"], &[]).await;
+    let (alice, bob) = (net.n("alice"), net.n("bob"));
+    alice.add_contact(bob, true, &[]);
+    bob.add_contact(alice, true, &[]);
+    for n in ["alice", "bob"] {
+        net.rpc(n, "admin.run", json!({ "task": "friends" })).await;
+    }
+    net.deliver_all().await;
+
+    let picture = zone_picture(alice, "kept").await;
+    let kept = picture_capture(&net, "w1", &picture).await;
+    let gone = obj_id_of(OBJ_TYPE_FILE, &json!({ "name": "gone.jpg", "size": 4, "content": homestation::objects::chunk_id_of(b"gone").unwrap() })).unwrap().0;
+    let lost = picture_capture(&net, "w2", &gone).await;
+    let unreferenced = zone_picture(alice, "unreferenced").await;
+    let mut from_bob = Vec::new();
+    for name in ["read", "opened"] {
+        let (file, _) = bob.station.store_file(&format!("uploads/{name}"), &format!("{name}.png"), "image/png", vec![name.len() as u8; 4096], json!({ "width": 4, "height": 3 })).await.unwrap();
+        let input = json!({ "text": format!("Wallpaper {name}"), "link": null, "audience": public(),
+            "attachments": [{ "id": "a1", "kind": "image", "name": format!("{name}.png"), "status": "uploaded", "object": file }] });
+        let post = publish(&net, "bob", name, input).await["objId"].as_str().unwrap().to_string();
+        from_bob.push((post, file));
+    }
+    net.deliver_all().await;
+
+    // The backfill puts them in the Thread before the default Feed looks at them.
+    let created = net.rpc("alice", "threads.create", json!({ "query": "Wallpapers", "rule": { "when": { "keywords_any": ["wallpaper"] } } })).await;
+    assert_eq!(created["backfilled"], 4, "{created}");
+    let thread = created["thread"]["id"].as_str().unwrap().to_string();
+    let content = |file: &str| {
+        let url = format!("{}/objects/{file}/content?access={}", alice.home, alice.token);
+        let net = &net;
+        async move { net.get(&url, None).await.0 }
+    };
+
+    let page = list(&net, "alice", &thread).await;
+    let listed = ids(&page);
+    assert_eq!(card(&page, &kept)["item"]["media"][0]["file"]["mime"], "image/jpeg", "{page}");
+    assert_eq!(content(&picture).await, 200);
+    let (read, opened) = (&from_bob[0], &from_bob[1]);
+    assert!(card(&page, &read.0)["item"]["media"][0]["file"].is_null());
+    assert_eq!(content(&read.1).await, 200);
+    assert_eq!(content(&gone).await, 404);
+    assert_eq!(content(&unreferenced).await, 404, "nothing the owner holds refers to it");
+    let proof = net.proof("bob", "alice").await;
+    for auth in [None, Some(proof)] {
+        for file in [&picture, &read.1] {
+            assert_eq!(net.get(&format!("{}/objects/{file}/content", alice.home), auth.clone()).await.0, 404, "the owner's only");
+        }
+    }
+
+    for id in [&kept, &lost, &opened.0] {
+        assert!(net.rpc("alice", "reading.opened", json!({ "obj_id": id })).await["opened_at"].is_i64());
+    }
+    let page = list(&net, "alice", &thread).await;
+    assert_eq!(ids(&page), listed);
+    for (id, state, has_file) in [(&kept, "local", true), (&lost, "unavailable", false), (&read.0, "reachable", true), (&opened.0, "local", true)] {
+        let card = card(&page, id);
+        assert_eq!((card["resources"].as_str(), card["item"]["media"][0]["file"].is_object()), (Some(state), has_file), "{card}");
+    }
+    assert_eq!(content(&opened.1).await, 200);
+    assert!(ids(&list(&net, "alice", "feed").await).is_empty(), "the default Feed is left alone");
 }
 
 /// SR8, K4: a correction takes the place of the earlier version in every list (no duplicate,

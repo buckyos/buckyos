@@ -9,6 +9,7 @@
 > **2026-11-30**（AI Topic 画报，`notepads/ai-topic-goal-pictorial-todo.md` HS2）：Thread 的 `follow` 改成有类型的结构，`threads.set_follow` 整个替换或由 Goal 合并写回（§5.13）；`inbox.search` 在 Inbox 里按文字找（§5.13）；`reading.list` 的 `meta` 带 `admitted_at`、`opened_at`，可按 `since` 只列之后加入的；`reading.opened` 记主人打开过的条目；Agent 白名单加 `threads.draft`、`threads.create`、`threads.set_follow`、`inbox.search`（§4）；`ui.versions` 加 `threads`。
 > **2026-12-02**（Agent 浏览器产品调整，`notepads/agent-browser-product-upgrade-todo.md` BK3、S0-5）：`sources.items` 按一个来源列出 HomeStation 里它的全部对象（Inbox 加各待读列表，新的在前，§5.13），供 Desktop 从「Agent 浏览器」的源站列表跳过来看；只给主人，不进 Agent 白名单。不改 schema。
 > **2026-12-06**（#797）：待读列表按发表时间排序：`order_key` 是条目的 `iat`，不晚于到达本 Station 的时间；被过滤的候选同样。列表已满且条目比窗口里留下的都旧时不入列，留作候选（关注补看里能看到）；默认 Feed 与 Thread 相同。`admitted_at` 不变（`since`、`meta.admitted_at` 照旧）。不改 schema，已有条目不重算。
+> **2026-12-25**（#928）：只进 Thread 的条目能显示媒体。此前“打开时准备”没有实现，这些条目的文件在本 Station 没有记录，卡片缺文件描述，主人读 `/content` 也是 404。现在主人的卡片从本 Zone 的 named store 补文件描述，主人读文件时按需取回，`reading.opened` 准备其余资源（§5.2）。已有条目同样恢复，不改 schema。
 > **2026-10-17**：关系改读 Message Center 的 `friend_state` 与用户 tag（`Contact.groups` 已删除）；主动关注写回 `homestation.following` tag；好友同步由联系人变更事件驱动，不再每小时轮询；`sources.resolve {kind: follow}` 只接受 DID（§5.5）。
 > **文档定位**：《BuckyOS HomeStation 架构设计》v0.7 的首版实现说明，面向实现与联调团队。记录线格式、跨节点接口、Owner kRPC、持久数据、运行方式与验证方法，以及对架构 §21 待定项采取的实现选择。
 > **代码**：`src/frame/homestation`（crate `homestation`）；Desktop 前端在 `src/frame/desktop/src/app/homestation`。
@@ -145,7 +146,7 @@ Zone 级：
 | `GET /home/<user>/feed?mode=changes&since=<cursor>[&limit=&objects=1]` | 变化读取：`since` 之后的 Head 变化（含受众变化，`kind=audience`）；游标早于压缩点时 `resync: true` |
 | `GET /home/<user>/<feed\|reactions\|follows>/@/<key>` | 条目当前 Head（JWT）；不存在与无权读取同为 404 |
 | `GET /home/<user>/objects/<ObjId>` | 对象（JWT 或 canonical JSON）；受限条目附 `hs-audience: restricted` |
-| `GET /home/<user>/objects/<cyfile ObjId>/content` | 文件内容（Range），供媒体元素使用。这个路由和 Desktop 同源，活动类型不会在这里执行：只有图片、音视频、PDF、纯文本内联，其余 `application/octet-stream` 加下载，都带 `nosniff`、CSP、`no-referrer` |
+| `GET /home/<user>/objects/<cyfile ObjId>/content` | 文件内容（Range），供媒体元素使用。这个路由和 Desktop 同源，活动类型不会在这里执行：只有图片、音视频、PDF、纯文本内联，其余 `application/octet-stream` 加下载，都带 `nosniff`、CSP、`no-referrer`。主人读的文件在本 Station 还没有记录时按需取回（§5.2） |
 | `GET /home/<user>/objects/<cyfile ObjId>/ref` | 文件在 nfs-server 数据面上的绑定和只读令牌。令牌是持有即可读的链接，所以只对公开条目和 owner 发放；受限条目的读者走 `/content`，每次按受众判定。没有绑定（或刚发布、绑定索引还没刷新）时回 204，读者改走 `/content` |
 | `POST /home/<user>/objects/<cyfile 或 cydir ObjId>/save` | 存进读者自己的文件的第一步：按读取同样的受众判定，内容须完整在本 Zone（owner 读别人的文件时按需取回），再经 nfs-server `bucket.grant_holdings`（`obj://ndm/grant`）把这个对象授予“会话用户 + 会话 App”，返回 `{obj_id, kind}`；客户端随后用自己的会话调 NFSP `commit_object`。只有本 Zone 账号的会话可用（External、Agent、受限会话 403），文件夹里的文件按自己的对象 ID 单独保存 |
 | `GET /home/<user>/chunks/<ChunkId>` | chunk 数据，接收方按 ChunkId 校验 |
@@ -255,7 +256,7 @@ Push 对象（§13.1）：
 | --- | --- |
 | UI 状态 | `ui.versions`（各领域变化计数：`reading`、`candidates`、`published`、`comments`、`saved`、`sources`、`prefs`、`profile`、`evaluation`、`drafts`、`mentions`、`threads`（`threads.set_follow`）；只在数据真正变化时递增，UI 轮询后按需重新验证）、`ui.bootstrap`（含 `user`、`followers`、`following`、`friends`、`groups`（用户 tag，`{id, name, members}`，`id` 与 `name` 都是 tag 文本）、`identities`，供预览读者与“不看”选择；`recentPeople`：最近评论、转发、点赞过谁的发表，@ 过谁、被谁 @ 的 DID，新的在前，至多 20 个；`settings.terms`：`{version, acceptedAt}` 或 `null`；`syncStatus.spider`：Inbox 里（候选未丢弃）来自 Spider（`source_paths` 的 `transport: spider`）的对象数，界面据此在第一批 Spider 对象到来时出示首次向导；`home: { zone, user, stream, defaultFeed, zoneFeed: { feed, name, writer } }`）、`prefs.get` |
 | 许可 | `terms.accept {version}` → `{version, acceptedAt}`，存进用户设置 `terms`。只供界面判断是否需要先出示《BuckyOS HomeStation 发布协议》，服务端不据此拒绝发表（Agent 也经 kRPC 发表） |
-| 待读 | `reading.list {list?, query, cursor, limit, since?}`（`list` 缺省 `feed`，或 Thread 的 `th-…`，不存在回 `homestation.threads.notFound`；`since`（毫秒）只列在那之后加入这个列表的（自己的发表按发表时间，过滤掉的候选按到达时间）；含 `cards`；`meta: {<objId>: {why?, rule?, corrected_from?, source?, admitted_at?, opened_at?}}`，只列有其中任一项的（列表里的条目都有 `admitted_at`）；`source` 是来源的显示名：Spider 的 `source_title`，否则它经过的 HomeStation 来源的名字（按来源 id、发送者 DID，或抓取时的 `label`），都没有就不给；`admitted_at` 是加入这个列表的时间，`opened_at` 是主人第一次打开它的时间（`admission_history.opened_at`，没打开过不给）；自己的发表只并入 `feed`，见 §5.2）、`reading.summary {query}`（`feed`；`visible` 不含自己的发表）、`reading.opened {obj_id}` → `{opened_at}`（主人打开了 Inbox 或某个列表里的条目，只记第一次；Desktop 在详情页打开时调；别的对象不记，回 `null`） |
+| 待读 | `reading.list {list?, query, cursor, limit, since?}`（`list` 缺省 `feed`，或 Thread 的 `th-…`，不存在回 `homestation.threads.notFound`；`since`（毫秒）只列在那之后加入这个列表的（自己的发表按发表时间，过滤掉的候选按到达时间）；含 `cards`；`meta: {<objId>: {why?, rule?, corrected_from?, source?, admitted_at?, opened_at?}}`，只列有其中任一项的（列表里的条目都有 `admitted_at`）；`source` 是来源的显示名：Spider 的 `source_title`，否则它经过的 HomeStation 来源的名字（按来源 id、发送者 DID，或抓取时的 `label`），都没有就不给；`admitted_at` 是加入这个列表的时间，`opened_at` 是主人第一次打开它的时间（`admission_history.opened_at`，没打开过不给）；自己的发表只并入 `feed`，见 §5.2）、`reading.summary {query}`（`feed`；`visible` 不含自己的发表）、`reading.opened {obj_id}` → `{opened_at}`（主人打开了 Inbox 或某个列表里的条目，只记第一次；资源还不全在本地的，这时准备并写回 `resources`，见 §5.2；Desktop 在详情页打开时调；别的对象不记，回 `null`） |
 | 关注补看 | `candidates.list {cursor, includeRead, limit}`、`candidates.open {objId}`、`candidates.admit {objId}` |
 | Inbox 检索 | `inbox.search {query?, since?, limit?}` → `{items: [{obj_id, title, summary, source, source_title, url?, at, published_at, tags}]}`（§5.13） |
 | 按来源列出 | `sources.items {source: {kind: 'spider' \| 'homestation', id}, cursor?, limit?}` → `{source: {kind, id, title}, items: [{obj_id, at, lists: [{id, name?}]}], total, nextCursor, cards}`（§5.13） |
@@ -300,6 +301,12 @@ Push 对象（§13.1）：
 5. **复查与入列**：带正文重新评价、复查过滤，通过后写入待读列表并记录首次入列时间。列表按发表时间排序（新的在上）：`order_key` 取 `iat`，但不晚于到达时间，发表者写一个将来的时间也顶不到最上面；同一批补拉进来的条目因此保持原有先后，和入选的轮次、先后无关（#797）。待读窗口默认 300 条，超出部分移出窗口，入列历史保留（A39）；窗口已满时，比窗口里留下的都旧的候选不入列（`not_selected`，理由 `older_than_window`），留在关注补看里。
 
 **分列表**（2026-11-29）：`reading` 按 `list` 分开，`feed` 是默认 Feed，上面的打分是它的内置规则；每个 AI Thread 一个 `th-…`。窗口 300 条只管 `feed`，每个 Thread 至多 500 条，同样按发表时间排序、超出删旧的，比留下的都旧的不收进。其他规则（§5.13）在每轮打分之后过一遍新候选。
+
+**Thread 条目的资源**（2026-12-25，#928）：Thread 入列不准备资源（一次回填可以收进几百条，逐条预取会占满网络和磁盘），`resources` 先记 `reachable`，按需分三步取得，都不改对象、不进默认 Feed：
+
+1. **列卡片**：主人的卡片（`reading.list`、`item.get`、`item.cards` 等）引用的文件在本 Station 没有记录时，从本 Zone 的 named store 读入描述，不访问网络。Spider 抓来的图片因此直接带 `file`。
+2. **读文件**：主人读 `/home/<user>/objects/<id>` 及其 `/content`、`/ref`、`/save`，本 Station 没有这个文件或目录的记录时，只有它被本 Station 持有的 Feed Object 引用，才从 named store 或该对象的来源（发表者、推送者、收录者）取回；没有被引用的仍是 404。好友的图片在第一次显示时才取，取到之前卡片没有 `file`（没有宽高）。其他读者仍只按授权判定（A32），不触发取回。
+3. **打开条目**：`reading.opened` 对还不全是 `local` 的条目做一次 §8.3 的准备，把结果（`local` / `reachable` / `unavailable`）写回；字节已不存在的在这时变成 `unavailable`。
 
 “不看”与过滤规则在读取时计算，改规则立即生效；修改过滤规则或标签修正后，被过滤的候选重新参与筛选（A56）。待读查询：`filter`（`all`/`following`/`images`/`videos`/`longform`/`news`）、`topicId`、`search`（在整个视图上搜索标题、正文、作者、原作者与被包裹内容）、`showFiltered`。
 
@@ -394,7 +401,7 @@ RSS/Atom 条目与网页形成**私人抓取**：owner 名义、无入口、仅�
   - `within_days`：1–365，缺省 30，按对象的 `iat`。
 - **`scan`**（`criterion` 至多 500 字）：还要求这条规则当前 `rev` 的扫描结论是命中，即有效标签 `scan:<rule id>`，落在 `scan_verdicts`。`when` 或 `scan` 变了 `rev` 加一，旧 `rev` 的结论删掉。
 - **何时匹配**：`run_selection` 每轮打分之后，对保留期内还没被规则看过的候选（`candidates.matched_at` 为空）过一遍全部规则；`rules.put`、`threads.create` 对 Inbox（未丢弃的候选，至多最新 2000 条）和所有列表里的对象回填；`scan.put` 写回命中后，对这些对象重新匹配带 `scan` 的规则。
-- **去处**：`feed` 的命中照默认 Feed 入列（准备资源、复查过滤），推荐理由 `{code: 'rule', text: <why>, refs: [{kind: 'rule', id, label}]}`。Thread 的命中直接写进它的列表，不准备资源（打开时准备），理由另带 `{kind: 'thread', id, label}`。两者都记 `reading.rule_id`、`reading.why`（扫描的一句话，或命中的关键词、来源名、标签）。规则不改候选的 `selection`，所以 Thread 的规则不影响默认 Feed 的收录。
+- **去处**：`feed` 的命中照默认 Feed 入列（准备资源、复查过滤），推荐理由 `{code: 'rule', text: <why>, refs: [{kind: 'rule', id, label}]}`。Thread 的命中直接写进它的列表，不准备资源（显示和打开时按需准备，§5.2），理由另带 `{kind: 'thread', id, label}`。两者都记 `reading.rule_id`、`reading.why`（扫描的一句话，或命中的关键词、来源名、标签）。规则不改候选的 `selection`，所以 Thread 的规则不影响默认 Feed 的收录。
 - `rules.test`：现在满足 `when`、且没有被扫描判为不符的对象，等扫描的带 `pending: true`，至多 50 条；`total` 是总数，`need_scan` 是其中等扫描的。只有规则 id 已存在且条件没变时才计已有结论。不写任何东西。
 - `rules.delete`：已收进列表的不动，它的扫描结论删掉。
 - **AI Thread** 存在 `user_settings.threads`（至多 50 个）：`{id: 'th-…', name, query, created_at, updated_at, follow}`，`follow` 为 `null` 表示没交给 Agent。
@@ -539,7 +546,7 @@ Desktop 前端：`pnpm exec playwright test tests/e2e/pages/homestation.spec.ts`
 | `reading.rs` | 媒体按 ObjId 准备与校验、发布幂等、AI 标签过滤与修正、搜索、不看（A02、A06、A35、A41、A44、A51–A53、A56）；关注补看（A37–A39）；收录者冷启动（A18）；变化读取与压缩重同步（A67、A68） |
 | `services.rs` | 评价服务的身份 / 文件 / 路径 / InnerPath 目标、复用与刷新、异步任务、共享（A57–A62）；修正作用域（A64、A65）；消费证明（A19、A20）；权限边界（A25、A43） |
 | `sources.rs` | 离线接收方与重试（A13、A33）；Spider、私人抓取、快照与分享（A03、A45、A72），`sources.items` 按 HomeStation 来源列出（快照原位替换卡片）；好友派生关注（A34、A36）；没有 HomeStation 的好友不关注、不投递 |
-| `threads.rs` | Agent 代主人调用（别人的 Agent、只读 Agent、白名单外的方法、主人不受影响）；`capture.put` 去重与 `base_on` 更正（列表里原位替换、不重复、关系与事件成员转到新版本）；Thread 的规则不改默认 Feed、删 Thread 不影响 `feed`、负例、`feed` 规则与回填；规则改 `rev` 后旧结论作废；没有模型时的向导与推荐话题；Agent 代主人 `threads.draft` / `threads.create`（`by: agent`）/ `threads.set_follow`：替换保留 `since`、`patch` 合并、各种形状被拒、停止后 `patch` 回 `notFollowed`、`threads.update` / `delete` / `remove_item` 仍不开放；`inbox.search` 的分词、新的在前、`since`、`limit`、收进列表后不再出现；带 `topic:<id>` 标签的 `capture.put` 被 `tags_any` 规则收进 Thread；`reading.list` 的 `admitted_at` / `opened_at` / `since` 与 `reading.opened`；`sources.items` 按 Spider 来源列出 Inbox 与各列表里的对象（新的在前、翻页、所在列表、来源名、更正只列新版本、别的来源与未知来源、错误码、不给 Agent） |
+| `threads.rs` | Agent 代主人调用（别人的 Agent、只读 Agent、白名单外的方法、主人不受影响）；`capture.put` 去重与 `base_on` 更正（列表里原位替换、不重复、关系与事件成员转到新版本）；Thread 的规则不改默认 Feed、删 Thread 不影响 `feed`、负例、`feed` 规则与回填；只进 Thread 的图片（本 Zone 的、好友的、字节已不在的）在列出、读取、打开时的描述与资源状态，未被引用的文件和其他读者仍是 404（#928）；规则改 `rev` 后旧结论作废；没有模型时的向导与推荐话题；Agent 代主人 `threads.draft` / `threads.create`（`by: agent`）/ `threads.set_follow`：替换保留 `since`、`patch` 合并、各种形状被拒、停止后 `patch` 回 `notFollowed`、`threads.update` / `delete` / `remove_item` 仍不开放；`inbox.search` 的分词、新的在前、`since`、`limit`、收进列表后不再出现；带 `topic:<id>` 标签的 `capture.put` 被 `tags_any` 规则收进 Thread；`reading.list` 的 `admitted_at` / `opened_at` / `since` 与 `reading.opened`；`sources.items` 按 Spider 来源列出 Inbox 与各列表里的对象（新的在前、翻页、所在列表、来源名、更正只列新版本、别的来源与未知来源、错误码、不给 Agent） |
 | `object_import.rs` | 上传在 `scratch` 的绑定即持有证明（缺失、绑的是别的对象都拒绝）；发表把版本绑进 `entries`、附件绑进 `published`，编辑后两个版本都在，撤回全部解绑；目录 / ChunkList / 空文件按受众可读；别人的动态预取进 `following-entries` / `following` 并带 `origin`，离开待读且取消稍后再看后解绑 |
 | `compose.rs` | 编辑的完整输入与不公开历史、版本列表（读者持有的与作者提供的）；草稿的绑定、定时发布（循环与 `admin.run drafts`）、延后标记、失败通知；@ 提及在受众内投递、不扩大受众、准入陌生人、列表与只通知一次；自己的发表进待读（不计未读、不被过滤、分页）；撤回后删除副本而编辑不删；长文 `cydir` 的正文与插图（本人、读者、门户）；链接预览封面、封面优先级、标签按维度限数、状态、许可同意 |
 | `zone.rs` | 一个 Zone 的多个用户：Zone 索引与 DID 查询、同 Zone 互相关注与 Push / Pull、按读者的受众、状态隔离、其他 Zone 关注本 Zone 用户与 Zone 托管签名、伪造主页路径被拒（A75、A76）；汇总列表的写权限、公开限制、展示与变化读取、门户方法匿名可用、汇总列表媒体（A77、A78） |
@@ -563,7 +570,7 @@ Desktop 前端：`pnpm exec playwright test tests/e2e/pages/homestation.spec.ts`
 | 门户 | Desktop 路由 `/homestation/<user>`、`/homestation/<user>/<key>`、`/homestation/~zone`，短域名 `/` 为默认发表流（§5.7）；门户只读，登录访客可以关注；评论只显示作者视图 |
 | 多级回复、按版本撤回、越过包裹层评论 | 未实现（§21 待定） |
 | 模型评价 | 已接 AICC，但没有自动化测试；默认关闭 |
-| AI Thread | Thread 列表不预先准备资源（打开时准备）；回填只看 Inbox 最新 2000 条和各列表；推荐向导的模型调用没有自动化测试，只测了没有模型的退路；扫描要主人有 Agent，没有时只按关键词 |
+| AI Thread | Thread 列表不预先准备资源（§5.2）：好友的图片第一次显示前没有宽高，`resources` 到打开时才准确；读不到时不区分“字节不存在”和“来源不让读”；回填只看 Inbox 最新 2000 条和各列表；推荐向导的模型调用没有自动化测试，只测了没有模型的退路；扫描要主人有 Agent，没有时只按关键词 |
 | 收录者 | 只提供评论视图与最近公开发表；没有检索接口与运营策略 |
 | 内联上限、受众枚举、游标与分页编码、压缩策略 | 按本文的实现选择，宣布稳定前可调整 |
 | DV | 2026-10-09 在 test.buckyos.io 验证通过（v0.2 多用户版）：服务为 Zone 的 3 个用户（devtest、alice、bob）各开一个 HomeStation；alice、bob 的好友派生关注经本机监听投递到 devtest 并被接受，devtest 经同一路径 Pull alice、bob 无错误；Zone 索引与 DID 查询、`/home/<user>/*`、Zone 汇总列表、匿名 `portal.*`、发表 / 编辑 / 点赞 / 评论 / 撤回、NDM 上传与读取、评价服务；Desktop 发布并同步到 Zone 主页，匿名访问 `/homestation/~zone`、`/homestation/devtest`、条目链接，`www.test.buckyos.io/` 与 `homestation.test.buckyos.io/` 打开默认发表流（scheduler 已生成 `homestation` 主机路由）。未验证：跨 Zone（对方验证 Zone 托管签名、向其他 Zone 投递与 Pull），DV 环境里没有可达的第二个 Zone |
