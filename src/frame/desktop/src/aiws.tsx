@@ -10,6 +10,7 @@ import './index.css'
 import { aiwsText, loadAiwsLocale } from './app/aiworkspace/i18n'
 import { FollowUserPreferences } from './app/aiworkspace/standalone/FollowUserPreferences'
 import { StandalonePage } from './app/aiworkspace/standalone/StandalonePage'
+import { LoadBoundary } from './components/LoadBoundary'
 import { defaultLocaleFromBrowser, I18nProvider } from './i18n/provider'
 import { matchSupportedLocale } from './models/ui'
 import { setPresentationViewer } from './presentation/zone'
@@ -67,7 +68,9 @@ async function bootstrap() {
       <PrototypeThemeProvider initialMode={preferences?.theme}>
         <I18nProvider initialLocale={locale}>
           {identity.kind === 'account' && <FollowUserPreferences startup={preferences} />}
-          <StandalonePage />
+          <LoadBoundary frame={(failure) => <main className="h-dvh bg-[color:var(--cp-bg)]">{failure}</main>}>
+            <StandalonePage />
+          </LoadBoundary>
         </I18nProvider>
       </PrototypeThemeProvider>
     </StrictMode>,

@@ -14,6 +14,7 @@ import type {
   WindowAppearancePreferences,
 } from '../../models/ui'
 import { AppContentRenderer } from '../../app/registry'
+import { LoadBoundary } from '../../components/LoadBoundary'
 import { WindowAppPath } from './WindowAppPath'
 import { MobileWindowScope } from './MobileNavContext'
 import { DesktopWindowContainer, type MobileWindowPresentation } from './DesktopWindowContainer'
@@ -282,18 +283,20 @@ const DesktopWindowSlot = memo(function DesktopWindowSlot({
       windowAppearance={windowAppearance}
     >
       <WindowAppPath windowId={windowId} launchId={windowItem.launch?.requestId}>
-        <AppContentRenderer
-          activityLog={activityLog}
-          app={windowItem.app}
-          windowId={windowId}
-          launch={windowItem.launch}
-          layoutState={layoutState}
-          locale={locale}
-          onSaveSettings={onSaveSettings}
-          runtimeContainer={runtimeContainer}
-          themeMode={themeMode}
-          windowAppearance={windowAppearance}
-        />
+        <LoadBoundary renew={windowItem.app.loader?.renew}>
+          <AppContentRenderer
+            activityLog={activityLog}
+            app={windowItem.app}
+            windowId={windowId}
+            launch={windowItem.launch}
+            layoutState={layoutState}
+            locale={locale}
+            onSaveSettings={onSaveSettings}
+            runtimeContainer={runtimeContainer}
+            themeMode={themeMode}
+            windowAppearance={windowAppearance}
+          />
+        </LoadBoundary>
       </WindowAppPath>
     </DesktopWindowContainer>
     </MobileWindowScope>

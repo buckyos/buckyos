@@ -1,4 +1,7 @@
 const messages = {
+  "loadFailure.failed": ["This could not be shown. Check your connection, then try again or reload the page.", "无法显示此内容。请检查网络，然后重试或重新加载页面。"],
+  "loadFailure.reload": ["Reload page", "重新加载页面"],
+  "loadFailure.updated": ["BuckyOS has been updated, but this page still runs the previous version. Reload the page.", "BuckyOS 已更新，当前页面还是旧版本。请重新加载页面。"],
   "shell.bootstrapFailed": ["BuckyOS failed to start", "BuckyOS 启动失败"],
   "aiCenter.playground.signInToUpload": ["Sign in to upload a resource", "请登录后上传资源"],
   "aiCenter.quota.warningSummary": ["{{near}} near the limit, {{exhausted}} exhausted", "{{near}} 项接近上限，{{exhausted}} 项已用尽"],

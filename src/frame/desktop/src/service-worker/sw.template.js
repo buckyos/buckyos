@@ -8,16 +8,21 @@
  * What it does, and nothing else:
  *   - install: download every built file into one versioned cache (all or nothing);
  *   - a navigation to the Desktop entry or to an app route that works offline (`workspace/…`): network
- *     first (so a new deployment is picked up at once), the cached index.html when the network is not there;
+ *     first and always revalidated (so a new deployment is picked up at once, also when the browser goes back to
+ *     or restores a page, which it would otherwise take from its HTTP cache however old), the cached index.html
+ *     when the network is not there;
  *     on a Workspace's own origin (`aiws-<id>.<zone>`, where the same build's aiws.html is the whole site) every
  *     navigation is such an entry and the cached aiws.html stands in;
  *   - a built file: cache first;
+ *   - another build's file under assets/, asked for by a page of the build before this one: from that build's cache;
  *   - everything else (kRPC, uploads, other paths, other origins, non-GET) is not touched.
  * It never stores user data: the offline replica lives in OPFS, managed by the app.
  *
  * Update: file names are content-hashed and the version is a hash of all files, so a new build is a
  * new cache. The new worker installs in the background and takes over when the old pages are gone,
- * or at once when a page posts { type: 'SKIP_WAITING' }. Old caches are deleted on activation. */
+ * or at once when a page posts { type: 'SKIP_WAITING' }. A page this worker takes over can still be one of the
+ * build before (one reloaded past the cache has no worker, so nothing makes the new one wait): what only that build
+ * has under assets/ stays until the next activation, the rest and older caches are deleted (#946). */
 
 const VERSION = '__SW_VERSION__'
 const PRECACHE = __SW_PRECACHE__
@@ -27,6 +32,7 @@ const SCOPE = new URL(self.registration.scope)
 const WORKSPACE_HOST = /^aiws-[a-z0-9]+\./.test(SCOPE.hostname)
 const ENTRY = WORKSPACE_HOST ? 'aiws.html' : 'index.html'
 const INDEX = new URL(ENTRY, SCOPE).href
+const BUILT = new URL('assets/', SCOPE).pathname
 const ASSETS = new Map(PRECACHE.map((path) => [new URL(path, SCOPE).href, path]))
 const NAVIGATION_TIMEOUT_MS = 4000
 const OFFLINE_ROUTES = ['workspace']
@@ -57,13 +63,33 @@ async function precache() {
   await Promise.all(Array.from({ length: 6 }, worker))
 }
 
+/** The caches of other builds, in the order they were created. */
+async function otherBuilds() {
+  return (await caches.keys()).filter((name) => name.startsWith(PREFIX) && name !== CACHE)
+}
+
 self.addEventListener('install', (event) => {
-  event.waitUntil(precache())
+  event.waitUntil((async () => {
+    const known = await caches.has(CACHE)
+    try {
+      await precache()
+    } catch (error) {
+      // half a build is not the one before the next: it must not take that one's place
+      if (!known) await caches.delete(CACHE)
+      throw error
+    }
+  })())
 })
 
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
-    for (const name of await caches.keys()) if (name.startsWith(PREFIX) && name !== CACHE) await caches.delete(name)
+    const others = await otherBuilds()
+    const previous = others.pop()
+    for (const name of others) await caches.delete(name)
+    if (previous) {
+      const cache = await caches.open(previous)
+      for (const { url } of await cache.keys()) if (ASSETS.has(url) || !new URL(url).pathname.startsWith(BUILT)) await cache.delete(url)
+    }
     await self.clients.claim()
   })())
 })
@@ -103,7 +129,7 @@ async function navigation(request) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), NAVIGATION_TIMEOUT_MS)
   try {
-    const response = await fetch(request, { signal: controller.signal })
+    const response = await fetch(new Request(request, { cache: 'no-cache' }), { signal: controller.signal })
     // a gateway error page is not the application: fall back to the cached entry
     if (response.status < 500) return response
   } catch (error) {
@@ -122,9 +148,10 @@ async function navigation(request) {
 }
 
 async function asset(url, request) {
-  const cache = await caches.open(CACHE)
-  const cached = await cache.match(url)
-  if (cached) return cached
+  for (const name of ASSETS.has(url) ? [CACHE] : await otherBuilds()) {
+    const cached = await (await caches.open(name)).match(url)
+    if (cached) return cached
+  }
   try {
     return await fetch(request)
   } catch (error) {
@@ -142,5 +169,5 @@ self.addEventListener('fetch', (event) => {
     return
   }
   const key = url.origin + url.pathname
-  if (ASSETS.has(key)) event.respondWith(asset(key, request))
+  if (ASSETS.has(key) || url.pathname.startsWith(BUILT)) event.respondWith(asset(key, request))
 })

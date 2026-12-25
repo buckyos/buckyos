@@ -31,6 +31,7 @@ import { useThemeColor } from '../../presentation/themeColor'
 import { useThemeMode } from '../../theme/provider'
 import { OpenWithHost } from '../content/OpenWithSheet'
 import { AiwsImportHost } from '../../components/AiwsImportHost'
+import { LoadBoundary } from '../../components/LoadBoundary'
 import { pathOfLaunch } from '../launchPath'
 import { AppPathContext } from '../pathContext'
 import { PREVIEW_APP_ID } from '../preview/types'
@@ -187,19 +188,21 @@ export function SystemAppContent({ appId, windowId, launch, onClose }: { appId: 
     desktopUIStore.applySettings(values, { setLocale, setThemeMode, viewportSize: { width: window.innerWidth, height: window.innerHeight } })
   if (!app || !snap.layoutState) return null
   return (
-    <AppContentRenderer
-      activityLog={snap.runtime.activityLog}
-      app={app}
-      windowId={windowId}
-      launch={launch}
-      layoutState={snap.layoutState}
-      locale={locale}
-      onSaveSettings={saveSettings}
-      runtimeContainer={runtimeContainer}
-      themeMode={themeMode}
-      windowAppearance={windowAppearance}
-      onClose={onClose}
-    />
+    <LoadBoundary renew={app.loader?.renew} onClose={onClose}>
+      <AppContentRenderer
+        activityLog={snap.runtime.activityLog}
+        app={app}
+        windowId={windowId}
+        launch={launch}
+        layoutState={snap.layoutState}
+        locale={locale}
+        onSaveSettings={saveSettings}
+        runtimeContainer={runtimeContainer}
+        themeMode={themeMode}
+        windowAppearance={windowAppearance}
+        onClose={onClose}
+      />
+    </LoadBoundary>
   )
 }
 

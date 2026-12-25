@@ -24,7 +24,8 @@ export interface AppContentLoaderProps {
   onClose?: () => void
 }
 
-export type AppContentLoader = ComponentType<AppContentLoaderProps>
+/** `renew` asks for the panel's module again after it did not load. */
+export type AppContentLoader = ComponentType<AppContentLoaderProps> & { renew?: () => void }
 
 export interface DesktopAppItem extends AppDefinition {
   loader?: AppContentLoader

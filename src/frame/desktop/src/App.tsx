@@ -1,7 +1,8 @@
 import { lazy, Suspense, useSyncExternalStore, type ReactNode } from 'react'
-import { Navigate, RouterProvider, createBrowserRouter } from 'react-router-dom'
+import { Navigate, RouterProvider, createBrowserRouter, type RouteObject } from 'react-router-dom'
 import { SWRConfig, type SWRConfiguration } from 'swr'
 import { onZoneRecovered } from './api/zone_link'
+import { LoadFailure } from './components/LoadBoundary'
 import { DesktopBackground } from './desktop/DesktopBackground'
 import {
   DesktopBackgroundProvider,
@@ -94,7 +95,7 @@ function AppRoute({ children }: { children: ReactNode }) {
   )
 }
 
-const router = createBrowserRouter([
+const routes: RouteObject[] = [
   {
     path: '/',
     // `www.<zone>/` and `homestation.<zone>/` open the zone's default HomeStation feed.
@@ -225,7 +226,12 @@ const router = createBrowserRouter([
     path: '*',
     element: <Navigate to="/" replace />,
   },
-])
+]
+
+const router = createBrowserRouter([{
+  errorElement: <main className="h-dvh bg-[color:var(--cp-bg)]"><LoadFailure /></main>,
+  children: routes,
+}])
 
 /** Every page shows the Zone's name and icon in the browser tab. */
 function ZoneBrand() {

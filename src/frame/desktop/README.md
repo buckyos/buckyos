@@ -19,6 +19,18 @@ pnpm run build
 
 真实 Zone 开发代理由 [vite.config.ts](vite.config.ts) 的 `VITE_ZONE_PROXY`、`VITE_ZONE_HOST` 和 `VITE_ZONE_PROXY_IP` 控制，需关闭 Mock runtime。AI Workspace 的独立后台使用自己的 `AIWS_BACKEND` 与显式 dev override，详见 [AI Workspace README](src/app/aiworkspace/README.md)。HomeStation 的独立后台使用 `HS_BACKEND`。
 
+## 升级后仍开着的旧页面
+
+各面板按需加载，分块文件名带构建指纹，升级后旧文件不再存在。旧页面第一次打开某个面板时，按以下顺序处理：
+
+1. **Service Worker**（[sw.template.js](src/service-worker/sw.template.js)）先从自己的缓存取分块。新版接管后，上一版独有的 `assets/` 文件保留到再下一次接管。首页每次导航都向服务器确认，后退或恢复标签页也不例外。
+2. **控制面板的静态服务**对缺失的 `.js`、`.mjs`、`.css`、`.wasm` 返回 404，不返回首页。页面路由仍回到 `index.html`。
+3. **[LoadBoundary](src/components/LoadBoundary.tsx)** 把加载失败和渲染异常留在出错的窗口里，其他窗口不受影响。服务器上已是另一版时提示重新加载页面，重新加载前会询问各窗口能否关闭；否则可以重试。`src/App.tsx` 的路由和 `src/aiws.tsx` 用同一个界面兜底。
+
+窗口之外按需加载的组件（如 [AiwsImportHost](src/components/AiwsImportHost.tsx)）要自己套 `LoadBoundary`，并用 [renewableLazy](src/components/renewableLazy.ts) 代替 `lazy`：React 会一直记住第一次失败，后者无法重试。
+
+回归用例是 `tests/e2e/pages/service-worker.spec.ts` 和 `tests/e2e/pages/load-failure.spec.ts`。
+
 ## 手机上的标题行与底部 Tab
 
 手机（壳的 `formFactor === 'mobile'`，即 `max-width: 768px`）上一屏只有一条标题行，由宿主画：浏览器里是 Desktop 的移动壳（`src/desktop/MobileAppHeader.tsx`，窗口和电脑上一样由 `DesktopWindowLayer` / `DesktopWindowContainer` 承载，只是全屏呈现，独立页用 `StandalonePage`），BuckyOS 客户端里是它的移动容器。规格与决定见 [移动版 App Frame TODO](../../../proposals/mobile-app-frame/TODO.md) §2–§4。App 不在自己的内容里画顶部标题条或工具条，而用下面的接口把内容交给宿主；这是进程内 App 接入手机标题行的唯一方式（iframe 与第三方 App 用 `buckyos/app-frame` 的 `setHeader`，见 websdk `SDK.md`“移动端的 Header”）。

@@ -331,10 +331,12 @@ text typed offline survives as pending rows (there is no separate `richtext_work
 directory, so the control-panel directory handler needs no extra headers). It precaches every built
 file into a cache named by a hash of the build, serves the entry — the Desktop root and `/workspace`, and on a
 workspace's own origin (`aiws-<id>.<zone>`) every navigation, with aiws.html — network-first with the cached entry as fallback, built files
-cache-first, and touches nothing else. The build's `base` is `/` (absolute asset URLs), so the entry
+cache-first, and touches nothing else. The entry is revalidated on every navigation, also when the browser goes
+back to it or restores it. The build's `base` is `/` (absolute asset URLs), so the entry
 works under a two-level path. A new build installs in the background
-and takes over when the old pages are closed (or on "现在更新并重新载入"); old caches are deleted on
-activation. If the entry or any built file is missing at an offline start, the worker answers with a
+and takes over when the old pages are closed; a page reloaded past the cache has no worker and is taken over at once,
+so what only the previous build has under `assets/` stays until the next activation, and the rest is deleted.
+If the entry or any built file is missing at an offline start, the worker answers with a
 page that says so instead of starting a broken application. The Vite dev server registers no service
 worker; the app then says that only already open windows keep working.
 

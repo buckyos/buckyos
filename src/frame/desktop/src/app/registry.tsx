@@ -9,6 +9,7 @@ import type { AppContentLoader, AppContentLoaderProps, DesktopAppItem } from './
 import { desktopCatalogIdForLogicalApp } from './backend-apps'
 import { UnsupportedAppPanel } from './unsupported/UnsupportedAppPanel'
 import { LoadingOrb } from '../components/LoadingOrb'
+import { renewableLazy } from '../components/renewableLazy'
 import { registerAgentSessionEntry } from './messagehub/agentpanel/entries'
 
 // Every app panel is code-split: the desktop shell only needs the loader
@@ -19,7 +20,7 @@ function lazyPanel<TModule>(
   load: () => Promise<TModule>,
   pick: (module: TModule) => ComponentType<AppContentLoaderProps>,
 ): AppContentLoader {
-  return lazy(() => load().then((module) => ({ default: pick(module) })))
+  return renewableLazy(() => load().then((module) => ({ default: pick(module) })))
 }
 
 const SystestAppPanel = lazyPanel(
