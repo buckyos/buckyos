@@ -400,6 +400,8 @@ pub struct ServiceSpecConfig {
     #[serde(default, deserialize_with = "crate::rdb_mgr::deserialize_stored_rdb_instances")]
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     pub rdb_instances: HashMap<String, RdbInstanceConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rdb_upgrade: Option<crate::AppUpgradePlan>,
     /// Declared object buckets; nfs-server creates them lazily from this spec.
     #[serde(default)]
     #[serde(skip_serializing_if = "HashMap::is_empty")]
@@ -438,6 +440,7 @@ impl Default for ServiceSpecConfig {
             start_param: None,
             res_pool_id: default_res_pool_id(),
             rdb_instances: HashMap::new(),
+            rdb_upgrade: None,
             buckets: HashMap::new(),
             storage_quota_mib: None,
             instance_volume: InstanceVolumeConfig::default(),
@@ -591,7 +594,7 @@ impl AppServiceSpec {
             }
         }
         Ok(NodeExecutionSpec {
-            schema_version: NODE_EXECUTION_SPEC_SCHEMA_VERSION,
+            schema_version: if self.spec_config.rdb_upgrade.is_some() { 2 } else { NODE_EXECUTION_SPEC_SCHEMA_VERSION },
             app_instance_id: self.app_instance_id.clone(),
             app_did: self.app_did.clone(),
             app_doc_object_id: self.deployment.app_doc_object_id.clone(),

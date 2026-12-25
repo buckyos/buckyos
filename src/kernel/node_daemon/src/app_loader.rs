@@ -166,6 +166,31 @@ pub(crate) fn validate_app_launch_config(
     Ok(())
 }
 
+pub(crate) fn validate_app_rdb_config(
+    config: &AppServiceInstanceConfig,
+    current_spec: &AppServiceSpec,
+    node_name: &str,
+) -> Result<()> {
+    if current_spec.spec_config.rdb_upgrade.as_ref().is_some_and(|plan| {
+        plan.previous_deployment.as_ref() == Some(&config.deployment)
+            && current_spec.deployment != config.deployment
+            && current_spec.app_instance_id == config.node_execution_spec.app_instance_id
+            && config.node_id == node_name
+            && config.target_state == ServiceInstanceState::Started
+            && current_spec.is_runtime_enabled()
+    }) {
+        let state = buckyos_api::read_app_upgrade_status(
+            &get_buckyos_root_dir(), &current_spec.app_instance_id,
+        );
+        if matches!(state, Ok(None)) || state.is_ok_and(|value| value.is_some_and(|status| {
+            status.phase != "preparing" && status.active_deployment.as_ref() == Some(&config.deployment)
+        })) {
+            return Ok(());
+        }
+    }
+    validate_app_launch_config(config, current_spec, node_name)
+}
+
 fn new_instance_epoch() -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -605,7 +630,13 @@ impl AppLoader {
             )),
         };
         if result.is_err() {
-            self.revoke_rdb().await;
+            if let LoaderConfig::Service(config) = &self.config {
+                if config.node_execution_spec.service_spec_config.rdb_upgrade.is_none()
+                    || crate::app_rdb::registered(config).await
+                {
+                    self.revoke_rdb().await;
+                }
+            }
         }
         result
     }
@@ -648,8 +679,13 @@ impl AppLoader {
     pub(crate) async fn observe_deployment(&self) -> Result<AppDeploymentObservation> {
         let mut observation = self.observe_process().await?;
         if let LoaderConfig::Service(config) = &self.config {
+            let upgrade = config.node_execution_spec.service_spec_config.rdb_upgrade.is_some();
             if observation.state != ServiceInstanceState::Started {
-                self.revoke_rdb().await;
+                if !upgrade || config.target_state != ServiceInstanceState::Started
+                    || crate::app_rdb::registered(config).await
+                {
+                    self.revoke_rdb().await;
+                }
             } else if config.target_state == ServiceInstanceState::Started
                 && !self.install_config().rdb_instances.is_empty()
                 && matches!(
@@ -660,6 +696,26 @@ impl AppLoader {
             {
                 observation.state = ServiceInstanceState::Stopped;
                 observation.health = DeploymentHealth::Unknown;
+            } else if upgrade {
+                let status = buckyos_api::read_app_upgrade_status(
+                    &get_buckyos_root_dir(), &config.node_execution_spec.app_instance_id,
+                );
+                match status {
+                    Ok(Some(s)) if s.active_deployment.as_ref() == Some(&config.deployment)
+                        && s.phase != "preparing" => {}
+                    Ok(Some(s)) if s.phase == "preparing" && s.target_deployment == config.deployment => {
+                        observation.health = DeploymentHealth::Unknown;
+                        observation.deployment_error = None;
+                    }
+                    _ => {
+                        observation.health = DeploymentHealth::Unhealthy;
+                        observation.deployment_error = Some(DeploymentError {
+                            code: "upgrade_inactive".into(),
+                            message: "No verified RDB activation for this deployment".into(),
+                            detail: None,
+                        });
+                    }
+                }
             }
         }
         Ok(observation)
@@ -1091,6 +1147,16 @@ impl AppLoader {
 
     fn resolve_runtime(&self) -> Result<RuntimeType> {
         let app_type = self.effective_app_type();
+        if self.install_config().rdb_upgrade.is_some()
+            && (app_type != AppType::AppService
+                || self.script_pkg_id().is_none()
+                || self.agent_pkg_id().is_some()
+                || self.docker_image_desc().is_some())
+        {
+            return Err(ControlRuntItemErrors::NotSupport(
+                "Managed RDB upgrades require a script Worker".into(),
+            ));
+        }
         if app_type == AppType::Model {
             return Ok(RuntimeType::Model);
         }

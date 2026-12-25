@@ -858,3 +858,176 @@ fn confirmed_commit_stops_offering_cancellation() {
         assert!(!snapshot.available_actions.contains(&InstallUserAction::Retry));
     }
 }
+
+fn migration_plan() -> InstallPlan {
+    let mut plan = fixture::plan();
+    let source = AppRdbCopy {
+        name: "library".into(),
+        partition: RdbPartition::UserData,
+        version: 1,
+        copy_id: "a".repeat(64),
+    };
+    plan.service_spec_config.rdb_upgrade = Some(AppUpgradePlan {
+        schema_version: 1,
+        declaration: None,
+        previous_deployment: None,
+        previous_version: Some("1.0.0".into()),
+        inherited_task: Some(AppUpgradeHandover {
+            task_id: "old-task".into(),
+            progress: serde_json::json!({"done": 400}),
+            steps: vec![],
+        }),
+        target_version: "2.0.0".into(),
+        reason: "upgrade".into(),
+        resources: vec![AppUpgradeResourcePlan {
+            name: source.name.clone(),
+            partition: source.partition,
+            target: 2,
+            current: Some(source.clone()),
+            sources: vec![source],
+            steps: vec![AppRdbStep {
+                id: "split".into(),
+                from: 1,
+                to: 2,
+                digest: format!("sha256:{}", "b".repeat(64)),
+            }],
+            legacy_connection: None,
+        }],
+        required_bytes: 100,
+        available_bytes: 200,
+    });
+    plan.plan_fingerprint = plan.expected_fingerprint();
+    plan
+}
+
+#[test]
+fn rdb_preflight_checks_the_selected_script_and_the_previous_worker() {
+    let root = std::env::temp_dir().join(format!("rdb-inspect-{}", std::process::id()));
+    let mut plan = fixture::plan();
+    let script = plan.app_doc.pkg_list.web.clone().unwrap();
+    let selected = SelectedPackage {
+        sub_pkg_name: "script".into(),
+        pkg_id: script.get_pkg_id_with_objid().unwrap(),
+        package_meta_id: script.pkg_objid.clone(),
+        docker_image_name: None,
+        docker_image_digest: None,
+        required: true,
+    };
+    plan.app_doc.schema_version = 2;
+    plan.app_doc.app_type = AppType::AppService;
+    plan.app_doc.selector_type = SelectorType::Single;
+    plan.app_doc.pkg_list.script = Some(script.clone());
+    plan.app_doc.pkg_list.amd64_docker_image = Some(script);
+    let instance = RdbInstanceDecl {
+        backend: RdbBackend::Sqlite,
+        version: None,
+        schema: None,
+        connection: None,
+        partitions: None,
+    };
+    plan.service_spec_config
+        .rdb_instances
+        .insert("library".into(), instance.to_config());
+    plan.app_doc
+        .service_config_tips
+        .rdb_instances
+        .insert("library".into(), instance);
+    plan.app_doc.service_config_tips.rdb_upgrade = Some(AppRdbUpgrade {
+        mode: AppUpgradeMode::Offline,
+        resources: vec![AppRdbUpgradeResource {
+            name: "library".into(),
+            partition: RdbPartition::UserData,
+            target: 1,
+            readable: vec![1],
+            steps: vec![],
+        }],
+    });
+    assert!(plan.inspect_rdb_upgrade(&root, None).is_err());
+    plan.selected_packages.push(selected.clone());
+    for extra in ["script", "agent", "amd64_docker_image"] {
+        plan.selected_packages.push(SelectedPackage {
+            sub_pkg_name: extra.into(),
+            ..selected.clone()
+        });
+        assert!(plan.inspect_rdb_upgrade(&root, None).is_err());
+        plan.selected_packages.pop();
+    }
+    plan.selected_packages.push(SelectedPackage {
+        sub_pkg_name: "web".into(),
+        ..selected.clone()
+    });
+    plan.selected_packages[1].docker_image_name = Some("other".into());
+    assert!(plan.inspect_rdb_upgrade(&root, None).is_err());
+    plan.selected_packages[1].docker_image_name = None;
+    assert!(plan.inspect_rdb_upgrade(&root, None).unwrap().is_some());
+    let (old, _) = fixture::installation(&fixture::plan(), 1);
+    let error = plan.inspect_rdb_upgrade(&root, Some(&old)).unwrap_err();
+    assert!(error.contains("Previous application data"), "{error}");
+    assert!(!root.exists());
+}
+
+#[test]
+fn rdb_approval_binds_physical_copies_and_steps_while_writes_change_the_estimate() {
+    let approved = migration_plan();
+    let mut growing = approved.clone();
+    let upgrade = growing.service_spec_config.rdb_upgrade.as_mut().unwrap();
+    upgrade.available_bytes -= 10;
+    upgrade.required_bytes += 10;
+    upgrade.inherited_task.as_mut().unwrap().progress = serde_json::json!({"done": 401});
+    approved.verify_rdb_upgrade(Some(upgrade)).unwrap();
+    assert!(growing.fingerprint_is_valid());
+    assert!(approved.same_execution(&growing));
+    growing.install_params.auto_start = !growing.install_params.auto_start;
+    assert_eq!(approved.plan_fingerprint, growing.plan_fingerprint);
+    assert!(!approved.same_execution(&growing));
+    assert!(approved.verify_rdb_upgrade(None).is_err());
+    for change_copy in [true, false] {
+        let mut changed = approved.clone();
+        let current = changed.service_spec_config.rdb_upgrade.as_mut().unwrap();
+        if change_copy {
+            current.resources[0].sources[0].copy_id = "c".repeat(64);
+        } else {
+            current.resources[0].steps[0].digest = format!("sha256:{}", "d".repeat(64));
+        }
+        assert!(approved.verify_rdb_upgrade(Some(current)).is_err());
+        assert!(!changed.fingerprint_is_valid());
+        assert!(!approved.same_execution(&changed));
+    }
+}
+
+#[tokio::test]
+async fn rdb_node_config_publication_waits_for_activation_without_resubmitting() {
+    let scheduler = Arc::new(SchedulerState::default());
+    let plan = migration_plan();
+    let mut record = InstallPlanExecutionRecord::new(plan.clone());
+    record.state = InstallPlanExecutionState::Scheduled;
+    record.commit_point = InstallPlanCommitPoint::NodeConfigPublished;
+    *scheduler.record.lock().unwrap() = Some(record.clone());
+    for stage in [
+        InstallStage::Prepare,
+        InstallStage::Deploy,
+        InstallStage::Activate,
+    ] {
+        assert_eq!(
+            reconcile_execution(&client(&scheduler), &plan, stage, false)
+                .await
+                .unwrap(),
+            record
+        );
+    }
+    assert_eq!(scheduler.retries.load(Ordering::SeqCst), 0);
+    record.state = InstallPlanExecutionState::Failed;
+    record.error = Some(stage_error(
+        InstallStage::Deploy,
+        InstallErrorCode::ActivationFailed,
+        false,
+        "migration verification failed",
+    ));
+    *scheduler.record.lock().unwrap() = Some(record);
+    let error = reconcile_execution(&client(&scheduler), &plan, InstallStage::Activate, false)
+        .await
+        .unwrap_err();
+    assert!(!error.retryable);
+    assert_eq!(error.code, InstallErrorCode::ActivationFailed);
+    assert_eq!(scheduler.retries.load(Ordering::SeqCst), 0);
+}

@@ -43,7 +43,8 @@ function runtimeFromStatus(summary: AppSummary, snapshot?: AppInstallationStatus
   const required = Math.max(1, snapshot.desired_instance_count)
   const stopped = !snapshot.desired_spec.enable || snapshot.desired_spec.state === 'stopped'
   let status: AppServiceStatus = 'unknown'
-  if (!stopped && ready.length >= required) status = 'running'
+  const activated = !snapshot.desired_spec.spec_config?.rdb_upgrade || sameDeployment(snapshot.rdb_upgrade?.activeDeployment, snapshot.desired_deployment)
+  if (!stopped && activated && ready.length >= required) status = 'running'
   else if (observations.some(e => e.deployment_error) || reports.some(e => e.health === 'unhealthy')) status = 'error'
   else if (stopped && reports.length >= required && reports.every(e => ['stopped', 'notexist', 'exited'].includes(e.state))) status = 'stopped'
   else if (stopped && reports.some(e => e.state === 'started')) status = 'stopping'

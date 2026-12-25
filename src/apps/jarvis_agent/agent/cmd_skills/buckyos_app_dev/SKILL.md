@@ -11,6 +11,10 @@ commands: node, npm, npx, deno, uv, python3, curl, agent-browser
 - `docker`: build the image on a host with Docker, match its architecture to the node and declare the service endpoint. Desktop Lite has no containers: users add static web Apps and their own Deno `script` Apps only — AppDoc `owner` must be the installing user's own DID (`users/<id>/doc`), the entry `.ts`/`.js`; someone else's or a Python `script` App is refused (`product_foreign_script_app`, `product_script_not_deno`). On Lite such an App runs natively with `--allow-net --allow-env`, may read its package and read/write only its data, cache and log directories, and cannot start subprocesses.
 - For Agent templates and skill packages use `opendan_agent_dev`. For shared commands, package `ext-tools` and have the admin enable them. For AI Workspace controls use `aiworkspace_template_dev` and export with `buckyos aiws ext-export --pikg`.
 
+## Upgrade a script database
+
+Keep the existing RDB version for a code-only change. For managed SQLite on one node with one script instance, declare `service_config_tips.rdb_upgrade` for all `user_data` databases. Call `buckyos.prepareRdbUpgrade` after service login and before starting HTTP or background work. Use offline migration unless the App can merge all live sources, including tombstones, pagination and relationships. Read `references/storage.md` and the runnable `src/apps/sys_test/rdb_upgrade.ts` examples before changing a format.
+
 ## Build and test install
 
 1. In the project run `buckyos pikg doctor` and `buckyos auth whoami`. Build the App with its own toolchain, e.g. build a page into `web/dist`.

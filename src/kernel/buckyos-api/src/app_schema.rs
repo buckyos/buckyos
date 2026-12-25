@@ -919,7 +919,7 @@ pub struct NodeExecutionSpec {
 
 impl NodeExecutionSpec {
     pub fn validate_against(&self, deployment: &DeploymentIdentity) -> Result<(), String> {
-        if self.schema_version != NODE_EXECUTION_SPEC_SCHEMA_VERSION
+        if self.schema_version != (if self.service_spec_config.rdb_upgrade.is_some() { 2 } else { NODE_EXECUTION_SPEC_SCHEMA_VERSION })
             || self.app_instance_id != deployment.app_instance_id
             || self.app_doc_object_id != deployment.app_doc_object_id
             || self.spec_generation != deployment.spec_generation

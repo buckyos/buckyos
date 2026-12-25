@@ -4,7 +4,8 @@ use buckyos_api::{
     aggregate_deployment, app_availability_audit_key, app_availability_policy_key,
     app_doc_state_for, app_doc_state_key, get_buckyos_api_runtime, upgrade_interrupts_service,
     validate_availability_rules, AppAvailabilityGroupRule, AppAvailabilityPolicy,
-    AppAvailabilityResolver, AppAvailabilityUserRule, AppDeploymentInputs, AppDeploymentStatus,
+    AppAvailabilityResolver, AppAvailabilityUserRule, AppDeploymentInputs, AppDeploymentState,
+    AppDeploymentStatus,
     AppDocState, AppDocStateRecord, AppInstallationStatusSnapshot, AppInstanceId,
     AppManagementOrigin, AppPreviousVersion, AppScheduledInstanceStatus, AppServiceSpec,
     AvailabilityEffect, AvailabilityMatch, InstallPolicy, InstallRecord, InstallRecordState,
@@ -126,7 +127,7 @@ fn deployment_of(
     evidence: &[StaticWebDeploymentEvidence],
     now: u64,
 ) -> AppDeploymentStatus {
-    aggregate_deployment(&AppDeploymentInputs {
+    let mut deployment = aggregate_deployment(&AppDeploymentInputs {
         desired: &spec.deployment,
         app_type: spec.app_doc.get_app_type(),
         should_run: app_should_run(spec),
@@ -135,7 +136,110 @@ fn deployment_of(
         reports,
         static_evidence: evidence,
         now,
-    })
+    });
+    if deployment.should_run && spec.spec_config.rdb_upgrade.is_some() {
+        let status = upgrade_status(spec);
+        if !status.as_ref().is_ok_and(|value| {
+            value
+                .as_ref()
+                .is_some_and(|status| status.active_deployment.as_ref() == Some(&spec.deployment))
+        }) {
+            deployment.healthy = false;
+            deployment.ready_instance_count = 0;
+            if deployment.state == AppDeploymentState::Running {
+                deployment.state = AppDeploymentState::ConfigPublished;
+            }
+        }
+    }
+    deployment
+}
+
+pub(crate) fn upgrade_status(
+    spec: &AppServiceSpec,
+) -> Result<Option<buckyos_api::AppUpgradeStatus>, RPCErrors> {
+    if spec.app_doc.pkg_list.script.is_none() && spec.spec_config.rdb_upgrade.is_none() {
+        return Ok(None);
+    }
+    buckyos_api::read_app_upgrade_status(
+        &buckyos_kit::get_buckyos_root_dir(),
+        spec.app_instance_id(),
+    )
+    .map_err(rpc_reason)
+}
+
+pub(crate) async fn check_rdb_rollback(
+    client: &SystemConfigClient,
+    spec: &AppServiceSpec,
+    installed: &InstallRecord,
+) -> Result<(), RPCErrors> {
+    let Some(_) = &spec.spec_config.rdb_upgrade else {
+        return Ok(());
+    };
+    let active = upgrade_status(spec)?.and_then(|s| s.active_deployment);
+    if active.as_ref() != Some(&spec.deployment) {
+        return Err(rpc_reason(
+            "Rollback blocked until the current RDB migration is resolved",
+        ));
+    }
+    let previous = installed
+        .previous
+        .as_ref()
+        .ok_or_else(|| rpc_reason("Rollback blocked: no previous application package"))?;
+    let mut deployment = spec.deployment.clone();
+    let mut fingerprint = installed.plan_fingerprint.clone();
+    let prior = loop {
+        let key = buckyos_api::InstallPlanExecutionKey {
+            app_instance_id: spec.app_instance_id.clone(),
+            task_id: deployment.task_id.clone(),
+            plan_fingerprint: fingerprint,
+        };
+        let snapshot =
+            get_json::<buckyos_api::AppUpgradeSnapshot>(client, &key.upgrade_snapshot_key())
+                .await?
+                .filter(|s| {
+                    s.key == key
+                        && s.schema_version == buckyos_api::APP_UPGRADE_SNAPSHOT_SCHEMA_VERSION
+                        && s.target_deployment == deployment
+                })
+                .ok_or_else(|| {
+                    rpc_reason("Rollback blocked: missing data compatibility information")
+                })?;
+        let prior = snapshot
+            .prior_spec
+            .filter(|s| {
+                s.is_installed()
+                    && s.app_instance_id == spec.app_instance_id
+                    && s.deployment.spec_generation < deployment.spec_generation
+            })
+            .ok_or_else(|| {
+                rpc_reason("Rollback blocked: missing previous application declaration")
+            })?;
+        if prior.deployment.app_doc_object_id == previous.app.object_id {
+            break prior;
+        }
+        fingerprint = snapshot
+            .prior_install_record
+            .filter(|r| {
+                prior.deployment.app_doc_object_id == spec.deployment.app_doc_object_id
+                    && r.target_deployment.as_ref() == Some(&prior.deployment)
+            })
+            .ok_or_else(|| rpc_reason("Rollback blocked: incompatible installation history"))?
+            .plan_fingerprint;
+        deployment = prior.deployment;
+    };
+    buckyos_api::inspect_app_upgrade(
+        &buckyos_kit::get_buckyos_root_dir(),
+        spec.app_instance_id(),
+        Some(spec),
+        &prior.app_doc,
+        &prior.spec_config.rdb_instances,
+    )
+    .map_err(|error| {
+        rpc_reason(format!(
+            "Rollback blocked: {error}. Repair the application or explicitly restore a backup"
+        ))
+    })?;
+    Ok(())
 }
 
 async fn load_doc_state(
@@ -553,7 +657,41 @@ impl ControlPanelServer {
         } else {
             ReadinessState::from_bool(ready_instance_count >= spec.expected_instance_count.max(1))
         };
-        let previous_version = install_record.as_ref().and_then(AppPreviousVersion::of);
+        let rdb_upgrade = upgrade_status(spec)?;
+        let serving_version = if !deployment.should_run {
+            None
+        } else if deployment.healthy {
+            Some(spec.app_doc.version.clone())
+        } else {
+            let candidate = spec.spec_config.rdb_upgrade.as_ref();
+            let active = rdb_upgrade
+                .as_ref()
+                .and_then(|s| s.active_deployment.as_ref())
+                .or_else(|| candidate.and_then(|p| p.previous_deployment.as_ref()));
+            let previous_running = !rdb_upgrade.as_ref().is_some_and(|s| s.phase == "preparing")
+                && active.is_some()
+                && runtime_instances.iter().any(|report| {
+                    report.deployment.as_ref() == active
+                        && report.deployment_error.is_none()
+                        && report.observed_at <= now
+                        && report.expires_at > now
+                        && report.state == buckyos_api::ServiceInstanceState::Started
+                        && report.health == buckyos_api::DeploymentHealth::Healthy
+                });
+            if previous_running {
+                rdb_upgrade
+                    .as_ref()
+                    .and_then(|s| s.active_version.clone())
+                    .or_else(|| candidate.and_then(|p| p.previous_version.clone()))
+            } else {
+                None
+            }
+        };
+        let mut previous_version = install_record.as_ref().and_then(AppPreviousVersion::of);
+        if let (Some(previous), Some(record)) = (previous_version.as_mut(), install_record.as_ref())
+        {
+            previous.rollback_available &= check_rdb_rollback(&client, spec, record).await.is_ok();
+        }
         let available_actions = match management_origin {
             AppManagementOrigin::SystemBuiltin => Vec::new(),
             _ if can_manage => {
@@ -597,6 +735,8 @@ impl ControlPanelServer {
             management_origin,
             desired_spec: spec.clone(),
             desired_deployment: spec.deployment.clone(),
+            rdb_upgrade,
+            serving_version,
             last_successful_deployment,
             rollback_from_deployment,
             install_record,

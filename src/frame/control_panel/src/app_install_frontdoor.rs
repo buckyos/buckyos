@@ -1104,6 +1104,10 @@ impl ControlPanelServer {
                 spec.app_instance_id
             )));
         }
+        if spec.spec_config.rdb_upgrade.is_some() {
+            let client = get_buckyos_api_runtime()?.get_system_config_client().await?;
+            crate::app_servcie_mgr::check_rdb_rollback(&client, &spec, &record).await?;
+        }
         let previous = record.previous.ok_or_else(|| {
             RPCErrors::ReasonError(format!(
                 "{} has no previous version to go back to",

@@ -52,6 +52,15 @@ export interface DeploymentNode {
 
 /** The three steps of a deployment, apart (I6): `null` is not known. A stopped App is not asked to be healthy. */
 export interface DeploymentState {
+  upgrade?: {
+    targetVersion: string
+    servingVersion: string | null
+    activeVersion: string | null
+    phase: 'preparing' | 'serving' | 'migrating' | 'failed'
+    progress: string | null
+    retainedBytes: number | null
+    error: string | null
+  }
   configPublished: boolean | null
   deployed: boolean | null
   healthy: boolean | null

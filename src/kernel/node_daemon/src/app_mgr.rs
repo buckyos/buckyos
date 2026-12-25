@@ -117,7 +117,16 @@ impl AppRunItem {
         }
     }
 
+    fn fail_upgrade(&self, code: &str) {
+        if let Err(error) = fail_app_upgrade(
+            &buckyos_kit::get_buckyos_root_dir(), &self.app_instance_config, code,
+        ) {
+            log::warn!("unable to record RDB preparation failure: {error}");
+        }
+    }
+
     async fn report_deployment_failure(&self, code: &str, message: &str) {
+        self.fail_upgrade(code);
         self.report_state(
             ServiceInstanceState::Exited,
             DeploymentHealth::Unhealthy,
@@ -169,6 +178,9 @@ impl RunItemControl for AppRunItem {
                 // exited, ...) across retries; report that, not the retry.
                 match self.app_loader.native_failure() {
                     Some(failure) => {
+                        if failure.code != crate::native_app::ERR_EXITED {
+                            self.fail_upgrade(&failure.code);
+                        }
                         self.report_state(
                             ServiceInstanceState::Exited,
                             DeploymentHealth::Unhealthy,

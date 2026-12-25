@@ -28,8 +28,9 @@ buckyos log query --service <id> --since <RFC3339> --limit 100
 
 1. Use the owning App, Desktop page or control-panel RPC. Read the settings guide before using raw system-config. Scheduler outputs, runtime reports, signed documents and RBAC keys have their own writers.
 2. For an editable key, save the current value and version from `buckyos system-config get <key>`. Extract the original `data.value` string for rollback. Edit one field, recheck the version, then write the full value with `buckyos system-config set-file <key> --file new.json`; the CLI has no compare-and-set.
-3. For App install, upgrade or uninstall, check `--dry-run` before an authorized `--yes` write. Start, stop, restart and config writes take effect without prompting. Query an existing task before retrying and reuse its idempotency key where supported.
-4. Read back value/version and service reload logs, or wait with `buckyos --timeout 10m task wait <task_id>` and check desired, scheduled and running App state plus the endpoint. Give before/after evidence and a revert. Restore the saved value only while the current value is still yours.
+3. For a managed SQLite upgrade compare the desired deployment, `serving_version`, `rdb_upgrade.phase`, sources and retained bytes. A published config can still be preparing. For a blocked rollback, preserve current data and report the compatibility issue. Never remove a retained database manually.
+4. For App install, upgrade or uninstall, check `--dry-run` before an authorized `--yes` write. Start, stop, restart and config writes take effect without prompting. Query an existing task before retrying and reuse its idempotency key where supported.
+5. Read back value/version and service reload logs, or wait with `buckyos --timeout 10m task wait <task_id>` and check desired, scheduled and running App state plus the endpoint. Give before/after evidence and a revert. Restore the saved value only while the current value is still yours.
 
 ## Read for the affected component
 

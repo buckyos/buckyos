@@ -235,6 +235,9 @@ pub(super) fn validate_file(root: &Path, base: &Path, path: &Path) -> io::Result
         .and_then(|dir| dir.strip_prefix(root).ok())
         .ok_or(io::ErrorKind::InvalidInput)?;
     validate_directories(root, parent)?;
+    if relative.iter().next().is_some_and(|part| part.eq_ignore_ascii_case(".buckyos-rdb")) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     if relative.iter().any(|part| {
         let part = part.to_string_lossy().to_ascii_lowercase();
         SQLITE_SIDECARS.iter().any(|suffix| part.ends_with(suffix))
@@ -242,6 +245,12 @@ pub(super) fn validate_file(root: &Path, base: &Path, path: &Path) -> io::Result
         return Err(io::ErrorKind::InvalidInput.into());
     }
     validate_app_sqlite_files(path)
+}
+
+pub(crate) fn app_rdb_paths_overlap(a: &Path, b: &Path) -> bool {
+    let normalize = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase().nfc().collect::<String>());
+    let (a, b) = (normalize(a), normalize(b));
+    a.starts_with(&b) || b.starts_with(&a)
 }
 
 pub fn validate_app_sqlite_files(path: &Path) -> io::Result<()> {

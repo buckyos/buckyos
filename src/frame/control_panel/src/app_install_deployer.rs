@@ -12,7 +12,7 @@ use buckyos_api::{
     InstallStage, InstallTaskResult, MountPointConfig, PreparedDeployment, SchedulerClient,
     ServiceEndpointConfig, ServiceExposeConfig, ServiceExposeRouteTips, ServiceSpecConfig,
 };
-use buckyos_kit::buckyos_get_unix_timestamp;
+use buckyos_kit::{buckyos_get_unix_timestamp, get_buckyos_root_dir};
 use std::collections::HashMap;
 use tokio::time::{sleep, Duration, Instant};
 
@@ -36,6 +36,80 @@ fn install_plan(data: &AppInstallTaskData) -> Result<&InstallPlan, InstallError>
             "install plan is missing",
         )
     })
+}
+
+async fn inspect_rdb_upgrade(
+    plan: &InstallPlan,
+) -> Result<Option<buckyos_api::AppUpgradePlan>, String> {
+    if plan.app_doc.pkg_list.script.is_none()
+        && plan.app_doc.service_config_tips.rdb_upgrade.is_none()
+    {
+        return plan.inspect_rdb_upgrade(&get_buckyos_root_dir(), None);
+    }
+    let runtime = get_buckyos_api_runtime().map_err(|e| e.to_string())?;
+    let client = runtime
+        .get_system_config_client()
+        .await
+        .map_err(|e| e.to_string())?;
+    let key = buckyos_api::user_app_spec_key(&plan.owner_user_id, plan.app_instance_id.app_id());
+    let installed = match client.get(&key).await {
+        Ok(raw) => {
+            Some(serde_json::from_str::<AppServiceSpec>(&raw.value).map_err(|e| e.to_string())?)
+        }
+        Err(buckyos_api::SystemConfigError::KeyNotFound(_)) => None,
+        Err(error) => return Err(error.to_string()),
+    };
+    let upgrade = plan.inspect_rdb_upgrade(&get_buckyos_root_dir(), installed.as_ref())?;
+    if upgrade.is_some() {
+        let local = runtime
+            .device_config
+            .as_ref()
+            .ok_or("missing local device identity")?;
+        let nodes = client.list("nodes").await.map_err(|e| e.to_string())?;
+        if nodes.len() != 1
+            || nodes[0] != local.name
+            || plan.target.node_id.as_ref() != Some(&local.name)
+        {
+            return Err(
+                "RDB migration requires a single node holding this application's data".into(),
+            );
+        }
+    }
+    Ok(upgrade)
+}
+
+pub(crate) async fn complete_rdb_inspection(inspection: &mut buckyos_api::InstallInspection) {
+    let plan = &mut inspection.plan;
+    let status = &mut inspection.status;
+    match inspect_rdb_upgrade(plan).await {
+        Ok(Some(upgrade)) => {
+            plan.service_spec_config.rdb_upgrade = Some(upgrade);
+            plan.plan_fingerprint = plan.expected_fingerprint();
+            status.plan_fingerprint.clone_from(&plan.plan_fingerprint);
+        }
+        Ok(None) => {}
+        Err(error) => {
+            status.config_issues.push(error);
+            status.readiness.config = buckyos_api::ReadinessState::NotReady;
+            if matches!(
+                status.readiness.install,
+                buckyos_api::InstallReadiness::OfflineReady
+                    | buckyos_api::InstallReadiness::ContentDownloadRequired
+            ) {
+                status.readiness.install = buckyos_api::InstallReadiness::ConfigBlocked;
+            }
+        }
+    }
+}
+
+pub(crate) async fn recheck_rdb_upgrade(
+    plan: &InstallPlan,
+    stage: InstallStage,
+) -> Result<(), InstallError> {
+    inspect_rdb_upgrade(plan)
+        .await
+        .and_then(|current| plan.verify_rdb_upgrade(current.as_ref()))
+        .map_err(|message| stage_error(stage, InstallErrorCode::PlanStale, false, message))
 }
 
 async fn scheduler_client(stage: InstallStage) -> Result<SchedulerClient, InstallError> {
@@ -78,7 +152,7 @@ async fn reconcile_execution(
     };
     let mut record = result.map_err(rpc_error)?;
     for attempt in 0..2 {
-        if record.key != key || record.plan != *plan {
+        if record.key != key || !record.plan.same_execution(plan) {
             return Err(stage_error(
                 stage,
                 InstallErrorCode::Conflict,
@@ -88,6 +162,9 @@ async fn reconcile_execution(
         }
         match record.state {
             InstallPlanExecutionState::Completed => return Ok(record),
+            InstallPlanExecutionState::Scheduled
+                if record.commit_point == buckyos_api::InstallPlanCommitPoint::NodeConfigPublished
+                    && plan.service_spec_config.rdb_upgrade.is_some() => return Ok(record),
             InstallPlanExecutionState::Canceled => {
                 return Err(stage_error(
                     stage,
@@ -273,7 +350,11 @@ impl ProductionInstallDriver {
                     InstallStage::Activate,
                     InstallErrorCode::DeployFailed,
                     true,
-                    "waiting for scheduler execution to complete",
+                    if record.state == InstallPlanExecutionState::Scheduled {
+                        "waiting for the application to verify its data and report ready"
+                    } else {
+                        "waiting for scheduler execution to complete"
+                    },
                 ));
             }
             sleep(Duration::from_secs(2)).await;
@@ -301,9 +382,9 @@ impl ProductionInstallDriver {
                 )
             })?;
         if record.key != InstallPlanExecutionKey::from_plan(plan)
-            || record.plan != *plan
+            || !record.plan.same_execution(plan)
             || record.state != InstallPlanExecutionState::Canceled
-            || record.commit_point.is_committed()
+            || (record.commit_point.is_committed() && plan.service_spec_config.rdb_upgrade.is_none())
         {
             return Err(stage_error(
                 InstallStage::Prepare,

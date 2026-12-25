@@ -749,6 +749,39 @@ pub struct AppDocumentRef {
     pub version: String,
 }
 
+fn selected_upgrade_script<'a>(
+    doc: &AppDoc,
+    packages: impl Iterator<Item = (&'a str, &'a str, Option<&'a ObjId>, bool)>,
+) -> bool {
+    if doc.app_type != crate::AppType::AppService
+        || doc.selector_type != crate::SelectorType::Single
+    {
+        return false;
+    }
+    let Some(script) = &doc.pkg_list.script else {
+        return false;
+    };
+    let mut selected = false;
+    for (name, pkg_id, meta, docker) in packages {
+        if docker || matches!(name, "agent" | "docker_image") || name.ends_with("_docker_image") {
+            return false;
+        }
+        if name == "script" {
+            if selected
+                || meta.is_none()
+                || script.pkg_objid.as_ref() != meta
+                || script.get_pkg_id_with_objid().as_deref() != Some(pkg_id)
+                || script.docker_image_name.is_some()
+                || script.docker_image_digest.is_some()
+            {
+                return false;
+            }
+            selected = true;
+        }
+    }
+    selected
+}
+
 impl InstallPlan {
     /// 计算 plan fingerprint（JCS + sha256，复用 named-object 规范化路径）。
     pub fn compute_fingerprint(
@@ -766,7 +799,7 @@ impl InstallPlan {
         selected_packages: &[SelectedPackage],
         required_contents: &[PlannedContent],
     ) -> String {
-        let material = json!({
+        let mut material = json!({
             "schema_version": APP_INSTALL_SCHEMA_VERSION,
             "plan_use": plan_use,
             "task_id": task_id,
@@ -796,6 +829,9 @@ impl InstallPlan {
             "selected_packages": selected_packages,
             "required_contents": required_contents,
         });
+        if let Some(upgrade) = &service_spec_config.rdb_upgrade {
+            material["service_spec_config"]["rdb_upgrade"] = upgrade.fingerprint_material();
+        }
         let (obj_id, _) = build_named_object_by_json("planfp", &material);
         obj_id.to_string()
     }
@@ -824,6 +860,118 @@ impl InstallPlan {
 
     pub fn fingerprint_is_valid(&self) -> bool {
         self.plan_fingerprint == self.expected_fingerprint()
+    }
+
+    pub fn inspect_rdb_upgrade(
+        &self,
+        root: &Path,
+        installed: Option<&AppServiceSpec>,
+    ) -> Result<Option<crate::AppUpgradePlan>, String> {
+        if self.app_doc.pkg_list.script.is_none()
+            && self.app_doc.service_config_tips.rdb_upgrade.is_none()
+        {
+            let id = &self.app_instance_id;
+            if installed.is_some_and(|spec| spec.spec_config.rdb_upgrade.is_some())
+                || (crate::app_rdb_directory(
+                    id.owner_user_id(),
+                    id.app_id().as_str(),
+                    crate::RdbPartition::UserData,
+                )
+                .is_some()
+                    && crate::read_app_upgrade_status(root, id)?.is_some())
+            {
+                return Err("Managed application data requires a compatible script worker".into());
+            }
+            return Ok(None);
+        }
+        let configs = &self.service_spec_config.rdb_instances;
+        let declared = &self.app_doc.service_config_tips.rdb_instances;
+        if configs.len() != declared.len()
+            || declared
+                .iter()
+                .any(|(name, decl)| configs.get(name) != Some(&decl.to_config()))
+        {
+            return Err("RDB configuration does not match the approved package".into());
+        }
+        let upgrade = crate::inspect_app_upgrade(
+            root,
+            &self.app_instance_id,
+            installed,
+            &self.app_doc,
+            configs,
+        )?;
+        if let Some(plan) = &upgrade {
+            let scripted = selected_upgrade_script(
+                &self.app_doc,
+                self.selected_packages.iter().map(|p| {
+                    (
+                        p.sub_pkg_name.as_str(),
+                        p.pkg_id.as_str(),
+                        p.package_meta_id.as_ref(),
+                        p.docker_image_name.is_some() || p.docker_image_digest.is_some(),
+                    )
+                }),
+            );
+            if !scripted || self.install_params.expected_instance_count != 1 {
+                return Err("RDB migration requires a single script worker".into());
+            }
+            if let Some(old) = installed.filter(|s| {
+                s.is_installed()
+                    || plan
+                        .resources
+                        .iter()
+                        .any(|resource| resource.current.is_some())
+            }) {
+                let scripted = selected_upgrade_script(
+                    &old.app_doc,
+                    old.packages.iter().map(|p| {
+                        (
+                            p.sub_pkg_name.as_str(),
+                            p.pkg_id.as_str(),
+                            Some(&p.package_meta_object_id),
+                            p.docker_image_name.is_some() || p.docker_image_digest.is_some(),
+                        )
+                    }),
+                );
+                if !scripted || (old.is_installed() && old.expected_instance_count != 1) {
+                    return Err(
+                        "Previous application data must belong to a single script worker".into(),
+                    );
+                }
+            }
+            if !self.install_params.auto_start {
+                return Err(
+                    "Enable automatic start so the worker can prepare and verify its RDB".into(),
+                );
+            }
+        }
+        Ok(upgrade)
+    }
+
+    pub fn verify_rdb_upgrade(
+        &self,
+        current: Option<&crate::AppUpgradePlan>,
+    ) -> Result<(), String> {
+        let approved = self.service_spec_config.rdb_upgrade.as_ref();
+        if approved.map(crate::AppUpgradePlan::fingerprint_material)
+            != current.map(crate::AppUpgradePlan::fingerprint_material)
+        {
+            return Err("RDB sources or migration steps changed. Inspect the package again".into());
+        }
+        Ok(())
+    }
+
+    pub fn same_execution(&self, other: &Self) -> bool {
+        if self == other {
+            return true;
+        }
+        let observed = other.service_spec_config.rdb_upgrade.as_ref();
+        if observed.is_none() || self.verify_rdb_upgrade(observed).is_err() {
+            return false;
+        }
+        let mut normalized = self.clone();
+        normalized.service_spec_config.rdb_upgrade = observed.cloned();
+        normalized == *other
     }
 }
 
@@ -1463,6 +1611,10 @@ pub struct AppInstallationStatusSnapshot {
     pub management_origin: AppManagementOrigin,
     pub desired_spec: AppServiceSpec,
     pub desired_deployment: crate::DeploymentIdentity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rdb_upgrade: Option<crate::AppUpgradeStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serving_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_successful_deployment: Option<crate::DeploymentIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

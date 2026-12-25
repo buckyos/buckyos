@@ -66,6 +66,33 @@ function startedTask(method: string, value: unknown) {
 
 const ACTIONS: readonly ManagementAction[] = ['start', 'stop', 'restart', 'upgrade', 'uninstall', 'rollback', 'reconfigure']
 
+function upgradeOfDeployment(status: Json): DeploymentState['upgrade'] {
+  const upgrade = isRecord(status.rdb_upgrade) ? status.rdb_upgrade : null
+  const spec = isRecord(status.desired_spec) ? status.desired_spec : {}
+  const config = isRecord(spec.spec_config) ? spec.spec_config : {}
+  if (!upgrade && !config.rdb_upgrade) return undefined
+  const desired = status.desired_deployment
+  const matches = (deployment: unknown) => isRecord(desired) && isRecord(deployment) && !!text(desired.task_id)
+    && ['app_instance_id', 'task_id', 'app_doc_object_id', 'spec_generation', 'pikg_digest'].every(key => desired[key] === deployment[key])
+  const current = matches(upgrade?.targetDeployment)
+  const failed = upgrade?.phase === 'failed' && (current || matches(upgrade.activeDeployment))
+  const progress = current || failed ? upgrade?.progress : null
+  const done = isRecord(progress) ? count(progress.done) ?? count(progress.cursor) : null
+  const total = isRecord(progress) ? count(progress.total) : null
+  const targetVersion = text(status.app_version) ?? text(upgrade?.targetVersion) ?? '—'
+  const servingVersion = text(status.serving_version)
+  const prior = isRecord(config.rdb_upgrade) ? text(config.rdb_upgrade.previous_version) : null
+  return {
+    targetVersion, servingVersion, activeVersion: upgrade ? text(upgrade.activeVersion) : prior,
+    phase: failed ? 'failed' : current && upgrade?.phase === 'serving'
+      ? list(upgrade.sources).length > 0 ? 'migrating' : 'serving'
+      : 'preparing',
+    progress: done === null ? text(progress) : total === null ? String(done) : `${done} / ${total}`,
+    retainedBytes: count(upgrade?.retainedBytes),
+    error: failed ? text(upgrade?.error) : null,
+  }
+}
+
 /** I6: `apps.status.deployment` (`AppDeploymentStatus`, buckyos-api `app_lifecycle.rs`). */
 function deploymentOf(status: Json): DeploymentState | null {
   const given = status.deployment
@@ -73,6 +100,7 @@ function deploymentOf(status: Json): DeploymentState | null {
   const stopped = given.should_run === false
   return {
     configPublished: flag(given.config_published),
+    upgrade: upgradeOfDeployment(status),
     deployed: flag(given.deployed),
     healthy: stopped ? null : flag(given.healthy),
     stopped,

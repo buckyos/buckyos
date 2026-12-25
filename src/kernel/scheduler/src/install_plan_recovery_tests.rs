@@ -837,3 +837,100 @@ async fn an_upgrade_keeps_a_model_section_written_while_it_runs() {
     assert_eq!(spec.deployment.task_id, "install-2");
     assert_eq!(spec.model, written.model);
 }
+
+#[tokio::test]
+async fn rdb_candidate_requires_an_active_record_and_rollback_is_fenced_by_the_spec_revision() {
+    let test = TestConfig::new().await;
+    let (mut execution, desired, installed) = test.seed();
+    let mut previous_plan = execution.plan.clone();
+    previous_plan.task_id = "previous".into();
+    previous_plan.plan_fingerprint = previous_plan.expected_fingerprint();
+    let (old_spec, old_record) = fixture::installation(&previous_plan, 1);
+    let spec_path = user_app_spec_key("alice", desired.app_id());
+    let record_path = install_record_key("alice", desired.app_id());
+    let prior = AppUpgradeSnapshot {
+        schema_version: APP_UPGRADE_SNAPSHOT_SCHEMA_VERSION,
+        key: execution.key.clone(),
+        target_deployment: desired.deployment.clone(),
+        prior_spec: Some(old_spec.clone()),
+        prior_install_record: Some(old_record.clone()),
+    };
+    test.put(&execution.key.upgrade_snapshot_key(), &prior);
+    execution.state = InstallPlanExecutionState::Committed;
+    execution.error = None;
+    test.put(&execution.key.storage_key(), &execution);
+    let scheduled = test
+        .server
+        .apply_upgrade_status(&execution, &spec_path, 1, &installed, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(scheduled.state, InstallPlanExecutionState::Scheduled);
+    assert_eq!(
+        scheduled.commit_point,
+        InstallPlanCommitPoint::NodeConfigPublished
+    );
+    assert_eq!(test.read::<InstallRecord>(&record_path), installed);
+
+    let mut status = AppUpgradeStatus {
+        task_id: desired.deployment.task_id.clone(),
+        phase: "preparing".into(),
+        mode: AppUpgradeMode::Progressive,
+        reason: "upgrade".into(),
+        previous_deployment: Some(old_spec.deployment.clone()),
+        target_deployment: desired.deployment.clone(),
+        active_deployment: Some(old_spec.deployment.clone()),
+        target_version: "2".into(),
+        inherited_task: None,
+        active_version: Some("1".into()),
+        sources: vec![],
+        targets: vec![],
+        reused: vec![],
+        progress: Value::Null,
+        error: None,
+        retained_bytes: 0,
+    };
+    let result = test
+        .server
+        .apply_upgrade_status(&scheduled, &spec_path, 2, &installed, Some(&status))
+        .await
+        .unwrap();
+    assert_eq!(result, Some(scheduled.clone()));
+
+    status.active_deployment = Some(desired.deployment.clone());
+    status.phase = "failed".into();
+    status.error = Some("lost activation response".into());
+    assert!(test
+        .server
+        .apply_upgrade_status(&scheduled, &spec_path, 2, &installed, Some(&status),)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(test.read::<AppServiceSpec>(&spec_path), desired);
+
+    status.active_deployment = Some(old_spec.deployment.clone());
+    status.error = Some("schema validation failed".into());
+    assert!(test
+        .server
+        .apply_upgrade_status(&scheduled, &spec_path, 1, &installed, Some(&status),)
+        .await
+        .is_err());
+    assert_eq!(test.read::<AppServiceSpec>(&spec_path), desired);
+    assert_eq!(test.read::<InstallRecord>(&record_path), installed);
+    let failed = test
+        .server
+        .apply_upgrade_status(&scheduled, &spec_path, 2, &installed, Some(&status))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(failed.state, InstallPlanExecutionState::Failed);
+    assert!(!failed.error.unwrap().retryable);
+    assert_eq!(test.read::<AppServiceSpec>(&spec_path), old_spec);
+    assert_eq!(test.read::<InstallRecord>(&record_path), old_record);
+    assert!(!test
+        .db
+        .lock()
+        .unwrap()
+        .values
+        .contains_key(&execution.key.upgrade_snapshot_key()));
+}

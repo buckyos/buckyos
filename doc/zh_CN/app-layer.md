@@ -66,7 +66,7 @@ AppDoc 的 `app_type` 还有一个取值 `service`，表示系统内置服务的
 2. 调度器在一个事务里提交应用规格 `users/<用户>/apps/<AppId>/spec`、应用注册表 `system/app_registry` 和安装记录，再推导出节点配置、服务信息、权限策略和网关配置。
 3. `dapp` 和 `model` 的实例写进节点配置，节点上的 node-daemon 按配置下载包、部署、启动，并上报运行状态（过程见 [内核流程：调度器的驱动力](flow-scheduler-loop.md)）。`web` 没有进程，调度器不为它放置实例，只为它生成各节点的网关条目和权限，它的规格状态停在 `new`。
 
-“安装完成”表示调度器已经发布了配置，不等实例真正起来；部署和运行的进展用 `buckyos app status` 查看。
+普通安装在调度器发布配置后完成。`config_published` 只表示配置已发布。带受管 SQLite 升级计划的脚本应用还要等节点提交生效记录。用 `buckyos app status` 对照目标版本、服务版本、迁移进度和保留空间。渐进迁移可以在新版开放服务后继续。
 
 从 Desktop 打开有独立站点的应用时，桌面窗口和手机浏览器标签页都通过 `auth.prepare_app_launch` 请求委托登录。Control Panel 核对目标地址、用户权限和 Web 入口的就绪状态后，用桌面会话为目标应用实例换发独立会话。浏览器通过应用域名上的一次性回调进入指定页面。桌面会话令牌不会传给应用，也不会写入 URL。
 
@@ -76,7 +76,7 @@ AppDoc 的 `app_type` 还有一个取值 `service`，表示系统内置服务的
 
 桌面会话失效时，Desktop 尝试刷新会话。刷新失败时需要重新登录。刷新后仍无法确认身份、没有访问权限或目标无效时，Desktop 提示原因并停止跳转。
 
-升级不自动回滚。系统保留上一个版本的包，`buckyos app rollback` 可以回到上一个版本，数据不回退。
+受管 SQLite 的候选在切换前失败，调度器按部署版本条件恢复原规格和安装记录。切换后即使提交回执丢失，也按可能已有新写入处理。`buckyos app rollback` 使用保留的上个包，先检查它能否读写当前格式或完成反向转换。系统不会自动丢弃新数据。
 
 非 App 类由各自的落地方接收：`aiws` 包经 control-panel 核对指纹后转给 aiworkspace，装进用户的库；`agent_skills` 由那个 Agent 的服务先出计划再安装，只能装进主人是管理员的 Agent，由主人或主人的读写 Agent 安装；`ext_tools` 先原样存进 Zone 的仓库 repo-service，管理员启用后，各节点自己安装。
 
@@ -146,6 +146,8 @@ AppDoc 里声明应用需要的额外权限（`permissions`）。目前由系统
 其他类型的卸载：`aiws` 包从用户的库里删掉，已经引入工作区的控件定义和按模板建出来的工作区不受影响；`agent_skills` 删掉这个包带来的 skill；`ext_tools` 停用后各节点删掉它的文件，仓库里的包保留；Agent 模板还有 Agent 在用时不能删，已经创建的 Agent 不受删除模板的影响。
 
 ## 对应实现
+
+- `src/kernel/scheduler/src/install_plan_upgrade.rs`、`src/kernel/buckyos-api/src/app_upgrade/` 负责候选交接和生效记录。
 
 - `src/kernel/buckyos-api/src/app_doc.rs`：`AppDoc` 与 `AppType`
 - `src/kernel/buckyos-api/src/app_identity.rs`：`AppId`、`AppInstanceId`、`AgentId`

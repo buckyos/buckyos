@@ -235,3 +235,13 @@ test('status for another installation cannot supply runtime evidence', async ({ 
   expect(item.status).toBe('unknown')
   expect(item.runtime.evidence).toBeNull()
 })
+
+test('a worker that still prepares its RDB cannot be launched from a healthy process report', async ({ page }) => {
+  const status = snapshot({ runtime_instances: [report()] })
+  status.desired_spec.spec_config = { rdb_upgrade: {} }
+  expect((await map(page, summary(), status)).status).toBe('starting')
+  status.rdb_upgrade = { activeDeployment: { ...deployment(), task_id: 'stale' } }
+  expect((await map(page, summary(), status)).status).toBe('starting')
+  status.rdb_upgrade.activeDeployment = deployment()
+  expect((await map(page, summary(), status)).status).toBe('running')
+})

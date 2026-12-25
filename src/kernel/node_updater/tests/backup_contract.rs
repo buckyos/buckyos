@@ -245,3 +245,202 @@ fn backing_up_pre_release_data_says_what_to_do() {
     assert_eq!((r["status"].as_str(), r["advice"].as_str()), (Some("unsupported_schema"), Some("uninstall_pre_release")), "{r}");
     assert_eq!(fs::read_dir(&dest).unwrap().count(), 0);
 }
+
+#[test]
+fn managed_app_rdb_restore_pins_all_generations_until_release() {
+    use buckyos_api::{
+        app_upgrade_call, app_upgrade_rdb, begin_app_upgrade, inspect_app_upgrade,
+        read_app_upgrade_status, AppServiceInstanceConfig, AppServiceSpec,
+    };
+    use rusqlite::Connection;
+    let base = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let source = base.path().join("source");
+    activated(&source);
+    let result = base.path().join("result.json");
+    let mut fixture: Value = serde_json::from_str(include_str!(
+        "../../scheduler/src/testdata/no_model_rounds.golden.json"
+    ))
+    .unwrap();
+    let mut spec: AppServiceSpec = serde_json::from_value(
+        fixture[0]["written"]["users/alice/apps/notes.alice.bns.did/spec"].take(),
+    )
+    .unwrap();
+    let id = spec.app_instance_id.clone();
+    let doc = &mut spec.app_doc;
+    doc.schema_version = 2;
+    doc.pkg_list.script = doc.pkg_list.amd64_docker_image.take();
+    doc.service_config_tips.rdb_instances =
+        serde_json::from_value(json!({"library":{"backend":"sqlite","version":2}})).unwrap();
+    doc.service_config_tips.rdb_upgrade = Some(serde_json::from_value(json!({
+        "mode":"progressive","resources":[{"name":"library","partition":"user_data",
+        "target":2,"readable":[1],"steps":[{"id":"split","from":1,"to":2,"digest":format!("sha256:{:064x}",2)}]}]
+    })).unwrap());
+    spec.spec_config.rdb_instances = doc
+        .service_config_tips
+        .rdb_instances
+        .iter()
+        .map(|(name, decl)| (name.clone(), decl.to_config()))
+        .collect();
+    let old = Path::new("data/alice/notes.alice.bns.did/library.db");
+    fs::create_dir_all(source.join(old).parent().unwrap()).unwrap();
+    Connection::open(source.join(old)).unwrap()
+        .execute_batch("CREATE TABLE photos(id PRIMARY KEY); INSERT INTO photos VALUES (17); PRAGMA user_version=1").unwrap();
+    spec.spec_config.rdb_upgrade =
+        inspect_app_upgrade(&source, &id, None, doc, &spec.spec_config.rdb_instances).unwrap();
+    let cfg = AppServiceInstanceConfig::new("ood1", &spec).unwrap();
+    {
+        use buckyos_api::{BuckyOSInfo, BUCKYOS_INFO_KEY};
+        let config = source.join("local/system_config");
+        drop(system_config::sled_provider::SledStore::open(&config).unwrap());
+        let store = sled::open(config).unwrap();
+        let info = BuckyOSInfo::from_runtime("0.7.0+build261207", "beta", "amd64-linux", 1);
+        store.insert(BUCKYOS_INFO_KEY, serde_json::to_vec(&info).unwrap()).unwrap();
+        store.insert("users/alice/apps/notes.alice.bns.did/spec", serde_json::to_vec(&spec).unwrap()).unwrap();
+        store.flush().unwrap();
+    }
+    begin_app_upgrade(&source, &cfg).unwrap();
+    let pending = read_app_upgrade_status(&source, &id).unwrap().unwrap();
+    let target = app_upgrade_rdb(
+        &source,
+        &cfg,
+        "library",
+        None,
+        Some(&pending.targets[0].copy_id),
+        Some(&pending.task_id),
+    )
+    .unwrap()
+    .0;
+    Connection::open(&target.path).unwrap().execute_batch(
+        "CREATE TABLE assets(id PRIMARY KEY); CREATE TABLE progress(cursor INTEGER);
+         BEGIN; INSERT INTO assets VALUES(13); INSERT INTO progress VALUES(13); COMMIT; PRAGMA user_version=2"
+    ).unwrap();
+    app_upgrade_call(
+        &source,
+        &cfg,
+        "upgrade.ready",
+        json!({"taskId":pending.task_id}),
+    )
+    .unwrap();
+    let restore = |src: &Path, label: &str| {
+        let dest = base.path().join(format!("backup-{label}"));
+        fs::create_dir_all(&dest).unwrap();
+        let target = base.path().join(label);
+        installed(&target);
+        let (ok, report, _) = run(
+            &[
+                "export",
+                "--root",
+                src.to_str().unwrap(),
+                "--dest",
+                dest.to_str().unwrap(),
+            ],
+            &result,
+            None,
+        );
+        assert!(ok, "{report}");
+        let backup = report["backup"]["path"].as_str().unwrap();
+        let (ok, report, _) = run(
+            &[
+                "import",
+                "--root",
+                target.to_str().unwrap(),
+                "--backup",
+                backup,
+                "--skip-owner-check",
+                "--mode",
+                "silent",
+            ],
+            &result,
+            None,
+        );
+        assert!(ok, "{report}");
+        begin_app_upgrade(&target, &cfg).unwrap();
+        target
+    };
+    let resumed = restore(&source, "halfway");
+    let status = read_app_upgrade_status(&resumed, &id).unwrap().unwrap();
+    assert_eq!(status.sources, pending.sources);
+    let copy = &status.sources[0].copy_id;
+    let (original, readonly) = app_upgrade_rdb(
+        &resumed,
+        &cfg,
+        "library",
+        None,
+        Some(copy),
+        Some(&status.task_id),
+    )
+    .unwrap();
+    assert!(readonly);
+    assert_eq!(original.path, resumed.join(old));
+    let db = Connection::open(
+        app_upgrade_rdb(&resumed, &cfg, "library", None, None, None)
+            .unwrap()
+            .0
+            .path,
+    )
+    .unwrap();
+    let cursor: i64 = db
+        .query_row("SELECT cursor FROM progress", [], |r| r.get(0))
+        .unwrap();
+    let id_to_copy: i64 = Connection::open(&original.path)
+        .unwrap()
+        .query_row("SELECT id FROM photos WHERE id>?1", [cursor], |r| r.get(0))
+        .unwrap();
+    db.execute("INSERT INTO assets VALUES(?1)", [id_to_copy])
+        .unwrap();
+    drop(db);
+    app_upgrade_call(
+        &resumed,
+        &cfg,
+        "upgrade.release",
+        json!({"taskId":status.task_id,"copyIds":[copy]}),
+    )
+    .unwrap();
+    fs::remove_file(&original.path).unwrap();
+    let finished = restore(&resumed, "finished");
+    assert!(read_app_upgrade_status(&finished, &id)
+        .unwrap()
+        .unwrap()
+        .sources
+        .is_empty());
+    let db = Connection::open(
+        app_upgrade_rdb(&finished, &cfg, "library", None, None, None)
+            .unwrap()
+            .0
+            .path,
+    )
+    .unwrap();
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM assets", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    let catalog_dir = target.path.parent().unwrap();
+    let moved = base.path().join("disconnected");
+    fs::rename(catalog_dir, &moved).unwrap();
+    let absent = base.path().join("absent");
+    fs::create_dir_all(&absent).unwrap();
+    let (ok, report, _) = run(&["export", "--root", source.to_str().unwrap(), "--dest", absent.to_str().unwrap()], &result, None);
+    assert!(!ok, "{report}");
+    assert!(report.to_string().contains("missing its RDB catalog"), "{report}");
+    fs::rename(moved, catalog_dir).unwrap();
+    fs::remove_file(source.join(old)).unwrap();
+    let dest = base.path().join("invalid");
+    fs::create_dir_all(&dest).unwrap();
+    let (ok, report, _) = run(
+        &[
+            "export",
+            "--root",
+            source.to_str().unwrap(),
+            "--dest",
+            dest.to_str().unwrap(),
+        ],
+        &result,
+        None,
+    );
+    assert!(!ok, "{report}");
+    assert!(
+        report.to_string().contains("required RDB copy is missing"),
+        "{report}"
+    );
+}

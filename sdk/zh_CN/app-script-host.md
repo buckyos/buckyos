@@ -263,8 +263,59 @@ async function claim(gameId: string, revision: bigint, requestId: string) {
 ### 建库、升级与备份
 
 - 应用提供建表 SQL 和从 1 开始的业务版本号。当前支持 SQLite，安装检查和打开实例时均拒绝 PostgreSQL（`unsupported_backend`）。全新空库在写锁内执行 `schema.sqlite`，和 `user_version` 一起提交。清单未提供 DDL 时可以传 `create: { sqlite: ddl }`。两者都缺时报 `schema_required`。已有库同版本重开不重建，版本未知或不匹配时报 `schema_mismatch`，原库保留。
-- 只升级程序时保持原来的实例名、分区和数据库版本。改变表结构时，应用要随包提供显式迁移。例如过渡包保留 `games` 并声明 `games_v2`，暂停旧库写入，读出旧记录，在新库事务内转换、写入并校验记录数和请求号。失败则回滚新库，旧包仍可读取 `games`。核验并提交后才能切换写入。已有私有 SQLite 库也要显式导入。仅调高 `version` 不会执行迁移。
+- 未声明迁移的应用沿用首次建库和版本校验规则。仅调高 `version` 不会转换业务数据，已有私有 SQLite 也需要应用自行导入。
 - 系统升级在副本上处理 SQLite 日志，不执行应用提供的 SQL。整机备份和恢复包含 `user_data`，不包含 `cache`。卸载选择保留时，同一用户重装同一应用可再次打开原库。选择删除会清理该应用实例的受管数据和缓存。
+
+### 让脚本应用迁移受管 SQLite
+
+单节点、单实例且自动启动的脚本应用可以在 `service_config_tips` 中增加 `rdb_upgrade`。使用配套的 CLI 和节点。源文件 `app.json` 仍用版本 1，打包工具为这类应用生成 AppDoc 2。旧节点会拒绝该包。普通程序更新保持库名、分区和格式版本不变，节点复用已有库。第一次把原库纳入管理时，节点从原来的 `connection` 读取数据。
+
+例如把相册库从 1 升到 2。在 `rdb_instances.library` 中声明 SQLite、`version: 2`、`partitions: ["user_data"]` 和新版建表 SQL。以下是对应的 `rdb_upgrade`。发布前把示例摘要换成实际转换步骤的 SHA-256，换算法也要换摘要。平台将声明和包标识一起纳入确认指纹，应用负责执行这些步骤。
+
+```json
+{
+  "mode": "offline",
+  "resources": [{
+    "name": "library", "partition": "user_data",
+    "readable": [1], "target": 2,
+    "steps": [{
+      "from": 1, "to": 2, "id": "split-library",
+      "digest": "sha256:17bfbec25f392a43ff82315d1d9e3cc7bab17f3ea9586552098d592699455105"
+    }]
+  }]
+}
+```
+
+每个持久库都要列出。每个来源版本至多有一条出边，沿声明必须能到达目标。跳版可以声明连续步骤，只有最终目标有独立写库。旧库同名同格式也要按 `copyId` 区分。预检会拒绝缺失的依赖、未知格式、没有路径或空间不足的升级。额外空间按每个新目标至少 1 MiB、来源和日志大小的两倍估算，实际用量取决于应用的索引和写入量。
+
+服务端登录后、监听端口或启动业务作业前，调用 `buckyos.prepareRdbUpgrade`。以下离线示例把业务转换和核对交给应用自己的 `convertAndVerify`。它必须支持空来源、同格式复用和中断续跑。
+
+```ts
+const ctx = await buckyos.prepareRdbUpgrade(async ctx => {
+  if (ctx.status.phase !== 'preparing') return
+  const target = await ctx.openTarget('library')
+  try {
+    const sources = await ctx.openSources('library')
+    try {
+      await convertAndVerify(sources, target)
+    } finally {
+      await Promise.all(sources.map(db => db.close()))
+    }
+    await ctx.releaseSources(sources.map(db => db.copyId))
+  } finally {
+    await target.close()
+  }
+}, async () => {
+  await stopAcceptingRequestsAndCloseHandles()
+})
+const db = await buckyos.openRdb('library')
+```
+
+准备中只有显式打开的新目标可写。复用库的准备句柄为只读，提交后重新打开。回调成功返回时 SDK 自动请求就绪，也可以显式调用 `ctx.reportReady()`。离线模式必须先完成校验并解除全部来源依赖。准备失败可以调用 `ctx.fail(code)` 或抛出异常。停止回调有 3 秒宽限期，超时节点会撤权并排空在途操作。退出时可调用 `ctx.stopWatching()` 停止轮询。
+
+能保证跨版去重、关联、分页和排序正确时才选 `progressive`。先在准备回调内核对新库和来源，返回后开放服务并启动补录。每次启动都用 `await buckyos.rdbUpgradeStatus()` 检查剩余来源和 `inheritedTask`。按目标、最近来源、更早来源的顺序查找，遇到删除标记即停止。编辑、新增和删除都只写目标，后台按主键条件插入，禁止覆盖编辑和删除标记。每批结果和游标放进同一个目标库事务。以游标恢复，`ctx.reportProgress({done, total})` 仅供展示。校验资产 ID、相册版本、成员顺序和失效引用后，先关闭来源句柄，再按标识逐份释放。无法保证查询正确时选离线模式。
+
+切换前失败可以恢复旧部署。切换后可能已经有新写入，回退也要通过实库兼容性检查，必要时提供反向转换或由管理员明确恢复备份。停止、重启、备份和保留数据后重装均以生效记录和未释放依赖为准。节点在释放或放弃候选后至少保留一天，后续清理时再核对引用。应用私有文件、对象桶和外部挂载不随这套机制转换。可运行示例和打包方法见 `src/apps/sys_test/README.md`。
 
 ### 调用限制与验证
 
@@ -279,7 +330,7 @@ async function claim(gameId: string, revision: bigint, requestId: string) {
 - 原生模式：进程如果在启动后 500 毫秒内退出，这次启动算失败，错误里带日志末尾几行。连续失败时，下一次尝试的间隔从 5 秒起翻倍，最长 300 秒。
 - 每次启动前，加载器都会重新检查运行配置是否最新，以及产品版本是否仍然允许运行这个应用。
 - 手动操作：`buckyos app stop <app>`、`buckyos app start <app>`、`buckyos app restart <app>`；`buckyos app status <app>` 看运行状态、子域名和可做的操作。`<app>` 写 AppId（如 `hello-script.alice.bns.did`）或 App DID，只写 `hello-script` 会被当成 `did:bns:hello-script` 而找不到。上一个操作还没完成时，新的操作会被拒绝（`APP_MUTATION_IN_PROGRESS`），等一会儿再试。
-- 升级：安装更高版本的包（`buckyos --yes app install ./hello-script-0.2.0.pikg`）。升级会中断服务（`app status` 输出里 `upgrade_interrupts_service` 为 `true`），数据目录保留。版本只能往上走：同版本不同内容、更低版本都会被拒绝，回退到上一个版本用 `buckyos app rollback <app>`（数据不回退）。
+- 升级：安装更高版本的包（`buckyos --yes app install ./hello-script-0.2.0.pikg`）。升级会中断服务（`app status` 输出里 `upgrade_interrupts_service` 为 `true`），数据目录保留。版本只能往上走：同版本不同内容、更低版本都会被拒绝，回退到上一个版本用 `buckyos app rollback <app>`（先检查受管数据库是否兼容，数据不会自动回退）。
 - 卸载：`buckyos --yes app uninstall <app> --data retain|delete`，`--data` 必须写。`delete` 删除数据目录、缓存目录、日志目录和实例卷；system-config 里的应用设置（`users/<owner>/apps/<app_id>/settings`）不会删除。命令默认最多等 30 秒（`--timeout` 可以改），报 `TIMEOUT` 时卸载仍在后台继续，用 `app status` 确认。
 
 ## 日志
@@ -369,6 +420,8 @@ buckyos app status hello-script.alice.bns.did
 一个更完整的参照是系统自带的 `buckyos-systest`（源码 `src/apps/sys_test/`）：它是脚本应用，用 SDK 以 AppService 身份登录，后台在 `/sdk/appservice/` 下提供接口，前端页面在 `web/` 里构建后随包提供。
 
 ## 对应实现
+
+- `src/kernel/buckyos-api/src/app_upgrade.rs`、`src/kernel/buckyos-api/src/app_upgrade/`、`src/apps/sys_test/rdb_upgrade.ts` 和 `src/apps/sys_test/rdb_upgrade_package.ts` 负责托管副本、升级入口和示例。
 
 - `src/kernel/node_daemon/src/app_loader.rs`：应用加载器，选择运行方式；容器模式的 Worker 容器（挂载、环境变量、端口映射），原生模式的 Deno 启动、环境变量和权限
 - `src/kernel/node_daemon/src/native_app.rs`：原生进程的启动、停止、就绪检查、失败退避和日志轮转

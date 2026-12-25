@@ -14,6 +14,7 @@ pub const SCHEDULER_SERVICE_UNIQUE_ID: &str = "scheduler";
 pub const SCHEDULER_SERVICE_SERVICE_NAME: &str = "scheduler";
 pub const SCHEDULER_SERVICE_SERVICE_PORT: u16 = 3400;
 pub const INSTALL_PLAN_EXECUTION_SCHEMA_VERSION: u32 = 1;
+pub const APP_UPGRADE_SNAPSHOT_SCHEMA_VERSION: u32 = 1;
 
 pub const RESOURCE_TYPE_CPU: &str = "cpu";
 pub const RESOURCE_TYPE_MEMORY: &str = "memory";
@@ -123,6 +124,21 @@ impl InstallPlanExecutionKey {
             hex_digest(&digest)
         )
     }
+
+    pub fn upgrade_snapshot_key(&self) -> String {
+        self.storage_key()
+            .replace("/install_plan_executions/", "/app_upgrade_snapshots/")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppUpgradeSnapshot {
+    pub schema_version: u32,
+    pub key: InstallPlanExecutionKey,
+    pub target_deployment: crate::DeploymentIdentity,
+    pub prior_spec: Option<crate::AppServiceSpec>,
+    pub prior_install_record: Option<crate::InstallRecord>,
 }
 
 fn hex_digest(bytes: &[u8]) -> String {

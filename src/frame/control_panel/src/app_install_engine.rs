@@ -398,7 +398,7 @@ impl InstallEngine {
             updated_at: Some(display.updated_at as i64),
             ..Default::default()
         });
-        Ok(buckyos_api::build_install_status_snapshot(
+        let mut snapshot = buckyos_api::build_install_status_snapshot(
             view.id,
             view.phase,
             view.outcome,
@@ -414,7 +414,30 @@ impl InstallEngine {
                 retry_of: view.retry_of.as_deref(),
                 options: data.request.options.as_ref(),
             },
-        ))
+        );
+        if !snapshot.task_phase.is_terminal() && snapshot.commit_point.is_some() {
+            if let Some(plan) = snapshot
+                .plan
+                .as_ref()
+                .filter(|p| p.service_spec_config.rdb_upgrade.is_some())
+            {
+                let status = buckyos_api::read_app_upgrade_status(
+                    &buckyos_kit::get_buckyos_root_dir(),
+                    &plan.app_instance_id,
+                );
+                if status.is_ok_and(|s| {
+                    s.is_some_and(|s| {
+                        s.phase == "preparing"
+                            && s.target_deployment.task_id == plan.task_id
+                            && s.target_deployment.app_doc_object_id == plan.app.object_id
+                            && s.active_deployment.as_ref() != Some(&s.target_deployment)
+                    })
+                }) {
+                    snapshot.available_actions.push(InstallUserAction::Cancel);
+                }
+            }
+        }
+        Ok(snapshot)
     }
 
     fn initial_state_from_options(
@@ -991,7 +1014,7 @@ impl InstallEngine {
         let plan = data.state.plan.clone().ok_or_else(|| {
             internal_error(InstallStage::Inspect, "waiting task has no persisted plan")
         })?;
-        if plan.plan_fingerprint != plan_fingerprint {
+        if plan.plan_fingerprint != plan_fingerprint || !plan.fingerprint_is_valid() {
             return Err(InstallError::new(
                 InstallStage::Inspect,
                 InstallErrorCode::PlanStale,
@@ -999,6 +1022,7 @@ impl InstallEngine {
                 "approved fingerprint does not match the persisted plan",
             ));
         }
+        crate::app_install_deployer::recheck_rdb_upgrade(&plan, InstallStage::Inspect).await?;
         let status = data.state.plan_status.clone().ok_or_else(|| {
             internal_error(
                 InstallStage::Inspect,
@@ -1534,6 +1558,14 @@ impl InstallEngine {
             .ok_or_else(|| internal_error(InstallStage::Acquire, "plan missing at approval gate"))?
             .clone();
 
+        if !plan.fingerprint_is_valid() {
+            return Err(InstallError::new(
+                InstallStage::Acquire,
+                InstallErrorCode::PlanStale,
+                false,
+                "persisted plan changed after inspection",
+            ));
+        }
         if let Some(approval) = data.state.approval.as_ref() {
             if approval.plan_fingerprint == plan.plan_fingerprint {
                 return Ok(ApprovalGate::Approved);

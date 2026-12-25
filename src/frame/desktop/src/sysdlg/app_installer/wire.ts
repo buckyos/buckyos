@@ -196,6 +196,21 @@ export interface WireAppDoc {
 
 export type WirePlanUse = 'FRESH_INSTALL' | 'UPGRADE' | 'SATISFIED'
 
+export interface RdbUpgradePlan {
+  declaration?: { mode: 'offline' | 'progressive' } | null
+  reason: string
+  required_bytes: number
+  available_bytes: number
+  resources: Array<{
+    name: string
+    partition: string
+    target: number
+    current?: { version: number } | null
+    sources: Array<{ version: number; copyId: string }>
+    steps: Array<{ id: string; from: number; to: number; digest: string }>
+  }>
+}
+
 export interface WireInstallPlan {
   schema_version: number
   plan_use: WirePlanUse
@@ -204,6 +219,7 @@ export interface WireInstallPlan {
   owner_user_id: string
   app: { did: string; object_id: string; show_name: string; version: string }
   app_doc: WireAppDoc
+  service_spec_config?: { rdb_upgrade?: RdbUpgradePlan }
   target: WireTarget
   selected_packages: Array<{ sub_pkg_name: string; pkg_id: string; docker_image_name?: string; required: boolean }>
   install_params: WireInstallParams
@@ -301,7 +317,6 @@ export interface WireTaskStatus {
   error?: { code: string; message: string; retryable?: boolean; stage?: string; action?: string; details?: unknown } | null
   available_actions?: string[]
   retry_of?: string | null
-  /** Absent before Prepare; once present the desired state is committed and the task cannot be canceled. */
   commit_point?: 'DesiredStateCommitted' | 'NodeConfigPublished'
   plan?: WireInstallPlan | null
   plan_status?: WirePlanStatus | null

@@ -7,6 +7,7 @@ import { cancelTask, confirmTask, retryTask, taskStatus, toInstallerError, type 
 import { newIdempotencyKey } from './session'
 import { Button, CallError, detailVariables, Footer, Notice, Row } from './ui'
 import { useApproval } from './useApproval'
+import { RdbSummary } from './Summary'
 import type { WirePermission, WireTaskStatus } from './wire'
 
 const permissionLabel = (item: WirePermission, notify: string) =>
@@ -88,7 +89,7 @@ export function TaskView({ taskId, onFollow, onBackground, onOpenApp, onOpenMode
   const approval = phase === 'Waiting' || actions.includes('confirm')
     ? snapshot?.approval_request ?? (actions.includes('confirm') && snapshot?.plan && snapshot.plan_status ? { plan_fingerprint: snapshot.plan.plan_fingerprint, inspection: snapshot.plan_status } : null)
     : null
-  const committed = !!snapshot?.commit_point
+  const committed = !!snapshot?.commit_point && !(snapshot.plan?.service_spec_config?.rdb_upgrade && actions.includes('cancel'))
   const notify = t('permission.notify', 'Send you notifications')
   const added = approval?.inspection.new_permissions ?? []
   return (
@@ -138,6 +139,7 @@ export function TaskView({ taskId, onFollow, onBackground, onOpenApp, onOpenMode
             </div>
           ) : null}
           {[...(approval.inspection.target_issues ?? []), ...(approval.inspection.config_issues ?? [])].map((issue, index) => <Notice key={index} tone="danger">{issue}</Notice>)}
+          <RdbSummary plan={snapshot?.plan?.service_spec_config?.rdb_upgrade} />
           {snapshot?.plan ? (
             <dl>
               <Row label={t('app22.target')}>{snapshot.plan.target.node_id ?? '—'} · {snapshot.plan.target.os}/{snapshot.plan.target.arch}</Row>

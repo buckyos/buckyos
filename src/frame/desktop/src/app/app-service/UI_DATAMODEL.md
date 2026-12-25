@@ -94,7 +94,9 @@
 
 真实模式仅展示 `apps.list` 的授权应用，不加载 Mock 应用、系统/内核服务、安装任务和草稿。列表不是全 Zone 管理清单。
 
-`apps.list.runtime_type` 来自 AppDoc 的应用分类，`dapp`/`service` 不代表 Docker；`state` 是期望配置状态，不能作为运行成功证据。真实模式读取 `apps.status`：
+`apps.list.runtime_type` 来自 AppDoc 的应用分类，`dapp`/`service` 不代表 Docker。`state` 是期望配置状态，运行成功需要 `apps.status` 的新鲜观测。
+
+脚本 App 的安装计划若含 `service_spec_config.rdb_upgrade`，确认页展示各资源来源、转换步骤、空间和停写影响。调度发布后，安装任务只有在生效前且服务端仍给出 `cancel` 操作时才可取消。运行卡片还要求 `rdb_upgrade.activeDeployment` 与目标部署相同。详情页将 `app_version`、`rdb_upgrade.activeVersion` 和 `serving_version` 分别显示为已发布、已生效和服务中。阶段为 `serving` 且仍有只读来源时展示历史数据迁移进度。旧副本占用取 `retainedBytes`，不从页面推算删除时间。
 
 | RPC 字段 | UI 投影 |
 | --- | --- |

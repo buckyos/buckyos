@@ -3,7 +3,37 @@ import { useI18n } from '../../i18n/provider'
 import { TrustPanel } from './TrustPanel'
 import { formatBytes, localized, Notice, Row } from './ui'
 import { kindLabelKey, landingKind, modelOwnIssue, packageBlockers, type InspectedPackage } from './session'
-import type { PikgLandingKind, WireInspection } from './wire'
+import type { PikgLandingKind, RdbUpgradePlan, WireInspection } from './wire'
+
+export function RdbSummary({ plan }: { plan?: RdbUpgradePlan }) {
+  const { t, locale } = useI18n()
+  if (!plan) return null
+  return (
+    <Notice testId="app-installer-rdb" title={t('appInstaller.rdb.title')}>
+      <p>{t(`appInstaller.rdb.${plan.reason}`, plan.reason)} · {t('appInstaller.rdb.space', undefined, {
+        required: formatBytes(plan.required_bytes, locale), available: formatBytes(plan.available_bytes, locale),
+      })}</p>
+      <ul className="my-2 space-y-1">
+        {plan.resources.map(resource => (
+          <li key={resource.name} className="break-words">
+            <strong>{resource.name}</strong> · {resource.partition} · {resource.sources.length
+              ? `${resource.sources.map(source => `v${source.version}`).join(' + ')} → v${resource.target}`
+              : `v${resource.target} · ${t(resource.current ? 'appInstaller.rdb.reuse' : 'appInstaller.rdb.create')}`}
+            {resource.steps.map(step => (
+              <details key={step.id}>
+                <summary>{step.id} · v{step.from} → v{step.to}</summary>
+                <code className="break-all text-xs">{step.digest}</code>
+              </details>
+            ))}
+          </li>
+        ))}
+      </ul>
+      {plan.resources.some(resource => resource.sources.length > 0) && (
+        <p>{t(plan.declaration?.mode === 'progressive' ? 'appInstaller.rdb.progressive' : 'appInstaller.rdb.offline')} {t('appInstaller.rdb.rollbackLimit')}</p>
+      )}
+    </Notice>
+  )
+}
 
 /** `RESOLUTION_WARNING_APP_DID_NOT_PUBLISHED`: the App DID resolved Missing and the package, signed by the App's owner,
  * stands in for it (Q7 of notepads/shelf-publish-app-did-todo.md). */
@@ -70,6 +100,7 @@ export function PackageSummary({ pkg, expectKind, mayInstall }: { pkg: Inspected
           {installed?.version} → {inspection.plan.app.version}
         </Notice>
       ) : null}
+      <RdbSummary plan={inspection.plan.service_spec_config?.rdb_upgrade} />
       {blockers.length ? (
         <div data-testid="app-installer-blockers" className="space-y-2">
           {blockers.map(code => (

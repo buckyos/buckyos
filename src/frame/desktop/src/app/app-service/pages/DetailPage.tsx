@@ -57,6 +57,7 @@ import { getSharedAppServiceStore, useAppServiceStore } from '../hooks/use-app-s
 import type { AppServiceItem } from '../types'
 import { runtimeEvidenceValid, runtimeStatus } from '../mock/store'
 import { RuntimeSummary } from '../components/RuntimeSummary'
+import { formatBytes } from '../../../sysdlg/app_installer/ui'
 
 function stateColor(state: string) {
   switch (state) {
@@ -510,7 +511,8 @@ function RevokedNotice() {
 
 /** I6: configuration published, deployed on its nodes and running healthy are three facts, shown apart. */
 function DeploymentSection({ deployment, failed }: { deployment: DeploymentState | null; failed: boolean }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
+  const upgrade = deployment?.upgrade
   const fact = (key: string, value: boolean | null) => t(
     key === 'healthy' && deployment?.stopped ? 'appServiceManage.deployment.stopped'
       : value === true ? 'appServiceManage.deployment.yes' : value === false ? 'appServiceManage.deployment.no' : 'appServiceManage.deployment.unknown',
@@ -538,6 +540,17 @@ function DeploymentSection({ deployment, failed }: { deployment: DeploymentState
                 </div>
               ))}
             </dl>
+            {upgrade && (
+              <section className="mt-4 space-y-1 border-t border-[var(--cp-border)] pt-3 text-xs" data-testid="app-service-rdb-upgrade">
+                <h3 className="font-semibold">{t(`appServiceManage.rdb.${upgrade.phase}`)}</h3>
+                <p>{t(deployment.configPublished ? 'appServiceManage.rdb.versions' : 'appServiceManage.rdb.pending', undefined, {
+                  target: upgrade.targetVersion, active: upgrade.activeVersion ?? '—', serving: upgrade.servingVersion ?? '—',
+                })}</p>
+                {upgrade.progress && <p className="break-words">{t('appServiceManage.rdb.progress', undefined, { progress: upgrade.progress })}</p>}
+                {upgrade.retainedBytes !== null && <p>{t('appServiceManage.rdb.retained', undefined, { size: formatBytes(upgrade.retainedBytes, locale) })}</p>}
+                {upgrade.error && <p className="break-words text-[var(--cp-danger)]">{upgrade.error}</p>}
+              </section>
+            )}
             <h3 className="mt-4 text-xs font-semibold" style={{ color: 'var(--cp-muted)' }}>{t('appServiceManage.deployment.nodes')}</h3>
             {deployment.nodes.length === 0 ? (
               <p className="mt-2 text-xs" style={{ color: 'var(--cp-muted)' }}>{t('appServiceManage.deployment.noNodes')}</p>

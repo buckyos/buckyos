@@ -2896,6 +2896,52 @@ async fn removal_retains_or_deletes_only_the_owners_managed_databases() {
             "CREATE TABLE claims(request_id TEXT); INSERT INTO claims VALUES ('move-42'); PRAGMA user_version=1;"
         ).unwrap();
     }
+    let mut old_config = ServiceSpecConfig::default();
+    old_config.rdb_instances = configs.clone();
+    let old = build_test_app_spec(doc.clone(), old_config);
+    let old_instance = AppServiceInstanceConfig::new("ood1", &old).unwrap();
+    let mut upgraded = old.clone();
+    upgraded.deployment.spec_generation += 1;
+    upgraded.deployment.task_id = "upgrade-2".into();
+    upgraded.app_doc.schema_version = 2;
+    upgraded.app_doc.version = "2.0.0".into();
+    upgraded.spec_config.rdb_instances.get_mut("games").unwrap().version = 2;
+    upgraded.app_doc.service_config_tips.rdb_instances =
+        serde_json::from_value(serde_json::to_value(&upgraded.spec_config.rdb_instances).unwrap()).unwrap();
+    upgraded.app_doc.service_config_tips.rdb_upgrade = Some(serde_json::from_value(serde_json::json!({
+        "mode":"progressive", "resources":[{"name":"games","target":2, "readable":[1],
+        "partition":"user_data","steps":[{"id":"split","from":1,"to":2,"digest":format!("sha256:{:064x}",1)}]}]
+    })).unwrap());
+    let id = &old.app_instance_id;
+    upgraded.spec_config.rdb_upgrade = buckyos_api::inspect_app_upgrade(
+        &root, id, Some(&old), &upgraded.app_doc, &upgraded.spec_config.rdb_instances,
+    ).unwrap();
+    assert!(validate_app_launch_config(&old_instance, &upgraded, "ood1").is_err());
+    assert!(crate::app_loader::validate_app_rdb_config(&old_instance, &upgraded, "ood1").is_ok());
+    assert!(crate::app_loader::validate_app_rdb_config(&old_instance, &upgraded, "ood2").is_err());
+    let instance = AppServiceInstanceConfig::new("ood1", &upgraded).unwrap();
+    let mut mixed = instance.clone();
+    mixed.node_execution_spec.packages.insert(
+        "amd64_docker_image".into(),
+        build_appservice_doc().pkg_list.amd64_docker_image.unwrap(),
+    );
+    let mixed = AppLoader::new_for_service(&id.to_string(), mixed)
+        .with_container_support_override(true);
+    assert!(matches!(
+        mixed.preview_operation(ControlOperation::Start),
+        Err(ControlRuntItemErrors::NotSupport(_))
+    ));
+    buckyos_api::begin_app_upgrade(&root, &instance).unwrap();
+    assert!(crate::app_loader::validate_app_rdb_config(&old_instance, &upgraded, "ood1").is_err());
+    let status = buckyos_api::read_app_upgrade_status(&root, id).unwrap().unwrap();
+    let target = buckyos_api::app_upgrade_rdb(
+        &root, &instance, "games", Some(buckyos_api::RdbPartition::UserData),
+        Some(&status.targets[0].copy_id), Some(&status.task_id),
+    ).unwrap().0;
+    rusqlite::Connection::open(&target.path).unwrap()
+        .execute_batch("CREATE TABLE positions(id INTEGER); PRAGMA user_version=2").unwrap();
+    buckyos_api::app_upgrade_call(&root, &instance, "upgrade.ready",
+        serde_json::json!({"taskId":status.task_id})).unwrap();
     let mut request = buckyos_api::AppRemovalRequest {
         task_id: "uninstall-1".to_string(),
         data_disposition: buckyos_api::AppDataDisposition::Retain,
@@ -2904,6 +2950,13 @@ async fn removal_retains_or_deletes_only_the_owners_managed_databases() {
     let report = loader.remove_instance(&request, "ood1", &NodePackageUse::default()).await;
     assert!(report.errors.is_empty(), "{:?}", report.errors);
     let reinstalled = build_native_script_loader(doc, &root.join("state"));
+    let plan = buckyos_api::inspect_app_upgrade(
+        &root, id, None, &upgraded.app_doc, &upgraded.spec_config.rdb_instances,
+    ).unwrap().unwrap();
+    assert_eq!(plan.reason, "reinstall");
+    assert_eq!(plan.resources[0].sources, status.sources);
+    assert_eq!(plan.resources[0].current.as_ref(), Some(&status.targets[0]));
+    assert!(target.path.exists());
     for (_, _, path) in buckyos_api::app_rdb_paths(&root, &name, "alice", &configs).unwrap() {
         let db = rusqlite::Connection::open(path).unwrap();
         let id: String = db.query_row("SELECT request_id FROM claims", [], |row| row.get(0)).unwrap();

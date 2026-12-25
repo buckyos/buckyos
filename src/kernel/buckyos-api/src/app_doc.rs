@@ -208,6 +208,8 @@ pub struct ServiceConfigTips {
     pub external_mount_points: HashMap<String, Option<MountPointInfo>>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub rdb_instances: HashMap<String, RdbInstanceDecl>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rdb_upgrade: Option<crate::AppRdbUpgrade>,
     /// Application object buckets (design/arch/应用对象桶 Bucket 设计.md §4.3).
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub buckets: HashMap<String, bucket_store::BucketDecl>,
@@ -879,7 +881,13 @@ impl AppDoc {
     }
 
     pub fn validate(&self) -> Result<()> {
-        if self.schema_version != APP_DOC_SCHEMA_VERSION {
+        let expected = if let Some(upgrade) = &self.service_config_tips.rdb_upgrade {
+            upgrade.validate(self).map_err(RPCErrors::ReasonError)?;
+            2
+        } else {
+            APP_DOC_SCHEMA_VERSION
+        };
+        if self.schema_version != expected {
             return Err(RPCErrors::ReasonError(format!(
                 "unsupported AppDoc schema_version {}",
                 self.schema_version
@@ -1533,7 +1541,7 @@ impl AppDocBuilder {
 
         let app_doc = AppDoc {
             _base: base,
-            schema_version: APP_DOC_SCHEMA_VERSION,
+            schema_version: if self.service_config_tips.rdb_upgrade.is_some() { 2 } else { APP_DOC_SCHEMA_VERSION },
             doc_type: AppDocType,
             version: self.version,
             version_tag: self.version_tag,

@@ -3646,6 +3646,14 @@ impl ControlPanelServer {
         }
 
         require_approval(&inspection)?;
+        if !inspection.status.readiness.config.is_ready() {
+            return Err(Self::install_error_to_rpc(buckyos_api::InstallError::new(
+                buckyos_api::InstallStage::Inspect,
+                buckyos_api::InstallErrorCode::ConfigBlocked,
+                false,
+                inspection.status.config_issues.join("; "),
+            )));
+        }
         let mutation_key = Self::acquire_app_mutation(
             &inspection.plan.app_instance_id,
             principal.username.as_str(),

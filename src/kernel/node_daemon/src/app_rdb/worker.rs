@@ -21,6 +21,7 @@ pub(super) enum Op {
         file: PathBuf,
         version: u32,
         ddl: Option<String>,
+        read_only: bool,
     },
     Begin,
     Commit,
@@ -44,11 +45,16 @@ impl Worker {
         path: &Path,
         version: u32,
         ddl: Option<String>,
+        read_only: bool,
     ) -> Result<Self, String> {
         let permit = CONNECTIONS.try_acquire().map_err(|_| "connection_limit")?;
         let parent = path.parent().ok_or("partition_path_escape")?;
         let file = path.file_name().ok_or("partition_path_escape")?.into();
-        std::fs::create_dir_all(parent).map_err(|_| "rdb_unavailable")?;
+        if !read_only && ddl.is_some() {
+            std::fs::create_dir_all(parent).map_err(|_| "rdb_unavailable")?;
+        } else if !parent.is_dir() {
+            return Err("schema_required".into());
+        }
         let mut cmd = Command::new(std::env::current_exe().map_err(|_| "rdb_unavailable")?);
         cmd.current_dir(parent)
             .env_clear()
@@ -83,7 +89,12 @@ impl Worker {
         .await
         .map_err(|_| "rdb_unavailable")??;
         worker
-            .call(Op::Open { file, version, ddl })
+            .call(Op::Open {
+                file,
+                version,
+                ddl,
+                read_only,
+            })
             .await
             .map_err(|_| "rdb_unavailable")??;
         Ok(worker)
@@ -106,7 +117,12 @@ impl Worker {
 
     pub(super) async fn close(mut self) {
         drop(self.input);
-        let _ = timeout(Duration::from_secs(2), self.child.wait()).await;
+        if timeout(Duration::from_secs(2), self.child.wait())
+            .await
+            .is_err()
+        {
+            let _ = self.child.kill().await;
+        }
     }
 }
 
@@ -163,10 +179,21 @@ pub(crate) fn run() -> io::Result<()> {
     for line in io::stdin().lock().lines() {
         let op: Op = serde_json::from_str(&line?)?;
         let result = match (&db, op) {
-            (None, Op::Open { file, version, ddl })
-                if file.file_name() == Some(file.as_os_str()) =>
-            {
-                Database::open(&file, version, ddl.as_deref()).map(|connection| {
+            (
+                None,
+                Op::Open {
+                    file,
+                    version,
+                    ddl,
+                    read_only,
+                },
+            ) if file.file_name() == Some(file.as_os_str()) => {
+                let opened = if read_only {
+                    Database::open_source(&file, version)
+                } else {
+                    Database::open(&file, version, ddl.as_deref())
+                };
+                opened.map(|connection| {
                     db = Some(connection);
                     json!(true)
                 })

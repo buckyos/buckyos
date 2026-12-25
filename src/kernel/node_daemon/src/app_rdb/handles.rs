@@ -1,6 +1,9 @@
 use super::worker::{Op, Worker};
 use super::{nonce, Reply};
-use buckyos_api::{resolve_app_rdb, AppServiceInstanceConfig, RdbBackend, RdbPartition};
+use buckyos_api::{
+    app_upgrade_grant, app_upgrade_rdb, AppRdbInstance, AppServiceInstanceConfig, RdbBackend,
+    RdbPartition,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -21,11 +24,13 @@ struct Create {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Open {
     name: String,
     partition: Option<RdbPartition>,
     create: Option<Create>,
+    copy_id: Option<String>,
+    task_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -48,7 +53,10 @@ pub(super) struct Handles(Mutex<HashMap<String, Arc<AsyncMutex<Handle>>>>);
 
 struct Handle {
     name: String,
-    partition: RdbPartition,
+    instance: AppRdbInstance,
+    read_only: bool,
+    copy_id: Option<String>,
+    task_id: Option<String>,
     last_used: Instant,
     connection: Connection,
     transaction: Option<(String, Instant)>,
@@ -67,20 +75,24 @@ fn parse<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, String> {
 
 impl Handles {
     async fn open(&self, root: &Path, config: &AppServiceInstanceConfig, args: Open) -> Reply {
-        let spec = &config.node_execution_spec;
-        let id = &spec.app_instance_id;
-        let instance = resolve_app_rdb(
+        if args.copy_id.is_some() != args.task_id.is_some() {
+            return Err("invalid_request".into());
+        }
+        let (mut instance, read_only) = app_upgrade_rdb(
             root,
-            id.app_id().as_str(),
-            id.owner_user_id(),
-            &spec.service_spec_config.rdb_instances,
+            config,
             &args.name,
             args.partition,
+            args.copy_id.as_deref(),
+            args.task_id.as_deref(),
         )?;
         if instance.backend != RdbBackend::Sqlite {
             return Err("unsupported_backend".into());
         }
-        let mut ddl = instance.schema;
+        if read_only && args.create.is_some() {
+            return Err("read_only".into());
+        }
+        let mut ddl = instance.schema.take().filter(|_| !read_only);
         if let Some(create) = args.create {
             if [&create.sqlite, &create.postgres]
                 .into_iter()
@@ -94,7 +106,10 @@ impl Handles {
         let key = nonce();
         let handle = Arc::new(AsyncMutex::new(Handle {
             name: args.name,
-            partition: instance.partition,
+            instance: instance.clone(),
+            read_only,
+            copy_id: args.copy_id,
+            task_id: args.task_id,
             last_used: Instant::now(),
             connection: Connection::Closed,
             transaction: None,
@@ -118,8 +133,17 @@ impl Handles {
             }
             handles.insert(key.clone(), handle.clone());
         }
-        match Worker::open(&instance.path, instance.version, ddl).await {
-            Ok(worker) => slot.connection = Connection::Active(worker),
+        match Worker::open(&instance.path, instance.version, ddl, read_only).await {
+            Ok(worker) => {
+                if let Some(copy) = slot.copy_id.as_deref().filter(|_| !read_only) {
+                    if let Err(code) = buckyos_api::record_app_upgrade_open(root, config, copy) {
+                        self.0.lock().unwrap().remove(&key);
+                        worker.close().await;
+                        return Err(code.into());
+                    }
+                }
+                slot.connection = Connection::Active(worker);
+            }
             Err(error) => {
                 self.0.lock().unwrap().remove(&key);
                 return Err(error);
@@ -160,19 +184,44 @@ impl Handles {
             .cloned()
             .ok_or("handle_closed")?;
         let mut slot = handle.lock().await;
-        if matches!(slot.connection, Connection::Idle) {
-            let spec = &config.node_execution_spec;
-            let id = &spec.app_instance_id;
-            let instance = resolve_app_rdb(
+        let idle = matches!(slot.connection, Connection::Idle);
+        if idle
+            || config
+                .node_execution_spec
+                .service_spec_config
+                .rdb_upgrade
+                .is_some()
+        {
+            let grant = app_upgrade_grant(
                 root,
-                id.app_id().as_str(),
-                id.owner_user_id(),
-                &spec.service_spec_config.rdb_instances,
+                config,
                 &slot.name,
-                Some(slot.partition),
-            )?;
-            slot.connection =
-                Connection::Active(Worker::open(&instance.path, instance.version, None).await?);
+                Some(slot.instance.partition),
+                slot.copy_id.as_deref(),
+                slot.task_id.as_deref(),
+                idle,
+            );
+            if !matches!(&grant, Ok((instance, read_only))
+                if instance.path == slot.instance.path
+                    && instance.version == slot.instance.version
+                    && instance.partition == slot.instance.partition
+                    && instance.backend == slot.instance.backend
+                    && *read_only == slot.read_only)
+            {
+                slot.close().await;
+                return Err(grant.err().unwrap_or("handle_closed").into());
+            }
+        }
+        if idle {
+            slot.connection = Connection::Active(
+                Worker::open(
+                    &slot.instance.path,
+                    slot.instance.version,
+                    None,
+                    slot.read_only,
+                )
+                .await?,
+            );
         }
         slot.last_used = Instant::now();
         slot.expire().await;
@@ -181,6 +230,40 @@ impl Handles {
             slot.abort().await;
         }
         result
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.lock().unwrap().is_empty()
+    }
+
+    pub(super) async fn guard_transition(
+        &self,
+        method: &str,
+        params: &Value,
+    ) -> Result<(), &'static str> {
+        if !matches!(method, "upgrade.ready" | "upgrade.release") {
+            return Ok(());
+        }
+        let entries = self.0.lock().unwrap().values().cloned().collect::<Vec<_>>();
+        for entry in entries {
+            let handle = entry.lock().await;
+            if matches!(handle.connection, Connection::Closed) {
+                continue;
+            }
+            if method == "upgrade.ready" && handle.transaction.is_some() {
+                return Err("transaction_active");
+            }
+            if method == "upgrade.release"
+                && handle.copy_id.as_deref().is_some_and(|copy| {
+                    params["copyIds"]
+                        .as_array()
+                        .is_some_and(|ids| ids.iter().any(|id| id == copy))
+                })
+            {
+                return Err("source_in_use");
+            }
+        }
+        Ok(())
     }
 
     pub(super) async fn expire(&self) {
@@ -224,8 +307,15 @@ impl Handle {
                 self.connection = Connection::Active(worker);
                 reply
             }
-            Err(_) if writing => Err("outcome_unknown".into()),
-            Err(_) => Err("handle_closed".into()),
+            Err(_) => {
+                worker.close().await;
+                Err(if writing {
+                    "outcome_unknown"
+                } else {
+                    "handle_closed"
+                }
+                .into())
+            }
         }
     }
 

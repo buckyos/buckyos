@@ -368,3 +368,36 @@ test.describe('on a phone', () => {
     await page.screenshot({ path: testInfo.outputPath('shelf-links-mobile.png') })
   })
 })
+
+test('application data migration distinguishes the published and serving versions', async ({ page }) => {
+  await openManagementHarness(page)
+  const values = await page.evaluate(async () => {
+    const data = {
+      app_version: '3', serving_version: '2', desired_deployment: { task_id: 'update-3' },
+      deployment: { config_published: true },
+      rdb_upgrade: {
+        phase: 'preparing', activeVersion: '2', targetDeployment: { task_id: 'update-3' },
+        sources: [{ version: 2 }, { version: 1 }], progress: { done: 100, total: 5000 }, retainedBytes: 100000,
+      },
+    }
+    ;(globalThis as unknown as { managementStub: unknown }).managementStub = { callRpc: async () => ({ data, error: null }) }
+    const modulePath = '/src/app/app-service/data/real.ts'
+    const { realManagement } = await import(modulePath)
+    const load = async () => (await realManagement.state('notes@alice')).deployment.upgrade
+    const preparing = await load()
+    data.rdb_upgrade.phase = 'serving'
+    data.serving_version = data.rdb_upgrade.activeVersion = '3'
+    const migrating = await load()
+    data.rdb_upgrade.sources = []
+    const serving = await load()
+    Object.assign(data.rdb_upgrade, { phase: 'failed', progress: 'verification', error: 'bad checksum' })
+    const failed = await load()
+    data.desired_deployment.task_id = 'update-4'
+    return [preparing, migrating, serving, failed, await load()]
+  })
+  expect(values[0]).toMatchObject({ phase: 'preparing', servingVersion: '2', targetVersion: '3' })
+  expect(values[1]).toMatchObject({ phase: 'migrating', servingVersion: '3', progress: '100 / 5000', retainedBytes: 100000 })
+  expect(values[2]).toMatchObject({ phase: 'serving', servingVersion: '3' })
+  expect(values[3]).toMatchObject({ phase: 'failed', progress: 'verification', error: 'bad checksum' })
+  expect(values[4]).toMatchObject({ phase: 'preparing', progress: null, error: null })
+})

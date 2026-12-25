@@ -16,6 +16,102 @@ fn key(service: &str, id: &str) -> InstanceKey {
     (service.into(), id.into())
 }
 
+pub(super) fn upgrades(ctx: &mut Context) -> Result<(), Failure> {
+    let mut installed = BTreeMap::new();
+    for (key, value) in &ctx.snapshot {
+        let Ok(key) = std::str::from_utf8(key) else {
+            continue;
+        };
+        if let ["users", owner, "apps", app, "spec"] = key.split('/').collect::<Vec<_>>().as_slice() {
+            let raw: serde_json::Value = config::decode(ctx, key, value)?;
+            if raw["spec_config"]["rdb_upgrade"].is_null() {
+                continue;
+            }
+            let spec: AppServiceSpec = config::decode(ctx, key, value)?;
+            let id = &spec.app_instance_id;
+            if id.owner_user_id() != *owner || id.app_id().as_str() != *app {
+                return Err(ctx.unsupported(key, "inconsistent managed RDB identity"));
+            }
+            if !spec.is_installed() {
+                continue;
+            }
+            let record_key = install_record_key(owner, id.app_id());
+            if let Some(bytes) = ctx.snapshot.get(record_key.as_bytes()) {
+                let record: InstallRecord = config::decode(ctx, &record_key, bytes)?;
+                if record.state == InstallRecordState::Deploying
+                    && record.target_deployment.as_ref() == Some(&spec.deployment)
+                {
+                    continue;
+                }
+            }
+            installed.insert(app_upgrade_catalog_path(ctx.root, id)
+                .map_err(|e| ctx.unsupported(key, e))?, spec.deployment);
+            continue;
+        }
+        if !key.starts_with("system/scheduler/app_upgrade_snapshots/") {
+            continue;
+        }
+        let snapshot: AppUpgradeSnapshot = config::decode(ctx, key, value)?;
+        if snapshot.schema_version != APP_UPGRADE_SNAPSHOT_SCHEMA_VERSION
+            || snapshot.key.upgrade_snapshot_key() != key
+            || snapshot.target_deployment.app_instance_id != snapshot.key.app_instance_id
+            || snapshot
+                .prior_spec
+                .as_ref()
+                .is_some_and(|s| s.app_instance_id != snapshot.key.app_instance_id)
+            || snapshot
+                .prior_install_record
+                .as_ref()
+                .is_some_and(|r| r.app_instance_id != snapshot.key.app_instance_id)
+        {
+            return Err(ctx.unsupported(key, "invalid upgrade snapshot"));
+        }
+    }
+    for owner_dir in ctx.entries(&ctx.root.join("data"))? {
+        let Some(owner) = owner_dir.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if matches!(owner, "home" | "srv" | "var" | "cache" | ".fsdb") || !owner_dir.is_dir() {
+            continue;
+        }
+        for dir in ctx.entries(&owner_dir)? {
+            if !dir.is_dir() {
+                continue;
+            }
+            let Some(app) = dir.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let Ok(id) = format!("{app}@{owner}").parse::<AppInstanceId>() else {
+                continue;
+            };
+            let folder = dir.join(".buckyos-rdb");
+            if !folder
+                .try_exists()
+                .map_err(|e| ctx.error(folder.display(), e))?
+            {
+                continue;
+            }
+            let path = app_upgrade_catalog_path(ctx.root, &id)
+                .map_err(|e| ctx.unsupported(dir.display(), e))?;
+            if path.parent() != Some(folder.as_path()) {
+                return Err(ctx.unsupported(dir.display(), "invalid RDB catalog identity"));
+            }
+            let catalog = Database::copy(ctx, &path)?
+                .ok_or_else(|| ctx.error(path.display(), "RDB upgrade catalog is missing"))?;
+            let expected = installed.remove(&path);
+            let entries = app_upgrade_inventory(ctx.root, &id, &catalog.conn, expected.as_ref())
+                .map_err(|e| ctx.unsupported(path.display(), e))?;
+            for (copy, version, required) in entries {
+                Database::check_app_catalog(ctx, &copy, Some(version), required)?;
+            }
+        }
+    }
+    if let Some(path) = installed.keys().next() {
+        return Err(ctx.error(path.display(), "installed application is missing its RDB catalog"));
+    }
+    Ok(())
+}
+
 pub(super) fn discover(ctx: &mut Context) -> Result<(), Failure> {
     let defaults = [
         (
@@ -73,6 +169,9 @@ pub(super) fn discover(ctx: &mut Context) -> Result<(), Failure> {
                 .map_err(|e| ctx.unsupported(name, e))?;
             for (instance, _, path) in paths {
                 claim(ctx, &mut claimed, &path)?;
+                if ctx.owned.contains(&path) {
+                    continue;
+                }
                 app_databases.push((format!("App {app} of {user}, instance {instance}"), path));
             }
             continue;
@@ -133,7 +232,7 @@ pub(super) fn discover(ctx: &mut Context) -> Result<(), Failure> {
             .insert(k, paths.into_iter().map(|(_, p)| p).collect());
     }
     for (instance, path) in app_databases {
-        Database::check_app_catalog(ctx, &path).map_err(|mut failure| {
+        Database::check_app_catalog(ctx, &path, None, false).map_err(|mut failure| {
             failure.reason = format!("{} ({instance})", failure.reason);
             failure
         })?;
@@ -171,8 +270,15 @@ impl Database {
         Ok(db)
     }
 
-    fn check_app_catalog(ctx: &mut Context, src: &Path) -> Result<(), Failure> {
-        if let Some(db) = Self::recover(ctx, src, true)? {
+    fn check_app_catalog(ctx: &mut Context, src: &Path, version: Option<u32>, required: bool) -> Result<(), Failure> {
+        if let Some(db) = Self::recover(ctx, src, !required)? {
+            if let Some(version) = version {
+                let actual: i64 = db.conn.pragma_query_value(None, "user_version", |r| r.get(0))
+                    .map_err(|e| ctx.error(src.display(), e))?;
+                if actual != i64::from(version) {
+                    return Err(ctx.unsupported(src.display(), "recorded RDB copy version does not match"));
+                }
+            }
             let result: String = db
                 .conn
                 .query_row("PRAGMA main.integrity_check('sqlite_schema')", [], |r| {
@@ -184,6 +290,8 @@ impl Database {
             if result != "ok" {
                 return Err(ctx.error(src.display(), "invalid application SQLite catalog"));
             }
+        } else if required {
+            return Err(ctx.error(src.display(), "required RDB copy is missing"));
         }
         Ok(())
     }

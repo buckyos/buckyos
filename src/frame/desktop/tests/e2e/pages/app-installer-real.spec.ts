@@ -96,6 +96,7 @@ async function realInstaller(page: Page, handle: Handler, launch?: unknown) {
     }
   })
   await page.addInitScript(launch => {
+    if (location.pathname === '/sysdlg/app_installer' && !location.hash) history.replaceState(null, '', '#direct')
     localStorage.setItem('buckyos.prototype.locale.v1', 'en')
     if (launch) (window as unknown as { __installerLaunch: unknown }).__installerLaunch = launch
   }, launch)
@@ -706,4 +707,29 @@ test('a model App that fits no node warns and asks again; too little disk blocks
   await expect(page.getByTestId('app-installer-model-install')).toBeEnabled()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy()
   await page.screenshot({ path: testInfo.outputPath('model-installer-phone-engine.png'), fullPage: true })
+})
+
+test('RDB inspection shows the approved migration path and write interruption', async ({ page }) => {
+  const checked = inspection('planfp:data')
+  const rdb_upgrade = {
+    declaration: { mode: 'progressive' }, reason: 'upgrade', required_bytes: 1048576, available_bytes: 8388608,
+    resources: [{ name: 'library', partition: 'user_data', target: 3,
+      sources: [{ version: 2, copyId: 'two' }, { version: 1, copyId: 'one' }],
+      steps: [{ from: 1, to: 2, id: 'split', digest: 'sha256:aaa' }, { from: 2, to: 3, id: 'backfill', digest: 'sha256:bbb' }],
+    }],
+  }
+  await realInstaller(page, call => {
+    if (call.method === 'apps.staging.finalize') return staged
+    if (call.method === 'apps.staging.release') return {}
+    if (call.method === 'apps.inspect') return { ...checked, plan: { ...checked.plan, service_spec_config: { rdb_upgrade } } }
+    if (call.method === 'zone.devices.list') return devices
+    throw new Error(call.method)
+  }, { zonePath: '/home/alice/Downloads/notes.pikg', source: { kind: 'zone_file' } })
+  await page.goto('/sysdlg/app_installer?identifier=placeholder')
+  const card = page.getByTestId('app-installer-rdb')
+  await expect(card).toContainText('library')
+  await expect(card).toContainText('v2 + v1 → v3')
+  await expect(card).toContainText('split')
+  await expect(card).toContainText('Writes pause during handoff')
+  await expect(card).toContainText('Estimated extra space')
 })

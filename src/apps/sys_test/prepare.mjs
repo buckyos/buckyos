@@ -80,7 +80,9 @@ while (pending.length > 0) {
 rmSync(distDir, { recursive: true, force: true });
 mkdirSync(distDir, { recursive: true });
 
-copyFileSync(join(rootDir, "rdb_selftest.ts"), join(distDir, "rdb_selftest.ts"));
+for (const file of ["rdb_selftest.ts", "rdb_upgrade.ts", "rdb_upgrade_schema.json"]) {
+  copyFileSync(join(rootDir, file), join(distDir, file));
+}
 copyFileSync(join(rootDir, "resource_share.ts"), join(distDir, "resource_share.ts"));
 copyFileSync(join(rootDir, "main.ts"), join(distDir, "main.ts"));
 copyFileSync(join(rootDir, "static_web.ts"), join(distDir, "static_web.ts"));

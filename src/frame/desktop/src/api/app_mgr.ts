@@ -52,7 +52,10 @@ export interface AppDeploymentObservation {
 export interface AppInstallationStatus {
   app_instance_id: string
   desired_deployment: AppDeploymentIdentity
+  serving_version?: string
+  rdb_upgrade?: { activeDeployment?: AppDeploymentIdentity | null }
   desired_spec: {
+    spec_config?: { rdb_upgrade?: unknown }
     state: AppState | string
     enable: boolean
     packages?: Array<{ sub_pkg_name: string }>

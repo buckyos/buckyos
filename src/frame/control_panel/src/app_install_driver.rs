@@ -707,6 +707,7 @@ impl ProductionInstallDriver {
         )
         .await?;
         let product = product_for_install(InstallStage::Acquire).await?;
+        crate::app_install_deployer::complete_rdb_inspection(&mut inspection).await;
         let own_script = own_script_facts_for_install(
             InstallStage::Acquire,
             &product,
@@ -970,6 +971,7 @@ impl InstallStageDriver for ProductionInstallDriver {
             &locator,
         )
         .await?;
+        crate::app_install_deployer::complete_rdb_inspection(&mut inspection).await;
         if let Some(spec) = installed_spec.as_ref() {
             inspection.status.upgrade_from = Some(buckyos_api::AppDocumentRef {
                 did: spec.app_did.clone(),

@@ -9,6 +9,9 @@ use std::collections::{BTreeSet, HashMap};
 use crate::scheduler_server::SchedulerServer;
 use crate::system_config_agent::{refresh_rbac, schedule_once};
 
+#[path = "install_plan_upgrade.rs"]
+mod upgrade;
+
 const EXECUTION_ROOT: &str = "system/scheduler/install_plan_executions";
 const MAX_CAS_RETRIES: usize = 8;
 
@@ -482,7 +485,7 @@ impl SchedulerServer {
             return self.fail_superseded_execution(record, revision).await;
         }
         match schedule_once(&self.system_config_client, None).await {
-            Ok(_) => self.complete_install_execution(key).await,
+            Ok(_) => Box::pin(self.complete_install_execution(key)).await,
             Err(error) => {
                 log::error!("install schedule failed: {error:#}");
                 let (record, revision) = self.load_execution(key).await?;
@@ -509,6 +512,11 @@ impl SchedulerServer {
         let mut conflict = None;
         for _ in 0..MAX_CAS_RETRIES {
             let (mut record, record_revision) = self.load_execution(key).await?;
+            if matches!(record.state, InstallPlanExecutionState::Completed | InstallPlanExecutionState::Canceled)
+                || record.error.as_ref().is_some_and(|error| !error.retryable)
+            {
+                return Ok(record);
+            }
             let install_record_path = install_record_key(
                 &record.plan.owner_user_id,
                 record.plan.app_instance_id.app_id(),
@@ -528,6 +536,18 @@ impl SchedulerServer {
                 )
             {
                 return Ok(current);
+            }
+            if record.plan.service_spec_config.rdb_upgrade.is_some() {
+                if let Some(waiting_or_restored) = Box::pin(self.check_upgrade_activation(
+                    &record,
+                    &spec_path,
+                    spec_revision,
+                    &install_record,
+                ))
+                .await?
+                {
+                    return Ok(waiting_or_restored);
+                }
             }
             install_record.state = InstallRecordState::Installed;
             install_record.updated_at = buckyos_get_unix_timestamp();
@@ -555,6 +575,18 @@ impl SchedulerServer {
     }
 
     async fn execute_install_plan(
+        &self,
+        key: &InstallPlanExecutionKey,
+        resume_claimed: bool,
+    ) -> Result<InstallPlanExecutionRecord> {
+        let record = Box::pin(self.commit_install_plan(key, resume_claimed)).await?;
+        if record.state == InstallPlanExecutionState::Committed {
+            return Box::pin(self.publish_committed_install(key)).await;
+        }
+        Ok(record)
+    }
+
+    async fn commit_install_plan(
         &self,
         key: &InstallPlanExecutionKey,
         resume_claimed: bool,
@@ -662,6 +694,18 @@ impl SchedulerServer {
                 self.update_execution(&path, &record, record_revision)
                     .await?;
                 return Ok(record);
+            }
+
+            if let Err(error) =
+                Box::pin(self.check_approved_upgrade(
+                    &record.plan,
+                    current_spec.as_ref().map(|(spec, _)| spec),
+                ))
+                .await
+            {
+                return self
+                    .fail_execution(&path, record, record_revision, error)
+                    .await;
             }
 
             let generation = current_spec
@@ -805,6 +849,19 @@ impl SchedulerServer {
             record.updated_at = now;
 
             let mut actions = HashMap::new();
+            if record.plan.service_spec_config.rdb_upgrade.is_some() {
+                let snapshot = AppUpgradeSnapshot {
+                    schema_version: APP_UPGRADE_SNAPSHOT_SCHEMA_VERSION,
+                    key: key.clone(),
+                    target_deployment: deployment.clone(),
+                    prior_spec: current_spec.as_ref().map(|(spec, _)| spec.clone()),
+                    prior_install_record: current_install_record.clone(),
+                };
+                actions.insert(
+                    key.upgrade_snapshot_key(),
+                    KVAction::Create(serialize(&snapshot)?),
+                );
+            }
             actions.insert(
                 APP_REGISTRY_KEY.to_string(),
                 KVAction::Update(serialize(&registry)?),
@@ -892,7 +949,7 @@ impl SchedulerServer {
                 .await;
         }
 
-        Box::pin(self.publish_committed_install(key)).await
+        Ok(record)
     }
 
     pub async fn recover_install_plan_executions(&self) -> Result<()> {
@@ -909,6 +966,12 @@ impl SchedulerServer {
                 Err(error) => return Err(rpc_error(error)),
             };
             let record = read_execution_record(&path, &value.value)?;
+            if record.state == InstallPlanExecutionState::Scheduled {
+                if let Err(error) = self.complete_install_execution(&record.key).await {
+                    log::warn!("pending RDB upgrade {}: {error}", record.key.app_instance_id);
+                }
+                continue;
+            }
             if matches!(
                 record.state,
                 InstallPlanExecutionState::Pending | InstallPlanExecutionState::Claimed
@@ -1078,7 +1141,7 @@ impl SchedulerHandler for SchedulerServer {
             Ok(_) => Box::pin(self.execute_install_plan(&key, false)).await,
             Err(_) => {
                 let (existing, _) = self.load_execution(&key).await?;
-                if existing.plan != record.plan {
+                if !existing.plan.same_execution(&record.plan) {
                     return Err(rpc_error("InstallPlan idempotency key collision"));
                 }
                 Ok(existing)
@@ -1091,7 +1154,11 @@ impl SchedulerHandler for SchedulerServer {
         key: InstallPlanExecutionKey,
         _ctx: RPCContext,
     ) -> Result<InstallPlanExecutionRecord> {
-        self.load_execution(&key).await.map(|value| value.0)
+        let (record, _) = self.load_execution(&key).await?;
+        if record.state == InstallPlanExecutionState::Scheduled {
+            return self.complete_install_execution(&key).await;
+        }
+        Ok(record)
     }
 
     async fn handle_cancel_install_plan(
@@ -1114,7 +1181,7 @@ impl SchedulerHandler for SchedulerServer {
             return Ok(canceled);
         }
         let (existing, _) = self.load_execution(&canceled.key).await?;
-        if existing.plan != canceled.plan {
+        if !existing.plan.same_execution(&canceled.plan) {
             return Err(rpc_error("InstallPlan idempotency key collision"));
         }
         if existing.state == InstallPlanExecutionState::Canceled {
@@ -1127,8 +1194,13 @@ impl SchedulerHandler for SchedulerServer {
                 .await
                 .map_err(rpc_error)?;
             let (mut record, _) = self.load_execution(&canceled.key).await?;
-            if record.plan != canceled.plan {
+            if !record.plan.same_execution(&canceled.plan) {
                 return Err(rpc_error("InstallPlan idempotency key collision"));
+            }
+            if record.state == InstallPlanExecutionState::Scheduled
+                && record.plan.service_spec_config.rdb_upgrade.is_some()
+            {
+                return self.cancel_pending_upgrade(&record).await;
             }
             if record.commit_point.is_committed() {
                 return Err(rpc_error(
@@ -1173,6 +1245,7 @@ impl SchedulerHandler for SchedulerServer {
         let path = key.storage_key();
         let (mut record, revision) = self.load_execution(&key).await?;
         match record.state {
+            InstallPlanExecutionState::Scheduled => return self.complete_install_execution(&key).await,
             InstallPlanExecutionState::Completed | InstallPlanExecutionState::Canceled => {
                 return Ok(record)
             }

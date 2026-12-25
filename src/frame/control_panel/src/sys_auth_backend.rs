@@ -460,11 +460,6 @@ impl ControlPanelServer {
         app_key: &str,
         route: AppWebRoute,
     ) -> Result<Option<AppLaunchResult>, RPCErrors> {
-        match route {
-            AppWebRoute::Gateway => return Ok(None),
-            AppWebRoute::Local(port) if Self::app_web_port_answers(port).await => return Ok(None),
-            _ => {}
-        }
         let resolver = Self::app_availability_resolver().await?;
         let installation = match resolver.resolve_installation(app_instance_id).await {
             Ok(installation) => installation,
@@ -484,6 +479,19 @@ impl ControlPanelServer {
                 return Ok(Some(AppLaunchResult::AccessDenied));
             }
             Err(error) => return Err(error),
+        }
+        if installation.spec.spec_config.rdb_upgrade.is_some() {
+            let status = crate::app_servcie_mgr::upgrade_status(&installation.spec)?;
+            if !status.as_ref().is_some_and(|s| {
+                s.active_deployment.as_ref() == Some(&installation.spec.deployment)
+            }) {
+                return Ok(Some(AppLaunchResult::Starting));
+            }
+        }
+        match route {
+            AppWebRoute::Gateway => return Ok(None),
+            AppWebRoute::Local(port) if Self::app_web_port_answers(port).await => return Ok(None),
+            _ => {}
         }
         let deployment = crate::app_servcie_mgr::app_deployment(&installation.spec).await?;
         Ok(route.waiting(deployment.state))

@@ -44,6 +44,10 @@ BuckyOS 要能备份、恢复、在设备之间迁移，前提是系统知道每
 | `local` | `local/<appid>/` | 不允许 | 本机运行状态，丢了从空库重建 |
 | `storage` | `storage/<appid>/` | 不允许 | 内核基础设施的持久数据 |
 
+单节点脚本应用声明 `rdb_upgrade` 后，节点在 `user_data` 的 `.buckyos-rdb/catalog.sqlite` 记录生效部署、候选、写目标和只读来源。原库留在原路径，新副本使用独立标识。应用通过[服务端 SDK](../../sdk/zh_CN/app-script-host.md#让脚本应用迁移受管-sqlite) 访问，不能把该目录用作自定义连接。每个逻辑库同时至多有一份可写副本。Node Updater 在停机备份时也检查已卸载但保留的清单和各版依赖。
+
+空间不足时用 `buckyos app status` 查看迁移进度、未释放的库和保留字节数。可等待已有迁移完成并由节点按保留期清理，或在同一数据卷腾出其他空间，然后重新预检。不要手动移除旧库、日志或清单。已安装实例提示 `required_copy_missing` 时应核对数据卷是否挂载，必要时从同一次停机备份恢复完整实例。
+
 应用的受管缓存和 Deno 的可写缓存目录相互独立。应用负责建表和版本迁移。Node Updater 按安装规格发现用户应用的数据库，在私有副本上恢复 SQLite 日志并检查目录表，不运行应用 SQL。卸载时选择保留会留下该实例的目录，选择删除才清理。
 
 在开发 Zone 上能看到这样的文件：
@@ -164,6 +168,8 @@ nfs-server 把 `$BUCKYOS_ROOT/data/` 下每个可见的一级目录作为一个�
 > - 多个 OOD 之间 system-config 的复制：仓库里有基于 Raft 的 `src/kernel/klog`，没有接入 system-config，也不随系统安装。
 
 ## 对应实现
+
+- `src/kernel/buckyos-api/src/app_upgrade/catalog.rs` 管理节点端的副本清单。
 
 - `src/kernel/buckyos-api/src/rdb_mgr.rs`、`src/kernel/buckyos-api/src/rdb_mgr/app.rs`：RDB 实例配置、分区目录、连接串展开与路径检查
 - `src/kernel/node_daemon/src/app_rdb/`、`src/kernel/node_updater/src/readers/sql.rs`：脚本应用的数据库访问和升级检查

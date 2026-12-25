@@ -39,6 +39,31 @@ cargo test -p node_daemon app_rdb::tests::packaged_sdk -- --ignored --exact --no
 
 该测试没有调用真实 OOD 的安装流程或登录服务。Verify Hub 的登录、刷新和撤权另由 `app_session_tracks_one_launch_across_refresh_and_rechecks_authorization` 测试覆盖。
 
+### 跨版本迁移与连续升级
+
+[rdb_upgrade.ts](rdb_upgrade.ts) 的 `offlineUpgrade` 和 `progressiveUpgrade` 使用同一份 [SQLite 建表声明](rdb_upgrade_schema.json)。案例用合成记录模拟相册，不读取照片文件。普通权限脚本的应用标识含模式、行数和最后一级版本，独立于系统测试应用。用配套 WebSDK 和 CLI，在 `src/apps/sys_test` 下生成测试包。
+
+```bash
+out=$(mktemp -d)
+deno run --allow-read --allow-write rdb_upgrade_package.ts "$out" progressive 5000 3
+for project in "$out"/v*; do
+  (cd "$project" && buckyos pikg doctor && buckyos pikg build && buckyos pikg pack)
+done
+```
+
+可选模式和最后一级版本为 `offline 5000 2`、`progressive 5000 2` 和 `progressive 5000 3`，行数也可改为 `50000`。在测试 Zone 依次安装各目录 `dapp_dist` 中的 PIKG，日志出现 `RDB_UPGRADE` 后再切下一版。v1 生成基线。离线 v2 检查准备期普通打开被拒绝，随后拆分资产与来源、逐页校验、释放依赖再服务。渐进 v2 开放服务，并发执行改名、删除、新增和分批补录。指定最后一级为 3 时，v2 保留半程游标并继续依赖 v1，v3 同读 v2 和 v1，按优先级合并并分别释放来源。每轮检查资产 ID、来源、标题、相册版本、成员顺序、失效引用、新字段和分页。
+
+可以用刚生成的脚本在临时目录中跑完整矩阵。从 `src/` 执行，两条命令分别使用原生 Deno 和已有的 Worker 镜像。测试复用包内 WebSDK、升级入口和 DDL，测试进程提供签名会话和临时安装规格，节点管理 SQLite 连接及升级状态。此路径不经过线上安装器和 Verify Hub 登录。
+
+```bash
+export BUCKYOS_RDB_TEST_PACKAGE="$out/v1/script"
+cargo test -p node_daemon app_rdb::tests::packaged_upgrade_sdk -- --ignored --exact --nocapture --test-threads=1
+BUCKYOS_RDB_TEST_WORKER=local/aios-test:latest-amd64 \
+cargo test -p node_daemon app_rdb::tests::packaged_upgrade_sdk -- --ignored --exact --nocapture --test-threads=1
+```
+
+输出的 `offlineMs` 从脚本开始准备计到就绪，`launchToReadyMs` 还包括 Worker 启动。总耗时取 `wallMs`。磁盘用量 `sampledPeakBytes` 为每 25 毫秒取样的最大值，短暂峰值可能落在两次采样之间。两种 Worker 的实测数据和中断测试见[验收记录](../../../notepads/app-upgrade-lifecycle-results.md)。
+
 ## xllm 身份回归（#640）
 
 在页面的 **xllm 子进程身份（#640）** 卡片点击“在后台服务中运行检测”，或向应用发送：

@@ -36,7 +36,7 @@ BuckyOS 还内置了 Agent 的运行环境 OpenDAN 和系统自带的 Agent 模�
 这带来几处设计上的差别：
 
 - 没有中心服务器。同一份代码在许多 Zone 里各跑一份，每份只服务一个 Zone 的用户。
-- 升级由用户的 Zone 执行。数据目录跨版本保留，系统不提供数据迁移的钩子，新版本要在启动时自己处理旧数据。升级后系统不会自动回滚；管理员可以回到上一个版本，但数据不会跟着回退。
+- 升级由用户的 Zone 执行。数据目录跨版本保留。单节点脚本应用可以[声明受管 SQLite 的升级路径](app-script-host.md#让脚本应用迁移受管-sqlite)，在服务启动前准备新库，也可以在开放服务后继续补录。应用负责业务校验。其他私有数据由应用自行处理。切换后回退须保证当前数据可读写。
 - 你登录不到用户的环境里排错。开发阶段在自己的开发 Zone 上调试：系统服务的日志用 `buckyos log` 查看，应用自己的日志在运行它的节点上（见[脚本应用：日志](app-script-host.md#日志)）。
 
 ### 用户的身份和数据
@@ -89,6 +89,8 @@ flowchart LR
 - [BuckyOS 概述](../../doc/zh_CN/overview.md)：从系统设计的角度了解 BuckyOS。
 
 ## 对应实现
+
+- `src/kernel/buckyos-api/src/app_upgrade.rs` 和 `../buckyos-websdk/src/node.ts` 提供脚本应用的升级接口。
 
 - `src/kernel/node_daemon/src/app_loader.rs`：应用的运行方式、注入的环境变量、数据目录
 - `src/rootfs/etc/boot_gateway.yaml`：网关按子域名和 `/kapi/<服务名>` 转发、对应用的登录检查与重定向

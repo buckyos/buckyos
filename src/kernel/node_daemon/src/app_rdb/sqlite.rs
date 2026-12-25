@@ -18,9 +18,31 @@ const MAX_RESULT: usize = 1024 * 1024;
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 const TIMEOUT: Duration = Duration::from_secs(5);
 
-pub(super) struct Database(Connection);
+pub(super) struct Database {
+    db: Connection,
+    read_only: bool,
+}
 
 impl Database {
+    pub(super) fn open_source(path: &Path, version: u32) -> Result<Self> {
+        buckyos_api::validate_app_sqlite_files(path).map_err(|_| "partition_path_escape")?;
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        let db = Connection::open_with_flags(path, flags).map_err(code)?;
+        configure(&db).map_err(code)?;
+        db.pragma_update(None, "query_only", true).map_err(code)?;
+        let tx = db.unchecked_transaction().map_err(code)?;
+        if version == 0 || !initialized(&tx, version)? {
+            return Err("schema_mismatch");
+        }
+        tx.commit().map_err(code)?;
+        Ok(Self {
+            db,
+            read_only: true,
+        })
+    }
+
     pub(super) fn open(path: &Path, version: u32, ddl: Option<&str>) -> Result<Self> {
         if !(1..=i32::MAX as u32).contains(&version) {
             return Err("schema_mismatch");
@@ -44,7 +66,10 @@ impl Database {
         let ready = initialized(&tx, version)?;
         tx.commit().map_err(code)?;
         if ready {
-            return Ok(Self(db));
+            return Ok(Self {
+                db,
+                read_only: false,
+            });
         }
 
         let tx = Transaction::new_unchecked(&db, TransactionBehavior::Immediate).map_err(code)?;
@@ -77,35 +102,47 @@ impl Database {
                 .map_err(code)?;
         }
         tx.commit().map_err(code)?;
-        Ok(Self(db))
+        Ok(Self {
+            db,
+            read_only: false,
+        })
     }
 
     pub(super) fn begin(&self) -> Result<()> {
-        self.0.execute_batch("BEGIN IMMEDIATE").map_err(code)
+        self.db
+            .execute_batch(if self.read_only {
+                "BEGIN"
+            } else {
+                "BEGIN IMMEDIATE"
+            })
+            .map_err(code)
     }
 
     pub(super) fn commit(&self) -> Result<()> {
-        self.0.execute_batch("COMMIT").map_err(code)
+        self.db.execute_batch("COMMIT").map_err(code)
     }
 
     pub(super) fn rollback(&self) -> Result<()> {
-        if !self.0.is_autocommit() {
-            self.0.execute_batch("ROLLBACK").map_err(code)?;
+        if !self.db.is_autocommit() {
+            self.db.execute_batch("ROLLBACK").map_err(code)?;
         }
         Ok(())
     }
 
     pub(super) fn statement(&self, query: bool, sql: &str, params: &[Value]) -> Result<Value> {
-        let standalone = if !query && self.0.is_autocommit() {
+        if self.read_only && !query {
+            return Err("read_only");
+        }
+        let standalone = if !query && self.db.is_autocommit() {
             Some(
-                Transaction::new_unchecked(&self.0, TransactionBehavior::Immediate)
+                Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)
                     .map_err(code)?,
             )
         } else {
             None
         };
-        let result = restricted(&self.0, sql, false, || {
-            let mut batch = Batch::new(&self.0, sql);
+        let result = restricted(&self.db, sql, false, || {
+            let mut batch = Batch::new(&self.db, sql);
             let mut stmt = batch.next().map_err(code)?.ok_or("invalid_sql")?;
             if batch.next().map_err(code)?.is_some()
                 || stmt.readonly() != query
@@ -393,6 +430,43 @@ mod tests {
                        CREATE INDEX claims_revision ON claims(revision)";
     const INSERT: &str = "INSERT INTO claims VALUES ('game', 1, $1)
                           ON CONFLICT (game_id,revision) DO NOTHING";
+
+    #[test]
+    fn sources_require_the_exact_initialized_copy_and_cannot_write() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("source.db");
+        assert!(Database::open_source(&path, 1).is_err());
+        assert!(!path.exists());
+        std::fs::File::create(&path).unwrap();
+        assert_eq!(
+            Database::open_source(&path, 1).err(),
+            Some("schema_mismatch")
+        );
+        let writer = Database::open(&path, 1, Some(DDL)).unwrap();
+        writer.statement(false, INSERT, &[json!("saved")]).unwrap();
+        drop(writer);
+        assert_eq!(
+            Database::open_source(&path, 2).err(),
+            Some("schema_mismatch")
+        );
+        let source = Database::open_source(&path, 1).unwrap();
+        assert!(source.db.execute("DELETE FROM claims", []).is_err());
+        source.begin().unwrap();
+        assert_eq!(
+            source.statement(false, "DELETE FROM claims", &[]),
+            Err("read_only")
+        );
+        assert!(source
+            .statement(true, "DELETE FROM claims RETURNING request_id", &[])
+            .is_err());
+        assert_eq!(
+            source
+                .statement(true, "SELECT request_id FROM claims", &[])
+                .unwrap(),
+            json!({"rows":[{"request_id":"saved"}]})
+        );
+        source.commit().unwrap();
+    }
 
     #[test]
     fn concurrent_creation_and_claim_survive_reopening() {
