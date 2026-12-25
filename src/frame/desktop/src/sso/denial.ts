@@ -8,10 +8,19 @@ import type { AccessDenial, AdjustLocation } from 'buckyos'
 
 type Translate = (key: string, fallback?: string, variables?: Record<string, string | number>) => string
 
+export function isLoginTimeDenial(denial: AccessDenial): boolean {
+  return denial.reason === 'credential_state'
+    && (denial.detail === 'login_nonce_too_old' || denial.detail === 'login_nonce_in_future')
+}
+
 function credentialText(t: Translate, detail: string | undefined): string {
   switch (detail) {
     case 'expired':
       return t('sso.denial.credential.expired', 'This link has expired.')
+    case 'login_nonce_too_old':
+      return t('sso.denial.credential.loginNonceTooOld', 'The request time is more than 8 hours behind the server time. Try again. If this keeps happening, check that the clocks on this device and the server are in sync.')
+    case 'login_nonce_in_future':
+      return t('sso.denial.credential.loginNonceInFuture', 'The request time is more than 8 hours ahead of the server time. Check that the clocks on this device and the server are in sync, then try again.')
     case 'password_required':
       return t('sso.denial.credential.passwordRequired', 'This account has a password now. Sign in with it.')
     case 'link_replaced':

@@ -132,7 +132,7 @@ kRPC 失败响应增加可选字段（buckyos-base kRPC）：
 | `entry_unavailable` | 入口关闭、过期或未允许该方式 | `sharer` | `share_panel` | 链接不可用，联系分享者 |
 | `zone_method_disabled` | Zone 未开启自助注册 / DID 登录 | `admin` | `cp:sso_settings` | 联系管理员 |
 | `account_state` | 账号停用、待激活或已删除 | `admin` | `cp:users` | 联系管理员 |
-| `credential_state` | 专属邀请过期 / 被替换、密码已设置、无密码 | `self` | `credential` | 按页面提示操作 |
+| `credential_state` | 专属邀请过期 / 被替换、密码已设置、无密码、请求时间超出范围 | `self` | `credential` | 按页面提示操作 |
 | `source_revoked` | 来源（专属邀请、联合）已撤销 | `admin` | `cp:exclusive_invites` | 联系分享者 |
 | `authorization_unavailable` | 授权状态无法确认（依赖服务故障） | `none` | — | 稍后重试 |
 
@@ -143,6 +143,8 @@ kRPC 失败响应增加可选字段（buckyos-base kRPC）：
 ## 5. 凭据状态机
 
 ### 5.1 密码状态
+
+`login_by_password` 和 `sudo_by_password` 在查询账号前检查 `login_nonce`（Unix 毫秒）。与 verify-hub 时间相差超过 8 小时，返回 `credential_state`，请求时间落后时 `detail` 为 `login_nonce_too_old`，超前时为 `login_nonce_in_future`。恰好相差 8 小时通过时间检查。
 
 `UserSettings.password_state`：`set`（缺省）| `unset`。`unset` 时 `password` 为空串。verify-hub 的 `login_by_password` / `sudo_by_password` 先判状态：`unset` 返回 `credential_state`，不进入摘要比较。DID-only 的 External 没有账号，不会走到密码路径。
 
@@ -272,7 +274,7 @@ CREATE INDEX IF NOT EXISTS families_subject ON families(subject);
 - 不存 token 明文。grace 分支按记录中的 jti / exp / claims 重新签出同 jti 的 pair（内容等价，签名可能不同）。
 - 轮换 CAS：`UPDATE … WHERE family_key=? AND refresh_jti=?`，影响行数为 0 即按现有 Grace / LoggedOut / Reused 规则判定。撤销直接删除行；未消费 pending 随行消失。
 - refresh 与 grace 都先复核：账号状态与类型（收窄上限）、来源（专属邀请未撤销）、`absolute_exp`、受限子 family 的父 family 存在。
-- 登录 nonce 防重放仍用内存缓存（重启后 8 小时窗口内的重放保护丢失，现有风险，不在本批）。
+- 密码登录和 sudo 共用内存中的 nonce 防重放记录。记录保留到 `login_nonce + 8 小时` 所在秒结束，令牌过期和登出均不会提前清除。verify-hub 重启后内存记录丢失。
 - 单实例：scheduler 的 verify-hub 期望实例数为 1。数据目录不在 OOD 之间同步；verify-hub 被调度到另一 OOD 或恢复旧数据时，删除 `sessions.db`，所有会话重新登录。sessions.db 不进入备份（恢复旧库会复活已撤销 family），不宣称多副本或故障切换可用。
 
 ## 8. 入口与资源授权（D-8）

@@ -13,7 +13,8 @@ import {
   useState,
   type FormEvent,
 } from 'react'
-import { buckyos } from 'buckyos'
+import { accessDenialOf, buckyos } from 'buckyos'
+import { denialText, isLoginTimeDenial } from '../sso/denial'
 import { LoadingOrb } from './LoadingOrb'
 import { useI18n } from '../i18n/provider'
 import {
@@ -36,8 +37,8 @@ export type SudoErrorCode =
 export class SudoRequestError extends Error {
   code: SudoErrorCode
 
-  constructor(code: SudoErrorCode, message: string) {
-    super(message)
+  constructor(code: SudoErrorCode, message: string, options?: ErrorOptions) {
+    super(message, options)
     this.name = 'SudoRequestError'
     this.code = code
   }
@@ -179,6 +180,8 @@ function sudoErrorI18nCode(error: unknown) {
 }
 
 export function sudoErrorText(t: (key: string, fallback?: string) => string, error: unknown) {
+  const denial = accessDenialOf(error instanceof SudoRequestError ? error.cause : error)
+  if (denial && isLoginTimeDenial(denial)) return denialText(t, denial)
   return t(`app22.error.${sudoErrorI18nCode(error)}`, normalizeSudoError(error))
 }
 
@@ -253,7 +256,7 @@ export async function sudoByPassword({
       throw error
     }
 
-    throw new SudoRequestError('request_failed', normalizeSudoError(error))
+    throw new SudoRequestError('request_failed', normalizeSudoError(error), { cause: error })
   }
 }
 

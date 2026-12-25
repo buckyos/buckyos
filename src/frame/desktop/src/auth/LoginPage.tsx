@@ -21,7 +21,7 @@ import { LoadingOrb } from '../components/LoadingOrb'
 import { useI18n } from '../i18n/provider'
 import { useDocumentTitle } from '../presentation/documentHead'
 import { useZonePresentation } from '../presentation/zone'
-import { denialText } from '../sso/denial'
+import { denialText, isLoginTimeDenial } from '../sso/denial'
 import { loadCurrentIdentity } from '../sso/identity'
 import { shareMethods } from '../sso/shareOptions'
 import { invitationReturnUrl, rememberedSharePage } from '../sso/shareReturn'
@@ -325,13 +325,13 @@ const LoginPage = () => {
         // re-enabled button would allow a second login round-trip (new nonce,
         // second pending SSO login on the server) before the page unloads.
       } catch (err) {
+        const classified = classifyError(err)
         if (shareId) {
-          setError({ kind: 'share_failed' })
+          setError(classified.kind === 'denied' && isLoginTimeDenial(classified.denial) ? classified : { kind: 'share_failed' })
           setSubmitting(false)
           return
         }
         console.error('[login] error caught:', err)
-        const classified = classifyError(err)
         if (
           classified.kind === 'user_not_found' ||
           classified.kind === 'account_locked'

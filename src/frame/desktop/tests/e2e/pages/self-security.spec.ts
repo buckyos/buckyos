@@ -71,6 +71,23 @@ async function openSelf(page: Page) {
   return win
 }
 
+test('sudo shows clock guidance for a request ahead of the server time', async ({ page }) => {
+  await page.route('**/kapi/verify-hub', route => route.fulfill({ json: {
+    error: 'access denied',
+    code: 'access_denied',
+    data: { reason: 'credential_state', detail: 'login_nonce_in_future', adjust: { party: 'self', location: 'credential' } },
+    sys: [route.request().postDataJSON().sys[0]],
+  } }))
+  const win = await openSelf(page)
+  await win.getByTestId('self-password-change').click()
+  const dialog = page.getByTestId('self-password-dialog')
+  await dialog.getByTestId('self-password-current').fill('old-password')
+  await dialog.getByTestId('self-password-new').fill('new-password-1')
+  await dialog.getByTestId('self-password-again').fill('new-password-1')
+  await dialog.getByTestId('self-password-submit').click()
+  await expect(dialog.getByTestId('self-password-error')).toContainText('more than 8 hours ahead of the server time')
+})
+
 test('change password: the current password is checked first, the new one is entered twice', async ({ page }, testInfo) => {
   await recordControlPanel(page)
   const sudo = await stubVerifyHub(page, 1)

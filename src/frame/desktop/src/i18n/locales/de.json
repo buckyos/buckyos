@@ -6149,6 +6149,8 @@
   "sso.denial.credential": "Ihre Anmeldedaten können nicht verwendet werden. Folgen Sie den Hinweisen auf dieser Seite.",
   "sso.denial.credential.expired": "Dieser Link ist abgelaufen.",
   "sso.denial.credential.linkReplaced": "Dieser Link wurde ersetzt. Verwenden Sie den zuletzt erhaltenen Link.",
+  "sso.denial.credential.loginNonceInFuture": "Der Zeitstempel der Anfrage geht der Serverzeit um mehr als 8 Stunden voraus. Prüfen Sie, ob die Uhren dieses Geräts und des Servers synchron sind, und versuchen Sie es erneut.",
+  "sso.denial.credential.loginNonceTooOld": "Der Zeitstempel der Anfrage liegt mehr als 8 Stunden hinter der Serverzeit. Versuchen Sie es erneut. Falls das Problem weiterhin auftritt, prüfen Sie, ob die Uhren dieses Geräts und des Servers synchron sind.",
   "sso.denial.credential.passwordRequired": "Für dieses Konto ist jetzt ein Passwort eingerichtet. Melden Sie sich damit an.",
   "sso.denial.credential.passwordUnset": "Für dieses Konto ist noch kein Passwort eingerichtet. Öffnen Sie zur Anmeldung den erhaltenen Einladungslink.",
   "sso.denial.entryUnavailable": "Dieser Link ist nicht verfügbar. Wenden Sie sich an die Person, die ihn geteilt hat.",

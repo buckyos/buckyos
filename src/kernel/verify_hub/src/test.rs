@@ -1499,6 +1499,125 @@ async fn refresh_and_grace_recheck_the_account() {
     );
 }
 
+#[test]
+fn password_login_nonce_accepts_eight_hours_in_either_direction_in_milliseconds() {
+    let now_ms = 1_800_000_000_971;
+    let eight_hours_ms = 28_800_000;
+    for diff_ms in [0, 34_029, eight_hours_ms - 1, eight_hours_ms] {
+        check_login_nonce_time(now_ms - diff_ms, now_ms).unwrap();
+        check_login_nonce_time(now_ms + diff_ms, now_ms).unwrap();
+    }
+
+    for (nonce, detail) in [
+        (now_ms - eight_hours_ms - 1, "login_nonce_too_old"),
+        (now_ms + eight_hours_ms + 1, "login_nonce_in_future"),
+        (0, "login_nonce_too_old"),
+        (u64::MAX, "login_nonce_in_future"),
+    ] {
+        let error = check_login_nonce_time(nonce, now_ms).unwrap_err();
+        assert_eq!(
+            denial_reason(&error),
+            Some((DenyReason::CredentialState, Some(detail.into())))
+        );
+    }
+}
+
+#[tokio::test]
+async fn password_nonce_time_denials_reach_the_rpc_client_before_account_lookup() {
+    use http_body_util::{BodyExt, Full};
+
+    let hub = test_server();
+    let now = current_login_nonce_millis();
+    let nine_hours = 9 * 60 * 60 * 1_000;
+    for (method, nonce, detail, direction) in [
+        (
+            "login_by_password",
+            now - nine_hours,
+            "login_nonce_too_old",
+            "behind",
+        ),
+        (
+            "sudo_by_password",
+            now + nine_hours,
+            "login_nonce_in_future",
+            "ahead of",
+        ),
+    ] {
+        let mut params = json!({
+            "username": "unknown",
+            "target": system_target("control-panel"),
+            "password": "unused",
+            "login_nonce": nonce
+        });
+        if method == "login_by_password" {
+            params["type"] = json!("password");
+        }
+        let body = serde_json::to_vec(&RPCRequest::new(method, params)).unwrap();
+        let req = http::Request::post("/kapi/verify-hub")
+            .body(
+                Full::new(Bytes::from(body))
+                    .map_err(|never| match never {})
+                    .boxed(),
+            )
+            .unwrap();
+        let response = hub
+            .serve_request(req, StreamInfo::new("127.0.0.1:12345".to_string()))
+            .await
+            .unwrap();
+        let body = response.collect().await.unwrap().to_bytes();
+        let wire: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(wire["code"], "access_denied");
+        assert_eq!(wire["data"]["reason"], "credential_state");
+        assert_eq!(wire["data"]["detail"], detail);
+        let message = wire["error"].as_str().unwrap();
+        assert!(message.contains(direction) && message.contains("Check the clocks"));
+    }
+}
+
+#[tokio::test]
+async fn password_login_and_sudo_keep_used_nonces_through_the_last_valid_second() {
+    setup_test_environment().await;
+    let (hub, zone) = test_hub();
+    let user = unique_user("nonce");
+    zone.add_user(&user, UserType::User, Some("stored"));
+    let target = system_target("control-panel");
+    let now_ms = current_login_nonce_millis();
+    let login = now_ms - 34_029;
+    let sudo = now_ms + 34_029;
+    let proof = password_proof("stored", login);
+    let pair = hub
+        .handle_login_by_password(&user, &proof, &target, login)
+        .await
+        .unwrap();
+    hub.handle_logout(&pair.refresh_token).await.unwrap();
+    hub.handle_sudo_by_password(
+        &user,
+        &password_proof("stored", sudo),
+        &target,
+        None,
+        sudo,
+        Some(1),
+    )
+    .await
+    .unwrap();
+
+    for nonce in [login, sudo] {
+        let key = family_key(&user, &target, nonce);
+        assert_eq!(
+            TOKEN_CACHE.lock().await.get(&key).copied(),
+            Some(nonce / 1_000 + 8 * 3_600 + 1)
+        );
+        let error = hub
+            .handle_login_by_password(&user, &password_proof("stored", nonce), &target, nonce)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, RPCErrors::ReasonError(reason) if reason == "Login nonce already used")
+        );
+        assert!(is_used(&key).await);
+    }
+}
+
 #[tokio::test]
 async fn password_login_checks_password_state_and_restricted_sudo() {
     setup_test_environment().await;

@@ -1270,7 +1270,7 @@ impl<T: VerifyHubApiHandler> RPCHandler for VerifyHubRpcHandler<T> {
     }
 }
 
-fn current_login_nonce_millis() -> u64 {
+pub fn current_login_nonce_millis() -> u64 {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();

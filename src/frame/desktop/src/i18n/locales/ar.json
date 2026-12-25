@@ -6149,6 +6149,8 @@
   "sso.denial.credential": "لا يمكن استخدام بيانات تسجيل دخولك. اتبع التعليمات على هذه الصفحة.",
   "sso.denial.credential.expired": "انتهت صلاحية هذا الرابط.",
   "sso.denial.credential.linkReplaced": "استُبدل هذا الرابط. استخدم آخر رابط وصلك.",
+  "sso.denial.credential.loginNonceInFuture": "وقت الطلب متقدم على وقت الخادم بأكثر من 8 ساعات. تأكد من مزامنة الساعة على هذا الجهاز والخادم، ثم أعد المحاولة.",
+  "sso.denial.credential.loginNonceTooOld": "وقت الطلب متأخر عن وقت الخادم بأكثر من 8 ساعات. أعد المحاولة. إذا استمرت المشكلة، فتأكد من مزامنة الساعة على هذا الجهاز والخادم.",
   "sso.denial.credential.passwordRequired": "أصبحت لهذا الحساب كلمة مرور. استخدمها لتسجيل الدخول.",
   "sso.denial.credential.passwordUnset": "لا توجد كلمة مرور لهذا الحساب بعد. افتح رابط الدعوة الذي تلقيته لتسجيل الدخول.",
   "sso.denial.entryUnavailable": "هذا الرابط غير متاح. تواصل مع الشخص الذي شاركه.",

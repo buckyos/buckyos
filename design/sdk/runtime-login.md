@@ -182,7 +182,7 @@ const account = await buckyos.login();
 | `password` | 不是明文密码，而是 SDK 生成的派生值 |
 | `appid` | 本次登录绑定的 appid |
 | `app_instance_id` | 完整目标实例，格式为 `<appid>@<owner_user_id>`；个人 App 不允许只提交基础 `appid` |
-| `login_nonce` | 一次性 nonce，通常使用当前毫秒时间 |
+| `login_nonce` | 一次性 Unix 毫秒时间戳，与 verify-hub 当前时间最多相差 8 小时 |
 
 前端登录页调用 `buckyos.hashPassword(username, password, nonce)` 后再提交。verify-hub 会用 `UserSettings.password + login_nonce` 计算 SHA-256，并和提交值比较。
 
@@ -248,9 +248,14 @@ token 绑定的逻辑 App 或具体 Owner 实例和当前 runtime/app 不一致�
 
 浏览器 SSO 场景下由 `/sso_refresh` 负责写回新的 HttpOnly cookie；如果自己调用 verify-hub client，就必须更新本地保存的 refresh token。
 
-### 密码登录偶发 `Invalid nonce` 或重放错误
+### 密码登录或 sudo 提示时间不符或请求已用过
 
-`login_nonce` 必须接近当前时间，并且一次登录只能使用一次。前端使用 `Date.now()` 并同时设置 kRPC seq。不要缓存登录请求重试，也不要多个并发请求复用同一个 nonce。
+`login_by_password` 和 `sudo_by_password` 都接受前后 28,800,000 毫秒以内的 `login_nonce`，包含两端。超出范围时返回 `access_denied`，`data.reason` 为 `credential_state`。根据 `data.detail` 判断时间偏差的方向。
+
+- `login_nonce_too_old` 表示请求时间落后。请求可能有延迟，先用新请求重试。
+- `login_nonce_in_future` 表示请求时间超前。请检查客户端和 verify-hub 所在节点的系统时间是否同步。重试后仍提示时间落后时，也检查两端的时钟。
+
+前端每次提交都用新的 `Date.now()` 生成密码证明并设置 kRPC seq。同一用户和目标下重复使用已成功验证的 nonce 会收到 `Login nonce already used`。不要重发缓存的请求，也不要让多个并发请求复用同一个 nonce。
 
 ### refresh token 被当成业务 token 使用
 

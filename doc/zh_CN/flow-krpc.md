@@ -34,6 +34,8 @@ sequenceDiagram
 
 用户在登录页输入密码，登录页调用控制面板的 `auth.login`。控制面板转去 verify-hub 用密码登录，再经目标页面所在域名上的 `/sso_callback` 写入两个 Cookie：会话令牌 `buckyos_session_token`（网关检查应用页面的登录态时读它）和 HttpOnly 的刷新令牌 `buckyos_refresh_token`。之后页面上的 SDK（buckyos-websdk）每次需要会话令牌时，向 `/sso_refresh` 发 POST（带上 Cookie），控制面板用刷新令牌换一对新令牌、更新 Cookie，并在响应里返回会话令牌，SDK 只把它保存在内存里。页面里的脚本读不到刷新令牌。
 
+密码登录和 sudo 都要检查请求时间。请求时间与 verify-hub 的时间相差超过 8 小时时，页面会提示请求时间超前或落后。请求时间落后可能是请求延迟，可以先重新提交。若问题持续，请检查本机和运行 verify-hub 的节点是否都已同步系统时间。
+
 ### 容器里的应用服务
 
 node-daemon（每个节点上的收敛进程）启动应用容器时，用本设备的私钥签一份登录断言（LoginAssertion），放在环境变量 `BUCKYOS_APP_TOKEN` 里。应用里的 buckyos-api 运行时在第一次访问 system-config 之前，先拿这份断言向 verify-hub 调用 `login_by_jwt`，换回会话令牌和刷新令牌。

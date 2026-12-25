@@ -157,6 +157,7 @@ interface MockState {
   projections?: { rules: ContactProjectionRule[]; updated_by: string; updated_at: number } | null
   /** Whom the browser session speaks for; unset means the account above. */
   session?: MockSession
+  login_denial?: Pick<AccessDenial, 'reason' | 'detail'>
   /** Hybrid SSO state; a partial seed is merged over the defaults. */
   sso?: Partial<MockSso>
   user_invites?: Record<string, MockUserInvite>
@@ -1439,6 +1440,7 @@ function handleSso(state: MockState, method: string, params: Record<string, unkn
     case 'auth.login': {
       const username = stringParam(params, 'username')
       stringParam(params, 'password')
+      if (state.login_denial) deny(state.login_denial.reason, method, state.login_denial.detail)
       const ssoAccount = sso.accounts[username]
       const zoneAccount = state.zone_users[username]
       if (!ssoAccount && !zoneAccount) throw new MockRpcError(`user not found: ${username}`)

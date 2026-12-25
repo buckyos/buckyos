@@ -41,7 +41,8 @@ const SUDO_SESSION_TOKEN_MAX_EXPIRE_SECONDS: u64 = 30 * 60;
 const OWNER_SUDO_STATEMENT_MAX_TTL_SECONDS: u64 = 5 * 60;
 const OWNER_SUDO_STATEMENT_LEEWAY_SECONDS: u64 = 30;
 const OWNER_SUDO_PURPOSE: &str = "sudo";
-const MAX_LOGIN_NONCE_AGE_SECONDS: u64 = 3600 * 8; // 8 hours
+const LOGIN_NONCE_WINDOW_HOURS: u64 = 8;
+const LOGIN_NONCE_WINDOW_MS: u64 = LOGIN_NONCE_WINDOW_HOURS * 60 * 60 * 1_000;
 const FAMILY_GC_INTERVAL_SECONDS: u64 = 60;
 /// Clock skew allowed on a trusted JWT's `exp`.
 const TRUSTED_JWT_LEEWAY_SECONDS: u64 = 60;
@@ -173,6 +174,28 @@ fn reject_root_user_settings(user_settings: &UserSettings) -> Result<()> {
 
 fn account_state_denied() -> RPCErrors {
     AccessDenial::new(DenyReason::AccountState).into_rpc_error()
+}
+
+fn check_login_nonce_time(login_nonce_ms: u64, now_ms: u64) -> Result<()> {
+    let diff_ms = now_ms.abs_diff(login_nonce_ms);
+    if diff_ms <= LOGIN_NONCE_WINDOW_MS {
+        return Ok(());
+    }
+
+    let (detail, direction) = if login_nonce_ms < now_ms {
+        ("login_nonce_too_old", "behind")
+    } else {
+        ("login_nonce_in_future", "ahead of")
+    };
+    let denial = AccessDenial::new(DenyReason::CredentialState).with_detail(detail);
+    Err(RPCErrors::Detailed(RPCErrorDetail::new(
+        ACCESS_DENIED_ERROR_CODE,
+        format!(
+            "Request timestamp is more than {LOGIN_NONCE_WINDOW_HOURS} hours {direction} server time \
+             ({diff_ms} ms). Check the clocks on this device and the server, then retry."
+        ),
+        Some(serde_json::json!(denial)),
+    )))
 }
 
 fn require_active_user_settings(user_settings: &UserSettings) -> Result<()> {
@@ -905,6 +928,14 @@ async fn is_used(key: &str) -> bool {
     TOKEN_CACHE.lock().await.contains_key(key)
 }
 
+async fn claim_login_nonce(key: &str, login_nonce_ms: u64) -> Result<()> {
+    let until_secs = login_nonce_ms.saturating_add(LOGIN_NONCE_WINDOW_MS) / 1_000 + 1;
+    if !claim_unused(key.to_string(), until_secs).await {
+        return Err(RPCErrors::ReasonError("Login nonce already used".to_string()));
+    }
+    Ok(())
+}
+
 /// Marks `key` used; `false` when it already was, so of concurrent callers only one gets `true`.
 async fn claim_unused(key: String, until: u64) -> bool {
     match TOKEN_CACHE.lock().await.entry(key) {
@@ -1037,7 +1068,6 @@ impl VerifyHubServer {
     }
 
     async fn revoke_family(&self, session_key: &str) {
-        TOKEN_CACHE.lock().await.remove(session_key);
         if let Err(error) = self.families().remove(session_key).await {
             error!("revoke session family {} failed: {}", session_key, error);
         }
@@ -1131,21 +1161,15 @@ impl VerifyHubServer {
         target: &AuthTarget,
         login_nonce: u64,
     ) -> Result<(UserSettings, String)> {
-        let now = buckyos_get_unix_timestamp() * 1000;
-        let abs_diff = now.abs_diff(login_nonce);
-        debug!(
-            "{} login nonce and now abs_diff:{}, from:{}",
-            username,
-            abs_diff,
-            target.canonical_key()
-        );
-        if abs_diff > MAX_LOGIN_NONCE_AGE_SECONDS {
+        check_login_nonce_time(login_nonce, current_login_nonce_millis()).inspect_err(|error| {
             warn!(
-                "{} login nonce is too old, abs_diff:{}, this is a possible ATTACK?",
-                username, abs_diff
+                "login_nonce outside allowed window user={} target={} limit_ms={}: {}",
+                username,
+                target.canonical_key(),
+                LOGIN_NONCE_WINDOW_MS,
+                error
             );
-            return Err(RPCErrors::ParseRequestError("Invalid nonce".to_string()));
-        }
+        })?;
 
         let session_key = family_key(username, target, login_nonce);
         if is_used(session_key.as_str()).await {
@@ -1842,11 +1866,7 @@ impl VerifyHubApiHandler for VerifyHubServer {
                 "Login nonce already used".to_string(),
             ));
         }
-        mark_used(
-            nonce_key.as_str(),
-            buckyos_get_unix_timestamp() + SESSION_TOKEN_EXPIRE_SECONDS,
-        )
-        .await;
+        claim_login_nonce(&nonce_key, login_nonce).await?;
         let token_pair = self.issue_family(session, None, None).await?;
 
         info!("Session family opened: {}", nonce_key);
@@ -1894,7 +1914,7 @@ impl VerifyHubApiHandler for VerifyHubServer {
         let session_token =
             sign_session_token(&session, TokenUse::Session, &jti, exp, aud, true).await?;
 
-        mark_used(nonce_key.as_str(), exp).await;
+        claim_login_nonce(&nonce_key, login_nonce).await?;
         info!("Sudo session token issued for session: {}", nonce_key);
 
         Ok(SudoByPasswordResponse {

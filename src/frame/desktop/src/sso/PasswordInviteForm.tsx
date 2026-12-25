@@ -27,7 +27,7 @@ export function PasswordInviteForm({
   secret: string
   invitation: UserInviteResponse
   /** The account is active but signing in failed: the page offers the sign-in page instead. */
-  onActivated: () => void
+  onActivated: (loginError: unknown) => void
 }) {
   const { t } = useI18n()
   const userId = invitation.invite.target_user_id ?? ''
@@ -67,9 +67,9 @@ export function PasswordInviteForm({
     }
     try {
       window.location.assign(await loginWithPassword(userId, password, new URL('/', window.location.origin).href))
-    } catch {
+    } catch (loginError) {
       setBusy(false)
-      onActivated()
+      onActivated(loginError)
     }
   }
 

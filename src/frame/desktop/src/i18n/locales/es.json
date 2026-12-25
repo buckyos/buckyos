@@ -6149,6 +6149,8 @@
   "sso.denial.credential": "No se puede usar tu credencial de inicio de sesión. Sigue las instrucciones de esta página.",
   "sso.denial.credential.expired": "Este enlace ha caducado.",
   "sso.denial.credential.linkReplaced": "Este enlace ha sido reemplazado. Usa el enlace más reciente que recibiste.",
+  "sso.denial.credential.loginNonceInFuture": "La hora de la solicitud está adelantada más de 8 horas respecto a la del servidor. Comprueba que los relojes de este dispositivo y del servidor estén sincronizados y vuelve a intentarlo.",
+  "sso.denial.credential.loginNonceTooOld": "La hora de la solicitud está atrasada más de 8 horas respecto a la del servidor. Vuelve a intentarlo. Si el problema persiste, comprueba que los relojes de este dispositivo y del servidor estén sincronizados.",
   "sso.denial.credential.passwordRequired": "Esta cuenta ya tiene contraseña. Úsala para iniciar sesión.",
   "sso.denial.credential.passwordUnset": "Esta cuenta aún no tiene contraseña. Abre el enlace de invitación que recibiste para iniciar sesión.",
   "sso.denial.entryUnavailable": "Este enlace no está disponible. Contacta con quien lo compartió.",

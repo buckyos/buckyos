@@ -58,11 +58,12 @@ test('an administrator invites a user by password link; the recipient sets a nam
   await expect(page.getByTestId('user-invite-password-form')).toHaveCount(0)
 })
 
-test('a password invitation link missing its secret asks for the complete link', async ({ page }) => {
-  await page.addInitScript(key => {
+async function seedPasswordInvite(page: Page, loginDenial?: string) {
+  await page.addInitScript(({ key, detail }) => {
     if (sessionStorage.getItem('password-invite-seeded')) return
     localStorage.setItem(key, JSON.stringify({
       session: { kind: 'anonymous' },
+      login_denial: detail ? { reason: 'credential_state', detail } : undefined,
       zone_users: { gina: { user_type: 'user', state: 'pending', is_local: true } },
       user_invites: {
         'invite-gina': {
@@ -72,7 +73,24 @@ test('a password invitation link missing its secret asks for the complete link',
       },
     }))
     sessionStorage.setItem('password-invite-seeded', '1')
-  }, STORAGE_KEY)
+  }, { key: STORAGE_KEY, detail: loginDenial })
+}
+
+test('a clock mismatch after activation keeps the account ready and offers sign-in', async ({ page }) => {
+  await seedPasswordInvite(page, 'login_nonce_too_old')
+  await page.addInitScript(() => localStorage.setItem('buckyos.prototype.locale.v1', 'zh-CN'))
+  await page.goto('/users/invite/invite-gina#s=uinv_right')
+  const form = page.getByTestId('user-invite-password-form')
+  await form.getByLabel('密码', { exact: true }).fill('gina-password-1')
+  await form.getByLabel('确认密码').fill('gina-password-1')
+  await page.getByTestId('user-invite-password-submit').click()
+  await expect(page.getByTestId('user-invite-accepted')).toContainText('账号已启用')
+  await expect(page.getByText(/请求时间落后于服务器时间.*检查本机和服务器的时间是否同步/)).toBeVisible()
+  await expect(page.getByRole('link', { name: '登录' })).toBeVisible()
+})
+
+test('a password invitation link missing its secret asks for the complete link', async ({ page }) => {
+  await seedPasswordInvite(page)
   // A fresh document each time: a change of fragment alone does not reload the page.
   for (const suffix of ['', '#s=uinv_wrong']) {
     await page.goto('about:blank')

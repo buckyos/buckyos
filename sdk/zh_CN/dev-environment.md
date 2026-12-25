@@ -152,6 +152,8 @@ npx buckyos --profile dv --session-token-file ./.dv-session-token auth whoami
 
 `auth whoami` 只在本地解析令牌，应当返回 `principal` 为 `devtest`、`appid` 为 `control-panel`。`expires_in_secs` 是令牌的有效期，最长 1800 秒（30 分钟），不写时是 3 分钟。sudo 会话令牌不能刷新，过期后重新执行上面的片段。把 `.dv-session-token` 加进 `.gitignore`。这个做法只适合本地开发 Zone，不要用在保存真实数据的 Zone 上。
 
+每次重试都要重新调用 `Date.now()`，用同一个毫秒值计算密码摘要并填写 `login_nonce`。密码登录和 sudo 允许请求时间与 verify-hub 的时间相差最多 8 小时。如果错误的 `data.detail` 是 `login_nonce_too_old`（请求时间落后）或 `login_nonce_in_future`（请求时间超前），检查本机和服务端节点的时间同步设置。
+
 这个令牌是控制面板的会话，不是私钥登录的会话，所以有几处限制：
 
 - `app install`、`app uninstall` 等命令可以用；

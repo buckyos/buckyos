@@ -6149,6 +6149,8 @@
   "sso.denial.credential": "Vos identifiants de connexion ne sont pas utilisables. Suivez les instructions de cette page.",
   "sso.denial.credential.expired": "Ce lien a expiré.",
   "sso.denial.credential.linkReplaced": "Ce lien a été remplacé. Utilisez le dernier lien reçu.",
+  "sso.denial.credential.loginNonceInFuture": "L’heure de la requête est en avance de plus de 8 heures sur celle du serveur. Vérifiez que les horloges de cet appareil et du serveur sont synchronisées, puis réessayez.",
+  "sso.denial.credential.loginNonceTooOld": "L’heure de la requête est en retard de plus de 8 heures sur celle du serveur. Réessayez. Si le problème persiste, vérifiez que les horloges de cet appareil et du serveur sont synchronisées.",
   "sso.denial.credential.passwordRequired": "Ce compte possède désormais un mot de passe. Utilisez-le pour vous connecter.",
   "sso.denial.credential.passwordUnset": "Ce compte n’a pas encore de mot de passe. Ouvrez le lien d’invitation reçu pour vous connecter.",
   "sso.denial.entryUnavailable": "Ce lien est indisponible. Contactez la personne qui l’a partagé.",

@@ -6124,6 +6124,8 @@
   "sso.denial.credential": "このログイン認証情報は使えません。このページの案内に従ってください。",
   "sso.denial.credential.expired": "このリンクの有効期限が切れています。",
   "sso.denial.credential.linkReplaced": "リンクが更新されました。最後に受け取ったリンクをお使いください。",
+  "sso.denial.credential.loginNonceInFuture": "リクエストの時刻がサーバーの時刻より 8 時間を超えて進んでいます。この端末とサーバーの時刻が同期していることを確認してから、もう一度お試しください。",
+  "sso.denial.credential.loginNonceTooOld": "リクエストの時刻がサーバーの時刻より 8 時間を超えて遅れています。もう一度お試しください。問題が続く場合は、この端末とサーバーの時刻が同期しているか確認してください。",
   "sso.denial.credential.passwordRequired": "このアカウントにはパスワードが設定されました。パスワードでログインしてください。",
   "sso.denial.credential.passwordUnset": "このアカウントにはまだパスワードがありません。受け取った招待リンクからログインしてください。",
   "sso.denial.entryUnavailable": "このリンクは利用できません。共有した人にお問い合わせください。",

@@ -66,6 +66,8 @@ response:
 
 ## sudo_by_password 协议
 
+`sudo_by_password` 与 `login_by_password` 都使用当前 Unix 毫秒时间戳作为 `login_nonce`，每次提交重新生成并计算密码摘要。请求时间与 verify-hub 最多可相差 8 小时。超过时，错误的 `data.detail` 会区分请求时间落后（`login_nonce_too_old`）和超前（`login_nonce_in_future`）。
+
 request:
 
 ```json
@@ -73,9 +75,9 @@ request:
     "method": "sudo_by_password",
     "params": {
         "username": "username",
-        "appid": "appid",
-        "password": "password",
-        "login_nonce": 1234567890,
+        "target": {"kind": "system", "service_id": "control-panel"},
+        "password": "$password_digest",
+        "login_nonce": 1800000000123,
         "aud": "optional audience"
     }
 }

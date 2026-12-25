@@ -51,6 +51,25 @@ test.describe('login page', () => {
     await expect(page.getByTestId('login-error')).toHaveText('This account has no password yet. Open the invitation link you received to sign in.')
   })
 
+  for (const [detail, direction] of [['login_nonce_too_old', 'behind'], ['login_nonce_in_future', 'ahead of']]) {
+    test(`a request ${direction} the server time shows clock guidance even on a resource invitation`, async ({ page, baseURL }) => {
+      await seedControlPanel(page, {
+        session: { kind: 'anonymous' },
+        login_denial: { reason: 'credential_state', detail },
+      })
+      for (const url of ['/login', '/login?redirect_url=' + encodeURIComponent(new URL(resourceInvite, baseURL).href)]) {
+        await page.goto(url)
+        await page.getByLabel('Username').fill('bob')
+        await page.getByLabel('Password').fill('a-password')
+        await page.getByRole('button', { name: 'Sign In', exact: true }).click()
+        const error = page.getByTestId('login-error')
+        await expect(error).toContainText(`more than 8 hours ${direction} the server time`)
+        await expect(error).toContainText('clocks on this device and the server are in sync')
+        await expect(page.locator('input[aria-invalid="true"]')).toHaveCount(0)
+      }
+    })
+  }
+
   test('password errors for resource invitations stay generic and lead back to DID verification', async ({ page, baseURL }) => {
     await seedControlPanel(page, {
       session: { kind: 'anonymous' },

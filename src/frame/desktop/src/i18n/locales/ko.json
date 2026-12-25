@@ -6149,6 +6149,8 @@
   "sso.denial.credential": "이 로그인 자격 증명을 사용할 수 없습니다. 이 페이지의 안내를 따르세요.",
   "sso.denial.credential.expired": "링크가 만료되었습니다.",
   "sso.denial.credential.linkReplaced": "링크가 교체되었습니다. 가장 최근에 받은 링크를 사용하세요.",
+  "sso.denial.credential.loginNonceInFuture": "요청 시각이 서버 시각보다 8시간 넘게 앞서 있습니다. 이 기기와 서버의 시간이 동기화되어 있는지 확인한 후 다시 시도하세요.",
+  "sso.denial.credential.loginNonceTooOld": "요청 시각이 서버 시각보다 8시간 넘게 늦습니다. 다시 시도하세요. 문제가 계속되면 이 기기와 서버의 시간이 동기화되어 있는지 확인하세요.",
   "sso.denial.credential.passwordRequired": "이 계정에 비밀번호가 설정되었습니다. 비밀번호로 로그인하세요.",
   "sso.denial.credential.passwordUnset": "아직 비밀번호가 없습니다. 받은 초대 링크를 열어 로그인하세요.",
   "sso.denial.entryUnavailable": "이 링크를 사용할 수 없습니다. 링크를 공유한 사람에게 문의하세요.",

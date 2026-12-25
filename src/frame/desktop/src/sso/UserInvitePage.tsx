@@ -9,7 +9,7 @@ import { endSessionInPlace } from '../auth/signOut'
 import { LoadingOrb } from '../components/LoadingOrb'
 import { useI18n } from '../i18n/provider'
 import { useDocumentTitle } from '../presentation/documentHead'
-import { denialText } from './denial'
+import { denialText, isLoginTimeDenial } from './denial'
 import { DidLoginForm } from './DidLoginForm'
 import { IdentityCard } from './IdentityCard'
 import { useCurrentIdentity } from './identity'
@@ -90,6 +90,7 @@ export function UserInvitePage() {
           <Alert severity="success" data-testid="user-invite-accepted">
             {t('sso.userInvite.passwordAccepted', 'Your account is ready. Sign in as {{user}} with your password.', { user: userId })}
           </Alert>
+          {error && <Alert severity="warning">{error}</Alert>}
           <Button variant="contained" href={`/login?redirect_url=${encodeURIComponent(new URL('/', window.location.origin).href)}`}>
             {t('sso.userInvite.signIn', 'Sign in')}
           </Button>
@@ -100,7 +101,11 @@ export function UserInvitePage() {
     } else if (!secret || invitation.link_valid === false) {
       body = <Alert severity="warning" data-testid="user-invite-incomplete">{t('sso.invite.noSecret', 'This address is incomplete. Open the invitation link exactly as you received it, or sign in with your password if you have set one.')}</Alert>
     } else {
-      body = <PasswordInviteForm inviteId={inviteId} secret={secret} invitation={invitation} onActivated={() => setAccepted(true)} />
+      body = <PasswordInviteForm inviteId={inviteId} secret={secret} invitation={invitation} onActivated={(loginError) => {
+        const denial = accessDenialOf(loginError)
+        if (denial && isLoginTimeDenial(denial)) setError(denialText(t, denial))
+        setAccepted(true)
+      }} />
     }
   } else if (accepted || invitation.invite.state === 'accepted') {
     body = (

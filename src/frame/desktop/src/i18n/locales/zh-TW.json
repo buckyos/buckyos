@@ -6124,6 +6124,8 @@
   "sso.denial.credential": "無法使用這組登入憑證。請依照此頁面指示操作。",
   "sso.denial.credential.expired": "此連結已過期。",
   "sso.denial.credential.linkReplaced": "此連結已更新。請使用最近收到的連結。",
+  "sso.denial.credential.loginNonceInFuture": "請求時間比伺服器時間快了超過 8 小時。請確認本機與伺服器的時間是否同步，然後再試一次。",
+  "sso.denial.credential.loginNonceTooOld": "請求時間比伺服器時間慢了超過 8 小時。請再試一次。若仍然失敗，請確認本機與伺服器的時間是否同步。",
   "sso.denial.credential.passwordRequired": "此帳號已設定密碼，請使用密碼登入。",
   "sso.denial.credential.passwordUnset": "此帳號尚未設定密碼，請開啟收到的邀請連結登入。",
   "sso.denial.entryUnavailable": "此連結無法使用。請聯絡分享者。",
