@@ -151,9 +151,15 @@ rtcp 不是要替代对外的 HTTPS。浏览器访问 Zone 仍然用标准 TLS �
 - 长期保持的 tunnel：接入方式不是固定公网 IP（`wan`）的节点，在 Zone 配了 SN 时与 SN 中继保持一条 tunnel；OOD 之间也保持 tunnel，普通节点与最多两个 OOD 保持 tunnel。SN 靠这条 tunnel 以 `ROpen` 把外部访问送进来。
 - 外网访问：节点的网关向 SN 报告已有自己的证书后，SN 收到发往 Zone 域名的 HTTPS 时不解密，经 rtcp 把原始 TLS 流量送到节点的 443 端口，由节点终止 TLS；HTTP 送到 80 端口。报告之前的情形见[内核：cyfs-gateway](kernel-gateway.md)的“SN 中继”一节。`node_rtcp` 的规则规定，Zone 以外的对端（包括 SN）只能访问 80 和 443。
 - 服务看到的设备身份：NodeGateway 把 rtcp 认证出的对端设备 DID 和信任来源写进 `X-Cyfs-Rtcp-Device`、`X-Cyfs-Rtcp-Trust` 请求头，并先删除客户端自带的同名头。
-- 跨 Zone 访问：系统服务经本机 `127.0.0.1:3186` 的 SOCKS5 出口访问其它 Zone 的 80 端口，出口用 rtcp 连到对方 Zone 的入口设备，由对方按自己的准入规则决定是否接受。对方网关此前没有验证过这台设备的文档时，按上面的准入规则会把它当作匿名对端拒绝；这时跨 Zone 客户端改用 HTTPS 访问对方 Zone，之后每 300 秒再试一次 rtcp。
+- 跨 Zone 访问时，系统服务经本机 `127.0.0.1:3186` 的 SOCKS5 出口访问其它 Zone 的 80 端口，由对方网关按自己的准入规则决定是否接受。
 - Node Executor：其它节点经 rtcp 访问本机 3184 端口时，规则按 `source_device_id` 查白名单。
 - 直连证据：node-daemon 向本机网关查询 rtcp 隧道的状态，作为网络观测上报，调度器据此判断两个节点之间能否直连。
+
+### 跨 Zone 直连
+
+网关先尝试复用已有隧道。需要直连对方 Zone 时，网关根据默认入口设备签名文档里的[接入方式](flow-boot.md#接入方式与域名)选择地址。若对方配置了 SN，且入口设备明确声明 `net_id = "nat"`，域名的 IPv4 地址通常指向 SN 中继。网关跳过没有签名文档佐证的 IPv4，仍会查询 AAAA，尝试可用的公网 IPv6。无论选中哪个地址，对端都要证明自己持有目标设备的密钥。
+
+没有直连候选或握手失败时，跨 Zone 客户端改用 HTTPS。在 HTTPS 回退状态下，300 秒冷却期满后的下一次请求再试 rtcp。仅配置 SN、接入方式未知或只做了 rtcp 端口映射的 Zone 仍按原规则尝试直连。
 
 ## 中继的扩展（规划）
 

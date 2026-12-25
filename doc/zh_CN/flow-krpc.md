@@ -138,7 +138,7 @@ Desktop 发出的请求体大致是：
 调用另一个 Zone 的服务时，本 Zone 的令牌在对方那里无效，流程有三处不同：
 
 - **令牌来源**：本节点用设备私钥，替自己托管的用户或 Agent DID 签一份跨 Zone 登录断言（有效期不超过 60 秒），发给目标 Zone verify-hub 的 `login_by_cross_zone_assertion`，换回目标 Zone 签发的令牌对。客户端按（Zone、服务、主体）分别缓存。
-- **传输**：优先走本机网关的 SOCKS 入口 `127.0.0.1:3186`，经 rtcp 到达对方；rtcp 连不上时改用 HTTPS 访问 `https://<zone host>`，每 5 分钟再试一次 rtcp。
+- **传输**优先走本机网关的 SOCKS 入口 `127.0.0.1:3186`。网关按[跨 Zone 直连规则](rtcp.md#跨-zone-直连)选择地址。没有直连候选或 rtcp 连不上时，客户端改用 HTTPS 访问 `https://<zone host>`。在 HTTPS 回退状态下，5 分钟冷却期满后的下一次请求再试 rtcp。
 - **鉴权**。目标 Zone 为 `msg-center`、`homestation` 和 `aiworkspace` 签发受限的 External 会话。主体是外部 DID，只能调用目标服务明确开放的方法。对 `aiworkspace`，会话仅允许查询该 DID 加入的工作区。对 `aicc`，目标 Zone 只给已经绑定了本 Zone 账号的 DID 签发这个账号的会话。
 
 实现在 `buckyos-api` 的 `CrossZoneClient`。跨 Zone 登录的规则见[权限与隐私](permission-and-privacy.md)的“跨 Zone”一节。

@@ -84,6 +84,8 @@ RTCP 目标最终由网关解析为 Zone 的默认网关设备。ZoneDocument �
 
 本机为 Zone 网关时直接向 Target 建立 RTCP；其他节点使用 `NODE_INFO.cross_zone_relay`，经本 Zone 网关的 TCP 转发建立端到端 RTCP 握手。这个字段由 node-daemon 启动过程和 scheduler 路由生成过程维护。
 
+按主机名调用 `request_host` 时也由网关选择目标地址。激活服务把接入方式写入默认网关的完整 DeviceDocument，所有者签名后发布。对于配置了 SN 且明确声明 `net_id = "nat"` 的外区，直拨时跳过没有签名网关地址佐证的 IPv4，并保留公网 IPv6 的直连机会。没有候选时，SOCKS 返回建连失败，客户端按原有规则回退 HTTPS。旧文档缺少接入方式时沿用原选路，无需补写字段。仅凭 `ZoneDocument.sn` 或省略了网络标记的 `ood1` 无法判定是否需要中继。
+
 `3186` 是本机系统服务的专用 SOCKS 入口：
 
 - 监听 `127.0.0.1`，要求用户名和密码；凭据由 node-daemon 维护在 `$BUCKYOS_ROOT/etc/cross_zone_socks.json`，Unix 权限为 `0600`。
