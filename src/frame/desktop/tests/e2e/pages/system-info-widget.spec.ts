@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { MOCK_DESKTOP_FOLDER_KEY, SESSION_RECORD_PREFIX, seedDesktopFolder, openFromAllApps } from '../fixtures/desktop'
+import { MOCK_DESKTOP_FOLDER_KEY, SESSION_RECORD_PREFIX, seedDesktopFolder, openFromAllApps, savedCells } from '../fixtures/desktop'
 
 const accountKey = 'buckyos.mock.control-panel.v1'
 const defaultsKey = 'buckyos.mock.desktop-state.system-info-widget'
@@ -143,6 +143,31 @@ test('shows the signed-in user independently from the Zone owner and copies only
   await page.getByRole('button', { name: 'Open settings', exact: true }).click()
   await expect(page.getByTestId('settings-general-page')).toBeVisible()
   expect(errors).toEqual([])
+})
+
+test('selecting text in system info details leaves the widget in place and its header draggable', async ({ page }) => {
+  await seedCard(page)
+  await page.goto('/?scenario=normal')
+  const card = page.getByTestId('system-info-widget')
+  await page.getByTestId('system-info-details').click()
+  const dialog = page.getByRole('dialog')
+  const did = dialog.getByText('did:bns:owner-zone', { exact: true })
+  await did.hover()
+  const before = await card.boundingBox()
+  const { x, y, width, height } = (await did.boundingBox())!
+  await page.mouse.move(x + 1, y + height / 2)
+  await page.mouse.down()
+  await page.mouse.move(x + width - 1, y + height / 2, { steps: 8 })
+  expect(await card.boundingBox()).toEqual(before)
+  await page.mouse.up()
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('did:bns:owner-zone')
+
+  await did.click({ button: 'right', position: { x: 8, y: 8 } })
+  await expect(page.getByRole('menu')).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  const header = card.locator('header')
+  await header.dragTo(header, { sourcePosition: { x: 10, y: 10 }, targetPosition: { x: 110, y: 10 } })
+  await expect.poll(() => savedCells(page, 'desktop', 'System Info.widget')).toMatchObject({ x: 1 })
 })
 
 test('refreshes account and Zone after returning to the page and clears the signed-out account', async ({ page }) => {

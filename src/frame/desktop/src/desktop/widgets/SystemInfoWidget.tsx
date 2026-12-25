@@ -109,7 +109,15 @@ export function SystemInfoWidget() {
         <CopyButton label={t('systemInfo.copy', 'Copy')} text={summary} testId="system-info-copy" />
         <Button size="small" onClick={() => setDetails(true)} data-testid="system-info-details">{t('systemInfo.details', 'Details')}</Button>
       </footer>
-      <Dialog open={details} onClose={() => setDetails(false)} fullWidth maxWidth="xs" aria-labelledby="system-info-title">
+      <Dialog
+        open={details}
+        onClose={() => setDetails(false)}
+        onPointerDown={(event) => event.stopPropagation()}
+        onContextMenu={(event) => event.stopPropagation()}
+        fullWidth
+        maxWidth="xs"
+        aria-labelledby="system-info-title"
+      >
         <DialogTitle id="system-info-title">{t('widgets.systemInfo', 'System Info')}</DialogTitle>
         <DialogContent>
           <dl className="space-y-3 text-sm">

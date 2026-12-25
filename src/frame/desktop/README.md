@@ -127,7 +127,7 @@ AI Workspace 仍是列表入口。桌面另外从 `ws.list` 和已加入的外�
 
 ## 桌面系统信息卡片
 
-系统信息卡片不在默认桌面上，从空白处菜单的“添加…”或 **Settings → Appearance → Desktop → Add system info to desktop**（中文：添加系统信息到桌面）添加。拖动标题可调整位置，右键菜单可移除。
+系统信息卡片不在默认桌面上，从空白处菜单的“添加…”或 **Settings → Appearance → Desktop → Add system info to desktop**（中文：添加系统信息到桌面）添加。拖动标题可调整位置，右键菜单可移除。在“详情”弹窗中可以拖选文字并用浏览器右键菜单复制，卡片会留在原位。
 
 电脑端添加时，系统信息接在左侧已有小组件下方（时钟 → Getting started → 系统信息）。若下方空间已被占用或屏幕高度不足，则在后续页面的左侧空位放置；已有卡片继续使用保存的位置。靠左规则只用于首次自动放置：用右键菜单移到上一页 / 下一页时，与其它项目一样使用目标页的任意空位。手机端沿用原有网格分页。
 
@@ -135,7 +135,7 @@ AI Workspace 仍是列表入口。桌面另外从 `ws.list` 和已加入的外�
 
 添加操作通过现有 Desktop 文件接口保存 `{ "widget": "system-info" }` 描述文件到当前用户的 `/home/<user_id>/Desktop/`，位置和其它项目一样按设备类型保存。描述文件不保存用户或 Zone 身份。Desktop 文件夹的写入（添加、移除、便笺保存等）按发起顺序逐个执行，所以移除尚在保存时点“添加系统信息到桌面”，会等删除完成后再创建；任一写入失败时，等全部写入结束后再重新读取文件夹。实现入口为 [SystemInfoWidget.tsx](src/desktop/widgets/SystemInfoWidget.tsx)。这是 Desktop 内置小组件，需要更新 Desktop Web 产物，不是独立 App 安装包。
 
-浏览器回归用例位于 [system-info-widget.spec.ts](tests/e2e/pages/system-info-widget.spec.ts)，覆盖添加、重载、移除、移除尚在保存时恢复、跨页移动、同名文件、写入失败、多用户、部分服务失败、复制字段、中英文及窄屏/深色布局。它使用 Mock 数据；真实 Zone 试用时仍需核对管理员和普通用户的读取权限、版本与 Settings → General 一致、刷新后描述文件保留及另一台 Zone 显示自身信息。
+浏览器回归用例位于 [system-info-widget.spec.ts](tests/e2e/pages/system-info-widget.spec.ts)，覆盖添加、重载、移除、移除尚在保存时恢复、跨页移动、同名文件、写入失败、多用户、部分服务失败、复制字段、详情选字与右键操作、标题拖动、中英文及窄屏/深色布局。它使用 Mock 数据；真实 Zone 试用时仍需核对管理员和普通用户的读取权限、版本与 Settings → General 一致、刷新后描述文件保留及另一台 Zone 显示自身信息。
 
 ## E2E 入口
 
