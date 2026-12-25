@@ -478,9 +478,15 @@ pub(super) async fn discover_model_ids(
         // Where OpenAI-compatible servers state the window they serve:
         // `context_length` (OpenRouter style), `max_model_len` (vLLM),
         // `max_context_length` (LM Studio).
-        model.max_context_tokens = ["context_length", "max_model_len", "max_context_length"]
+        let slot_window = match provider {
+            crate::provider::LLAMA_CPP_PROFILE_ID => item.pointer("/meta/n_ctx"),
+            _ => None,
+        };
+        let windows = ["context_length", "max_model_len", "max_context_length"];
+        model.max_context_tokens = slot_window
             .into_iter()
-            .filter_map(|field| item.get(field).and_then(serde_json::Value::as_u64))
+            .chain(windows.into_iter().filter_map(|field| item.get(field)))
+            .filter_map(serde_json::Value::as_u64)
             .find(|window| *window > 0);
         if with_status
             && matches!(

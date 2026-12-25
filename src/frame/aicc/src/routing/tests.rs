@@ -1057,6 +1057,79 @@ fn web_search_is_optional_and_respects_request_and_directory_disables() {
 }
 
 #[test]
+fn qwen_context_limits_use_the_served_window_of_permitted_instances() {
+    use crate::model::llm_tests::{builtin_catalog, inventory};
+
+    let catalog = builtin_catalog();
+    let stock = |instance: &str, window: u64| {
+        let mut stock = inventory("qwen", "qwen3.5-4b", "qwen3.5-4b", instance, &["thinking"]);
+        stock.models[0]
+            .capabilities
+            .insert("max_context_tokens".into(), json!(window));
+        stock
+    };
+    let limits = RoutePolicy {
+        local_only: true,
+        no_fallback: true,
+        allowed_provider_instances: vec!["local".into(), "remote".into()],
+        ..Default::default()
+    };
+    for (path, window) in [("llm.vision", 32_768), ("llm.qwen-dense-4b", 16_384)] {
+        let stocks = [
+            stock("local", window),
+            stock("other", window + 16),
+            stock("remote", window + 32),
+        ];
+        let registry = crate::service::builtin_registry_for_test(&catalog, &stocks);
+        let runtime = registry
+            .model_views()
+            .into_iter()
+            .map(|model| {
+                let local = model.provider_instance_name != "remote";
+                (model.exact_model, state(local, 0.0, 1.0))
+            })
+            .collect();
+        let policy =
+            policy_engine_for_route(&registry, path, None, Some(&limits), OpenQuota).unwrap();
+        let router = Router::new(&registry, &policy, &runtime);
+        let layers = usecase::UsecaseLayers::default();
+        let mut req =
+            RoutingRequest::new("trace", "request", path, ApiType::Llm, request(path).caller);
+        req.requirements.vision = true;
+        req.requirements.json_schema = true;
+        req.disable.web_search = true;
+        req.disable.tool_call = true;
+        req.requirements.min_context_tokens = Some(window);
+        req.estimated_output_tokens = Some(64);
+        for input in [128, window - 64] {
+            req.estimated_input_tokens = Some(input);
+            let route = usecase::resolve(&router, &layers, &req, true).unwrap();
+            assert_eq!(route.decision.selected.provider_instance_name, "local");
+            assert!(route.decision.trace.fallback.is_none());
+        }
+        for (min, input, required) in [
+            (window + 1, None, window + 1),
+            (window, Some(window), window + 64),
+            (window + 2, Some(window), window + 64),
+            (window, Some(u64::MAX), u64::MAX),
+        ] {
+            req.requirements.min_context_tokens = Some(min);
+            req.estimated_input_tokens = input;
+            req.estimated_output_tokens = input.map(|_| 64);
+            let error = usecase::resolve(&router, &layers, &req, true).unwrap_err();
+            assert_eq!(
+                error.context_shortfall(|_| true),
+                Some(ContextShortfall {
+                    required_context_tokens: required,
+                    available_context_tokens: Some(window),
+                }),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
 fn builtin_gpt_token_limits_preserve_priority_and_enforce_boundaries() {
     let catalog = crate::model::llm_tests::builtin_catalog();
     let policy = engine(&RoutingPolicyPatch::default());

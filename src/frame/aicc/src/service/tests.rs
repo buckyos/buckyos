@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 struct FakeAuthorizer {
     deny: bool,
     tenant: &'static str,
+    user_type: buckyos_api::UserType,
     calls: Mutex<Vec<(&'static str, &'static str)>>,
 }
 
@@ -26,7 +27,7 @@ impl ServiceAuthorizer for FakeAuthorizer {
             app_id: Some("app:test@alice".to_string()),
             token: "caller-token".to_string(),
             principal: CallerPrincipal::Account {
-                user_type: buckyos_api::UserType::User,
+                user_type: self.user_type,
                 groups: Vec::new(),
                 operator_id: Some("alice".to_string()),
                 caller: "app:test@alice".to_string(),
@@ -416,6 +417,7 @@ fn fixture(deny: bool) -> Fixture {
     let authorizer = Arc::new(FakeAuthorizer {
         deny,
         tenant: "tenant-a",
+        user_type: buckyos_api::UserType::User,
         calls: Mutex::new(Vec::new()),
     });
     let inference = Arc::new(FakeInference {
@@ -1531,6 +1533,124 @@ async fn sn_discovered_models_populate_catalog_and_builtin_llm_tasks() {
         candidates.sort();
         assert_eq!(candidates, expected, "{path}");
     }
+}
+
+#[tokio::test]
+async fn llama_cpp_refresh_updates_both_model_views_when_only_the_slot_window_changes() {
+    use buckyos_api::{AiccListView, ApiType, RdbBackend};
+
+    struct Inputs(Arc<CatalogSnapshot>);
+    #[async_trait]
+    impl crate::settings::RuntimeInputs for Inputs {
+        async fn load_catalog(&self) -> Result<Arc<CatalogSnapshot>, crate::error::SettingsError> {
+            Ok(self.0.clone())
+        }
+
+        async fn reload_local(&self) -> Result<(), crate::error::SettingsError> {
+            Ok(())
+        }
+    }
+
+    let window = Arc::new(AtomicU64::new(32_768));
+    let reported_window = window.clone();
+    let app = axum::Router::new().route(
+        "/v1/models",
+        axum::routing::get(move || {
+            let n_ctx = reported_window.load(Ordering::SeqCst);
+            async move {
+                axum::Json(json!({"object":"list","data":[{
+                    "id":"qwen3.5-4b","object":"model","owned_by":"llamacpp",
+                    "meta":{"n_ctx":n_ctx,"n_ctx_train":262144}
+                }]}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let settings = serde_json::from_value(json!({
+        "providers": [{
+            "provider_instance_name":"local", "provider_type":"local_inference",
+            "provider_profile_id":"llama-cpp", "base_url":base_url, "credentials":{}
+        }]
+    }))
+    .unwrap();
+    let storage = Arc::new(
+        AiccStorage::open("sqlite::memory:", RdbBackend::Sqlite)
+            .await
+            .unwrap(),
+    );
+    let runtime = RuntimeState::bootstrap(
+        SettingsDocument::new(1, settings).unwrap(),
+        Arc::new(Inputs(crate::catalog::preinstalled_catalog())),
+        Arc::new(ServiceRuntimeFactory::new(
+            storage.clone(),
+            Default::default(),
+        )),
+    )
+    .await
+    .unwrap();
+    let mut service = fixture(false).service;
+    service.authorizer = Arc::new(FakeAuthorizer {
+        deny: false,
+        tenant: "tenant-a",
+        user_type: buckyos_api::UserType::Admin,
+        calls: Mutex::new(Vec::new()),
+    });
+    service.runtime = Arc::new(RuntimeServiceAdapter::new(
+        runtime.clone(),
+        builtin_provider_codecs().unwrap(),
+        storage,
+    ));
+    let mut previous = None;
+    let mut previous_generation = 0;
+    for (reported, expected) in [
+        (32768, Some(32768)),
+        (16384, Some(16384)),
+        (0, None),
+        (524288, Some(262144)),
+    ] {
+        window.store(reported, Ordering::SeqCst);
+        let snapshot = runtime.refresh_provider("local").await.unwrap();
+        assert!(snapshot.generation > previous_generation);
+        previous_generation = snapshot.generation;
+        let vision = snapshot
+            .models
+            .resolve_candidates("llm.vision", ApiType::Llm);
+        assert_eq!(
+            vision.is_ok_and(|resolved| !resolved.candidates.is_empty()),
+            expected.is_some_and(|limit| limit >= 32768)
+        );
+        let mut revision = None;
+        for view in [AiccListView::Manage, AiccListView::Use] {
+            let listed = service
+                .handle_list_models(
+                    ListModelsRequest { view: Some(view) },
+                    RPCContext::default(),
+                )
+                .await
+                .unwrap();
+            let models = listed["models"].as_array().unwrap();
+            assert!(!models.is_empty());
+            for model in models {
+                let caps = &model["capabilities"];
+                assert_eq!(
+                    caps.get("max_context_tokens"),
+                    expected.map(Value::from).as_ref()
+                );
+                if let Some(limit) = expected {
+                    assert_eq!(caps["max_output_tokens"], limit.min(65536));
+                }
+                let current = &model["inventory_revision"];
+                assert!(current.is_string());
+                assert_eq!(revision.get_or_insert_with(|| current.clone()), current);
+            }
+        }
+        assert_ne!(revision, previous);
+        previous = revision;
+    }
+    runtime.shutdown().await;
+    server.abort();
 }
 
 #[test]
@@ -3566,6 +3686,7 @@ async fn z1_provider_view_lists_usable_exact_models_and_never_chained_ones() {
     let local = Arc::new(FakeAuthorizer {
         deny: false,
         tenant: "tenant-a",
+        user_type: buckyos_api::UserType::User,
         calls: Mutex::new(Vec::new()),
     });
     let (service, _) = external_fixture(local).await;

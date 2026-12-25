@@ -325,33 +325,14 @@ impl RuntimeInferencePort {
             true,
         )
         .map_err(|error| {
-            // Too large for every window that could take it: the caller
-            // shrinks the request instead of giving up on the route.
-            let (code, restricted_message) = if error.is_context_length_insufficient() {
-                (
-                    AiccErrorCode::ContextLengthExceeded,
-                    "the request does not fit the context window of any permitted model",
-                )
-            } else {
-                (
-                    AiccErrorCode::NoCandidateModel,
-                    "no permitted model is available for this request",
-                )
-            };
-            let mut error = if access.is_restricted() {
-                AiccError::new(code, restricted_message)
-            } else {
-                AiccError::new(code, error.to_string())
-            };
-            if code == AiccErrorCode::NoCandidateModel && request.requirements.vision {
-                error
-                    .message
-                    .push_str(". This request requires a model with vision enabled");
-            }
-            if models.is_usecase(&request.model) {
-                error.details = Some(json!({ "usecase": request.model }));
-            }
-            error.to_krpc_error()
+            routing_error(
+                error,
+                &access,
+                models
+                    .is_usecase(&request.model)
+                    .then_some(request.model.as_str()),
+                request.requirements.vision,
+            )
         })?;
         let mut decision = routed.decision;
         if access.is_restricted() {
@@ -1597,6 +1578,41 @@ fn execution_state_name(state: ExecutionState) -> &'static str {
 
 pub(super) fn inference_error(code: AiccErrorCode, message: impl Into<String>) -> RPCErrors {
     AiccError::new(code, message).to_krpc_error()
+}
+
+fn routing_error(
+    error: RoutingError,
+    access: &crate::policy::Access,
+    usecase: Option<&str>,
+    vision: bool,
+) -> RPCErrors {
+    let context = error.context_shortfall(|model| access.usable_model(model));
+    let (code, restricted_message) = if context.is_some() {
+        (
+            AiccErrorCode::ContextLengthExceeded,
+            "the request does not fit the context window of any permitted model",
+        )
+    } else {
+        (
+            AiccErrorCode::NoCandidateModel,
+            "no permitted model is available for this request",
+        )
+    };
+    let mut error = if access.is_restricted() {
+        AiccError::new(code, restricted_message)
+    } else {
+        AiccError::new(code, error.to_string())
+    };
+    if code == AiccErrorCode::NoCandidateModel && vision {
+        error
+            .message
+            .push_str(". This request requires a model with vision enabled");
+    }
+    error.details = context.map(|context| json!(context));
+    if let Some(usecase) = usecase {
+        error.details.get_or_insert_with(|| json!({}))["usecase"] = json!(usecase);
+    }
+    error.to_krpc_error()
 }
 
 fn unpriced(exact_model: &str) -> RPCErrors {

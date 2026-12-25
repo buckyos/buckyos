@@ -232,6 +232,15 @@ pub(crate) struct FilteredCandidateTrace {
 pub(crate) struct FilterReasonTrace {
     pub code: String,
     pub summary: String,
+    #[serde(skip)]
+    pub context: Option<ContextShortfall>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub(crate) struct ContextShortfall {
+    pub required_context_tokens: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub available_context_tokens: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -394,18 +403,27 @@ impl RoutingError {
     /// The request does not fit: some candidate was filtered only because its
     /// context window cannot hold it, so a smaller request can route.
     pub(crate) fn is_context_length_insufficient(&self) -> bool {
-        let only_context = |reasons: &[FilterReasonTrace]| {
-            !reasons.is_empty()
-                && reasons
-                    .iter()
-                    .all(|reason| reason.code == CONTEXT_LENGTH_INSUFFICIENT)
+        self.context_shortfall(|_| true).is_some()
+    }
+
+    pub(crate) fn context_shortfall(
+        &self,
+        usable: impl Fn(&str) -> bool,
+    ) -> Option<ContextShortfall> {
+        let only_context = |model: &str, reasons: &[FilterReasonTrace]| {
+            let [reason] = reasons else { return None };
+            reason.context.filter(|_| usable(model))
         };
         match self {
-            Self::ExactModelUnavailable { reasons, .. } => only_context(reasons),
+            Self::ExactModelUnavailable {
+                exact_model,
+                reasons,
+            } => only_context(exact_model, reasons),
             Self::NoCandidate { filtered, .. } => filtered
                 .iter()
-                .any(|candidate| only_context(&candidate.reasons)),
-            _ => false,
+                .filter_map(|candidate| only_context(&candidate.exact_model, &candidate.reasons))
+                .max_by_key(|context| context.available_context_tokens),
+            _ => None,
         }
     }
 }
@@ -935,17 +953,24 @@ fn hard_filter_model(
             ));
         }
     }
-    if let Some(required) = request.requirements.min_context_tokens {
+    let estimated = request
+        .estimated_input_tokens
+        .map(|input| input.saturating_add(request.estimated_output_tokens.unwrap_or_default()));
+    if let Some(required) = request.requirements.min_context_tokens.max(estimated) {
         let available = model
             .capabilities
             .get("max_context_tokens")
             .and_then(Value::as_u64)
-            .unwrap_or_default();
-        if available < required {
-            reasons.push(filter_reason(
-                CONTEXT_LENGTH_INSUFFICIENT,
-                format!("model context length is below {required}"),
-            ));
+            .filter(|tokens| *tokens > 0);
+        if available.unwrap_or_default() < required {
+            reasons.push(FilterReasonTrace {
+                code: CONTEXT_LENGTH_INSUFFICIENT.into(),
+                summary: format!("model context length is below {required}"),
+                context: Some(ContextShortfall {
+                    required_context_tokens: required,
+                    available_context_tokens: available,
+                }),
+            });
         }
     }
     if let Some(required) = request.estimated_output_tokens {
@@ -958,22 +983,6 @@ fn hard_filter_model(
             reasons.push(filter_reason(
                 "output_length_insufficient",
                 format!("model output length is below {required}"),
-            ));
-        }
-    }
-    if let Some(required) = request
-        .estimated_input_tokens
-        .and_then(|input| input.checked_add(request.estimated_output_tokens.unwrap_or_default()))
-    {
-        let available = model
-            .capabilities
-            .get("max_context_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or_default();
-        if available < required {
-            reasons.push(filter_reason(
-                CONTEXT_LENGTH_INSUFFICIENT,
-                format!("model context length is below estimated request size {required}"),
             ));
         }
     }
@@ -1476,6 +1485,7 @@ fn filter_reason(code: impl Into<String>, summary: impl Into<String>) -> FilterR
     FilterReasonTrace {
         code: code.into(),
         summary: summary.into(),
+        context: None,
     }
 }
 

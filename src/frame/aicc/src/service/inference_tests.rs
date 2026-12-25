@@ -1,5 +1,72 @@
 use super::*;
 
+#[test]
+fn context_errors_report_only_the_largest_usable_window() {
+    use crate::policy::{Access, RestrictedAccess};
+    use crate::routing::{
+        ContextShortfall, FilterReasonTrace, FilteredCandidateTrace, CONTEXT_LENGTH_INSUFFICIENT,
+    };
+
+    let candidate = |name: &str, available| FilteredCandidateTrace {
+        exact_model: format!("model@{name}"),
+        provider_instance_name: name.into(),
+        reasons: vec![FilterReasonTrace {
+            code: CONTEXT_LENGTH_INSUFFICIENT.into(),
+            summary: String::new(),
+            context: Some(ContextShortfall {
+                required_context_tokens: 32_832,
+                available_context_tokens: available,
+            }),
+        }],
+    };
+    let access = Access::Restricted(RestrictedAccess {
+        visible: ["small", "large", "unknown", "unpriced"]
+            .into_iter()
+            .map(|name| (name.into(), BTreeSet::from([format!("model@{name}")])))
+            .collect(),
+        unpriced: BTreeSet::from(["model@unpriced".into()]),
+    });
+    let resolve = |filtered, usecase| {
+        let error = RoutingError::NoCandidate {
+            model: "llm.vision".into(),
+            filtered,
+        };
+        AiccError::from_krpc_error(&routing_error(error, &access, usecase, true)).unwrap()
+    };
+    let hidden = candidate("hidden", Some(32_800));
+    let unpriced = candidate("unpriced", Some(32_801));
+    let unknown = candidate("unknown", None);
+    let error = resolve(
+        vec![
+            hidden.clone(),
+            unpriced.clone(),
+            candidate("large", Some(32_768)),
+            candidate("small", Some(16_384)),
+            unknown.clone(),
+        ],
+        Some("llm.vision"),
+    );
+    assert_eq!(error.code, AiccErrorCode::ContextLengthExceeded);
+    assert!(!error.message.contains("model@"));
+    assert_eq!(
+        error.details,
+        Some(json!({
+            "usecase": "llm.vision",
+            "required_context_tokens": 32_832,
+            "available_context_tokens": 32_768
+        }))
+    );
+    let error = resolve(vec![unknown], None);
+    assert_eq!(error.code, AiccErrorCode::ContextLengthExceeded);
+    assert_eq!(
+        error.details,
+        Some(json!({"required_context_tokens": 32_832}))
+    );
+    let error = resolve(vec![hidden, unpriced], None);
+    assert_eq!(error.code, AiccErrorCode::NoCandidateModel);
+    assert!(error.details.is_none());
+}
+
 fn llm_request(documents: &[(&str, bool)]) -> AiccCall {
     let content = documents
         .iter()

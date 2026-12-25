@@ -1322,6 +1322,53 @@ async fn volcengine_ark_discovery_reads_only_the_channel_status() {
 }
 
 #[tokio::test]
+async fn llama_cpp_prefers_per_slot_windows_and_never_uses_the_training_limit() {
+    let body = ModelsHttp(json!({"object":"list","data":[
+        {"id":"a","meta":{"n_ctx":32768,"n_ctx_train":262144}},
+        {"id":"b","meta":{"n_ctx":16384,"n_ctx_train":262144},"context_length":262144},
+        {"id":"c","meta":{"n_ctx_train":262144}},
+        {"id":"d","meta":{"n_ctx":0},"context_length":4096},
+        {"id":"e","meta":{"n_ctx":-1},"max_model_len":8192},
+        {"id":"f","meta":{"n_ctx":"32768"},"max_context_length":16384},
+        {"id":"g","meta":{"n_ctx":0.5}},
+        {"id":"h","context_length":32768}
+    ]}));
+    let request = || HttpRequest::new(reqwest::Method::GET, "http://localhost/v1/models");
+    let windows = |models: Vec<DiscoveredModel>| {
+        models
+            .into_iter()
+            .map(|m| m.max_context_tokens)
+            .collect::<Vec<_>>()
+    };
+    let (models, _) = openai_responses_compatible::discover_model_ids(
+        &body,
+        request(),
+        LLAMA_CPP_PROFILE_ID,
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        windows(models),
+        [
+            Some(32768),
+            Some(16384),
+            None,
+            Some(4096),
+            Some(8192),
+            Some(16384),
+            None,
+            Some(32768)
+        ]
+    );
+    let (other, _) =
+        openai_responses_compatible::discover_model_ids(&body, request(), "openai", false)
+            .await
+            .unwrap();
+    assert_eq!(&windows(other)[..2], &[None, Some(262144)]);
+}
+
+#[tokio::test]
 async fn local_models_discovery_reads_what_each_model_cannot_do() {
     let body = json!({"object":"list","data":[
         {"object":"model","id":"qwen3.5-4b","context_length":16384,

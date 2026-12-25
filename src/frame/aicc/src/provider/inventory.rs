@@ -1346,7 +1346,17 @@ impl InventoryBuilder {
                     operations.remove(&crate::protocol::api_type_name(api_type));
                 }
             }
-            if let Some(window) = discovered.max_context_tokens {
+            let mut window = discovered.max_context_tokens;
+            if profile.provider_profile_id == LLAMA_CPP_PROFILE_ID {
+                let configured = provider_rule
+                    .as_ref()
+                    .and_then(|rule| rule.action.capability_limits.get("max_context_tokens"));
+                window = window.into_iter().chain(configured.copied()).min();
+                if window.is_none() {
+                    capabilities.remove("max_context_tokens");
+                }
+            }
+            if let Some(window) = window {
                 narrow_context_window(&mut capabilities, window);
             }
             api_types.sort_by_key(|api_type| api_type.typed_method());
@@ -1493,6 +1503,20 @@ impl InventoryBuilder {
             });
         }
         models.sort_by(|left, right| left.provider_model_id.cmp(&right.provider_model_id));
+        if profile.provider_profile_id == LLAMA_CPP_PROFILE_ID {
+            let windows = models
+                .iter()
+                .map(|model| {
+                    (
+                        &model.provider_model_id,
+                        model.capabilities.get("max_context_tokens"),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let bytes = serde_json::to_vec(&(&discovery.revision, &fingerprint, windows))
+                .expect("model context windows serialize");
+            discovery.revision = Some(format!("{:x}", Sha256::digest(bytes)));
+        }
         Ok(ProviderInventorySnapshot {
             instance_rules_fingerprint: instance_rules_fingerprint(instance),
             discovered_model_ids,

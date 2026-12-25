@@ -48,6 +48,7 @@ use tokio::sync::{broadcast, watch, Mutex, RwLock};
 use tokio::task::JoinHandle;
 
 const INVENTORY_SCHEMA_VERSION: u32 = 3;
+pub(crate) const LLAMA_CPP_PROFILE_ID: &str = "llama-cpp";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DiscoveryMode {

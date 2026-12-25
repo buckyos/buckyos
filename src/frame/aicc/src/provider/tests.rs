@@ -1202,6 +1202,81 @@ fn inventory_without_remote_revision_uses_model_fingerprint() {
     .unwrap();
 }
 
+#[test]
+fn llama_cpp_respects_an_explicit_window_even_without_a_discovered_limit() {
+    let base = catalog();
+    let mut rules = base.provider_rules("openai").unwrap().clone();
+    rules.provider_profile_id = LLAMA_CPP_PROFILE_ID.into();
+    rules.models[0]
+        .capability_limits
+        .insert("max_context_tokens".into(), 8192);
+    let catalog = CatalogSnapshot::build(
+        1,
+        CatalogDocuments {
+            model_drivers: vec![base.model_driver("openai").unwrap().clone()],
+            provider_rules: vec![rules],
+            ..Default::default()
+        },
+        &CatalogBuildOptions::default(),
+    )
+    .unwrap();
+    let mut provider = profile();
+    provider.provider_profile_id = LLAMA_CPP_PROFILE_ID.into();
+    let mut config = instance("local");
+    config.provider_profile_id = LLAMA_CPP_PROFILE_ID.into();
+    config.provider_rules_id = Some(LLAMA_CPP_PROFILE_ID.into());
+    for (window, limit) in [(None, 8192), (Some(4096), 4096), (Some(16384), 8192)] {
+        let mut discovered = discovery("gpt-test");
+        discovered.models[0].max_context_tokens = window;
+        let inventory =
+            InventoryBuilder::build(&provider, &config, discovered, &catalog, &codecs()).unwrap();
+        assert_eq!(inventory.models[0].capabilities["max_context_tokens"], limit);
+    }
+}
+
+#[test]
+fn llama_cpp_inventory_revision_tracks_context_windows_independently_of_etag_and_order() {
+    let catalog = catalog_with_model_ids(1, &["vendor-model-a", "vendor-model-b"]);
+    let codecs = codecs();
+    let build = |id: &str, discovered: &ProviderDiscoverySnapshot| {
+        let mut provider = profile();
+        provider.provider_profile_id = id.into();
+        let mut config = instance("local");
+        config.provider_profile_id = id.into();
+        config.provider_rules_id = Some("vendor".into());
+        InventoryBuilder::build(&provider, &config, discovered.clone(), &catalog, &codecs).unwrap()
+    };
+    for etag in [None, Some("fixed".to_owned())] {
+        let mut discovered = catalog_only_inventory(&catalog, "vendor").unwrap();
+        discovered.revision = etag;
+        discovered.models[0].max_context_tokens = Some(32_768);
+        let first = build(LLAMA_CPP_PROFILE_ID, &discovered);
+        let other = build("openai", &discovered);
+        let mut reversed = discovered.clone();
+        reversed.models.reverse();
+        assert_eq!(
+            first.inventory_revision,
+            build(LLAMA_CPP_PROFILE_ID, &reversed).inventory_revision
+        );
+        discovered.models[0].max_context_tokens = Some(16_384);
+        let second = build(LLAMA_CPP_PROFILE_ID, &discovered);
+        assert_eq!(
+            first.provider_model_list_fingerprint,
+            second.provider_model_list_fingerprint
+        );
+        assert_ne!(
+            first.as_model_inventory().inventory_revision,
+            second.as_model_inventory().inventory_revision
+        );
+        assert_eq!(
+            other.as_model_inventory().inventory_revision,
+            build("openai", &discovered)
+                .as_model_inventory()
+                .inventory_revision
+        );
+    }
+}
+
 #[tokio::test]
 async fn resolved_credential_never_enters_inventory_or_debug_output() {
     let secret = "super-secret-value";

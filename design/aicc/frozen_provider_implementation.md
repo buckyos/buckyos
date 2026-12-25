@@ -128,6 +128,10 @@ Provider 实时 discovery
 
 机器 discovery 失败不能让已经存在的 LKGS 消失。refresh 失败保留旧 inventory 和 applied seq，并更新 health；不完整结果不能部分提交。未被有限 Model Driver 规则解析的模型不进入可执行库存；不推断 API/operation，也不猜版本。
 
+对 `llama-cpp` Profile，`standard-models` 优先读取 `GET {base}/models` 中每个模型的 `data[].meta.n_ctx`。这是每槽可用的 token 数，直接使用，不再除以并发数。`meta.n_ctx_train` 仅表示训练窗口。若 `meta.n_ctx` 缺失或不是正整数，依次查找该模型顶层的 `context_length`、`max_model_len`、`max_context_length`，取第一个正整数。
+
+发现的窗口和 Provider 规则显式设置的 `capability_limits.max_context_tokens` 取较小值，用它收窄目录里的上下文和输出上限。仅有一项时使用该项。两者均无有效值时，实例的 `capabilities` 省略 `max_context_tokens`，目录保留理论上限。刷新后有效窗口变化会更新 `inventory_revision`，即使模型名和 ETag 都没变。
+
 聚合 Provider discovery 返回未收录的原厂时，该模型保留未匹配的 discovery 身份用于诊断，不能通过 `unclassified` 获得可执行库存，也不搜索其他原厂同名模型或加载其 variants；其他有效库存仍可构建。映射冲突等配置错误仍然拒绝构建。
 
 Provider 停止、禁用、删除、reload 替换或服务退出时，必须先阻止新刷新，再停止并等待后台循环；旧 generation 不得在退出后提交 inventory 或 health。

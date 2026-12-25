@@ -191,6 +191,7 @@ Response：
 6. `policy` 只能收紧管理员层的路由策略：`no_fallback`（本次请求关闭不可用策略）、`local_only`、屏蔽 Provider、与管理员的允许列表取交集、更低的成本上限和延迟门槛；`profile`（`fast` / `balanced` / `quality`）只在管理员没有锁定时生效。已删除的 `allow_fallback`、`runtime_failover`、`session_overlay` 与 profile `cheap` 会被拒绝（[aicc_router.md §12.3](aicc_router.md#12-控制面设计)）。
 7. `requirements.canonical_fields` 以 typed request 的 JSON Pointer 为 key。Model/Provider metadata 为每个 pointer 选择 AICC 内置的 Rust converter，并用统一 `fallback` 配置字段缺失或转换失败时的 `reject`、`omit` 或 canonical `default`；配置不内联映射表或脚本。默认值仍须通过同一 converter。`strict=true` 不执行 fallback，只接受 converter 产生的 exact，或在 `allow_fuzzy=true` 时接受 fuzzy。无法满足的严格要求会在路由阶段排除，不能作为无效 Provider 参数静默下发。
 8. 视频生成的需求使用 `requirements.video`（`VideoGenerationRequirement`），从 `video.generate` 请求推导；`route.resolve`、`helper.video_generate` 与执行前复核共用同一判定，见 [video_generation.md](video_generation.md) §3。
+9. 上下文窗口至少要满足用途和请求的 `min_context_tokens`。传入 `estimated_input_tokens` 时，窗口还要容纳估算的输入与输出之和，未传 `estimated_output_tokens` 时按 0 计算。恰好等于窗口上限可通过这项检查。若路由因窗口不足返回 `context_length_exceeded`，`details.required_context_tokens` 给出上述要求的最大值，`details.available_context_tokens` 给出满足其他条件的候选中最大的已知单请求窗口，窗口都未知时省略后者。用途请求仍带 `details.usecase`。
 
 ### 2.2 typed inference（数据面）
 
