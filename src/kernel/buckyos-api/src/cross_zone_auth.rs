@@ -7,7 +7,7 @@ use ::kRPC::{RPCErrorDetail, RPCErrors};
 use async_trait::async_trait;
 use buckyos_kit::buckyos_get_unix_timestamp;
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
-use name_client::Revision;
+use name_client::{NameClient, Revision};
 use name_lib::{decode_jwt_claim_without_verify, DIDDocumentTrait, DidDocType, EncodedDocument, ZoneDocument, DID};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -105,15 +105,37 @@ fn name_service_failure(error: name_lib::NSError) -> ResolveFailure {
 }
 
 impl NameServiceResolver {
+    /// The version in force now. The name service reports "every source said no" and "a source
+    /// could not be asked" alike as not found; its record of the round tells them apart.
+    async fn resolve_current(
+        client: &NameClient,
+        did: &DID,
+        doc_type: Option<DidDocType>,
+    ) -> Result<EncodedDocument, ResolveFailure> {
+        let current = Revision::current();
+        let opts = client.default_resolve_opts().normalize(RESOLVE_TIMEOUT);
+        let result = client
+            .resolve_did_ex(did, doc_type, current.clone(), opts.clone())
+            .await
+            .map_err(name_service_failure)?;
+        name_client::select_or_error(&result, &current).map_err(|error| match name_service_failure(error) {
+            ResolveFailure::NotFound(reason)
+                if !result.is_not_exist() && !opts.receipts().unanswered().is_empty() =>
+            {
+                ResolveFailure::Unavailable(reason)
+            }
+            failure => failure,
+        })
+    }
+
     /// An earlier version: what the name service settled (a version, none at that time, or
     /// the type is gone) is an answer; a query it could not settle is not.
     async fn resolve_revision(
+        client: &NameClient,
         did: &DID,
         doc_type: Option<DidDocType>,
         revision: Revision,
     ) -> Result<EncodedDocument, ResolveFailure> {
-        let client = name_client::get_name_client()
-            .ok_or_else(|| ResolveFailure::Unavailable("name client is not initialized".to_string()))?;
         let opts = client.default_resolve_opts().normalize(RESOLVE_TIMEOUT);
         // The authority's current answer settles any moment after its version without another
         // request (resolver API §7.3); both lookups share one round.
@@ -141,10 +163,12 @@ impl CustodyResolver for NameServiceResolver {
         revision: Revision,
     ) -> Result<EncodedDocument, ResolveFailure> {
         let lookup = async {
+            let client = name_client::get_name_client()
+                .ok_or_else(|| ResolveFailure::Unavailable("name client is not initialized".to_string()))?;
             if revision.is_current() {
-                name_client::resolve_did(did, doc_type).await.map_err(name_service_failure)
+                Self::resolve_current(client, did, doc_type).await
             } else {
-                Self::resolve_revision(did, doc_type, revision).await
+                Self::resolve_revision(client, did, doc_type, revision).await
             }
         };
         tokio::time::timeout(RESOLVE_TIMEOUT, lookup).await.unwrap_or(Err(ResolveFailure::Timeout))
@@ -157,6 +181,7 @@ impl CustodyResolver for NameServiceResolver {
 pub struct StaticCustodyResolver {
     docs: HashMap<(String, Option<String>), Vec<Value>>,
     unavailable: Vec<String>,
+    unavailable_types: Vec<(String, String)>,
     history_unavailable: Vec<String>,
 }
 
@@ -170,6 +195,12 @@ impl StaticCustodyResolver {
     /// Lookups of `did` fail as `Unavailable`.
     pub fn with_unavailable(mut self, did: &DID) -> Self {
         self.unavailable.push(did.to_string());
+        self
+    }
+
+    /// Lookups of `did` as `doc_type` fail as `Unavailable`; its other types answer.
+    pub fn with_type_unavailable(mut self, did: &DID, doc_type: DidDocType) -> Self {
+        self.unavailable_types.push((did.to_string(), doc_type.to_string()));
         self
     }
 
@@ -191,6 +222,7 @@ impl CustodyResolver for StaticCustodyResolver {
     ) -> Result<EncodedDocument, ResolveFailure> {
         let key = did.to_string();
         if self.unavailable.contains(&key)
+            || doc_type.as_ref().is_some_and(|t| self.unavailable_types.contains(&(key.clone(), t.to_string())))
             || (!revision.is_current() && self.history_unavailable.contains(&key))
         {
             return Err(ResolveFailure::Unavailable(key));
@@ -839,6 +871,11 @@ pub mod custody_cases {
             .with_doc(&did("did:web:loop.alice.example"), None, group("did:web:loop.alice.example", "did:web:loop.alice.example"))
             .with_unavailable(&did("did:web:down.example"))
             .with_doc(&did("did:web:ownerdown.alice.example"), None, group("did:web:ownerdown.alice.example", "did:web:down.example"))
+            // Its Zone document answers, but the OwnerDocument lookup fails.
+            .with_type_unavailable(&did("did:bns:carol"), DidDocType::Owner)
+            .with_doc(&did("did:bns:carol"), None,
+                json!({"@context": ["https://www.w3.org/ns/did/v1", "https://buckyos.org/ns/zone/v1"], "id": "did:bns:carol",
+                    "hostname": "carol.example", "owner": "did:bns:carol", "exp": 4102444800u64, "iat": 1}))
     }
 
     pub fn cases() -> Vec<Case> {
@@ -851,6 +888,11 @@ pub mod custody_cases {
             case("did:dev:T4Quc1L6Ogu4N2tTKOvneV1yYnBcmhP89B_RsuFsJZ8", ALICE_OOD_KEY, "did:web:alice.example", Refused),
             case("did:web:ood1.alice.example", ALICE_OOD_KEY, "did:web:nobody.example", Refused),
             case("did:web:ood1.alice.example", ALICE_OOD_KEY, "did:web:down.example", Retry),
+            // An Agent is spoken for by the devices of its owner's Zone, and by no other Zone's.
+            case("did:web:ood1.alice.example", ALICE_OOD_KEY, "did:web:jarvis.alice.example", Allowed),
+            case("did:web:ood1.mallory.example", MALLORY_OOD_KEY, "did:web:jarvis.alice.example", Refused),
+            // The default document does not stand in for an OwnerDocument that could not be fetched.
+            case("did:web:ood1.alice.example", ALICE_OOD_KEY, "did:bns:carol", Retry),
             // A group is spoken for by a device of its owner's Zone, whoever the owner is.
             case("did:web:ood1.alice.example", ALICE_OOD_KEY, "did:web:team.alice.example", Allowed),
             case("did:web:ood1.alice.example", ALICE_OOD_KEY, "did:web:bots.alice.example", Allowed),
@@ -868,6 +910,7 @@ pub mod custody_cases {
 pub(crate) mod tests {
     use super::*;
     use serde_json::json;
+    use std::sync::{Arc, Mutex};
 
     pub const DEVICE_KEY: &str = "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIJBRONAzbwpIOwm0ugIQNyZJrDXxZF7HoPWAZesMedOr\n-----END PRIVATE KEY-----";
     pub const DEVICE_X: &str = "T4Quc1L6Ogu4N2tTKOvneV1yYnBcmhP89B_RsuFsJZ8";
@@ -973,6 +1016,111 @@ pub(crate) mod tests {
             resolve_signer_key(&resolver, "did:web:ood9.alice.example#main_key").await,
             Err(CustodyError::UnknownSigner)
         ));
+    }
+
+    /// Serves `respond(path and query)` as `(status, body)`; answers the paths it was asked.
+    async fn http_server(respond: impl Fn(&str) -> (u16, String) + Send + Sync + 'static) -> (String, Arc<Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = asked.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut input = Vec::new();
+                let mut buf = [0u8; 2048];
+                while !input.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buf).await {
+                        Ok(n) if n > 0 => input.extend_from_slice(&buf[..n]),
+                        _ => break,
+                    }
+                }
+                let path = String::from_utf8_lossy(&input).split_whitespace().nth(1).unwrap_or_default().to_string();
+                let (status, body) = respond(&path);
+                log.lock().unwrap().push(path);
+                let head = format!("HTTP/1.1 {status} x\r\nContent-Type: application/did-resolution\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(format!("{head}{body}").as_bytes()).await;
+            }
+        });
+        (url, asked)
+    }
+
+    /// The Zone resolver of alice.example: it holds the Agent `did:bns:jarvis` and its owner, names a
+    /// document's own type whatever type was asked, and keeps no history (system-config does all three).
+    fn zone_resolver(path: &str) -> (u16, String) {
+        if path.contains("versionId=") || path.contains("versionTime=") {
+            return (501, String::new());
+        }
+        let doc_type = path.split_once("type=").map(|(_, doc_type)| doc_type);
+        let (actual, mut doc) = match (path.contains("did:bns:jarvis"), path.contains("did:bns:alice"), doc_type) {
+            (true, _, Some("owner")) => {
+                let missing = json!({"didDocumentMetadata": {"buckyos": {"docType": "owner", "documentStatus": "missing"}}});
+                return (404, missing.to_string());
+            }
+            (true, _, _) => ("agent", json!({"@context": "https://www.buckyos.org/ns/agent", "id": "did:bns:jarvis", "owner": "did:bns:alice"})),
+            (_, true, Some("owner")) => ("owner", owner_doc("did:bns:alice", &["did:web:alice.example"])),
+            _ => return (404, String::new()),
+        };
+        doc["iat"] = json!(1);
+        doc["exp"] = json!(4102444800u64);
+        (200, json!({"didDocument": doc, "didDocumentMetadata": {"buckyos": {"docType": actual, "documentStatus": "active"}}}).to_string())
+    }
+
+    struct ClientResolver(NameClient);
+
+    #[async_trait]
+    impl CustodyResolver for ClientResolver {
+        async fn resolve(&self, did: &DID, doc_type: Option<DidDocType>, _: Revision) -> Result<EncodedDocument, ResolveFailure> {
+            NameServiceResolver::resolve_current(&self.0, did, doc_type).await
+        }
+    }
+
+    fn name_service(zone_resolver: &str, bns: &str) -> ClientResolver {
+        let client = NameClient::new(name_client::NameClientConfig::for_test());
+        client.set_zone_locker_endpoint(zone_resolver);
+        client.set_method_authority("bns", Arc::new(name_client::BaseHttpProvider::new(bns)));
+        ClientResolver(client)
+    }
+
+    /// buckyos#947: an Agent only its own Zone knows, through the real name client.
+    #[tokio::test]
+    async fn an_agent_is_custodied_by_its_own_zone_without_a_public_document() {
+        let alice_ood = resolve_signer_key(&fixture(), "did:web:ood1.alice.example#main_key").await.unwrap();
+        let mallory_ood = resolve_signer_key(&fixture(), "did:web:ood1.mallory.example#main_key").await.unwrap();
+        let (zone, asked) = http_server(zone_resolver).await;
+        let (bns, _) = http_server(|_| (404, String::new())).await;
+        let jarvis = did("did:bns:jarvis");
+        let resolver = name_service(&zone, &bns);
+        assert_eq!(check_custody(&resolver, &alice_ood, &jarvis, None).await, Ok(Custody::SameZone));
+        assert_eq!(check_custody(&resolver, &mallory_ood, &jarvis, None).await, Err(CustodyError::NotAuthorized));
+        let asked = asked.lock().unwrap().clone();
+        assert!(asked.iter().all(|path| !path.contains("versionId=")), "{asked:?}");
+    }
+
+    /// Every source said no: a refusal. A source could not be asked: retryable.
+    #[tokio::test]
+    async fn only_an_answered_lookup_is_a_refusal() {
+        let alice_ood = resolve_signer_key(&fixture(), "did:web:ood1.alice.example#main_key").await.unwrap();
+        let (empty, _) = http_server(|_| (404, String::new())).await;
+        let (broken, _) = http_server(|_| (502, String::new())).await;
+        let down = "http://127.0.0.1:1".to_string();
+        let jarvis = did("did:bns:jarvis");
+        for (zone, bns, retryable) in [
+            (&empty, &empty, false),
+            (&empty, &broken, true),
+            (&empty, &down, true),
+            (&broken, &empty, true),
+            (&down, &empty, true),
+        ] {
+            let resolver = name_service(zone, bns);
+            // The second round meets the name client's back-off, which is no answer either.
+            for round in 1..=2 {
+                let error = check_custody(&resolver, &alice_ood, &jarvis, None).await.unwrap_err();
+                let code = CrossZoneLoginFailure::from(error.clone()).code;
+                assert_eq!(code.is_retryable(), retryable, "zone {zone} bns {bns} round {round}: {error}");
+                assert_eq!(code == CrossZoneLoginError::CustodyRejected, !retryable);
+            }
+        }
     }
 
     #[tokio::test]

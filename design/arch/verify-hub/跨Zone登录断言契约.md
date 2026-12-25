@@ -44,7 +44,9 @@ JWT，`alg=EdDSA`。header `kid = <设备 DID>#<key id>`（如 `did:web:ood1.ali
 5. 设备文档的 `zone_did` ＝ requester 文档给出的 canonical Zone → `SameZone`。OwnerDocument 取 `binded_zone_list[0]`，为空或无绑定的自托管 Owner 取 DID 自身；AgentDocument 取其 `owner` 的 canonical Zone；群文档（`entity_type = group` 或 `ns/group`）取其 `owner` 的 canonical Zone，owner 可以是用户或 Agent，不能是群；其他文档取 `zone_did`。群主的 Zone 就是 host，转让群主等于转服，当前版本不支持，所以 host 的设备可以代表群，其他 Zone 的设备不可以，群管理员不影响判定。
 6. 都不成立 → 拒绝（`NotAuthorized`）。无法取得签名钥 → `UnknownSigner`。
 
-解析三态：`NotFound` 是确定答案；`Unavailable`、`Timeout` 返回 `CustodyError::Unavailable`，调用方必须当作可重试，不得当作拒绝或通过。
+解析三态：`NotFound` 是确定答案；`Unavailable`、`Timeout` 返回 `CustodyError::Unavailable`，调用方必须当作可重试，不得当作拒绝或通过。`NameServiceResolver` 只在问到的来源都回答“没有”时报 `NotFound`；有来源请求失败、处于退避或 Zone 解析器不可达，又没有得到明确的发布状态时，报 `Unavailable`。
+
+第 1、4 步的“默认类型”是文档的实际类型，不等于 `zone`：本 Zone 解析器持有这个名字时由它给出，所以只有本 Zone 知道的 Agent 也能解析到。
 
 `did:dev` 公钥本身不提供设备 Zone 归属，不能凭 `SameZone` 代表其他主体；但当前登录路径没有额外禁止 `Signer` 或主体文档显式授权的 `ListedInDoc`。这与 RTCP 的具名设备准入是两个检查层。
 

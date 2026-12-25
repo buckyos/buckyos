@@ -138,7 +138,7 @@ RTCP 目标最终由网关解析为 Zone 的默认网关设备。ZoneDocument �
 | `ListedInDoc` | 主体文档的 `authentication` 明确列出签名 key 或签名 DID |
 | `SameZone` | 签名设备所属 Zone 与托管主体的 Zone 相同 |
 
-设备文档优先按 `Device` 类型解析；主体文档优先按 `Owner` 类型解析，确定不存在时才退回默认类型。这一点对 `did:bns` 尤其重要：默认查询可能得到 ZoneDocument，不能把它误当成 OwnerDocument。
+设备文档优先按 `Device` 类型解析；主体文档优先按 `Owner` 类型解析，确定不存在时才退回默认类型。默认类型是文档的实际类型，本 Zone 持有的名字由本 Zone 解析器给出。这一点对 `did:bns` 尤其重要：默认查询可能得到 ZoneDocument，不能把它误当成 OwnerDocument。
 
 主体所属 Zone 的来源包括服务已知的本地托管关系、OwnerDocument 的 `binded_zone_list[0]`、自托管 Owner DID，以及 Agent 的 owner 归属。Zone 身份比较使用规范化主机名，因此 `did:bns:alice` 与 `did:web:alice.bns.did` 可以表示同一 Zone。
 
