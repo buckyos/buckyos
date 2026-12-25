@@ -1939,7 +1939,9 @@ async fn failed_download_requires_the_terminal_task_and_replays_without_im() {
     task.phase = TaskPhase::Terminal;
     task.outcome = Some(TaskOutcome::Failed);
     task.error = Some(TaskError::new("download_failed", "private URL"));
+    task.completed_at = Some(1_700_000_000_000);
     let req = download_notice(&task).unwrap();
+    assert_eq!(req.source.as_ref().unwrap().occurred_at_ms, None);
     assert!(!serde_json::to_string(&req).unwrap().contains("private URL"));
     for field in [json!({"install_task_id":"t-2"}), json!({})] {
         task.input = field;
@@ -1957,10 +1959,19 @@ async fn failed_download_requires_the_terminal_task_and_replays_without_im() {
     let mut forged = req.clone();
     forged.source.as_mut().unwrap().link = Some("/taskcenter?taskid=t-42&taskid=t-9".into());
     assert!(send(c, forged, ctx()).await.is_err());
+    let mut forged = req.clone();
+    forged.source.as_mut().unwrap().occurred_at_ms = Some(1);
+    assert!(send(c, forged, ctx()).await.is_err());
     assert!(send(c, req.clone(), agent_ctx()).await.is_err());
     let sent = send(c, req.clone(), ctx()).await.unwrap();
     assert_eq!(sent.delivery_mode, NotifyDeliveryMode::CenterOnly);
     assert_eq!(sent.source.link.as_deref(), Some("/taskcenter?taskid=t-42"));
+    assert_eq!(sent.source.occurred_at_ms, task.completed_at);
+    let open_download = || async {
+        call::<NotifyListResult>(c, METHOD_NOTIFY_LIST, json!({"status":["open"]}), user_ctx("alice"))
+            .await.unwrap().items.into_iter().find(|item| item.notify_id == sent.notify_id)
+    };
+    assert_eq!(open_download().await.unwrap().source.occurred_at_ms, task.completed_at);
     assert!(sent.deliveries.is_empty());
     let after: NotifySummary = call(c, METHOD_NOTIFY_SUMMARY, json!({}), user_ctx("alice")).await.unwrap();
     assert_eq!(after.notify.open, before.notify.open + 1);
@@ -1969,7 +1980,9 @@ async fn failed_download_requires_the_terminal_task_and_replays_without_im() {
         let updated: NotifyView = call(c, method, json!({"notify_id":sent.notify_id}), user_ctx("alice")).await.unwrap();
         assert_eq!(updated.status, status);
         let replay = send(c, req.clone(), ctx()).await.unwrap();
+        assert_eq!(replay.source.occurred_at_ms, task.completed_at);
         assert_eq!((replay.notify_id, replay.status), (sent.notify_id.clone(), status));
+        assert!(open_download().await.is_none());
     }
     assert_eq!(env.tasks.get("t-42").await.unwrap().outcome, Some(TaskOutcome::Failed));
     task.schema_id = "notes.export/v1".into();

@@ -6717,6 +6717,7 @@
   "tray.notify.needsAnswer": "等待你回答",
   "tray.notify.openAll": "開啟任務中心",
   "tray.notify.tasks": "任務",
+  "tray.notify.thisBrowser": "本瀏覽器發起",
   "tray.notify.title": "通知",
   "tray.notify.todo": "待辦",
   "tray.notify.unavailable": "通知載入失敗。",

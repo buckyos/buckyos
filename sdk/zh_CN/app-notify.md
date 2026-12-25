@@ -33,6 +33,8 @@ MessageHub（消息中心的界面）里的普通消息是人、Agent、群之�
 
 应用发的通知在“应用通知”里放一条记录。`quiet` 不弹提示，邮箱记录初始为已读，通知仍可处于 `open`。请用 `notify.get` 查看通知状态，用 `notify.summary` 查看未读计数。
 
+系统下载失败时，同一账号的各端都能看到通知和未读角标。浏览器桌面仅在本浏览器发起下载、页面可见且收到新通知时距失败不超过 60 秒的情况下弹出提示。消息中心用任务结束时间填写 `source.occurred_at_ms`，旧通知缺少这个字段时桌面使用通知创建时间。点击提示可打开对应任务。关闭提示或等它自动消失会保留未读状态，在任一端点“知道了”后，其他端刷新时会同步已读。这个弹窗规则只用于系统下载，应用自行上报的失败任务沿用原有提醒方式。
+
 ### 事件类型和状态
 
 普通通知沿用原请求即可。`notify.get` 和 `notify.list` 返回的 `delivery_mode` 表示投递范围，缺省为 `standard`。`center_only` 只进入系统通知中心。`conversation_only` 用于智能体的私聊问题，用户在消息中作答。授权等待者可用 `include_questions: true` 查询这些问题，按 `next_cursor` 读完所有页。问题的 `question.session_id` 和 `question.msg_id` 属于接收人。
@@ -287,7 +289,7 @@ async fn ask_owner(owner: &str, now_ms: u64) -> std::result::Result<(), RPCError
 - `src/frame/control_panel/src/app_installer.rs`：升级时通知权限不要求重新确认
 - `../buckyos-websdk/src/msg_center_client.ts`：TypeScript 的 `notifySend` 等方法、`inputPrompt`、`waitNotify`、`answerNotify`
 - `src/frame/desktop/src/app/messagehub/notify/`：MessageHub 的通知卡片
-- `src/frame/desktop/src/desktop/tray/TrayButtons.tsx`：手机布局的通知铃铛
+- `src/frame/desktop/src/desktop/tray/TrayButtons.tsx`、`notificationHints.ts` 和 `src/frame/desktop/src/api/downloadOrigins.ts`：通知铃铛、浏览器弹窗和下载发起端识别
 - `src/frame/desktop/src/app/settings/pages/NotificationsPage.tsx`：“设置 → 通知”
 
 ## 深入阅读

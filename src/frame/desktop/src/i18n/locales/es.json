@@ -6742,6 +6742,7 @@
   "tray.notify.needsAnswer": "Necesita tu respuesta",
   "tray.notify.openAll": "Abrir el Centro de tareas",
   "tray.notify.tasks": "Tareas",
+  "tray.notify.thisBrowser": "Este navegador",
   "tray.notify.title": "Notificaciones",
   "tray.notify.todo": "Tareas",
   "tray.notify.unavailable": "Las notificaciones no se pueden cargar.",

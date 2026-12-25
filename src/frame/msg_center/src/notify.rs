@@ -636,7 +636,7 @@ impl MessageCenter {
     // send
     // ------------------------------------------------------------------
 
-    async fn validate_event(&self, caller: &NotifyCaller, req: &NotifySendReq) -> Result<()> {
+    async fn validate_and_enrich_event(&self, caller: &NotifyCaller, req: &mut NotifySendReq) -> Result<()> {
         let Some(source) = &req.source else { return Ok(()) };
         let Some(event) = source.event_type.as_deref() else {
             if source.subject_task_id.is_some() { return Err(denied("task event required")); }
@@ -689,6 +689,9 @@ impl MessageCenter {
                 turn_notice(&task, &req.to_user)
             } else { None };
             if expected.as_ref() != Some(req) { return Err(denied("task does not match this notice")); }
+            if let (true, Some(source)) = (download, &mut req.source) {
+                source.occurred_at_ms = task.completed_at;
+            }
             return Ok(());
         }
         let valid = match (service, event, level) {
@@ -715,7 +718,7 @@ impl MessageCenter {
     pub(crate) async fn notify_send(
         &self,
         caller: &NotifyCaller,
-        req: NotifySendReq,
+        mut req: NotifySendReq,
     ) -> Result<NotifyView> {
         let to_user = req.to_user.trim().to_string();
         if to_user.is_empty() {
@@ -751,7 +754,7 @@ impl MessageCenter {
                 caller.requester
             )));
         }
-        self.validate_event(caller, &req).await?;
+        self.validate_and_enrich_event(caller, &mut req).await?;
         let derived = if caller.agent_did.is_some() {
             NotifyCategory::Agent
         } else {

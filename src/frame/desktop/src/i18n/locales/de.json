@@ -6742,6 +6742,7 @@
   "tray.notify.needsAnswer": "Benötigt Ihre Antwort",
   "tray.notify.openAll": "Öffnen Sie das Taskcenter",
   "tray.notify.tasks": "Tasks",
+  "tray.notify.thisBrowser": "Dieser Browser",
   "tray.notify.title": "Benachrichtigungen",
   "tray.notify.todo": "Aufgaben",
   "tray.notify.unavailable": "Die Benachrichtigungen konnten nicht geladen werden",

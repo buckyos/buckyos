@@ -6742,6 +6742,7 @@
   "tray.notify.needsAnswer": "يحتاج إلى إجابتك",
   "tray.notify.openAll": "افتح مركز المهام",
   "tray.notify.tasks": "المهام",
+  "tray.notify.thisBrowser": "هذا المتصفح",
   "tray.notify.title": "الإشعارات",
   "tray.notify.todo": "المهام المقررة",
   "tray.notify.unavailable": "لم يتسن تحميل الإخطارات.",

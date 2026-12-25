@@ -39,6 +39,7 @@ export interface ActivityNotifyItem {
   /** Who sent it: the Agent, or the App. */
   appId?: string
   agentDid?: string
+  downloadFailure?: { taskId: string; occurredAt: number; origin?: { filename?: string } }
   /** The sender's own page about it (`source.link`). */
   link?: string
   timestamp: number

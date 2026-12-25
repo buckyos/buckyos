@@ -6742,6 +6742,7 @@
   "tray.notify.needsAnswer": "당신의 답변이 필요합니다",
   "tray.notify.openAll": "작업 센터 열기",
   "tray.notify.tasks": "작업",
+  "tray.notify.thisBrowser": "이 브라우저",
   "tray.notify.title": "알림",
   "tray.notify.todo": "할 일",
   "tray.notify.unavailable": "알림을 불러올 수 없습니다.",

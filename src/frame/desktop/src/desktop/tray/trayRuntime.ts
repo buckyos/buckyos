@@ -18,6 +18,7 @@ import { getNotifyWatch } from '../../app/messagehub/notify'
 import { fetchAccountUsername } from '../../app/messagehub/datamodel/sessionApi'
 import type { MessageHubContext } from '../../app/messagehub/types'
 import { shellChannel } from '../../api/channel'
+import { localDownloads, onDownloadCreated } from '../../api/downloadOrigins'
 import { onZoneRecovered } from '../../api/zone_link'
 import { isMockRuntime } from '../../runtime'
 import { loop } from '../../shared/activity/loop.ts'
@@ -130,12 +131,27 @@ function startNotifies(sink: TrayRuntimeSink, summary: SummaryWatch) {
   const show = () => {
     if (!stopped && status !== 'loading' && watch === getNotifyWatch()) sink.setNotifies(status, items, summary.current()?.notify.open ?? items.length)
   }
+  const matchDownloads = () => {
+    if (!items.some(item => item.downloadFailure)) return
+    const origins = localDownloads()
+    items = items.map(item => {
+      const failure = item.downloadFailure
+      if (!failure) return item
+      const origin = origins.get(failure.taskId)
+      return { ...item, downloadFailure: { ...failure, origin } }
+    })
+  }
+  const stopDownloads = onDownloadCreated(() => {
+    matchDownloads()
+    show()
+  })
   const reader = loop(async () => {
     summary.kick()
     try {
       const views = await watch.list({ status: ['open'], limit: MAX_NOTIFY_ROWS })
       if (stopped || watch !== getNotifyWatch()) return
       items = views.map(notifyItem).sort((a, b) => b.timestamp - a.timestamp)
+      matchDownloads()
       status = 'ready'
     } catch (error) {
       console.warn('status tray: notify.list failed', error)
@@ -155,6 +171,7 @@ function startNotifies(sink: TrayRuntimeSink, summary: SummaryWatch) {
     stop: () => {
       stopped = true
       reader.stop()
+      stopDownloads()
       unsubscribe()
       if (pending) clearTimeout(pending)
     },

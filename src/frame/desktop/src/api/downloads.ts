@@ -1,4 +1,5 @@
 import { callRpc } from './rpc.ts'
+import { rememberDownload } from './downloadOrigins.ts'
 import { isMockRuntime } from '../runtime.ts'
 
 export interface CreateDownloadInput {
@@ -15,6 +16,12 @@ export interface CreateDownloadInput {
  */
 export async function createDownloadTask(input: CreateDownloadInput): Promise<string> {
   const filename = input.filename?.trim() || undefined
+  const taskId = await startDownload(input, filename)
+  rememberDownload(taskId, filename, input.url)
+  return taskId
+}
+
+async function startDownload(input: CreateDownloadInput, filename?: string): Promise<string> {
   if (isMockRuntime()) {
     const { createMockDownload } = await import('./downloads_mock.ts')
     return createMockDownload({ url: input.url.trim(), filename, dir: input.dir }).taskId

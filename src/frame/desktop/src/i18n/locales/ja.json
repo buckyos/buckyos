@@ -6717,6 +6717,7 @@
   "tray.notify.needsAnswer": "あなたの答えが必要です",
   "tray.notify.openAll": "タスクセンターを開く",
   "tray.notify.tasks": "タスク",
+  "tray.notify.thisBrowser": "このブラウザ",
   "tray.notify.title": "通知",
   "tray.notify.todo": "ToDo",
   "tray.notify.unavailable": "通知を読み込めませんでした。",

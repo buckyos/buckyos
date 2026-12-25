@@ -2,6 +2,7 @@
 import { buckyos, TaskOutcome, TaskPhase, type NotifyStatus, type NotifyView } from 'buckyos'
 import { MessageHubApiStore } from '../../src/app/messagehub/api/store.ts'
 import { messageRows } from '../../src/desktop/tray/messageRows.ts'
+import { nextNotificationHint } from '../../src/desktop/tray/notificationHints.ts'
 import type { ZoneChannel } from '../../src/shared/channel.ts'
 import { ActivityFeed } from '../../src/shared/activity/feed.ts'
 import { ConversationReader } from '../../src/shared/activity/conversations.ts'
@@ -375,7 +376,53 @@ Deno.test('an event and its validated task select one target, other links stay o
   equal(notificationTarget(notice('n', 1, { source })), { app: 'task-center', path: '/?taskid=t-42', href: source.link })
   for (const patch of [{ app_id: 'notes' }, { link: source.link + '&taskid=t-5' }, { event_type: 'ai.credit' }]) {
     equal(notificationTarget(notice('n', 1, { source: { ...source, ...patch } })).href, '/messagehub?notify=n')
+    equal(notifyItem(notice('n', 1, { source: { ...source, ...patch } })).downloadFailure, undefined)
   }
+})
+
+Deno.test('download hints use failure time and browser origin without changing the order of the inbox', () => {
+  const now = 1_800_000_000_000
+  const source = { event_type: 'task.failed', app_id: 'system:control-panel', subject_task_id: 't-42', link: '/taskcenter?taskid=t-42' }
+  const download = (at: number, occurred_at_ms?: number) => notifyItem(notice('d', at, { level: 'timely', source: { ...source, occurred_at_ms } }))
+  const local = (at: number, occurred?: number) => {
+    const item = download(at, occurred)
+    item.downloadFailure!.origin = {}
+    return item
+  }
+  const prior = nextNotificationHint(null, [], true, now).baseline
+  const delayed = local(now, now - 14 * 60_000)
+  equal(delayed.timestamp, now)
+  equal(delayed.downloadFailure?.occurredAt, now - 14 * 60_000)
+  equal(nextNotificationHint(prior, [delayed], true, now).hint, undefined)
+  equal(nextNotificationHint(prior, [local(now - 60_001)], true, now).hint, undefined)
+  equal(nextNotificationHint(prior, [local(now - 60_000)], true, now).hint?.notifyId, 'd')
+  equal(nextNotificationHint(prior, [download(now)], true, now).hint, undefined)
+  const urgent = notifyItem(notice('urgent', now - 120_000, { level: 'urgent' }))
+  equal(nextNotificationHint(prior, [delayed, urgent], true, now).hint?.notifyId, 'urgent')
+  equal(nextNotificationHint(prior, [{ ...local(now), level: 'quiet' }], true, now).hint, undefined)
+  equal(nextNotificationHint(prior, [{ ...local(now), status: 'read' }], true, now).hint, undefined)
+  equal(nextNotificationHint(prior, [notifyItem(notice('app', now - 120_000))], true, now).hint?.notifyId, 'app')
+})
+
+Deno.test('a failure arriving before download.create returns can pop up once while still open and visible', () => {
+  const now = 1_800_000_000_000
+  const source = { event_type: 'task.failed', app_id: 'system:control-panel', subject_task_id: 't', link: '/taskcenter?taskid=t' }
+  const item = notifyItem(notice('d', now, { source }))
+  const local = { ...item, downloadFailure: { ...item.downloadFailure!, origin: {} } }
+  const first = nextNotificationHint(null, [local], true, now)
+  equal(first.hint, undefined)
+  equal(nextNotificationHint(first.baseline, [local], true, now).hint, undefined)
+  const before = nextNotificationHint(null, [notifyItem(notice('other', now))], true, now).baseline
+  const pending = nextNotificationHint(before, [item], true, now)
+  equal(pending.hint, undefined)
+  const matched = nextNotificationHint(pending.baseline, [local], true, now + 500)
+  equal(matched.hint?.notifyId, 'd')
+  equal(nextNotificationHint(matched.baseline, [local], true, now + 600).hint, undefined)
+  equal(nextNotificationHint(pending.baseline, [local], true, now + 60_001).hint, undefined)
+  const acked = nextNotificationHint(pending.baseline, [], true, now)
+  equal(nextNotificationHint(acked.baseline, [local], true, now).hint, undefined)
+  const hidden = nextNotificationHint(before, [item], false, now)
+  equal(nextNotificationHint(hidden.baseline, [local], true, now).hint, undefined)
 })
 
 Deno.test('Activity walks hidden pages, counts hidden open and never resurrects cleared history', async () => {

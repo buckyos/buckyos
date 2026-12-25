@@ -38,6 +38,7 @@ import {
 import { standaloneFrame } from '../../app/standalone/frame'
 import { getNotifyWatch } from '../../app/messagehub/notify'
 import { notificationTarget } from '../../shared/activity/notifies.ts'
+import { nextNotificationHint, type HintBaseline } from './notificationHints'
 import { notificationCount, trayStore, type TraySnapshot } from './trayModel'
 
 type Translate = ReturnType<typeof useI18n>['t']
@@ -387,23 +388,29 @@ function NotifyRow({ item, onOpen }: { item: ActivityNotifyItem; onOpen: (path: 
     } catch { setFailed(true) }
     finally { setBusy(false); trayStore.refresh() }
   }
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const relative = useRelativeTime()
   const Icon = categoryIcons[item.category]
+  const download = item.downloadFailure
+  const at = download?.occurredAt ?? item.timestamp
   return (
     <div>
     <button type="button" className={rowClass} disabled={busy} onClick={() => void act('open')} data-testid="tray-notify-row" data-notify-id={item.notifyId}>
       <RowIcon tone="var(--cp-accent)"><Icon className="size-4" /></RowIcon>
       <span className="min-w-0 flex-1">
         <span className="flex items-baseline gap-2">
-          <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-[color:var(--cp-text)]">{item.title}</span>
-          <span className="shrink-0 text-[10px] text-[color:var(--cp-muted)]">{relative(item.timestamp)}</span>
+          <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-[color:var(--cp-text)]">
+            {item.title}{download && <> · <bdi>{download.origin?.filename || '#' + download.taskId.slice(-8)}</bdi></>}
+          </span>
+          <span className="shrink-0 text-[10px] text-[color:var(--cp-muted)]">{relative(at)}</span>
         </span>
         {item.message ? (
           <span className="mt-0.5 line-clamp-2 break-words text-[12px] leading-[18px] text-[color:var(--cp-muted)]">{item.message}</span>
         ) : null}
         <span className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-[color:var(--cp-muted)]">
-          <span>{labelText(notifyCategoryLabel(item.category), t)}</span>
+          <span>{download ? t('apps.taskCenter', 'Task Center') : labelText(notifyCategoryLabel(item.category), t)}</span>
+          {download?.origin && <span>{t('tray.notify.thisBrowser', 'This browser')}</span>}
+          {download && <time>{new Date(at).toLocaleTimeString(locale)}</time>}
           {item.needsAnswer ? (
             <span className="rounded-full bg-[color:color-mix(in_srgb,var(--cp-warning)_16%,var(--cp-surface))] px-1.5 py-0.5 font-medium text-[color:var(--cp-warning)]">
               {t('tray.notify.needsAnswer', 'Needs your answer')}
@@ -489,25 +496,26 @@ function TaskRow({ item, onDismiss, onOpen }: { item: ActivityTaskItem; onDismis
 export function NotificationHint({ snapshot, onNavigate }: { snapshot: TraySnapshot; onNavigate: (path: string) => void }) {
   const { t } = useI18n()
   const { status, notifies } = snapshot.notifications
-  const baseline = useRef<{ at: number; ids: Set<string> } | null>(null)
+  const baseline = useRef<HintBaseline | null>(null)
   const [active, setActive] = useState<string>()
+  const item = active && notifies.find(row => row.notifyId === active)
+  const dismissOnHide = !!item && !!item.downloadFailure && item.level !== 'urgent'
   useEffect(() => {
     if (standaloneFrame.inClient || status !== 'ready') return
-    const last = baseline.current
-    const at = Math.max(last?.at ?? 0, notifies[0]?.timestamp ?? 0)
-    const ids = last?.at === at ? new Set(last.ids) : new Set<string>()
-    const fresh = last && notifies.find(item => item.level !== 'quiet' &&
-      (item.timestamp > last.at || (item.timestamp === last.at && !last.ids.has(item.notifyId))))
-    for (const item of notifies) if (item.timestamp === at) ids.add(item.notifyId)
-    baseline.current = { at, ids }
-    if (fresh && document.visibilityState === 'visible') setActive(fresh.notifyId)
+    const next = nextNotificationHint(baseline.current, notifies, document.visibilityState === 'visible', Date.now())
+    baseline.current = next.baseline
+    if (next.hint) setActive(next.hint.notifyId)
   }, [status, notifies])
   useEffect(() => {
     if (!active) return
     const timeout = setTimeout(() => setActive(undefined), 6500)
-    return () => clearTimeout(timeout)
-  }, [active])
-  const item = active && notifies.find(row => row.notifyId === active)
+    const hide = () => { if (document.visibilityState === 'hidden') setActive(undefined) }
+    if (dismissOnHide) document.addEventListener('visibilitychange', hide)
+    return () => {
+      clearTimeout(timeout)
+      document.removeEventListener('visibilitychange', hide)
+    }
+  }, [active, dismissOnHide])
   if (!item) return null
   return createPortal(
     <aside role="status" className="fixed right-3 top-12 z-[1000] flex w-[min(22rem,94vw)] items-start rounded-2xl border bg-[var(--cp-surface)] p-2 shadow-lg">

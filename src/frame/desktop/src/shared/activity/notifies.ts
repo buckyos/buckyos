@@ -11,12 +11,21 @@ function usableLink(value: unknown): string | undefined {
   return /^(https?:\/\/|\/(?!\/))/i.test(link) ? link : undefined
 }
 
+function failedDownload(view: NotifyView) {
+  const { event_type, app_id, subject_task_id: taskId, link, occurred_at_ms: at } = view.source ?? {}
+  if (view.kind !== 'notice' || event_type !== 'task.failed' || app_id !== 'system:control-panel' ||
+      typeof taskId !== 'string' || !taskId || link !== taskPath(taskId)) return
+  const occurredAt = typeof at === 'number' && at > 0 ? Math.min(at, view.created_at_ms) : view.created_at_ms
+  return { taskId, occurredAt }
+}
+
 /** The row of a notification. Its prompt comes from an App and is read the way a card renders it. */
 export function notifyItem(view: NotifyView): ActivityNotifyItem {
   const prompt = parseHumanTaskPrompt(view.prompt)
   const title = prompt.title?.trim()
   const message = prompt.message?.trim()
   const link = usableLink(view.source?.link)
+  const downloadFailure = failedDownload(view)
   return {
     notifyId: view.notify_id,
     ...(view.activity_policy ? { activityPolicy: view.activity_policy } : {}),
@@ -29,6 +38,7 @@ export function notifyItem(view: NotifyView): ActivityNotifyItem {
     needsAnswer: view.kind === 'input' && view.status === 'open',
     ...(view.source?.app_id ? { appId: view.source.app_id } : {}),
     ...(view.source?.agent_did ? { agentDid: view.source.agent_did } : {}),
+    ...(downloadFailure ? { downloadFailure } : {}),
     ...(link ? { link } : {}),
     timestamp: view.created_at_ms,
   }
@@ -41,9 +51,8 @@ export function notificationTarget(view: NotifyView) {
   if (view.delivery_mode === 'conversation_only' && question) {
     return page('messagehub', messageSessionPath({ entityId: question.from, sessionId: question.session_id, messageId: question.msg_id }))
   }
-  if (view.kind === 'notice' && event === 'task.failed' && sender === 'system:control-panel' && task && link === taskPath(task)) {
-    return page('task-center', link)
-  }
+  const download = failedDownload(view)
+  if (download) return page('task-center', taskPath(download.taskId))
   if (view.kind === 'notice' && event === 'task.failed' && task && sender && /^[a-z0-9][a-z0-9.-]*$/.test(sender)
       && link === `/app/${sender}?${new URLSearchParams({ taskid: task })}`) return page(sender, link)
   if (link && sender === 'system:msg-center' && event === 'friend.request' && /^\/messagehub\?entityId=[^&#]+&sessionId=[^&#]+&messageId=[^&#]+$/.test(link)) {

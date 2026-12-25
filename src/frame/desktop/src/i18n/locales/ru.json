@@ -6742,6 +6742,7 @@
   "tray.notify.needsAnswer": "Нужен ваш ответ",
   "tray.notify.openAll": "Открыть Центр задач",
   "tray.notify.tasks": "Задачи",
+  "tray.notify.thisBrowser": "Этот браузер",
   "tray.notify.title": "Уведомления",
   "tray.notify.todo": "Задачи",
   "tray.notify.unavailable": "Уведомления не удалось загрузить.",
