@@ -2034,6 +2034,10 @@ fn agent_root_records_require_their_marks() {
         "updated_at_ms": 1, "updated_by": "owner",
     });
     let jobs = put("state/goals/g1/jobs/scan/job.json", &to(job.clone()));
+    let budget = libopendan::protocol::ActivationBudget { max_total_tokens: Some(1_000_000), ..Default::default() };
+    libopendan::goal::set_owner_activation_budget(&agent, budget, "alice", 7).unwrap();
+    let settings = agent.join(libopendan::goal::GOAL_SETTINGS_FILE);
+    let unmarked_settings = json!({"activation": {"max_total_tokens": 1_000_000}, "updated_by": "alice", "updated_at_ms": 7});
     put("state/goals/g1/jobs/scan/data/index.json", b"site CLI data");
     assert!(probe().unwrap().is_empty());
 
@@ -2064,6 +2068,8 @@ fn agent_root_records_require_their_marks() {
             (&jobs, &to(unmarked_job)),
             (&jobs, &other(job.clone(), "job_id", "other".into())),
             (&jobs, &other(job, "goal_id", "g2".into())),
+            (&settings, &to(unmarked_settings.clone())),
+            (&settings, &other(unmarked_settings.clone(), "schema", "opendan.goal_settings/2".into())),
         ],
     );
 }
@@ -3195,6 +3201,25 @@ fn resolver_cache_entries_are_read_as_the_resolver_answers_them() {
         set_config(root.path(), key, b"{}");
         let err = run(root.path(), tempdir().unwrap().path()).unwrap_err();
         assert!(err.unsupported && err.module == "resolver-cache", "{key}: {err}");
+    }
+}
+
+#[test]
+fn desktop_sessions_need_the_format_the_desktop_reads() {
+    use serde_json::json;
+    let layout = json!({"v": 1, "reset": 0, "desktop": [{"id": "files", "type": "app", "page": 0, "x": 0, "y": 1}]}).to_string();
+    let invalid = [
+        json!({"v": 2, "reset": 0}).to_string(),
+        json!({"reset": 0}).to_string(),
+        "null".to_string(),
+        "not json".to_string(),
+    ];
+    check_record("desktop-sessions", &[], "users/alice/desktop/pc/layout", &layout, &invalid);
+    check_record("desktop-sessions", &[], "users/alice/desktop/phone/taskbar", &json!({"v": 1, "pinned": true}).to_string(), &invalid);
+    check_record("desktop-sessions", &[], "users/alice/desktop/pad/appearance", &json!({"v": 1, "iconSize": "large"}).to_string(), &invalid);
+    // What ver0 wrote for the whole account has no format, nor has a session made through the API.
+    for key in ["users/alice/desktop/default/appearance", "users/alice/desktop/default/client_home", "users/alice/desktop/pc/_meta", "users/alice/desktop/4f1c/layout"] {
+        check_record("desktop-sessions", &[], key, &json!({"wallpaper": null}).to_string(), &[]);
     }
 }
 

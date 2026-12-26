@@ -291,6 +291,10 @@ fn validate_goal_file<T: serde::de::DeserializeOwned>(
 fn validate_goals(ctx: &Context, agent: &Path) -> Result<(), Failure> {
     use libopendan::protocol::*;
     use std::io::BufRead;
+    let settings = agent.join(libopendan::goal::GOAL_SETTINGS_FILE);
+    if ctx.exists(&settings)? {
+        validate_goal_file::<GoalSettings>(ctx, &settings, GOAL_SETTINGS_SCHEMA)?;
+    }
     for goal in ctx.entries(&agent.join("state/goals"))? {
         if !goal.is_dir() {
             continue;

@@ -17,7 +17,7 @@
 - 核心类型：[ui.ts](../src/models/ui.ts)
 - 桌面默认值：[desktopDefaults.ts](../../src/frame/desktop/src/models/desktopDefaults.ts)
 - Mock Provider：[provider.ts](../../src/frame/desktop/src/mock/provider.ts)
-- 桌面路由/状态编排：[DesktopRoute.tsx](../src/desktop/DesktopRoute.tsx)
+- 桌面路由/状态编排：[DesktopRoute.tsx](../../src/frame/desktop/src/desktop/DesktopRoute.tsx)、[DesktopUIDataModel.ts](../../src/frame/desktop/src/models/DesktopUIDataModel.ts)
 - 窗口模型辅助：[model.ts](../src/desktop/windows/model.ts)
 - 应用注册：[registry.tsx](../src/app/registry.tsx)
 
@@ -309,6 +309,15 @@ export interface DataState<T> {
   error: string | null
 }
 ```
+
+桌面壳的 `DesktopUISnapshot` 单独记录加载状态。`error` 为 `null` 或 `DesktopLoadFailure`，只含失败步骤（`apps.list`、`session` 或 `desktop.init`）、固定错误码或 HTTP 状态码、UTC 时间。错误提示和复制到剪贴板的内容都不使用服务端返回的错误原文。
+
+| 场景 | `status` | 窗口行为 |
+| --- | --- | --- |
+| 首次加载失败 | `error` | 全屏提示，重试时重新初始化桌面。 |
+| 同一账号、同一 Zone 刷新应用列表暂时失败 | `success`，`error` 非空 | 提示覆盖桌面一角。窗口及其 iframe 保持挂载，重试不重置桌面布局。 |
+| 刷新成功 | `success`，`error` 为空 | 保持原有窗口顺序、焦点、几何和最小化状态，移除不再获授权的应用窗口。 |
+| 确认登出、用户或 Zone 变化 | 清除旧会话 | 丢弃旧窗口和未完成请求的结果。窗口内容不写入持久存储。 |
 
 ## 4. 桌面默认数据
 

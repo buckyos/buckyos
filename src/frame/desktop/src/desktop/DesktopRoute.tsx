@@ -14,6 +14,7 @@ import { OpenWithHost, requestOpenWith } from '../app/content/OpenWithSheet'
 import { AiwsImportHost } from '../components/AiwsImportHost'
 import { openPreview } from '../app/preview/launch'
 import { agentGuide } from '../app/agent-setup/guide'
+import { notifyOwnProfileChanged } from '../app/agent-setup/events'
 import { agentSetupLaunchSchema, openAgentSetup } from '../app/agent-setup/launch'
 import { agentBrowserLaunchFromParams, agentBrowserLaunchParams, openAgentBrowser } from '../app/agent-browser/launch'
 import { openSettings } from '../app/settings/launch'
@@ -52,6 +53,7 @@ import {
   appIconSurfaceStyle,
 } from '../components/DesktopVisualTokens'
 import { useDesktopBackground } from './DesktopBackgroundProvider'
+import { DesktopLoadError } from './DesktopLoadError'
 import {
   resetDesktopViewportProgress,
   setDesktopViewportProgress,
@@ -92,7 +94,7 @@ import { AccountAppearanceSync } from './appearance/AccountAppearanceSync'
 import { DesktopNotices, RemoveDesktopItemDialog } from './session/DesktopNotices'
 import { DesktopSessionSync } from './session/DesktopSessionSync'
 import { useDeviceType } from './session/deviceType'
-import { deviceTypeStore } from './session/store'
+import { desktopSession, deviceTypeStore } from './session/store'
 import { onZoneRecovered } from '../api/zone_link'
 import { useI18n } from '../i18n/provider'
 import { loadingTipKeys } from '../i18n/loading-tips'
@@ -113,6 +115,7 @@ import { isWorkspaceAppId } from '../shared/workspaceApps'
 import { matchesWorkspaceShortcut, resolveShortcutApp } from '../models/desktopFolder'
 import { isLauncherApp, supportsFormFactor } from '../models/ui'
 import { signOutToLogin } from '../auth/signOut'
+import { storedIdentity, usesRestrictedShell } from '../sso/identity'
 import { useThemeMode } from '../theme/provider'
 
 // --- New unified store ---
@@ -356,9 +359,20 @@ export function DesktopRoute() {
   useEffect(() => {
     const previous = account.current
     account.current = currentUser?.userId
-    if (previous && previous !== account.current) void store.init(formFactor, scenario, true)
+    if (previous && previous !== account.current && account.current !== desktopSession.scope?.user) {
+      void store.init(formFactor, scenario, !!account.current || isMockRuntime())
+    }
     const switched = (event: StorageEvent) => {
+      if (event.storageArea && event.storageArea !== window.localStorage) return
       if (event.key === DEV_OVERRIDE_KEY) void store.init(formFactor, scenario, true)
+      if (!isMockRuntime() && (event.key === 'buckyos.identity' || event.key === null)) {
+        const identity = event.newValue && event.key ? storedIdentity() : null
+        if (identity?.kind !== 'account' || usesRestrictedShell(identity)) store.endSession()
+        else if (identity.user_id !== desktopSession.scope?.user) {
+          void store.init(formFactor, scenario, true)
+          notifyOwnProfileChanged()
+        }
+      }
     }
     window.addEventListener('storage', switched)
     return () => window.removeEventListener('storage', switched)
@@ -681,6 +695,7 @@ export function DesktopRoute() {
     try {
       if (!await store.prepareLogout()) { setIsLoggingOut(false); return }
       await signOutToLogin()
+      store.endSession(null)
     } catch (error) {
       console.error('[logout] failed:', error)
       setLogoutError(t('shell.logoutFailed', 'Log out failed. Please try again.'))
@@ -1050,9 +1065,12 @@ export function DesktopRoute() {
           ) : null}
 
           {isLoading ? <LoadingState /> : null}
-          {hasError ? (
-            <ErrorState
-              onRetry={() => void store.init(formFactor, scenario)}
+          {snap.error ? (
+            <DesktopLoadError
+              key={snap.error.time}
+              failure={isMockRuntime() ? null : snap.error}
+              refreshing={!hasError}
+              onRetry={() => store.init(formFactor, scenario)}
             />
           ) : null}
         </div>
@@ -1458,25 +1476,6 @@ function LoadingState() {
           {' · '}
           {t(tipKey)}
         </p>
-      </div>
-    </div>
-  )
-}
-
-function ErrorState({ onRetry }: { onRetry: () => void }) {
-  const { t } = useI18n()
-  return (
-    <div className="absolute inset-0 flex items-center justify-center bg-[color:var(--cp-bg)]">
-      <div className="shell-panel max-w-lg p-8 text-center">
-        <p className="text-xl font-medium">
-          {t('states.errorTitle')}
-        </p>
-        <p className="mx-auto mt-2 max-w-sm text-sm leading-6 text-[color:var(--cp-muted)]">
-          {t('states.errorBody')}
-        </p>
-        <Button onClick={onRetry} className="!mt-6">
-          {t('common.retry')}
-        </Button>
       </div>
     </div>
   )

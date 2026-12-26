@@ -405,6 +405,23 @@ fn aiworkspace_settings(ctx: &mut Context) -> Result<(), Failure> {
     rewrite(ctx, KEY, raw)
 }
 
+/// `users/<user>/desktop/<phone|pad|pc>/<layout|taskbar|appearance>`: how a user arranged the desktop on each
+/// kind of device. The Desktop alone knows what is inside; `v` names its format (`SESSION_FORMAT`).
+pub(super) fn desktop_sessions(ctx: &mut Context) -> Result<(), Failure> {
+    for (k, v) in &ctx.snapshot {
+        let Ok(key) = std::str::from_utf8(k) else {
+            continue;
+        };
+        let parts: Vec<_> = key.split('/').collect();
+        if let ["users", _, "desktop", "phone" | "pad" | "pc", "layout" | "taskbar" | "appearance"] = parts.as_slice() {
+            if decode::<Value>(ctx, key, v)?["v"] != 1 {
+                return Err(ctx.unsupported(key, "the Desktop reads format 1"));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `users/<user>/invoke/<action>` and `system/invoke/<action>`: the App page control-panel's `invoke.resolve`
 /// opens for an intent. Only read so far; nothing in the system writes them yet.
 pub(super) fn invoke_handlers(ctx: &mut Context) -> Result<(), Failure> {

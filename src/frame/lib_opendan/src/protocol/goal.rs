@@ -29,6 +29,7 @@ pub const GOAL_SCHEMA: &str = "opendan.goal/1";
 pub const GOAL_STATE_SCHEMA: &str = "opendan.goal_state/1";
 pub const GOAL_ACTIVATION_SCHEMA: &str = "opendan.goal_activation/1";
 pub const GOAL_SCHEDULE_SCHEMA: &str = "opendan.goal_schedule/1";
+pub const GOAL_SETTINGS_SCHEMA: &str = "opendan.goal_settings/1";
 
 /// Source id of the events the runtime posts to a Goal Session
 /// (`source = system:goal`).
@@ -300,8 +301,9 @@ impl GoalBudget {
 /// `.meta/goal_settings.json` of the AgentRoot: what the owner set for every
 /// Goal of the agent (`goals.settings_set`), over `agent.toml
 /// [session.goal]`. A Goal's own budget goes over it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct GoalSettings {
+    pub schema: String,
     /// The activation budget of a Goal that sets none of its own.
     #[serde(default, skip_serializing_if = "ActivationBudget::is_empty")]
     pub activation: ActivationBudget,
@@ -309,6 +311,17 @@ pub struct GoalSettings {
     pub updated_by: Option<String>,
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub updated_at_ms: u64,
+}
+
+impl Default for GoalSettings {
+    fn default() -> Self {
+        Self {
+            schema: GOAL_SETTINGS_SCHEMA.to_string(),
+            activation: ActivationBudget::default(),
+            updated_by: None,
+            updated_at_ms: 0,
+        }
+    }
 }
 
 /// Shortest check timetable (`every_secs`) anyone may set.

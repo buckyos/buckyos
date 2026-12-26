@@ -21,7 +21,7 @@
  *   两种模式共用内置应用目录和布局默认值，只有 Mock 模式读取测试场景。
  */
 import { createContext, useContext, useSyncExternalStore } from 'react'
-import { getRuntimeEnvironment } from 'buckyos'
+import { getRuntimeEnvironment, RPCError } from 'buckyos'
 import { appWindowId, resolveOpenApp } from 'buckyos/open-app'
 import { fetchCurrentAccount } from '../api/account'
 import { userTypeCanCreateAgents } from '../api/user_type'
@@ -71,7 +71,7 @@ import {
 import { clampWidgetSize, defaultWidgetSize, widgetDefinition } from '../desktop/widgets/catalog'
 import { isMockRuntime } from '../runtime'
 import { loadDesktopMock } from '../desktopMock'
-import { getBootIdentity } from '../sso/identity'
+import { getBootIdentity, loadCurrentIdentity, storedIdentity, usesRestrictedShell } from '../sso/identity'
 import { WorkspaceDirectory } from './workspaceDirectory'
 import { isWorkspaceTargetQuery, workspaceAppId, workspaceTarget } from '../shared/workspaceApps'
 import { workspaceLinkForLocale, workspaceOriginOn, workspacePageUrl } from '../app/aiworkspace/links'
@@ -186,6 +186,25 @@ const KEPT_FOLDER_LIMIT = 256 * 1024
 
 type FolderListing = DesktopFolderListing & { unavailable?: boolean; cached?: boolean }
 
+export interface DesktopLoadFailure {
+  stage: 'apps.list' | 'session' | 'desktop.init'
+  code: string
+  time: string
+}
+
+function loadFailure(stage: DesktopLoadFailure['stage'], cause?: unknown): DesktopLoadFailure {
+  let code = stage === 'session' ? 'SESSION_UNAVAILABLE' : 'LOAD_FAILED'
+  if (cause instanceof RPCError) {
+    const status = (cause.data as { status?: unknown } | null)?.status
+    if (cause.code === 'http_error' && typeof status === 'number' && Number.isInteger(status) && status >= 400 && status <= 599) {
+      code = `HTTP_${status}`
+    } else if (cause.code && ['transport', 'access_denied', 'unauthenticated', 'timeout'].includes(cause.code)) {
+      code = cause.code.toUpperCase()
+    }
+  }
+  return { stage, code, time: new Date().toISOString() }
+}
+
 function accountKey(prefix: string, zone: string, user: string) {
   return `${prefix}.${encodeURIComponent(zone)}.${encodeURIComponent(user)}`
 }
@@ -238,7 +257,7 @@ export interface DesktopPlacement {
 export interface DesktopUISnapshot {
   // ── 加载 / 环境 ──
   status: 'idle' | 'loading' | 'success' | 'error'
-  error: string | null
+  error: DesktopLoadFailure | null
   formFactor: FormFactor
   scenario: MockScenario
 
@@ -444,6 +463,7 @@ export class DesktopUIStore {
    * most recent call is allowed to commit its result.
    */
   private initSeq = 0
+  private appRefreshSeq = 0
   private accountVersion = 0
   private accountZone = ''
   private inflightInit: { key: string; promise: Promise<void> } | null = null
@@ -641,18 +661,39 @@ export class DesktopUIStore {
   // Initialisation
   // ========================================================================
 
+  private resetAccount(zone: string) {
+    this.flushGeometryWrite()
+    this.accountZone = zone
+    this.accountVersion++
+    this.layoutUserId = undefined
+    this.desktopFolderWriteFailed = false
+    this.desktopEntries = []
+    this.desktopFolderPath = ''
+    this.desktopFolderAvailable = false
+    this.closeGuards.clear()
+    this.shownDesktopWindowIds = []
+  }
+
+  endSession(error: DesktopLoadFailure | null = loadFailure('session')) {
+    this.initSeq++
+    this.resetAccount(currentZoneHost())
+    this.workspaces.clear()
+    this.update({
+      status: error ? 'error' : 'loading', error, apps: [], appItemApps: [], layoutState: null,
+      runtime: { windows: [], contextMenu: null, failure: null, isSystemSidebarOpen: false },
+    })
+    desktopSession.setAccount(null)
+  }
+
   async init(formFactor: FormFactor, scenario: MockScenario = 'normal', accountChanged = false) {
-    this.standalone = null
     const zone = currentZoneHost()
-    if (accountChanged || this.accountZone !== zone) {
-      this.flushGeometryWrite()
-      this.accountZone = zone
-      this.accountVersion++
-      this.desktopFolderWriteFailed = false
-      this.desktopEntries = []
-      this.desktopFolderPath = ''
-      this.desktopFolderAvailable = false
+    if (!isMockRuntime() && !this.standalone && !accountChanged && this.accountZone === zone && this.snapshot.status === 'success') {
+      if (this.snapshot.formFactor !== formFactor) return this.switchFormFactor(formFactor)
+      await this.refreshApps().catch(() => {})
+      return
     }
+    this.standalone = null
+    if (accountChanged || this.accountZone !== zone) this.resetAccount(zone)
     // Coalesce identical concurrent calls (StrictMode runs the mount effect
     // twice) so we neither double-fetch nor let a stale result win.
     const key = `${this.accountVersion}:${formFactor}:${scenario}`
@@ -716,7 +757,7 @@ export class DesktopUIStore {
         await this.refreshApps()
       }
     } catch (error) {
-      console.warn('desktop: the app catalog for this layout is unavailable', error)
+      console.warn('desktop: the app catalog for this layout is unavailable', loadFailure('apps.list', error))
     }
   }
 
@@ -765,11 +806,11 @@ export class DesktopUIStore {
           deadZone: layoutState.deadZone,
         },
       })
-    } catch (err) {
+    } catch {
       if (this.isStaleInit(seq)) return
       this.update({
         status: 'error',
-        error: err instanceof Error ? err.message : String(err),
+        error: loadFailure('desktop.init'),
       })
     }
   }
@@ -778,32 +819,47 @@ export class DesktopUIStore {
     this.update({
       status: 'loading',
       apps: [],
+      appItemApps: [],
+      layoutState: null,
       error: null,
       formFactor,
       scenario: 'normal',
       runtime: {
         windows: [],
+        contextMenu: null,
+        failure: null,
         isSystemSidebarOpen: false,
         viewportProgress: 0,
       },
     })
+    if (!this.layoutUserId) desktopSession.setAccount(null)
 
+    let stage: DesktopLoadFailure['stage'] = 'desktop.init'
     try {
       const payload = buildDesktopPayload(formFactor)
-      const [appsResult, account, folder] = await Promise.all([
+      const [appsResult, identity, folder] = await Promise.all([
         fetchAppList(),
-        desktopAccount(),
+        loadCurrentIdentity().catch(() => null),
         this.listFolder(),
       ])
       if (this.isStaleInit(seq)) return
-      if (!appsResult.data) {
+      stage = 'apps.list'
+      if (!appsResult.data || !Array.isArray(appsResult.data.apps)) {
         throw appsResult.error ?? new Error('apps.list unavailable')
       }
+      stage = 'session'
+      if (
+        identity?.kind !== 'account' || usesRestrictedShell(identity) ||
+        identity.user_id !== appsResult.data.user_id || currentZoneHost() !== this.accountZone
+      ) {
+        throw new Error('Desktop account unavailable')
+      }
 
-      this.layoutUserId = account.userId
-      this.agentGuideAllowed = account.agentGuideAllowed
+      this.layoutUserId = identity.user_id
+      this.agentGuideAllowed = userTypeCanCreateAgents(identity.user_type)
       await this.openSession(true)
       if (this.isStaleInit(seq)) return
+      stage = 'desktop.init'
       const authorizedDefinitions = withAccountBuiltins(
         buildAuthorizedAppDefinitions(payload.apps, appsResult.data.apps, this.backendAppMapperOptions()),
         { agentGuide: this.agentGuideAllowed },
@@ -829,7 +885,7 @@ export class DesktopUIStore {
       if (this.isStaleInit(seq)) return
       this.update({
         status: 'error',
-        error: err instanceof Error ? err.message : String(err),
+        error: loadFailure(stage, err),
       })
     }
   }
@@ -1449,27 +1505,67 @@ export class DesktopUIStore {
     const known = new Set(apps.map(app => app.id))
     for (const app of previous) {
       if (!running.has(app.id) || known.has(app.id) || app.workspace || supportsFormFactor(app, formFactor)) continue
+      if (!definitions.some(definition => definition.id === app.id)) continue
       apps.push({ ...app, manifest: { ...app.manifest, showInLauncher: false } })
     }
     return apps
   }
 
-  private publishApps(definitions = this.snapshot.syncData.appItemConfig.apps) {
-    this.update({ apps: this.composeApps(definitions, this.snapshot.formFactor), appItemApps: definitions })
+  private publishApps(definitions = this.snapshot.syncData.appItemConfig.apps, refreshed = false) {
+    const apps = this.composeApps(definitions, this.snapshot.formFactor)
+    const { windows } = this.snapshot.runtime
+    const allowed = refreshed ? new Set(apps.map(app => app.id)) : null
+    const kept = allowed ? windows.filter(w => allowed.has(w.appId)) : windows
+    this.update({
+      apps, appItemApps: definitions,
+      error: refreshed ? null : this.snapshot.error,
+      runtime: kept.length === windows.length ? undefined : { windows: kept },
+    })
     if (!this.standalone) this.relayoutFromFolder()
   }
 
   async refreshApps() {
+    const active = !this.standalone && !isMockRuntime()
+    if (active && this.snapshot.status !== 'success') return
+    const retrying = this.snapshot.error?.stage === 'apps.list'
     const seq = this.initSeq
-    const result = await fetchAppList()
-    if (seq !== this.initSeq) return
-    if (!result.data) throw result.error ?? new Error('apps.list unavailable')
-    const definitions = withAccountBuiltins(
-      buildAuthorizedAppDefinitions(this.defaultPayload?.apps ?? [], result.data.apps, this.backendAppMapperOptions()),
-      { agentGuide: this.agentGuideAllowed },
-    )
-    this.publishApps(definitions)
-    if (!this.standalone) void this.refreshWorkspaces()
+    const refresh = ++this.appRefreshSeq
+    const [result, identity] = await Promise.all([
+      fetchAppList(),
+      active ? loadCurrentIdentity().catch(() => null) : null,
+    ])
+    if (seq !== this.initSeq || refresh !== this.appRefreshSeq) return
+    if (active) {
+      const account = identity?.kind === 'anonymous' ? storedIdentity() : identity
+      if ((identity && !account) || (account && (account.kind !== 'account' || usesRestrictedShell(account)))) {
+        this.endSession()
+        return
+      }
+      if (
+        currentZoneHost() !== this.accountZone ||
+        (account && account.user_id !== this.layoutUserId) ||
+        (result.data?.user_id && result.data.user_id !== this.layoutUserId)
+      ) {
+        await this.init(this.snapshot.formFactor, this.snapshot.scenario, true)
+        return
+      }
+    }
+    try {
+      if (!result.data?.user_id || !Array.isArray(result.data.apps)) throw result.error ?? new Error('apps.list unavailable')
+      const definitions = withAccountBuiltins(
+        buildAuthorizedAppDefinitions(this.defaultPayload?.apps ?? [], result.data.apps, this.backendAppMapperOptions()),
+        { agentGuide: this.agentGuideAllowed },
+      )
+      this.publishApps(definitions, active)
+    } catch (cause) {
+      if (active) {
+        const error = loadFailure('apps.list', cause)
+        if (['HTTP_401', 'HTTP_403', 'ACCESS_DENIED', 'UNAUTHENTICATED'].includes(error.code)) this.endSession(error)
+        else this.update({ error })
+      }
+      throw cause
+    }
+    if (!this.standalone && !retrying) void this.refreshWorkspaces()
   }
 
   /** Updates the Jarvis guide item's label, image and status mark (see app/agent-setup/guide.ts). */

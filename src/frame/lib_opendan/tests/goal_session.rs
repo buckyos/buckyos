@@ -2569,6 +2569,11 @@ fn the_owners_activation_budget_goes_over_the_package() {
     let budget = ActivationBudget { max_total_tokens: Some(1_000_000), ..Default::default() };
     let set = libopendan::goal::set_owner_activation_budget(root, budget, "alice", 7).unwrap();
     assert_eq!(set.updated_by.as_deref(), Some("alice"));
+    let path = root.join(libopendan::goal::GOAL_SETTINGS_FILE);
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved, serde_json::json!({
+        "schema": "opendan.goal_settings/1", "activation": {"max_total_tokens": 1_000_000}, "updated_by": "alice", "updated_at_ms": 7,
+    }));
     let d = libopendan::goal::defaults(Some(root), "goal");
     assert_eq!((d.budget.activation.max_total_tokens, d.budget.activation.max_wall_secs), (Some(1_000_000), Some(1800)));
     assert_eq!((d.early_activations, d.early_multiplier), (3, 10));
@@ -2581,6 +2586,13 @@ fn the_owners_activation_budget_goes_over_the_package() {
     goal_budget.activation.max_total_tokens = Some(50_000);
     let goal = GoalBudget { activation: goal_budget.activation.clone(), ..Default::default() }.over(&d.budget);
     assert_eq!(goal.activation.max_total_tokens, Some(50_000));
+    // Settings of another format are left out until the owner sets the budget again.
+    let mut other = saved.clone();
+    other["schema"] = "opendan.goal_settings/2".into();
+    std::fs::write(&path, other.to_string()).unwrap();
+    assert_eq!(libopendan::goal::defaults(Some(root), "goal").budget.activation.max_total_tokens, Some(300_000));
+    std::fs::write(&path, saved.to_string()).unwrap();
+    assert_eq!(libopendan::goal::defaults(Some(root), "goal").budget.activation.max_total_tokens, Some(1_000_000));
     // Back to the package's.
     libopendan::goal::set_owner_activation_budget(root, ActivationBudget::default(), "alice", 8).unwrap();
     assert_eq!(libopendan::goal::defaults(Some(root), "goal").budget.activation.max_total_tokens, Some(300_000));

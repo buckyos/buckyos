@@ -60,7 +60,7 @@ pub const GOAL_SETTINGS_FILE: &str = ".meta/goal_settings.json";
 /// cannot be read is left out, with a warning.
 pub fn owner_settings(agent_root: &Path) -> GoalSettings {
     let path = agent_root.join(GOAL_SETTINGS_FILE);
-    match crate::fsutil::read_json_opt::<GoalSettings>(&path) {
+    match crate::fsutil::read_schema_json_opt::<GoalSettings>(&path, GOAL_SETTINGS_SCHEMA, OpenDanError::Other) {
         Ok(s) => s.unwrap_or_default(),
         Err(e) => {
             log::warn!("goal settings left out: {e}");

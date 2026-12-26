@@ -438,37 +438,47 @@ test('empty and error states render', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible()
 })
 
-test('real desktop ignores mock scenarios and retries a failed app list', async ({ page }) => {
-  const mockRequests: string[] = []
-  page.on('request', request => {
-    if (new URL(request.url()).pathname.startsWith('/src/mock/')) mockRequests.push(request.url())
-  })
+async function routeRealDesktop(page: Page) {
   await page.addInitScript(() => localStorage.setItem('buckyos.prototype.locale.v1', 'zh-CN'))
   await page.route('**/src/runtime.ts*', route => route.fulfill({
     contentType: 'text/javascript',
     body: 'export const DESKTOP_USE_MOCK = false; export const isMockRuntime = () => false; export const waitForMockLatency = async () => {};',
   }))
 
-  let available = false
-  let calls = 0
-  await page.exposeFunction('listDesktopApps', () => {
-    calls++
-    if (!available) throw new Error('apps.list unavailable')
-    return { user_id: 'alice', total: 0, apps: [] }
+  const rpc = { available: true, calls: 0, apps: ['reader', 'editor'], pending: undefined as Promise<void> | undefined }
+  await page.exposeFunction('listDesktopApps', async (user: string) => {
+    rpc.calls++
+    await rpc.pending
+    if (!rpc.available) throw new Error('apps.list unavailable: session_token=private-fixture-token')
+    const apps = rpc.apps.map(name => ({
+      name, app_id: name, app_instance_id: name + '@alice', owner_user_id: 'alice', web_hosts: [name], runtime_type: 'service',
+    }))
+    return { user_id: user, total: apps.length, apps }
   })
   await page.route('**/src/main.tsx*', async route => {
     const response = await route.fetch()
     const setup = `
-      const account = { user_id: 'alice', user_name: 'alice', user_type: 'admin', session_token: 'fixture' }
+      const account = window.fixtureAccount = { user_id: 'alice', user_name: 'alice', user_type: 'admin', session_token: 'fixture' }
       Object.assign(buckyos, {
         initBuckyOS: async () => {},
-        getZoneHostName: () => location.hostname,
+        getZoneHostName: () => window.fixtureZone ?? 'localhost',
         getAppId: () => 'control-panel',
         getTaskManagerClient: () => ({ listTaskSchemas: async () => [] }),
-        getCurrentIdentity: async () => ({ kind: 'account', ...account }),
+        getCurrentIdentity: async () => {
+          if (window.failNextIdentity) {
+            window.failNextIdentity = false
+            throw new Error('identity lookup unavailable')
+          }
+          return { kind: 'account', ...account, did: 'did:test:' + account.user_id, zone_host: buckyos.getZoneHostName(), restricted: false }
+        },
         getAccountInfo: async () => account,
-        getServiceRpcClient: () => ({ call: async method => {
-          if (method === 'apps.list') return window.listDesktopApps()
+        getServiceRpcClient: () => ({ getSessionToken: () => account.session_token, call: async (method, params) => {
+          if (method === 'apps.list') return window.listDesktopApps(account.user_id)
+          if (method === 'auth.prepare_app_launch') {
+            const callback = new URL('/sso_callback', params.redirect_url)
+            callback.searchParams.set('redirect_url', params.redirect_url)
+            return { status: 'ready', callback_url: callback.href }
+          }
           if (method === 'agent.list') return { agents: [] }
           if (method === 'user.main_agent.get') return { agent_id: null, did: null, explicit: false }
           if (method === 'notify.list') return { items: [], next_cursor: null }
@@ -479,27 +489,181 @@ test('real desktop ignores mock scenarios and retries a failed app list', async 
     `
     await route.fulfill({ response, body: setup + await response.text() })
   })
-  await page.route('**/api/desktop', route => {
+  await page.route('**/api/desktop', async route => {
     const data = route.request().postDataJSON().action === 'items.list'
-      ? { path: '/home/alice/Desktop', created: false, items: [] }
+      ? { path: '/home/' + await page.evaluate(() => Reflect.get(window, 'fixtureAccount').user_id) + '/Desktop', created: false, items: [] }
       : { value: null, exists: false }
     return route.fulfill({ json: { ok: true, data } })
   })
+  const launches = await routeAppHost(page, /^http:\/\/(reader|editor)\.localhost:/, '<textarea></textarea>')
+  return { rpc, launches }
+}
 
+test('real desktop ignores mock scenarios and retries a failed app list', async ({ page, context }) => {
+  const mockRequests: string[] = []
+  page.on('request', request => {
+    if (new URL(request.url()).pathname.startsWith('/src/mock/')) mockRequests.push(request.url())
+  })
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  const { rpc } = await routeRealDesktop(page)
+  rpc.available = false
   await page.goto('/?scenario=error&contentApps=invalid')
   await expect(page.getByText('桌面加载失败', { exact: true })).toBeVisible()
+  await expect(page.getByText('暂时无法获取应用列表。', { exact: true })).toBeVisible()
   await expect(page.getByText('请稍后重试。', { exact: true })).toBeVisible()
-  expect(calls).toBeGreaterThan(0)
-  available = true
+  const diagnostics = page.getByTestId('desktop-load-diagnostics')
+  await expect(diagnostics).toHaveText(/^stage=apps\.list\ncode=[\w.-]+\ntime=\d{4}-\d{2}-\d{2}T[\d:.]+Z$/)
+  await expect(page.locator('body')).not.toContainText('private-fixture-token')
+  await page.getByTestId('desktop-copy-diagnostics').click()
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(await diagnostics.textContent())
+  expect(rpc.calls).toBeGreaterThan(0)
+  rpc.available = true
   await page.getByRole('button', { name: '重试', exact: true }).click()
   await expect(page.getByTestId('desktop-taskbar')).toBeAttached()
 
   for (const width of [375, 1280]) {
-    const before = calls
+    const before = rpc.calls
     await page.setViewportSize({ width, height: 800 })
-    await expect.poll(() => calls).toBeGreaterThan(before)
+    await expect.poll(() => rpc.calls).toBeGreaterThan(before)
   }
   expect(mockRequests).toEqual([])
+})
+
+async function realDesktopWithWindows(page: Page) {
+  const { rpc, launches } = await routeRealDesktop(page)
+  await page.goto('/')
+  await expect(page.getByTestId('desktop-taskbar')).toBeAttached()
+  const reader = await page.evaluate(async () => {
+    const { desktopUIStore } = await import('/src/models/DesktopUIDataModel.ts')
+    await desktopUIStore.refreshWorkspaces()
+    return desktopUIStore.openAppWindow('reader@alice')
+  })
+  const readerFrame = page.locator('iframe[src*="reader.localhost"]')
+  await expect(readerFrame.contentFrame().locator('textarea')).toBeVisible()
+  await page.evaluate(async id => {
+    const { desktopUIStore } = await import('/src/models/DesktopUIDataModel.ts')
+    desktopUIStore.minimizeWindow(id!)
+    const editor = desktopUIStore.openAppWindow('editor@alice')
+    desktopUIStore.updateWindowGeometry(editor!, { x: 85, y: 90, width: 760, height: 460 })
+  }, reader)
+  const draft = page.frameLocator('iframe[src*="editor.localhost"]').locator('textarea')
+  await draft.fill('unsaved draft')
+  const windows = () => page.evaluate(async () => {
+    const { desktopUIStore } = await import('/src/models/DesktopUIDataModel.ts')
+    return desktopUIStore.getSnapshot().runtime.windows
+  })
+  const before = await windows()
+  expect(before.map(w => w.state)).toEqual(['minimized', 'windowed'])
+  const checkWindows = async () => {
+    await expect(readerFrame).toBeAttached()
+    await expect(draft).toHaveValue('unsaved draft')
+    await expect(draft).toBeFocused()
+    expect(await windows()).toEqual(before)
+    expect(launches).toHaveLength(2)
+  }
+  return { rpc, readerFrame, draft, windows, checkWindows }
+}
+
+test('real desktop keeps live web windows across a failed reinitialization and retry', async ({ page }) => {
+  const { rpc, readerFrame, draft, windows, checkWindows } = await realDesktopWithWindows(page)
+  const init = (zone = 'localhost') => page.evaluate(async fixtureZone => {
+    Object.assign(window, { fixtureZone })
+    const { desktopUIStore } = await import('/src/models/DesktopUIDataModel.ts')
+    const { formFactor, scenario } = desktopUIStore.getSnapshot()
+    await desktopUIStore.init(formFactor, scenario)
+  }, zone)
+
+  rpc.available = false
+  await init()
+  const retry = page.getByRole('button', { name: '重试', exact: true })
+  await expect(retry).toBeVisible()
+  await expect(page.getByTestId('desktop-load-diagnostics')).toContainText('apps.list')
+  await expect(page.locator('body')).not.toContainText('private-fixture-token')
+  await checkWindows()
+  rpc.available = true
+  const calls = rpc.calls
+  await retry.click()
+  await expect(page.getByTestId('desktop-load-error')).toHaveCount(0)
+  expect(rpc.calls).toBe(calls + 1)
+  await checkWindows()
+
+  rpc.apps = ['editor']
+  await init()
+  await expect(readerFrame).toHaveCount(0)
+  await expect(draft).toHaveValue('unsaved draft')
+  expect((await windows()).map(w => w.appId)).toEqual(['editor@alice'])
+  await init('other.localhost')
+  await expect(page.getByTestId('desktop-taskbar')).toBeAttached()
+  await expect(page.getByTestId('web-app-frame')).toHaveCount(0)
+  expect(await windows()).toEqual([])
+})
+
+test('real desktop survives an identity lookup failure on focus and clears windows on sign-out elsewhere', async ({ page }) => {
+  const { checkWindows } = await realDesktopWithWindows(page)
+  await page.evaluate(() => {
+    Object.assign(window, { failNextIdentity: true })
+    window.dispatchEvent(new Event('focus'))
+  })
+  await page.waitForFunction(() => 'failNextIdentity' in window && window.failNextIdentity === false)
+  await checkWindows()
+
+  await page.evaluate(() => {
+    const key = 'buckyos.identity'
+    const oldValue = JSON.stringify({ kind: 'account', user_id: 'alice', user_type: 'admin', did: 'did:test:alice', zone_host: 'localhost', restricted: false })
+    localStorage.removeItem(key)
+    window.dispatchEvent(new StorageEvent('storage', { key, oldValue, newValue: null, storageArea: localStorage }))
+  })
+  await expect(page.getByTestId('web-app-frame')).toHaveCount(0)
+  await expect(page.getByTestId('desktop-load-diagnostics')).toContainText('stage=session')
+})
+
+test('real desktop keeps the editor mounted on a phone when the app list is unavailable', async ({ page }) => {
+  const { rpc, draft } = await realDesktopWithWindows(page)
+  rpc.available = false
+  await page.setViewportSize({ width: 375, height: 780 })
+  const notice = page.getByTestId('desktop-load-error')
+  await expect(notice).toBeInViewport({ ratio: 1 })
+  await expect(notice).toContainText('现有应用窗口已保留')
+  await notice.getByRole('button', { name: '关闭' }).click()
+  await expect(notice).toHaveCount(0)
+  await expect(draft).toHaveValue('unsaved draft')
+  await draft.fill('updated while offline')
+  rpc.available = true
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await expect(page.getByTestId('desktop-taskbar')).toBeAttached()
+  await expect(draft).toHaveValue('updated while offline')
+})
+
+test('real desktop discards a previous account’s pending refresh when the user changes', async ({ page }) => {
+  const { rpc, checkWindows, windows } = await realDesktopWithWindows(page)
+  const switchTo = (user: string) => page.evaluate(user_id => {
+    const key = 'buckyos.identity'
+    const oldValue = localStorage.getItem(key)
+    Object.assign(Reflect.get(window, 'fixtureAccount'), { user_id, user_name: user_id })
+    const newValue = JSON.stringify({ kind: 'account', user_id, user_type: 'admin', did: 'did:test:' + user_id, zone_host: 'localhost', restricted: false })
+    localStorage.setItem(key, newValue)
+    window.dispatchEvent(new StorageEvent('storage', { key, oldValue, newValue, storageArea: localStorage }))
+  }, user)
+  await switchTo('alice')
+  await checkWindows()
+  let release!: () => void
+  rpc.pending = new Promise<void>(resolve => { release = resolve })
+  const calls = rpc.calls
+  const stale = page.evaluate(async () => {
+    const { desktopUIStore } = await import('/src/models/DesktopUIDataModel.ts')
+    await desktopUIStore.init('desktop')
+  })
+  await expect.poll(() => rpc.calls).toBe(calls + 1)
+  rpc.pending = undefined
+  await switchTo('bob')
+  await expect(page.getByTestId('web-app-frame')).toHaveCount(0)
+  await expect(page.getByTestId('desktop-taskbar')).toBeAttached()
+  const afterSwitch = rpc.calls
+  release()
+  await stale
+  expect(rpc.calls).toBe(afterSwitch)
+  expect(await windows()).toEqual([])
+  await expect(page.getByTestId('desktop-load-error')).toHaveCount(0)
 })
 
 test('logout clears persisted desktop auth state before returning to login', async ({

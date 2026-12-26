@@ -63,8 +63,10 @@ export class WorkspaceDirectory {
     ])
     const available = resolveTransport()
     const transport = available.ok ? available.transport : null
-    const identity = transport && !await transport.isGuest() && await identitySlot(transport)
+    const guest = transport && await transport.isGuest()
+    const identity = transport && !guest && await identitySlot(transport)
     if (previous !== this.revision) return this.loading
+    if (transport && !guest && !identity) return
     const scope = identity ? zone + '|' + identity : null
     if (this.scope !== scope) {
       const changed = !!this.scope

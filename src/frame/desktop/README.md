@@ -15,7 +15,11 @@ pnpm run build
 
 以上命令要求已准备依赖。Vite 开发端口为 5174，`.env.development` 默认启用 `VITE_CP_USE_MOCK=true`。开发时可用 `/?scenario=empty` 和 `/?scenario=error` 检查桌面空状态和加载失败提示。
 
-生产构建默认关闭 Mock。桌面从[公共默认值](src/models/desktopDefaults.ts)读取内置应用目录、壁纸和布局参数，调用 `apps.list` 获取已授权应用。加载失败时点「重试」会重新请求真实服务。只有启用 Mock 时才加载[测试数据](src/mock/provider.ts)、模拟延迟和解析 `contentApps` 参数。离线 E2E 测试可以显式使用 `VITE_CP_USE_MOCK=true pnpm exec vite build`，发布时请使用默认构建。
+生产构建默认关闭 Mock。桌面从[公共默认值](src/models/desktopDefaults.ts)读取内置应用目录、壁纸和布局参数，调用 `apps.list` 获取已授权应用。只有启用 Mock 时才加载[测试数据](src/mock/provider.ts)、模拟延迟和解析 `contentApps` 参数。离线 E2E 测试可以显式使用 `VITE_CP_USE_MOCK=true pnpm exec vite build`，发布时请使用默认构建。
+
+首次加载失败时，点「重试」会重新初始化桌面。使用中应用列表暂时刷新失败时，桌面会在右上角提示，已打开的窗口仍能使用。点「重试」后会重新核对身份和应用权限，保留仍有权使用的窗口。提示里的「复制诊断信息」只复制失败步骤、错误码和 UTC 时间。登出、换账号或切换 Zone 会清空原有窗口。窗口只存在于当前页面，浏览器整页重载后无法恢复未保存的输入。
+
+回归用例在 [desktop.spec.ts](tests/e2e/pages/desktop.spec.ts)。可运行 `pnpm exec playwright test tests/e2e/pages/desktop.spec.ts -g 'real desktop'`，使用真实桌面逻辑和本地模拟的 Zone 响应。
 
 真实 Zone 开发代理由 [vite.config.ts](vite.config.ts) 的 `VITE_ZONE_PROXY`、`VITE_ZONE_HOST` 和 `VITE_ZONE_PROXY_IP` 控制，需关闭 Mock runtime。AI Workspace 的独立后台使用自己的 `AIWS_BACKEND` 与显式 dev override，详见 [AI Workspace README](src/app/aiworkspace/README.md)。HomeStation 的独立后台使用 `HS_BACKEND`。
 

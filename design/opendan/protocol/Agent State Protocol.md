@@ -271,7 +271,7 @@ Goal Session 派生的 Work 的 `origin.goal = {goal_id, revision, epoch, activa
 
 前几次 Activation 最容易碰到故障（环境、权限、第一次写的脚本），预算放宽：一个 Goal 的前 `[session.goal] early_activations` 次（内建 3，0 关闭；各 epoch 合计）Activation 的 `max_total_tokens` 与 `max_wall_secs` 乘 `early_multiplier`（内建 10），`max_runs` 不变。这几次 Goal Session 自己的 token 不计入周期预算和 Agent 总量：它们在 `usage.jsonl` 的行带 `budget_exempt`，单独记进 `state.usage.early_tokens`；它们派出的 Work 和作业照常计入。Activation 头的预算带 `activation_early="true"`。
 
-owner 可以给这个 Agent 的所有 Goal 设单次 Activation 的预算（`goals.settings_set`，§9.6；存在 AgentRoot 的 `.meta/goal_settings.json`，只有 `max_total_tokens` 和 `max_wall_secs`，`max_runs` 仍按包）。先后：Goal 自己 `budget.activation` 写了的字段 > owner 的设置 > `agent.toml` > 内建值；放宽的倍数乘在最后得到的值上。改了从下一次打开的 Activation 起生效。
+owner 可以给这个 Agent 的所有 Goal 设单次 Activation 的预算（`goals.settings_set`，§9.6；存在 AgentRoot 的 `.meta/goal_settings.json`，`schema` 是 `opendan.goal_settings/1`，只有 `max_total_tokens` 和 `max_wall_secs`，`max_runs` 仍按包）。先后：Goal 自己 `budget.activation` 写了的字段 > owner 的设置 > `agent.toml` > 内建值；放宽的倍数乘在最后得到的值上。改了从下一次打开的 Activation 起生效。
 
 一次运行机会要不要变成推理（[架构设计](<../OpenDAN Agent Session架构设计.md>) §12.1.1），按这个顺序判断（宿主 `goal::gate`）：
 
