@@ -43,12 +43,19 @@ SDK 指 npm 包 `buckyos`，源码在 buckyos-websdk 仓库。表里没有写导
 | --- | --- | --- |
 | 通知用户，或请用户做决定 | `getMsgCenterClient().notifySend` | [给用户发通知](../../sdk/zh_CN/app-notify.md) |
 | 长任务的进度、取消和结果 | task-manager：`getTaskManagerClient` | [系统默认服务](system-services.md) |
-| 定时执行、多步流程 | workflow：`getWorkflowClient`。自己提交的流程定义在服务重启后不保留 | [系统默认服务](system-services.md) |
+| 定时发消息 | workflow 的计划任务：`getWorkflowClient` 的 `createScheduledTask`，任务类型用 `workflow.send_message`。目前不能定时唤醒应用自己的服务，也不能定时委派 Agent | [系统默认服务](system-services.md) |
+| 多步流程 | 在应用自己的代码里编排，用 task-manager 报告进度。workflow 的自定义流程目前不是面向应用的接口，见表后的说明 | [系统默认服务](system-services.md) |
 | 理解媒体文件、转换格式 | workflow 内置的 `media.understand`、`media.page` | [系统默认服务](system-services.md) |
 | 得知状态变化 | kevent：`subscribeKEvent` | [kevent 与 kmsg](flow-kevent-kmsg.md) |
 | 可靠的消息队列 | kmsg：`getMsgQueueClient` | [kevent 与 kmsg](flow-kevent-kmsg.md) |
 
 kevent 的 HTTP 入口不要求会话令牌，kmsg 不检查调用方，两者都不要放敏感内容。
+
+workflow 目前是系统服务，应用可以使用的是它内置的流程。SDK 也导出了提交自定义流程的 `submitDefinition`，但现状有三个限制，应用的功能不要依赖它：
+
+- 提交的流程定义只保存在内存里，workflow 服务重启后不保留；
+- 流程输出的文件不会授权给调用者，应用拿到对象 ID 也可能读不到内容。内置流程的结果会授权给调用者；
+- 步骤以 workflow 服务的身份执行，不是以应用或用户的身份执行。
 
 ## 界面
 
@@ -91,4 +98,5 @@ kevent 的 HTTP 入口不要求会话令牌，kmsg 不检查调用方，两者�
 - buckyos-websdk 仓库 `src/xllm/`：xllm 的 TypeScript 运行时
 - buckyos-websdk 仓库 `cli/modules/`：`buckyos` 命令行
 - `src/kernel/workflow/src/system_defs.rs`：内置的 `media.*` 流程
+- `src/kernel/workflow/src/server.rs`、`src/kernel/workflow/src/scheduled_task_manager.rs`：流程的提交、运行和结果授权，计划任务支持的目标
 - `src/frame/aicc/src/protocol_server/`：AICC 的兼容接口
