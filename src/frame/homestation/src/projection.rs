@@ -6,6 +6,7 @@ use crate::error::HsResult;
 use crate::objects::{get_feed, get_object};
 use crate::protocol::*;
 use crate::publish::{entry_versions, get_entry, get_head};
+use crate::resources::ResourceState;
 use crate::settings::UserSettings;
 use crate::{hue_of, Station};
 use crate::db::Conn;
@@ -195,7 +196,7 @@ pub fn item_view(conn: &Conn, ctx: &ViewCtx, obj_id: &str, depth: u8) -> HsResul
                 .query_row("SELECT resources FROM candidates WHERE obj_id=?1 AND owner=?2", params![obj_id, conn.owner], |r| r.get(0))
                 .optional()?;
             let view = match inner {
-                None if unavailable.as_deref() == Some("unavailable") => json!({ "relation": relation, "visibility": "not_visible" }),
+                None if unavailable.as_deref().is_some_and(|s| ResourceState::parse(s).is_missing()) => json!({ "relation": relation, "visibility": "not_visible" }),
                 None => json!({ "relation": relation, "visibility": "missing" }),
                 Some(_) if !readable(conn, ctx, target)? => json!({ "relation": relation, "visibility": "not_visible" }),
                 Some(inner) if withdrawn(conn, &inner)? => json!({ "relation": relation, "visibility": "withdrawn" }),

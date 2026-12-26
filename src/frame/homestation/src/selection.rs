@@ -518,14 +518,14 @@ impl Station {
         }
         let state = self.prepare_resources(obj_id).await.unwrap_or(ResourceState::Unavailable);
         let id = obj_id.to_string();
-        if state == ResourceState::Unavailable {
+        if state.is_missing() {
             self.retries.failed(obj_id, self.cfg.resource_retry, std::time::Instant::now());
             let now = now_ms();
             self.db
                 .call(move |c| {
                     c.execute(
-                        "UPDATE candidates SET selection='not_selected', reason='resources_unavailable', resources='unavailable', updated_at=?2 WHERE obj_id=?1 AND owner=?3",
-                        params![id, now, c.owner],
+                        "UPDATE candidates SET selection='not_selected', reason='resources_unavailable', resources=?4, updated_at=?2 WHERE obj_id=?1 AND owner=?3",
+                        params![id, now, c.owner, state.as_str()],
                     )?;
                     Ok(())
                 })
@@ -809,7 +809,7 @@ impl Station {
         self.set_resource_state(&id, ResourceState::Preparing).await?;
         let state = self.prepare_resources(&id).await.unwrap_or(ResourceState::Unavailable);
         self.set_resource_state(&id, state).await?;
-        if state == ResourceState::Unavailable {
+        if state.is_missing() {
             return Ok((false, state));
         }
         self.db.call(move |c| mark_opened(c, &id, now_ms())).await?;

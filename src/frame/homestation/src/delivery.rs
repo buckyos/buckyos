@@ -13,6 +13,10 @@ use std::time::Duration;
 
 pub const MAX_ATTEMPTS: i64 = 12;
 pub const HEADER_AUDIENCE: &str = "hs-audience";
+/// On a 404 of `objects/` and `chunks/`: the caller may not read this id. An id unknown here gets
+/// the same answer; a reader who may read something whose bytes are gone gets the 404 without it.
+pub const HEADER_REASON: &str = "hs-reason";
+pub const REASON_NOT_READABLE: &str = "not-readable";
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]

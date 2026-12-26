@@ -153,6 +153,11 @@ fn not_found(what: &str) -> Response {
     (StatusCode::NOT_FOUND, Json(json!({ "error": "not_found", "message": what }))).into_response()
 }
 
+/// The 404 of an id the caller may not read, or that nobody here knows.
+fn not_readable() -> Response {
+    (StatusCode::NOT_FOUND, [(crate::delivery::HEADER_REASON, crate::delivery::REASON_NOT_READABLE)], "not found").into_response()
+}
+
 /// The station serving `/home/<user>/...`.
 async fn station_of(state: &AppState, user: &str) -> Result<Arc<Station>, Response> {
     match state.host.station(user).await {
@@ -294,6 +299,9 @@ async fn find_object(state: &AppState, user: &str, headers: &HeaderMap, q: &Hash
     let mut found = station.read_object(&reader, id).await.map_err(error_response)?;
     if found.is_none() && reader == Reader::Owner && station.load_referenced_file(id).await.map_err(error_response)? {
         found = station.read_object(&reader, id).await.map_err(error_response)?;
+    }
+    if found.is_none() && !station.object_readable(&reader, id).await.map_err(error_response)? {
+        return Err(not_readable());
     }
     Ok(found.map(|obj| (station, reader, obj)))
 }
@@ -477,7 +485,11 @@ async fn chunk(State(state): State<AppState>, headers: HeaderMap, Path((user, id
             response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
             response
         }
-        Ok(None) => (StatusCode::NOT_FOUND, "not found").into_response(),
+        Ok(None) => match station.object_readable(&reader, &id).await {
+            Ok(false) => not_readable(),
+            Ok(true) => (StatusCode::NOT_FOUND, "not found").into_response(),
+            Err(e) => error_response(e),
+        },
         Err(e) => error_response(e),
     }
 }

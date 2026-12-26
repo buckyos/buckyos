@@ -23,6 +23,8 @@ pub enum ResourceState {
     Reachable,
     Preparing,
     Unavailable,
+    /// Every holder asked answered that this reader may not have it.
+    Denied,
 }
 
 impl ResourceState {
@@ -32,6 +34,7 @@ impl ResourceState {
             Self::Reachable => "reachable",
             Self::Preparing => "preparing",
             Self::Unavailable => "unavailable",
+            Self::Denied => "denied",
         }
     }
     pub fn parse(v: &str) -> Self {
@@ -39,6 +42,7 @@ impl ResourceState {
             "local" => Self::Local,
             "reachable" => Self::Reachable,
             "unavailable" => Self::Unavailable,
+            "denied" => Self::Denied,
             _ => Self::Preparing,
         }
     }
@@ -47,7 +51,8 @@ impl ResourceState {
             Self::Local => 0,
             Self::Reachable => 1,
             Self::Preparing => 2,
-            Self::Unavailable => 3,
+            Self::Denied => 3,
+            Self::Unavailable => 4,
         };
         if rank(other) > rank(self) {
             other
@@ -55,6 +60,36 @@ impl ResourceState {
             self
         }
     }
+    /// Nothing to show, whether or not trying again can help.
+    pub fn is_missing(self) -> bool {
+        matches!(self, Self::Unavailable | Self::Denied)
+    }
+}
+
+/// What asking the holders one after the other came to when none gave the content. Only a
+/// refusal by every one of them is final: one that is away or lost the bytes may have them later.
+struct Refusals {
+    all: bool,
+}
+
+impl Refusals {
+    fn new(holders: &[String]) -> Self {
+        Refusals { all: !holders.is_empty() }
+    }
+    fn heard(&mut self, error: &HsError) {
+        self.all &= matches!(error, HsError::Forbidden(_));
+    }
+    fn state(&self) -> ResourceState {
+        if self.all {
+            ResourceState::Denied
+        } else {
+            ResourceState::Unavailable
+        }
+    }
+}
+
+fn not_shared() -> HsError {
+    HsError::Forbidden("its publisher does not share it with you".into())
 }
 
 /// Where prepared content of another publisher's object is kept: its key in
@@ -169,21 +204,26 @@ impl Station {
         Ok(holders)
     }
 
-    async fn ensure_object(&self, obj_id: &str, holders: &[String]) -> HsResult<bool> {
+    /// `Local` once the object is held here, else why it is not.
+    async fn ensure_object(&self, obj_id: &str, holders: &[String]) -> HsResult<ResourceState> {
         let id = obj_id.to_string();
         if self.db.call(move |c| has_object(c, &id)).await? {
-            return Ok(true);
+            return Ok(ResourceState::Local);
         }
         if crate::objects::load_local(&self.db, &self.store, obj_id).await?.is_some() {
-            return Ok(true);
+            return Ok(ResourceState::Local);
         }
+        let mut refusals = Refusals::new(holders);
         for holder in holders {
             match self.fetch_object_from(holder, obj_id, Arrival::Fetch).await {
-                Ok(()) => return Ok(true),
-                Err(e) => log::debug!("{obj_id} not available from {holder}: {e}"),
+                Ok(()) => return Ok(ResourceState::Local),
+                Err(e) => {
+                    log::debug!("{obj_id} not available from {holder}: {e}");
+                    refusals.heard(&e);
+                }
             }
         }
-        Ok(false)
+        Ok(refusals.state())
     }
 
     /// Fetches what a file of another publisher's post needs into the zone named store and
@@ -206,18 +246,23 @@ impl Station {
                     continue;
                 }
                 let mut stored = false;
+                let mut refusals = Refusals::new(holders);
                 for holder in holders {
-                    if let Ok(data) = self.fetch_chunk_from(holder, &id, self.cfg.max_prefetch_bytes).await {
-                        fetched_bytes += data.len() as u64;
-                        self.store.put_fetched_chunk(&id, &data).await?;
-                        stored = true;
-                        break;
+                    match self.fetch_chunk_from(holder, &id, self.cfg.max_prefetch_bytes).await {
+                        Ok(data) => {
+                            fetched_bytes += data.len() as u64;
+                            self.store.put_fetched_chunk(&id, &data).await?;
+                            stored = true;
+                            break;
+                        }
+                        Err(e) => refusals.heard(&e),
                     }
                 }
-                if !stored { state = state.worst(ResourceState::Unavailable); }
+                if !stored { state = state.worst(refusals.state()); }
                 continue;
             }
-            if !self.ensure_object(&id, holders).await? { return Ok(ResourceState::Unavailable); }
+            let held = self.ensure_object(&id, holders).await?;
+            if held.is_missing() { return Ok(held); }
             let lookup = id.clone();
             let Some(object) = self.db.call(move |c| get_object(c, &lookup)).await? else { return Ok(ResourceState::Unavailable) };
             let body = canonical(&object.body);
@@ -441,8 +486,9 @@ impl Station {
         if let Some(wrapped) = &feed.wraps {
             let wrapped = normalize_obj_id(wrapped);
             if obj_type_of(&wrapped).as_deref() == Some(OBJ_TYPE_FEED) {
-                if !self.ensure_object(&wrapped, &holders).await? {
-                    return Ok(ResourceState::Unavailable);
+                let held = self.ensure_object(&wrapped, &holders).await?;
+                if held.is_missing() {
+                    return Ok(held);
                 }
                 let inner_state = Box::pin(self.prepare_inner(&wrapped, &holders, following)).await?;
                 state = state.worst(inner_state);
@@ -456,12 +502,12 @@ impl Station {
             }
             if let Some(cover) = &content.cover {
                 let cover_state = self.prepare_file(&normalize_obj_id(cover), &holders, following).await?;
-                if cover_state == ResourceState::Unavailable && state == ResourceState::Local {
+                if cover_state.is_missing() && state == ResourceState::Local {
                     state = ResourceState::Reachable;
                 }
             }
         }
-        if state != ResourceState::Unavailable {
+        if !state.is_missing() {
             self.retries.forget(&[normalize_obj_id(obj_id)]);
         }
         Ok(state)
@@ -528,7 +574,8 @@ impl Station {
     }
 
     /// Brings in the descriptor of a file the owner reads, if a Feed Object held here refers to
-    /// it: from the zone store, or from whoever that object came from.
+    /// it: from the zone store, or from whoever that object came from. `Forbidden` when none of
+    /// them lets the owner have it.
     pub(crate) async fn load_referenced_file(&self, file_id: &str) -> HsResult<bool> {
         let id = normalize_obj_id(file_id);
         if !matches!(obj_type_of(&id).as_deref(), Some(OBJ_TYPE_FILE | OBJ_TYPE_DIR)) {
@@ -539,7 +586,10 @@ impl Station {
             return Ok(false);
         }
         let holders = self.holders_of_all(&referencing).await?;
-        self.ensure_object(&id, &holders).await
+        match self.ensure_object(&id, &holders).await? {
+            ResourceState::Denied => Err(not_shared()),
+            state => Ok(!state.is_missing()),
+        }
     }
 
     async fn referencing(&self, file_id: &str) -> HsResult<Vec<(String, FeedObject)>> {
@@ -573,7 +623,7 @@ impl Station {
 
     /// Content of a file the owner is looking at but that was not prepared yet (e.g. a followed
     /// candidate): fetch the chunk from a publisher of an object referencing it, check, keep it
-    /// in `following` under that object.
+    /// in `following` under that object. `Forbidden` when no holder lets the owner have it.
     pub async fn fetch_content_on_demand(&self, file_id: &str) -> HsResult<Option<Vec<u8>>> {
         let id = normalize_obj_id(file_id);
         let id2 = id.clone();
@@ -585,18 +635,27 @@ impl Station {
         let referencing = self.referencing(&id).await?;
         let Some(following) = referencing.iter().find_map(|(feed_id, feed)| self.following(feed, feed_id.clone())) else { return Ok(None) };
         let holders = self.holders_of_all(&referencing).await?;
+        let mut refusals = Refusals::new(&holders);
         for holder in holders {
-            if let Ok(data) = self.fetch_chunk_from(&holder, &content, self.cfg.max_prefetch_bytes).await {
-                self.store.put_fetched_chunk(&content, &data).await?;
-                self.store.put_fetched_object(&id, &canonical(&file.body)).await?;
-                let bucket = self.bucket(HOMESTATION_BUCKET_FOLLOWING)?;
-                if let Err(e) = self.store.bind_prepared(&bucket, &format!("{}/{id}", following.key), &id, following.origin.clone()).await {
-                    log::warn!("fetched {id} not bound in {bucket}: {e}");
+            let data = match self.fetch_chunk_from(&holder, &content, self.cfg.max_prefetch_bytes).await {
+                Ok(data) => data,
+                Err(e) => {
+                    refusals.heard(&e);
+                    continue;
                 }
-                return Ok(Some(data));
+            };
+            self.store.put_fetched_chunk(&content, &data).await?;
+            self.store.put_fetched_object(&id, &canonical(&file.body)).await?;
+            let bucket = self.bucket(HOMESTATION_BUCKET_FOLLOWING)?;
+            if let Err(e) = self.store.bind_prepared(&bucket, &format!("{}/{id}", following.key), &id, following.origin.clone()).await {
+                log::warn!("fetched {id} not bound in {bucket}: {e}");
             }
+            return Ok(Some(data));
         }
-        Ok(None)
+        match refusals.state() {
+            ResourceState::Denied => Err(not_shared()),
+            _ => Ok(None),
+        }
     }
 
     pub async fn set_resource_state(&self, obj_id: &str, state: ResourceState) -> HsResult<()> {
@@ -677,8 +736,9 @@ impl Station {
         };
         if !ready {
             let state = self.prepare_resources(&id).await.unwrap_or(ResourceState::Unavailable);
-            if state == ResourceState::Unavailable {
-                return Ok(serde_json::json!({ "state": "unavailable", "reason": "no_known_source" }));
+            if state.is_missing() {
+                let reason = if state == ResourceState::Denied { "not_shared" } else { "no_known_source" };
+                return Ok(serde_json::json!({ "state": "unavailable", "reason": reason }));
             }
         }
         let Some((index, images)) = self.article_parts(&wrapped).await? else {

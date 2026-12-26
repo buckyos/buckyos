@@ -30,6 +30,15 @@ pub fn cross_zone_error(e: buckyos_api::CrossZoneError) -> HsError {
     }
 }
 
+/// Why a holder gave no object or chunk: `Forbidden` only when it says so itself.
+fn not_given(response: &reqwest::Response, id: &str, holder: &str) -> HsError {
+    let message = format!("{id} not readable at {holder} (HTTP {})", response.status());
+    match response.headers().get(crate::delivery::HEADER_REASON).and_then(|v| v.to_str().ok()) {
+        Some(crate::delivery::REASON_NOT_READABLE) => HsError::Forbidden(message),
+        _ => HsError::NotFound(message),
+    }
+}
+
 pub fn dir_error(e: crate::directory::DirError) -> HsError {
     match e {
         crate::directory::DirError::NotFound(m) => HsError::NotFound(m),
@@ -272,7 +281,7 @@ impl Station {
         let (home, origin) = self.origin_for_did(holder).await?;
         let response = self.remote_get(&home.zone, &origin, &home.path(&format!("objects/{}", normalize_obj_id(obj_id)))).await?;
         if !response.status().is_success() {
-            return Err(HsError::NotFound(format!("{obj_id} not readable at {holder} (HTTP {})", response.status())));
+            return Err(not_given(&response, obj_id, holder));
         }
         let restricted = response.headers().get(crate::delivery::HEADER_AUDIENCE).and_then(|v| v.to_str().ok()) == Some("restricted");
         let body = response.text().await.map_err(|e| HsError::Unavailable(e.to_string()))?;
@@ -283,7 +292,7 @@ impl Station {
         let (home, origin) = self.origin_for_did(holder).await?;
         let response = self.remote_get(&home.zone, &origin, &home.path(&format!("chunks/{}", normalize_obj_id(chunk_id)))).await?;
         if !response.status().is_success() {
-            return Err(HsError::NotFound(format!("chunk not readable at {holder} (HTTP {})", response.status())));
+            return Err(not_given(&response, chunk_id, holder));
         }
         if response.content_length().unwrap_or(0) > max_bytes {
             return Err(HsError::Unavailable("chunk exceeds the prefetch budget".into()));

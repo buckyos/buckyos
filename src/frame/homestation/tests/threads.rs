@@ -250,6 +250,66 @@ async fn a_thread_shows_media_the_feed_never_prepared() {
     assert!(ids(&list(&net, "alice", "feed").await).is_empty(), "the default Feed is left alone");
 }
 
+/// #928: a picture whose publisher no longer lets the owner have it is told apart from one whose
+/// bytes are gone or whose publisher is away: those may come back, trying again is worth it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picture_not_shared_is_told_from_one_that_is_gone() {
+    let net = Net::new(&["alice", "bob", "carol"], &[]).await;
+    let (alice, bob) = (net.n("alice"), net.n("bob"));
+    alice.add_contact(bob, true, &[]);
+    bob.add_contact(alice, true, &[]);
+    for n in ["alice", "bob"] {
+        net.rpc(n, "admin.run", json!({ "task": "friends" })).await;
+    }
+    net.deliver_all().await;
+    let mut posts = Vec::new();
+    for (n, name) in ["closed", "gone", "away"].into_iter().enumerate() {
+        let (file, _) = bob.station.store_file(&format!("uploads/{name}"), &format!("{name}.png"), "image/png", vec![n as u8; 2048], json!({ "width": 4, "height": 3 })).await.unwrap();
+        let input = json!({ "text": format!("Wallpaper {name}"), "link": null, "audience": public(),
+            "attachments": [{ "id": "a1", "kind": "image", "name": format!("{name}.png"), "status": "uploaded", "object": file }] });
+        let post = publish(&net, "bob", name, input).await;
+        posts.push((post["objId"].as_str().unwrap().to_string(), post["entry"].as_str().unwrap().to_string(), file, homestation::objects::chunk_id_of(&vec![n as u8; 2048]).unwrap()));
+    }
+    net.deliver_all().await;
+    let created = net.rpc("alice", "threads.create", json!({ "query": "Wallpapers", "rule": { "when": { "keywords_any": ["wallpaper"] } } })).await;
+    assert_eq!(created["backfilled"], 3, "{created}");
+    let [closed, gone, away] = &posts[..] else { unreachable!() };
+    net.rpc("bob", "entry.set_audience", json!({ "entry": closed.1, "audience": { "kind": "dids", "dids": [net.n("carol").did] } })).await;
+    let bytes = named_store::NamedLocalStore::get_named_store_by_path(bob.dir().join("nfs/store")).await.unwrap();
+    bytes.remove_chunk(&ndn_lib::ChunkId::new(&gone.3).unwrap()).await.unwrap();
+
+    // The source gives an id it keeps from the reader and one it has never seen the same answer.
+    let proof = net.proof("alice", "bob").await;
+    let unknown = homestation::objects::chunk_id_of(b"never seen").unwrap();
+    let mut answers = Vec::new();
+    for path in [format!("objects/{}", closed.2), format!("chunks/{}", closed.3), format!("objects/{}/content", closed.2), format!("chunks/{unknown}"), format!("chunks/{}", gone.3)] {
+        let (status, body, headers) = net.get(&format!("{}/{path}", bob.home), Some(proof.clone())).await;
+        answers.push((status, body, headers.get("hs-reason").map(|v| v.to_str().unwrap().to_string())));
+    }
+    let refused = (404, "not found".to_string(), Some("not-readable".to_string()));
+    assert_eq!(answers, vec![refused.clone(), refused.clone(), refused.clone(), refused, (404, "not found".to_string(), None)]);
+
+    let content = |file: &str| {
+        let (net, url) = (&net, format!("{}/objects/{file}/content?access={}", alice.home, alice.token));
+        async move { net.get(&url, None).await.0 }
+    };
+    assert_eq!((content(&closed.2).await, content(&gone.2).await), (403, 404));
+    for (post, state) in [(closed, "denied"), (gone, "unavailable")] {
+        assert_eq!(net.rpc("alice", "item.retry_resources", json!({ "objId": post.0 })).await, json!(state));
+    }
+    bob.stop();
+    // An answer that did not come refuses nothing.
+    for post in [closed, away] {
+        assert_eq!(net.rpc("alice", "item.retry_resources", json!({ "objId": post.0 })).await, json!("unavailable"));
+    }
+    bob.start().await;
+    net.rpc("bob", "entry.set_audience", json!({ "entry": closed.1, "audience": public() })).await;
+    for post in [closed, away] {
+        assert_eq!(net.rpc("alice", "item.retry_resources", json!({ "objId": post.0 })).await, json!("local"));
+        assert_eq!(content(&post.2).await, 200);
+    }
+}
+
 /// #933: the pictures and the article a listed card shows count as held as long as it is listed,
 /// also when the article they came from is in no list.
 #[tokio::test(flavor = "multi_thread")]
