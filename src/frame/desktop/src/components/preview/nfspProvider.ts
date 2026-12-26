@@ -218,7 +218,14 @@ export function createNfspPreviewProvider(session: NfspPreviewSession = DEFAULT_
     return pending
   }
 
-  return {
+  /** What each unfinished work was asked for: a restarted server wants to check access to the content again. */
+  const unfinished = new Map<string, EnsurePreviewWorkRequest>()
+  const settle = (state: PreviewWorkState): PreviewWorkState => {
+    if (state.state !== 'processing') unfinished.delete(state.workKey)
+    return state
+  }
+
+  const provider: PreviewProvider = {
     id: 'nfsp',
 
     async resolvePreviewSource(source, { signal }) {
@@ -341,7 +348,9 @@ export function createNfspPreviewProvider(session: NfspPreviewSession = DEFAULT_
           expected_attempt_id: options?.expectedAttemptId,
         })
         if (record.state === 'unsupported') return { kind: 'unsupported', reason: record.reason, detail: record.detail }
-        return mapWireRecord(record)
+        const state = mapWireRecord(record)
+        if (state.state === 'processing') unfinished.set(state.workKey, { ...request, options: undefined })
+        return settle(state)
       } catch (err) {
         const mapped = toPreviewError(err)
         if (mapped.code === 'UNSUPPORTED') {
@@ -356,10 +365,16 @@ export function createNfspPreviewProvider(session: NfspPreviewSession = DEFAULT_
       try {
         const record = await session.client().raw.getRepr(workKey)
         if (record.state === 'unsupported') throw new PreviewError('UNSUPPORTED', record.detail ?? 'No Preview Pipeline for this content')
-        return mapWireRecord(record)
+        return settle(mapWireRecord(record))
       } catch (err) {
-        throw toPreviewError(err)
+        const request = err instanceof NfspError && err.details.reason === 'repr_required' ? unfinished.get(workKey) : undefined
+        if (!request) throw toPreviewError(err)
+        unfinished.delete(workKey)
+        const state = await provider.ensurePreviewWork({ ...request, options: { signal } })
+        if ('kind' in state) throw new PreviewError('UNSUPPORTED', state.detail ?? 'No Preview Pipeline for this content')
+        return state
       }
     },
   }
+  return provider
 }

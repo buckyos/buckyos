@@ -866,16 +866,13 @@ export class NfsBrowserClient {
     }
   }
 
-  // ---------- 会话过期自愈 ----------
+  // ---------- 换身份后重新 hello ----------
 
-  /**
-   * 会话过期(PERMISSION_DENIED 且 message 提到 session)时自动重新 hello
-   * 并重放该次调用一次。业务性的权限拒绝(如受限 meta ns)原样抛出。
-   */
   async copyCall<T>(method: string, args: Record<string, unknown>): Promise<T> {
     return this.withSession(() => this.raw.call(method, { args })) as Promise<T>
   }
 
+  /** 服务端重启后的会话由 SDK 恢复。身份变了要由这里重新 hello(清掉旧身份的缓存),再重放一次。 */
   private async withSession<T>(fn: () => Promise<T>): Promise<T> {
     try {
       return await fn()
@@ -883,8 +880,7 @@ export class NfsBrowserClient {
       if (
         this.helloed &&
         e instanceof NfspError &&
-        e.code === 'PERMISSION_DENIED' &&
-        e.message.toLowerCase().includes('session')
+        e.details.reason === 'session_principal_changed'
       ) {
         await this.hello()
         return await fn()

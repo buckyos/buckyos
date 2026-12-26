@@ -225,7 +225,8 @@ fn session_for(state: &SharedState, session: Option<&str>, actor: &Actor) -> Nfs
         None => Err(NfsError::new(
             ErrorCode::PermissionDenied,
             "unknown or expired session; hello again",
-        )),
+        )
+        .with("reason", json!("session_expired"))),
     }
 }
 

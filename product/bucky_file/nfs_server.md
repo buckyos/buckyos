@@ -505,9 +505,12 @@ UTF-8 边界截断到 255 字节。目标目录是自身或源的后代时拒绝
 - User 主体按 `system/zone_owner_user_id` 区分 Zone owner 与普通用户；System/Device 主体
   （Zone 服务、节点上的 CLI）视同 owner；App/Agent 主体只能调用 `share.*`（以其用户身份读源文件，审计记
   app），其余方法与数据面一律拒绝（`reason: "delegated_session"`）。
-- hello 会话绑定发起它的身份，hello 结果带 `identity {user_id, role: admin|user|anonymous}`；
+- hello 会话绑定发起它的身份，hello 结果带 `identity {user_id, role: admin|user|delegated|anonymous}`；
   之后身份不同的请求返回 `reason: "session_principal_changed"`，客户端重新 hello。watch、
   上传分片同样核对身份。Desktop 的列表缓存在身份变化时整体清空。
+- 会话只在内存里。服务重启后，旧会话的请求返回 `reason: "session_expired"`，此时请求还没有执行。websdk 的
+  `NfspClient` 自动重新 hello 并重放一次，并发请求共用一次 hello；新会话的身份和原来不同时不重放，报
+  `session_principal_changed`。写操作如果先遇到过网络错误，之前那次可能已经执行，也不重放，由调用方回读确认。
 - 独立模式不给 `--auth-test-config` 时不鉴权（所有请求全权限，仅供本机开发/测试）；
   给出 `{public_key, zone_owner}` 后按测试密钥验证 token，规则与服务模式相同。
 

@@ -61,13 +61,13 @@ export class ZoneFolders {
     return this.hello
   }
 
-  /** Once more with a new session when the server has forgotten this one. */
+  /** Once more with a new session when somebody else is signed in now. */
   private async run<T>(work: () => Promise<T>): Promise<T> {
     await this.session()
     try {
       return await work()
     } catch (error) {
-      if (!(error instanceof NfspError) || error.code !== 'PERMISSION_DENIED' || !/session/i.test(error.message)) throw error
+      if (!(error instanceof NfspError) || error.details.reason !== 'session_principal_changed') throw error
       this.hello = null
       await this.session()
       return work()

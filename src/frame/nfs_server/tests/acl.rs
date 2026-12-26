@@ -290,6 +290,11 @@ async fn sessions_tokens_and_side_channels() {
     let v = stolen.call("list", json!({"at": {"path": "/home"}})).await;
     assert_eq!(v["error"]["code"], "PERMISSION_DENIED");
     assert_eq!(v["error"]["reason"], "session_principal_changed");
+    // One the server does not know (it restarted) says so: the client may open a new one.
+    stolen.session = "gone".into();
+    let v = stolen.call("list", json!({"at": {"path": "/home"}})).await;
+    assert_eq!(v["error"]["code"], "PERMISSION_DENIED");
+    assert_eq!(v["error"]["reason"], "session_expired");
 
     // An explicit bad token is an error, not a silent downgrade.
     let mut forged = s.client(None).await;
