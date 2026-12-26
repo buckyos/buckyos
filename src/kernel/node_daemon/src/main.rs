@@ -61,12 +61,6 @@ fn main() {
     let matches = Command::new("BuckyOS Node Daemon")
         .version(get_version())
         .arg(
-            Arg::new("id")
-                .long("node_id")
-                .help("This node's id")
-                .required(false),
-        )
-        .arg(
             Arg::new("enable_active")
                 .long("enable_active")
                 .help("Enable node active service")

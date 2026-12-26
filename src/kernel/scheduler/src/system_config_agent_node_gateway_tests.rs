@@ -223,7 +223,7 @@ async fn changing_the_domain_hosting_makes_the_gateway_config_stale() {
     let sn = Some("sn.devtests.org");
     let mut current = input(sn, Some(SN_API), "nat", None);
     let stale = |input: &HashMap<String, String>| {
-        !nodes_with_stale_domain_config(nodes.iter(), input).unwrap().is_empty()
+        !nodes_with_stale_gateway_config(nodes.iter(), input).unwrap().is_empty()
     };
     for next in [
         None,
@@ -238,9 +238,15 @@ async fn changing_the_domain_hosting_makes_the_gateway_config_stale() {
         // SN hosting generates what the default hostname has.
         assert_eq!(stale(&current), next != Some(hosting("sn", "acme")), "{next:?}");
         let mut generated = gateway_config(&current).await.unwrap();
-        generated["servers"] = json!({"web_app": {"type": "dir"}});
         current.insert("nodes/ood1/gateway_config".to_string(), generated.to_string());
         assert!(!stale(&current), "{next:?}");
+        generated["servers"] = json!({"uninstalled_web_app": {"type": "dir"}});
+        current.insert("nodes/ood1/gateway_config".to_string(), generated.to_string());
+        assert!(stale(&current), "{next:?}");
+        current.insert(
+            "nodes/ood1/gateway_config".to_string(),
+            gateway_config(&current).await.unwrap().to_string(),
+        );
     }
 
     let mut other_domain = hosting("dns_api", "acme");

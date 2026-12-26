@@ -574,6 +574,7 @@ fn app_web_route_is_where_the_gateway_of_this_node_sends_the_host() {
 fn a_launch_waits_while_the_app_starts_and_stops_waiting_when_it_cannot() {
     use AppDeploymentState::*;
     for route in [
+        AppWebRoute::Gateway,
         AppWebRoute::Local(10081),
         AppWebRoute::Remote,
         AppWebRoute::Missing,
@@ -603,6 +604,59 @@ fn a_launch_waits_while_the_app_starts_and_stops_waiting_when_it_cannot() {
         Some(AppLaunchResult::Starting)
     );
     assert_eq!(AppWebRoute::Remote.waiting(Running), None);
+    assert_eq!(AppWebRoute::Gateway.waiting(Running), None);
+}
+
+#[test]
+fn a_static_app_is_ready_once_the_gateways_left_the_previous_deployment() {
+    use crate::app_servcie_mgr::static_web_serving;
+    use AppDeploymentState::*;
+    let now = 1_000;
+    let deployment = |generation: u64| buckyos_api::DeploymentIdentity {
+        app_instance_id: "editor.alice.bns.did@alice".parse().unwrap(),
+        task_id: format!("task-{generation}"),
+        app_doc_object_id: ndn_lib::ObjId::new_by_raw("appdoc".into(), vec![generation as u8; 32]),
+        spec_generation: generation,
+        pikg_digest: None,
+    };
+    let evidence = |node_id: &str, generation: u64, expires_at: u64| {
+        buckyos_api::StaticWebDeploymentEvidence {
+            deployment: deployment(generation),
+            node_id: node_id.to_string(),
+            content_id: "pkg".to_string(),
+            gateway_config_generation: "g".to_string(),
+            materialized_at: 900,
+            gateway_ready_at: 900,
+            observed_at: 900,
+            expires_at,
+            deployment_error: None,
+        }
+    };
+    let state = |items: &[buckyos_api::StaticWebDeploymentEvidence]| {
+        static_web_serving(&deployment(2), "ood1", items, now)
+    };
+    let (fresh, expired) = (now + 60, now);
+    assert_eq!(state(&[]), ConfigPublished);
+    assert_eq!(state(&[evidence("ood1", 1, fresh)]), ConfigPublished);
+    assert_eq!(state(&[evidence("ood1", 1, expired)]), ConfigPublished);
+    assert_eq!(state(&[evidence("ood1", 2, fresh)]), Running);
+    assert_eq!(state(&[evidence("ood1", 2, expired)]), Running);
+    assert_eq!(state(&[evidence("node2", 2, fresh)]), ConfigPublished);
+    assert_eq!(
+        state(&[evidence("ood1", 2, fresh), evidence("node2", 1, fresh)]),
+        ConfigPublished
+    );
+    assert_eq!(
+        state(&[evidence("ood1", 2, fresh), evidence("node", 1, expired)]),
+        Running
+    );
+    let mut failed = evidence("ood1", 2, fresh);
+    failed.deployment_error = Some(buckyos_api::DeploymentError {
+        code: "static_web_materialization_failed".to_string(),
+        message: "no package".to_string(),
+        detail: None,
+    });
+    assert_eq!(state(&[failed]), DeployFailed);
 }
 
 #[tokio::test]

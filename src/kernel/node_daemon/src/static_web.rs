@@ -23,13 +23,14 @@ pub(super) struct StaticWebRoutes {
     hosts: BTreeMap<String, Route>,
 }
 
-#[derive(Deserialize, PartialEq)]
+#[derive(Clone, Deserialize, PartialEq)]
 struct Scope {
     app_instance_id: AppInstanceId,
     access_mode: String,
     dir_pkg_id: String,
 }
 
+#[derive(Clone)]
 struct Route {
     scope: Scope,
     server: String,
@@ -57,6 +58,16 @@ struct Previous {
 }
 
 impl StaticWebRoutes {
+    pub(super) fn serves(&self, host: &str, app: &Map<String, Value>) -> bool {
+        self.hosts.get(host).is_some_and(|route| {
+            Scope::deserialize(app).is_ok_and(|scope| scope == route.scope)
+                && app
+                    .get("dir_pkg_objid")
+                    .and_then(|id| ObjId::deserialize(id).ok())
+                    .is_some_and(|id| id == route.current.object_id)
+        })
+    }
+
     pub(super) fn expire(&mut self, path: &Path, now: Instant) -> anyhow::Result<Option<ObjId>> {
         let expired = |route: &Route| route.previous.as_ref().is_some_and(|p| now >= p.expires);
         if !self.hosts.values().any(expired) {
@@ -99,7 +110,6 @@ impl StaticWebRoutes {
             let Ok(Some(id)) = resolve_static_dir_pkg_id(app) else {
                 continue;
             };
-            let Some(root) = roots.get(&id) else { continue };
             let Ok(scope) = Scope::deserialize(&*app) else {
                 continue;
             };
@@ -111,30 +121,42 @@ impl StaticWebRoutes {
             {
                 continue;
             }
-            let Ok(obj) = ObjId::deserialize(&app["dir_pkg_objid"]) else {
-                continue;
-            };
-            if !root.ends_with(obj.to_filename())
-                || !root.symlink_metadata().is_ok_and(|m| m.is_dir())
-            {
-                continue;
-            }
-            let server = format!(
-                "__web_{}_{}",
-                scope.access_mode,
-                scope.app_instance_id.runtime_key()
-            );
-            app.insert("static_server".into(), json!(server));
-            let current = Directory {
-                object_id: obj,
-                root: root.clone(),
-            };
-            let previous = self
+            let old = self
                 .hosts
                 .get(host)
-                .filter(|old| self.zone == next.zone && old.scope == scope)
-                .and_then(|old| old.previous_for(&current, now));
-            if let Some(old) = &previous {
+                .filter(|old| self.zone == next.zone && old.scope == scope);
+            let route = match roots.get(&id) {
+                Some(root) => {
+                    let Ok(object_id) = ObjId::deserialize(&app["dir_pkg_objid"]) else {
+                        continue;
+                    };
+                    if !root.ends_with(object_id.to_filename())
+                        || !root.symlink_metadata().is_ok_and(|m| m.is_dir())
+                    {
+                        continue;
+                    }
+                    let current = Directory {
+                        object_id,
+                        root: root.clone(),
+                    };
+                    Route {
+                        server: format!(
+                            "__web_{}_{}",
+                            scope.access_mode,
+                            scope.app_instance_id.runtime_key()
+                        ),
+                        previous: old.and_then(|old| old.previous_for(&current, now)),
+                        scope,
+                        current,
+                    }
+                }
+                None => match old.filter(|old| old.current.root.is_dir()) {
+                    Some(old) => old.clone(),
+                    None => continue,
+                },
+            };
+            app.insert("static_server".into(), json!(route.server));
+            if let Some(old) = &route.previous {
                 app.insert(
                     "previous_static".into(),
                     json!({
@@ -143,15 +165,7 @@ impl StaticWebRoutes {
                     }),
                 );
             }
-            next.hosts.insert(
-                host.clone(),
-                Route {
-                    scope,
-                    server,
-                    current,
-                    previous,
-                },
-            );
+            next.hosts.insert(host.clone(), route);
         }
         next
     }

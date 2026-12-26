@@ -334,6 +334,28 @@ fn check_golden(path: &str, rounds: Vec<Value>) {
     }
 }
 
+#[tokio::test]
+async fn a_static_web_app_reaches_the_gateway_in_the_round_that_installs_it() {
+    let mut input = zone_input(&[("ood1", "ood", true)]);
+    round(&mut input).await;
+    let mut app = web_app("site", 11);
+    let server = "web.site.alice.bns.did";
+    for generation in [1, 2] {
+        app.deployment.spec_generation = generation;
+        put_spec(&mut input, &app);
+        round(&mut input).await;
+        let doc = |key: &str| serde_json::from_str::<Value>(&input[&format!("nodes/ood1/{key}")]).unwrap();
+        let entry = &doc("gateway_info")["app_info"]["site"];
+        assert_eq!(entry["dir_pkg_id"], server);
+        assert_eq!(entry["deployment"]["spec_generation"], generation);
+        assert_eq!(doc("gateway_config")["servers"][server]["type"], "dir");
+        assert!(round(&mut input).await.is_empty());
+    }
+    set_spec_state(&mut input, &app, ServiceState::Deleted);
+    round(&mut input).await;
+    assert_eq!(input["nodes/ood1/gateway_config"], "{}");
+}
+
 /// L5-4: a Zone without model Apps goes through the L5-4 rounds; every round's writes equal
 /// the golden captured from the scheduler before the model pass.
 #[tokio::test]

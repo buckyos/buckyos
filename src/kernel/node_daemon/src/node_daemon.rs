@@ -334,21 +334,26 @@ async fn index_static_dir_pkg_meta_from_current_named_store(
     index_static_dir_pkg_meta_from_named_store(pkg_env_path, resolved_pkg_id, &store_mgr).await
 }
 
-// Returns whether any pkg was installed or repaired (even when others failed): cyfs-gateway
-// skips a dir server whose root is missing, so such a pkg is only served after a reload.
+#[derive(Default)]
+struct StaticDirPkgs {
+    roots: StaticRoots,
+    failures: HashMap<String, String>,
+    // cyfs-gateway skips a dir server whose root is missing, so an installed or repaired pkg is
+    // only served after a reload.
+    installed_any: bool,
+}
+
 async fn ensure_node_gateway_dir_pkgs_installed_in_env(
     pkg_env_path: &Path,
     node_gateway_info: &Value,
-) -> (bool, Result<StaticRoots>) {
-    let mut roots = StaticRoots::new();
+) -> StaticDirPkgs {
+    let mut pkgs = StaticDirPkgs::default();
     let Some(app_info_map) = node_gateway_info.get("app_info").and_then(Value::as_object) else {
-        return (false, Ok(roots));
+        return pkgs;
     };
 
     let mut pkg_env = new_package_env(pkg_env_path.to_path_buf());
     let mut checked_pkg_ids = std::collections::HashSet::new();
-    let mut failures = Vec::new();
-    let mut installed_any = false;
 
     for (host, app_entry) in app_info_map {
         let Some(app_info) = app_entry.as_object() else {
@@ -362,10 +367,10 @@ async fn ensure_node_gateway_dir_pkgs_installed_in_env(
             Ok(Some(pkg_id)) => pkg_id,
             Ok(None) => continue,
             Err(err) => {
-                failures.push(format!(
+                error!(
                     "resolve static web dir pkg for app {} failed: {}",
                     app_id, err
-                ));
+                );
                 continue;
             }
         };
@@ -384,7 +389,7 @@ async fn ensure_node_gateway_dir_pkgs_installed_in_env(
                     app_id,
                     media_info.full_path.display()
                 );
-                roots.insert(resolved_pkg_id, media_info.full_path);
+                pkgs.roots.insert(resolved_pkg_id, media_info.full_path);
                 continue;
             }
             Ok(_) => {
@@ -441,10 +446,12 @@ async fn ensure_node_gateway_dir_pkgs_installed_in_env(
                 );
             }
             Err(err) => {
-                failures.push(format!(
+                let failure = format!(
                     "install static web dir pkg {} for app {} failed: {}",
                     resolved_pkg_id, app_id, err
-                ));
+                );
+                error!("{failure}");
+                pkgs.failures.insert(resolved_pkg_id, failure);
                 continue;
             }
         }
@@ -452,34 +459,53 @@ async fn ensure_node_gateway_dir_pkgs_installed_in_env(
         let media_info = match pkg_env.load(resolved_pkg_id.as_str()).await {
             Ok(media_info) => media_info,
             Err(err) => {
-                failures.push(format!(
+                let failure = format!(
                     "load static web dir pkg {} for app {} after install failed: {}",
                     resolved_pkg_id, app_id, err
-                ));
+                );
+                error!("{failure}");
+                pkgs.failures.insert(resolved_pkg_id, failure);
                 continue;
             }
         };
 
         if !friendly_path.is_dir() {
-            failures.push(format!(
+            let failure = format!(
                 "static web dir pkg {} for app {} friendly path {} is missing after install",
                 resolved_pkg_id,
                 app_id,
                 friendly_path.display()
-            ));
+            );
+            error!("{failure}");
+            pkgs.failures.insert(resolved_pkg_id, failure);
             continue;
         }
-        roots.insert(resolved_pkg_id, media_info.full_path);
-        installed_any = true;
+        pkgs.roots.insert(resolved_pkg_id, media_info.full_path);
+        pkgs.installed_any = true;
     }
 
-    if failures.is_empty() {
-        (installed_any, Ok(roots))
-    } else {
-        (
-            installed_any,
-            Err(NodeDaemonErrors::ReasonError(failures.join("; "))),
-        )
+    pkgs
+}
+
+// What this round did for each static web App: a package failure is only its own, and a gateway
+// that could not be reloaded still serves what it was serving. `None`: nothing new to report.
+fn static_web_outcome(
+    host: &str,
+    app: &serde_json::Map<String, Value>,
+    failures: &HashMap<String, String>,
+    gateway: std::result::Result<(), &str>,
+    served: &StaticWebRoutes,
+) -> Option<std::result::Result<(), String>> {
+    let failure = match resolve_static_dir_pkg_id(app) {
+        Ok(Some(pkg_id)) => failures.get(&pkg_id).cloned(),
+        Ok(None) => return None,
+        Err(err) => Some(err.to_string()),
+    };
+    match (failure, gateway) {
+        (Some(failure), _) => Some(Err(failure)),
+        (None, Ok(())) => Some(Ok(())),
+        (None, Err(_)) if served.serves(host, app) => None,
+        (None, Err(message)) => Some(Err(message.to_string())),
     }
 }
 
@@ -487,17 +513,27 @@ async fn publish_static_web_deployment_evidence(
     node_gateway_info: &Value,
     client: &SystemConfigClient,
     node_id: &str,
-    gateway_config_generation: Option<&str>,
-    failure: Option<&str>,
+    failures: &HashMap<String, String>,
+    gateway: std::result::Result<&str, &str>,
+    served: &StaticWebRoutes,
 ) {
     let Some(app_info) = node_gateway_info.get("app_info").and_then(Value::as_object) else {
         return;
     };
     let now = buckyos_get_unix_timestamp();
-    for entry in app_info.values().filter_map(Value::as_object) {
+    for (host, entry) in app_info {
+        let Some(entry) = entry.as_object() else {
+            continue;
+        };
         let Some(dir_pkg_id) = entry.get("dir_pkg_id").and_then(Value::as_str) else {
             continue;
         };
+        let Some(outcome) =
+            static_web_outcome(host, entry, failures, gateway.map(|_| ()), served)
+        else {
+            continue;
+        };
+        let ready_at = if outcome.is_ok() { now } else { 0 };
         let Some(app_instance_id) = entry.get("app_instance_id").and_then(Value::as_str) else {
             continue;
         };
@@ -517,16 +553,14 @@ async fn publish_static_web_deployment_evidence(
             deployment,
             node_id: node_id.to_string(),
             content_id,
-            gateway_config_generation: gateway_config_generation.unwrap_or_default().to_string(),
-            materialized_at: failure.is_none().then_some(now).unwrap_or(0),
-            gateway_ready_at: (failure.is_none() && gateway_config_generation.is_some())
-                .then_some(now)
-                .unwrap_or(0),
+            gateway_config_generation: gateway.unwrap_or_default().to_string(),
+            materialized_at: ready_at,
+            gateway_ready_at: ready_at,
             observed_at: now,
             expires_at: now.saturating_add(90),
-            deployment_error: failure.map(|message| DeploymentError {
+            deployment_error: outcome.err().map(|message| DeploymentError {
                 code: "static_web_materialization_failed".to_string(),
-                message: message.to_string(),
+                message,
                 detail: None,
             }),
         };
@@ -541,7 +575,7 @@ async fn publish_static_web_deployment_evidence(
 
 async fn ensure_node_gateway_dir_pkgs_installed(
     node_gateway_info: &Value,
-) -> (bool, Result<StaticRoots>) {
+) -> StaticDirPkgs {
     ensure_node_gateway_dir_pkgs_installed_in_env(
         get_buckyos_system_bin_dir().as_path(),
         node_gateway_info,
@@ -1545,7 +1579,6 @@ async fn stop_orphan_native_apps(node_config: &NodeConfig) {
 }
 
 async fn node_daemon_main_loop(
-    node_id: &str,
     node_host_name: &str,
     is_ood: bool,
     is_desktop: bool,
@@ -1745,40 +1778,31 @@ async fn node_daemon_main_loop(
                 gateway_info_keep_tunnels =
                     extract_keep_tunnel_targets_from_gateway_info(&new_node_gateway_info);
                 gateway_info_routes = Some(new_node_gateway_info.clone());
-                let (dir_pkgs_installed, ensure_result) =
+                let static_pkgs =
                     ensure_node_gateway_dir_pkgs_installed(&new_node_gateway_info).await;
-                if dir_pkgs_installed {
+                if static_pkgs.installed_any {
                     // Force a gateway reload below even if the gateway config is unchanged.
                     node_gateway_config_id = None;
                 }
-                match ensure_result {
-                    Ok(roots) => {
-                        let next =
-                            static_routes.prepare(&mut new_node_gateway_info, &roots, Instant::now());
-                        let (info_id, content) =
-                            build_named_object_by_json("node_gateway_info", &new_node_gateway_info);
-                        if node_gateway_info_id.as_ref() != Some(&info_id) {
-                            info!("node gateway_info changed, will write to node_gateway_info.json");
-                            atomic_write(&gateway_info_path, content.as_bytes())
-                                .map_err(NodeDaemonErrors::ReasonError)?;
-                            node_gateway_info_id = Some(info_id.clone());
-                        }
-                        pending_static_gateway_info =
-                            Some((new_node_gateway_info, info_id.to_string(), next));
-                    }
-                    Err(err) => {
-                        error!("ensure static web dir pkg installed failed! {}", err);
-                        let err_message = err.to_string();
-                        publish_static_web_deployment_evidence(
-                            &new_node_gateway_info,
-                            &system_config_client,
-                            node_id,
-                            None,
-                            Some(err_message.as_str()),
-                        )
-                        .await;
-                    }
+                let next = static_routes.prepare(
+                    &mut new_node_gateway_info,
+                    &static_pkgs.roots,
+                    Instant::now(),
+                );
+                let (info_id, content) =
+                    build_named_object_by_json("node_gateway_info", &new_node_gateway_info);
+                if node_gateway_info_id.as_ref() != Some(&info_id) {
+                    info!("node gateway_info changed, will write to node_gateway_info.json");
+                    atomic_write(&gateway_info_path, content.as_bytes())
+                        .map_err(NodeDaemonErrors::ReasonError)?;
+                    node_gateway_info_id = Some(info_id.clone());
                 }
+                pending_static_gateway_info = Some((
+                    new_node_gateway_info,
+                    info_id.to_string(),
+                    next,
+                    static_pkgs.failures,
+                ));
             } else {
                 error!("load node gateway_info from system_config failed!");
                 if let Some(local_gateway_info) = std::fs::read_to_string(&gateway_info_path)
@@ -1844,7 +1868,7 @@ async fn node_daemon_main_loop(
                 );
                 pending_static_gateway_info
                     .as_ref()
-                    .map(|(_, _, routes)| routes)
+                    .map(|(_, _, routes, _)| routes)
                     .unwrap_or(&static_routes)
                     .configure(&mut new_node_gateway_config);
                 let (new_node_gateway_config_id, new_node_gateway_config_str) =
@@ -1877,31 +1901,25 @@ async fn node_daemon_main_loop(
                     node_gateway_config_id = None;
                 }
 
-                if let Some((gateway_info, generation, next)) = pending_static_gateway_info {
-                    match keep_result.as_ref() {
-                        Ok(_) => {
-                            static_routes = next;
-                            publish_static_web_deployment_evidence(
-                                &gateway_info,
-                                &system_config_client,
-                                node_id,
-                                Some(generation.as_str()),
-                                None,
-                            )
-                            .await;
-                        }
-                        Err(err) => {
-                            let message = format!("cyfs-gateway reload failed: {err}");
-                            publish_static_web_deployment_evidence(
-                                &gateway_info,
-                                &system_config_client,
-                                node_id,
-                                None,
-                                Some(message.as_str()),
-                            )
-                            .await;
-                        }
+                if let Some((gateway_info, generation, next, failures)) =
+                    pending_static_gateway_info
+                {
+                    let reload_error = keep_result
+                        .as_ref()
+                        .err()
+                        .map(|err| format!("cyfs-gateway reload failed: {err}"));
+                    if reload_error.is_none() {
+                        static_routes = next;
                     }
+                    publish_static_web_deployment_evidence(
+                        &gateway_info,
+                        &system_config_client,
+                        node_host_name,
+                        &failures,
+                        reload_error.as_deref().map_or(Ok(generation.as_str()), Err),
+                        &static_routes,
+                    )
+                    .await;
                 }
                 if let Err(err) = keep_result.as_ref() {
                     error!("keep cyfs_gateway service failed! {}", err);
@@ -1917,13 +1935,15 @@ async fn node_daemon_main_loop(
                 }
             } else {
                 error!("load node gateway_cconfig from system_config failed!");
-                if let Some((gateway_info, _, _)) = pending_static_gateway_info.as_ref() {
+                if let Some((gateway_info, _, _, failures)) = pending_static_gateway_info.as_ref()
+                {
                     publish_static_web_deployment_evidence(
                         gateway_info,
                         &system_config_client,
-                        node_id,
-                        None,
-                        Some("load node gateway config failed"),
+                        node_host_name,
+                        failures,
+                        Err("load node gateway config failed"),
+                        &static_routes,
                     )
                     .await;
                 }
@@ -1986,15 +2006,12 @@ fn local_node_identity(path: &Path) -> std::result::Result<Option<LocalNodeIdent
 }
 
 async fn async_main(matches: ArgMatches) -> std::result::Result<(), String> {
-    let node_id = matches.get_one::<String>("id");
     let enable_active = matches.get_flag("enable_active");
     // BuckyOS Desktop Lite is a desktop product: its node runs as the
     // desktop user's node whatever the launcher passes (Node Executor in the
     // user's session, the owner's Agents opened on it).
     let is_desktop = matches.get_flag("desktop_daemon")
         || crate::product::installed().is_ok_and(|product| product.is_lite());
-    let default_node_id = "node".to_string();
-    let node_id = node_id.unwrap_or(&default_node_id);
 
     info!("node_daemon start...");
     #[cfg(target_os = "macos")]
@@ -2491,7 +2508,7 @@ async fn async_main(matches: ArgMatches) -> std::result::Result<(), String> {
         is_desktop,
     );
 
-    node_daemon_main_loop(node_id, &device_name, is_ood, is_desktop)
+    node_daemon_main_loop(&device_name, is_ood, is_desktop)
         .await
         .map_err(|err| {
             error!("node daemon main loop failed! {}", err);

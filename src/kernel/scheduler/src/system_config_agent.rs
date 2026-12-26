@@ -1606,8 +1606,8 @@ fn get_domain_hosting(
     Ok(Some(hosting))
 }
 
-/// Sections of `nodes/<id>/gateway_config` that follow the Zone's domain hosting.
-const DOMAIN_GATEWAY_SECTIONS: [&str; 3] = ["acme", "stacks", "self_cert_report"];
+/// Sections of `nodes/<id>/gateway_config` that follow the Zone's domain hosting and its static web Apps.
+const GATEWAY_CONFIG_SECTIONS: [&str; 4] = ["acme", "stacks", "self_cert_report", "servers"];
 
 fn build_domain_gateway_config(
     node_id: &str,
@@ -1699,8 +1699,8 @@ fn build_domain_gateway_config(
     Ok(config)
 }
 
-/// Nodes whose gateway_config no longer matches the Zone's domain hosting.
-fn nodes_with_stale_domain_config<'a>(
+/// Nodes whose gateway_config no longer matches the Zone's domain hosting or its static web Apps.
+fn nodes_with_stale_gateway_config<'a>(
     node_ids: impl Iterator<Item = &'a String>,
     input_system_config: &HashMap<String, String>,
 ) -> Result<HashSet<String>> {
@@ -1712,6 +1712,7 @@ fn nodes_with_stale_domain_config<'a>(
             return Ok(HashSet::new());
         }
     };
+    let web_app_servers = build_web_app_servers(input_system_config)?;
     let device_list = get_device_list(input_system_config)?;
     let mut stale = HashSet::new();
     for node_id in node_ids {
@@ -1721,10 +1722,15 @@ fn nodes_with_stale_domain_config<'a>(
         ) else {
             continue;
         };
-        let expected =
-            build_domain_gateway_config(node_id, &zone_config, hosting.as_ref(), Some(device_info))?;
+        let expected = build_node_gateway_config(
+            node_id,
+            &zone_config,
+            hosting.as_ref(),
+            Some(device_info),
+            &web_app_servers,
+        )?;
         let current: Value = serde_json::from_str(current).unwrap_or_default();
-        if DOMAIN_GATEWAY_SECTIONS
+        if GATEWAY_CONFIG_SECTIONS
             .iter()
             .any(|section| current.get(section) != expected.get(section))
         {
@@ -1732,6 +1738,20 @@ fn nodes_with_stale_domain_config<'a>(
         }
     }
     Ok(stale)
+}
+
+fn build_node_gateway_config(
+    node_id: &str,
+    zone_config: &ZoneDocument,
+    hosting: Option<&DomainHosting>,
+    device_info: Option<&DeviceInfo>,
+    web_app_servers: &HashMap<String, Value>,
+) -> Result<Value> {
+    let mut config = build_domain_gateway_config(node_id, zone_config, hosting, device_info)?;
+    if !web_app_servers.is_empty() {
+        config["servers"] = json!(web_app_servers);
+    }
+    Ok(config)
 }
 
 pub(crate) async fn update_node_gateway_config(
@@ -1751,20 +1771,13 @@ pub(crate) async fn update_node_gateway_config(
     let device_list = get_device_list(input_system_config)?;
 
     for node_id in need_update_gateway_node_list.iter() {
-        let mut node_gateway_json = build_domain_gateway_config(
+        let node_gateway_json = build_node_gateway_config(
             node_id,
             &zone_config,
             hosting.as_ref(),
             device_list.get(node_id),
+            &web_app_servers,
         )?;
-
-        if !web_app_servers.is_empty() {
-            node_gateway_json["servers"] = json!({});
-            for (server_name, server_config) in web_app_servers.iter() {
-                node_gateway_json["servers"][server_name] = server_config.clone();
-            }
-        }
-
         let node_gateway_config_str = serde_json::to_string_pretty(&node_gateway_json)?;
         let key = format!("nodes/{}/gateway_config", node_id);
         log_gateway_doc_write(input_system_config, node_id, &key, &node_gateway_config_str);
@@ -3105,7 +3118,7 @@ pub(crate) async fn build_schedule_plan(
     }
 
     if !is_boot {
-        need_update_gateway_node_list.extend(nodes_with_stale_domain_config(
+        need_update_gateway_node_list.extend(nodes_with_stale_gateway_config(
             scheduler_ctx.nodes.keys(),
             input_system_config,
         )?);

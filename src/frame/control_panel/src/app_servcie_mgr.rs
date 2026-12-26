@@ -8,7 +8,7 @@ use buckyos_api::{
     AppDeploymentStatus,
     AppDocState, AppDocStateRecord, AppInstallationStatusSnapshot, AppInstanceId,
     AppManagementOrigin, AppPreviousVersion, AppScheduledInstanceStatus, AppServiceSpec,
-    AvailabilityEffect, AvailabilityMatch, InstallPolicy, InstallRecord, InstallRecordState,
+    AvailabilityEffect, AvailabilityMatch, DeploymentIdentity, InstallPolicy, InstallRecord, InstallRecordState,
     ReadinessState,
     ResolvedAppInstallation, ServiceInstanceReportInfo, ServiceState,
     StaticWebDeploymentEvidence, SystemConfigClient, SystemConfigError,
@@ -100,16 +100,29 @@ async fn load_node_reports(
             }
         }
     }
+    Ok((reports, load_static_evidence(client, spec, false).await?))
+}
+
+/// `fresh` reads past the client's cache, which may hold a report for 10 seconds.
+async fn load_static_evidence(
+    client: &SystemConfigClient,
+    spec: &AppServiceSpec,
+    fresh: bool,
+) -> Result<Vec<StaticWebDeploymentEvidence>, RPCErrors> {
     let mut evidence = Vec::new();
     let static_root = format!("services/{}/static_evidence", spec.app_instance_id());
     for node_id in list_keys(client, &static_root).await? {
-        if let Ok(value) = client.get(&format!("{static_root}/{node_id}")).await {
+        let key = format!("{static_root}/{node_id}");
+        if fresh {
+            client.invalidate_cache(&key).await;
+        }
+        if let Ok(value) = client.get(&key).await {
             if let Ok(item) = serde_json::from_str::<StaticWebDeploymentEvidence>(&value.value) {
                 evidence.push(item);
             }
         }
     }
-    Ok((reports, evidence))
+    Ok(evidence)
 }
 
 pub(crate) fn app_should_run(spec: &AppServiceSpec) -> bool {
@@ -268,6 +281,49 @@ pub(crate) async fn app_deployment(
         spec,
         &scheduled_instances_of(&load_node_configs(&client).await?, spec),
         &reports,
+        &evidence,
+        buckyos_get_unix_timestamp(),
+    ))
+}
+
+/// Whether the Gateways already serve the installed deployment of a static web App. Every Gateway that still reports
+/// must have left the previous one; whether it is served here is what this node last reported, however old, because
+/// a Gateway keeps its files while its node is busy.
+pub(crate) fn static_web_serving(
+    desired: &DeploymentIdentity,
+    this_node: &str,
+    evidence: &[StaticWebDeploymentEvidence],
+    now: u64,
+) -> AppDeploymentState {
+    let switching = evidence.iter().any(|item| {
+        item.deployment != *desired && (item.node_id == this_node || item.expires_at > now)
+    });
+    match evidence.iter().find(|item| item.node_id == this_node) {
+        Some(item) if !switching && item.deployment_error.is_some() => {
+            AppDeploymentState::DeployFailed
+        }
+        Some(_) if !switching => AppDeploymentState::Running,
+        _ => AppDeploymentState::ConfigPublished,
+    }
+}
+
+pub(crate) async fn static_web_state(
+    spec: &AppServiceSpec,
+) -> Result<AppDeploymentState, RPCErrors> {
+    if !app_should_run(spec) {
+        return Ok(AppDeploymentState::Stopped);
+    }
+    let runtime = get_buckyos_api_runtime()?;
+    let this_node = runtime
+        .device_config
+        .as_ref()
+        .map(|device| device.name.as_str())
+        .ok_or_else(|| rpc_reason("this node has no device document"))?;
+    let client = ControlPanelServer::app_service_system_config_client().await?;
+    let evidence = load_static_evidence(&client, spec, true).await?;
+    Ok(static_web_serving(
+        &spec.deployment,
+        this_node,
         &evidence,
         buckyos_get_unix_timestamp(),
     ))

@@ -119,14 +119,14 @@ impl AppWebRoute {
         }
     }
 
-    /// The launch once the web service does not answer, from the deployment the nodes report. An instance on
-    /// another node cannot be asked from here, so its report of running is taken.
+    /// The launch when no port on this node answered for the App, from the deployment the nodes report. Files the
+    /// Gateway serves and an instance on another node cannot be asked, so the report of running is taken.
     fn waiting(self, state: AppDeploymentState) -> Option<AppLaunchResult> {
         match state {
             AppDeploymentState::DeployFailed
             | AppDeploymentState::StartFailed
             | AppDeploymentState::Stopped => Some(AppLaunchResult::NotRunning { state }),
-            AppDeploymentState::Running if self == Self::Remote => None,
+            AppDeploymentState::Running if matches!(self, Self::Gateway | Self::Remote) => None,
             _ => Some(AppLaunchResult::Starting),
         }
     }
@@ -451,9 +451,10 @@ impl ControlPanelServer {
         })
     }
 
-    /// Before any session is issued, the App's web service must answer: `None` once it does (the Gateway serves a
-    /// static App itself; a port on this node is asked over HTTP, as the Gateway will). Otherwise the launch waits
-    /// or fails on what the nodes report. A user who may not use the App learns nothing of its state.
+    /// Before any session is issued, the installed deployment must be served: `None` once it is (a static App when
+    /// the Gateway has switched to its files; a port on this node is asked over HTTP, as the Gateway will).
+    /// Otherwise the launch waits or fails on what the nodes report. A user who may not use the App learns nothing
+    /// of its state.
     async fn app_launch_wait(
         user_id: &str,
         app_instance_id: &AppInstanceId,
@@ -488,13 +489,19 @@ impl ControlPanelServer {
                 return Ok(Some(AppLaunchResult::Starting));
             }
         }
-        match route {
-            AppWebRoute::Gateway => return Ok(None),
-            AppWebRoute::Local(port) if Self::app_web_port_answers(port).await => return Ok(None),
-            _ => {}
+        if let AppWebRoute::Local(port) = route {
+            if Self::app_web_port_answers(port).await {
+                return Ok(None);
+            }
         }
-        let deployment = crate::app_servcie_mgr::app_deployment(&installation.spec).await?;
-        Ok(route.waiting(deployment.state))
+        let state = if route == AppWebRoute::Gateway {
+            crate::app_servcie_mgr::static_web_state(&installation.spec).await?
+        } else {
+            crate::app_servcie_mgr::app_deployment(&installation.spec)
+                .await?
+                .state
+        };
+        Ok(route.waiting(state))
     }
 
     /// Any HTTP answer counts, and so does a request the service took and is still working on: the Gateway waits for

@@ -375,13 +375,13 @@ async fn test_ensure_node_gateway_dir_pkgs_installed_accepts_exact_strict_pkg() 
     std::fs::create_dir_all(pkg_env_path.join("portal-web")).unwrap();
 
     let gateway_info = build_static_web_gateway_info("portal-web", meta_obj_id.as_str());
-    let (installed, result) =
+    let pkgs =
         ensure_node_gateway_dir_pkgs_installed_in_env(pkg_env_path.as_path(), &gateway_info)
             .await;
 
     cleanup_temp_pkg_env_path(&pkg_env_path);
-    result.unwrap();
-    assert!(!installed);
+    assert!(pkgs.failures.is_empty() && pkgs.roots.len() == 1);
+    assert!(!pkgs.installed_any);
 }
 
 #[tokio::test]
@@ -396,14 +396,14 @@ async fn test_ensure_node_gateway_dir_pkgs_installed_repairs_friendly_path_for_e
     std::fs::create_dir_all(&strict_dir).unwrap();
 
     let gateway_info = build_static_web_gateway_info("portal-web", meta_obj_id.as_str());
-    let (installed, result) =
+    let pkgs =
         ensure_node_gateway_dir_pkgs_installed_in_env(pkg_env_path.as_path(), &gateway_info)
             .await;
     let friendly_is_dir = pkg_env_path.join("portal-web").is_dir();
 
     cleanup_temp_pkg_env_path(&pkg_env_path);
-    result.unwrap();
-    assert!(installed);
+    assert!(pkgs.failures.is_empty() && pkgs.roots.len() == 1);
+    assert!(pkgs.installed_any);
     assert!(friendly_is_dir);
 }
 
@@ -417,20 +417,15 @@ async fn test_ensure_node_gateway_dir_pkgs_installed_does_not_accept_friendly_di
     std::fs::create_dir_all(&friendly_dir).unwrap();
 
     let gateway_info = build_static_web_gateway_info("portal-web", meta_obj_id.as_str());
-    let (installed, result) =
+    let pkgs =
         ensure_node_gateway_dir_pkgs_installed_in_env(pkg_env_path.as_path(), &gateway_info)
             .await;
 
     cleanup_temp_pkg_env_path(&pkg_env_path);
-    assert!(!installed);
-    let err = result.expect_err("friendly dir should not satisfy exact pkg objid");
-    match err {
-        NodeDaemonErrors::ReasonError(msg) => {
-            assert!(msg.contains("portal-web"));
-            assert!(msg.contains("after install failed") || msg.contains("install static web"));
-        }
-        other => panic!("unexpected error: {}", other),
-    }
+    assert!(!pkgs.installed_any && pkgs.roots.is_empty());
+    let (pkg_id, failure) = pkgs.failures.iter().next().unwrap();
+    assert!(pkg_id.contains("portal-web"));
+    assert!(failure.contains("after install failed") || failure.contains("install static web"));
 }
 
 fn static_web_release(bin: &Path, version: &str, hash: &str) -> (Value, PathBuf) {
@@ -477,8 +472,8 @@ async fn static_web_config(
     info: &mut Value,
     now: Instant,
 ) -> (StaticWebRoutes, Value) {
-    let (_, roots) = ensure_node_gateway_dir_pkgs_installed_in_env(bin, info).await;
-    let next = routes.prepare(info, &roots.unwrap(), now);
+    let pkgs = ensure_node_gateway_dir_pkgs_installed_in_env(bin, info).await;
+    let next = routes.prepare(info, &pkgs.roots, now);
     let mut config =
         json!({"servers": {"portal-web": {"type": "dir", "root_path": "../bin/portal-web/"}}});
     next.configure(&mut config);
@@ -681,6 +676,61 @@ async fn static_web_private_upgrade_retains_one_deployment_and_drops_collected_f
         previous = Some((hash, root));
         routes = next;
     }
+}
+
+#[tokio::test]
+async fn a_static_package_that_cannot_be_installed_only_holds_back_its_own_app() {
+    let temp = tempfile::tempdir().unwrap();
+    let bin = temp.path();
+    let now = Instant::now();
+    let (a, old) = static_web_release(bin, "1.0.0", "YBaQ49Va");
+    let (b, current) = static_web_release(bin, "1.1.0", "HSGSPBTM");
+    let with_other = |portal: &Value, other: &Value| {
+        let mut info = portal.clone();
+        let app = &mut info["app_info"]["other"];
+        *app = other["app_info"]["portal"].clone();
+        app["app_owner_user_id"] = json!("bob");
+        app["app_instance_id"] = json!("portal.alice.bns.did@bob");
+        info
+    };
+    let mut before = with_other(&a, &a);
+    let (served, _) = static_web_config(&StaticWebRoutes::default(), bin, &mut before, now).await;
+
+    let mut broken = b.clone();
+    broken["app_info"]["portal"]["dir_pkg_objid"] =
+        json!(ObjId::new_by_raw("pkg".to_string(), vec![7; 32]).to_string());
+    let mut info = with_other(&broken, &b);
+    let pkgs = ensure_node_gateway_dir_pkgs_installed_in_env(bin, &info).await;
+    assert_eq!((pkgs.roots.len(), pkgs.failures.len()), (1, 1));
+    let (next, config) = static_web_config(&served, bin, &mut info, now).await;
+    let app = |host: &str| info["app_info"][host].as_object().unwrap();
+    for (host, root) in [("portal", &old), ("other", &current)] {
+        let server = app(host)["static_server"].as_str().unwrap();
+        assert_eq!(config["servers"][server]["root_path"], json!(root), "{host}");
+    }
+
+    let outcome = |host: &str, gateway, served: &StaticWebRoutes| {
+        static_web_outcome(host, app(host), &pkgs.failures, gateway, served)
+    };
+    assert!(matches!(outcome("portal", Ok(()), &next), Some(Err(message)) if message.contains("portal-web")));
+    assert_eq!(outcome("other", Ok(()), &next), Some(Ok(())));
+    assert_eq!(
+        outcome("other", Err("reload failed"), &served),
+        Some(Err("reload failed".to_string()))
+    );
+    assert_eq!(outcome("other", Err("reload failed"), &next), None);
+
+    let mut private = info.clone();
+    private["app_info"]["portal"]["access_mode"] = json!("private");
+    static_web_config(&next, bin, &mut private, now).await;
+    assert!(private["app_info"]["portal"].get("static_server").is_none());
+
+    let mut repaired = with_other(&b, &b);
+    static_web_config(&next, bin, &mut repaired, now).await;
+    assert_eq!(
+        repaired["app_info"]["portal"]["previous_static"]["paths"]["/assets/index-YBaQ49Va.js"],
+        true
+    );
 }
 
 #[test]

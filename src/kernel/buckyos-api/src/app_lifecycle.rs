@@ -240,11 +240,16 @@ fn static_web_node(
 pub fn aggregate_deployment(inputs: &AppDeploymentInputs<'_>) -> AppDeploymentStatus {
     let static_web = inputs.app_type == AppType::Web;
     let nodes: Vec<AppDeploymentNodeStatus> = if static_web {
-        inputs
+        let mut nodes: Vec<_> = inputs
             .static_evidence
             .iter()
             .map(|evidence| static_web_node(evidence, inputs))
-            .collect()
+            .collect();
+        // Evidence is never removed: a node that no longer reports only counts when none does.
+        if nodes.iter().any(|node| node.report != AppNodeReportState::Stale) {
+            nodes.retain(|node| node.report != AppNodeReportState::Stale);
+        }
+        nodes
     } else {
         let mut node_ids: BTreeMap<&str, ()> = BTreeMap::new();
         for entry in inputs.scheduled {
@@ -737,6 +742,13 @@ mod tests {
         let running = inputs(&[evidence(identity(2), 950)]);
         assert_eq!(running.state, AppDeploymentState::Running);
         assert!(running.config_published && running.deployed && running.healthy);
+
+        let mut gone = evidence(identity(1), 950);
+        gone.node_id = "node".to_string();
+        gone.expires_at = now;
+        assert_eq!(inputs(&[gone.clone()]).state, AppDeploymentState::Unknown);
+        let running = inputs(&[gone, evidence(identity(2), 950)]);
+        assert!(running.deployed && running.nodes.len() == 1);
     }
 
     #[test]
