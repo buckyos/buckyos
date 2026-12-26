@@ -5,7 +5,7 @@
 
 import type { Page } from '@playwright/test'
 import { MOCK_DESKTOP_FOLDER_KEY, openFromAllApps } from '../e2e/fixtures/desktop'
-import { asUser, closePermissions, closeWorkspace, expect, hooks, mainMenu, openCanvas, openPermissions, openWorkspacePage, setCanvasMode, showAllWorkspaces, test, wishCard, workspaceWindow, workspaceOrigin, workspacePage, type Api } from './fixtures'
+import { asUser, blockCenter, closePermissions, closeWorkspace, expect, hooks, mainMenu, openCanvas, openPermissions, openWorkspacePage, setCanvasMode, showAllWorkspaces, test, wishCard, workspaceWindow, workspaceOrigin, workspacePage, type Api } from './fixtures'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- RPC results
 type Json = any
@@ -281,6 +281,28 @@ test('UI-P05 insertion: one-shot placement (Esc writes nothing), the main menu, 
   await expect(page.getByTestId('aiws-catalog-insert')).toBeDisabled()
   await expect(page.getByTestId('aiws-catalog-missing')).toContainText('先选择要显示的数据')
   await page.keyboard.press('Escape')
+})
+
+test('UI-P05 right-click cancels placement on blank space or a Block without opening a menu or selecting it', async ({ page, api }) => {
+  const ws = await api.demo(ALICE, 'quarterly', `place-cancel ${Date.now()}`)
+  await openCanvas(page, ALICE, ws.workspace_id)
+  const head = await api.headSeq(ALICE, ws.workspace_id)
+  const blank = await screenOf(page, { x: 600, y: 750 })
+  const block = await blockCenter(page, 'blk-kpi')
+  for (const { x, y } of [blank, block]) {
+    await page.getByTestId('aiws-tool-insert-richtext').click()
+    await page.mouse.move(x, y)
+    await expect(page.getByTestId('aiws-place-ghost')).toBeVisible()
+    await page.mouse.click(x, y, { button: 'right' })
+    await expect(page.getByTestId('aiws-canvas')).toHaveAttribute('data-tool', 'select')
+    await expect(page.getByTestId('aiws-place-ghost')).toHaveCount(0)
+    await expect(page.getByTestId('aiws-context-menu')).toHaveCount(0)
+    await expect(page.getByTestId('aiws-selection-blk-kpi')).toHaveCount(0)
+  }
+  await page.mouse.click(block.x, block.y, { button: 'right' })
+  await expect(page.getByTestId('aiws-context-menu')).toBeVisible()
+  await expect(page.getByTestId('aiws-selection-blk-kpi')).toBeVisible()
+  expect(await api.headSeq(ALICE, ws.workspace_id)).toBe(head)
 })
 
 test('UI-P06 hand tool and space pan, zoom from the presenter toolbar and the main menu; the viewport never writes the document', async ({ page, api }) => {
