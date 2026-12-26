@@ -15,7 +15,7 @@
 3. **结果归一（Result Normalization）**：
 
    * 对不同 Provider 的输出做最小必要的结构归一（文本 / JSON / artifact 引用 / usage & cost 等）
-   * 对敏感内容做日志与观测层面的最小泄露原则（不落 prompt、原始资源字节等）
+   * 区分含隐私信息的 `INFO` 诊断日志和禁止记录隐私信息的 `WARN` 生产常驻日志（见 §9）
 
 > 边界声明
 >
@@ -78,7 +78,7 @@ AICC 内部逻辑可以抽象为 8 个核心子系统（这里按职责描述，
 8. **Security & Observability（安全与可观测）**
 
    * 多租户隔离：路由、限流/预算（若启用）、资源权限、任务可见性
-   * 观测：指标、追踪、错误码；严格限制敏感字段进入日志/metrics
+   * 按日志级别控制记录内容，指标和追踪不得包含隐私信息
 
 ---
 
@@ -197,15 +197,16 @@ pub enum ResourceRef {
 AICC 侧的硬性原则：
 
 * 输入 base64 必须强限制大小、mime 白名单
-* 任何日志/metrics/tracing 不记录原始 base64 或资源原文
+* 生产常驻日志、指标和追踪不得记录原始 Base64 或资源原文。`INFO` 诊断日志可能包含请求中已内联的资源，按 §9 处理
 * Provider 响应中的内联二进制只允许存在于 Adapter 解码阶段；进入执行结果、Task Final event 或持久化 ProviderState 前必须物化为 `NamedObject`
 * ProviderState 的保存目标是协议语义可逆，不是逐字节复制原始 JSON；其中的二进制字段必须改写为 `ResourceRef`，同协议回放时再从对象恢复 provider-native base64/bytes
 * 物化后的公开结果优先使用 `NamedObject`；只有已登记来源、生命周期和访问策略且当前不需要下载内容的 Provider URL 才可保留，不得保留 `ResourceRef::Base64`、裸 base64 或 data URL
 * singular/array 数量、URL、Base64、MIME 和 NamedObject 必须经过公共 ResourceRef 校验层
 * TaskMgr 结果在计费和暂存前必须按实际 `runner_complete` 包装序列化并检查 kRPC body 上限；recovery 对历史暂存结果执行同一检查
 * AICC 自己的 kRPC 请求体上限是 32 MiB（`AICC_MAX_RPC_BODY_SIZE`，不用共享的 1 MiB 缺省），长上下文或内联媒体不应先被 AICC 拒绝；结果仍受 TaskMgr 的 1 MiB 约束
-* TaskMgr 任务 input 不无条件存整份请求：序列化 ≤ 256 KiB 原样写 `input.request.request`，超过只写 `input.request.request_summary`（字节数、指纹、消息按 role 计数、工具名、标量参数）；完整上下文在调用方的 run，经 `trace_id` 找到
-* `aicc.llm.input` 在 INFO 级记录整份 LLM 请求（含 `request_bytes`），这是有意为之：每个 token 都付了费，开发环境以 INFO 跑，正式环境以 WARN 跑
+* 对含 Base64 或 URL 资源的请求，以及显式指定 `task_options.omit_input: true` 的请求，AICC 在创建 TaskMgr 任务前就省略请求原文。`input.request.request_summary` 只含 `reason: "sensitive"`、字节数和请求指纹。应用可以通过 `route.resolve` 返回的 `supports_task_input_omission` 预检支持情况
+* 其余请求沿用大小限制。序列化 ≤ 256 KiB 的普通请求原样写入 `input.request.request`，更大的只写统计摘要。个人音色的旁白继续单独隐藏
+* 日志级别不控制 TaskMgr 的任务输入快照。切换到 `WARN` 不会改变上述存储规则
 
 ---
 
@@ -455,8 +456,8 @@ AICC 的隔离点应覆盖：
 
 4. **敏感信息最小暴露**
 
-   * logs/metrics/tracing：只记录 task_id、tenant_id、instance_id、错误码、耗时等
-   * 严禁记录：prompt 原文、资源原文/base64、生成物字节
+   * 生产常驻日志、指标、追踪和审计记录只保留必要的非隐私字段，如任务关联标识、错误码和耗时。
+   * 密钥、访问令牌等认证凭据不得写入任何级别的日志。诊断日志中的用户内容按隐私数据处理。
 
 ---
 
@@ -471,9 +472,10 @@ AICC 的隔离点应覆盖：
 * **延迟**
 
   * 路由耗时、启动耗时、短任务总耗时
-* **日志**
+* **日志级别与隐私**
 
-  * 只打结构化字段：`task_id / tenant_id / instance_id / capability / alias / status / error_code`
+  * **`INFO` 用于诊断，含隐私信息。** 为了复查模型调用和核对 token 用量，`aicc.llm.input` 记录完整 LLM 请求及 `request_bytes`，`aicc.llm.output` 记录模型响应。这些日志可能包含提示词、可还原的内联图片和生成内容。仅在开发或排障时开启，限制原始日志的访问，分享前先脱敏。
+  * **生产环境应常驻 `WARN`，严禁记录隐私信息。** 这个配置会同时记录 `WARN` 和 `ERROR`。两级都只允许记录必要的非隐私字段，如 `task_id`、`status`、`error_code` 和耗时。`aicc.llm.error` 的错误字段仅包含错误码和可重试标志，禁止直接记录可能回显用户内容的上游错误正文、请求参数或带凭据的 URL。
 
 ---
 
@@ -495,7 +497,7 @@ AICC 的隔离点应覆盖：
 2. **不自动换模型或 Provider**：只执行用途手工设置的“不可用时”策略，每次请求最多一次，且只在启动失败时；一旦返回 `Started`，立刻停止，避免重复提交。
 3. **alias 映射要可观测**：alias 未映射是高频运维问题，必须清晰报错与打点。
 4. **Registry 快照化**：路由时用快照，避免实例热更新造成路由过程不一致。
-5. **资源处理安全第一**：base64 严控、绝不落日志；资源权限校验必须绑定租户 ctx。
+5. **资源处理安全第一**：严格限制 Base64 输入，禁止将资源内容写入生产常驻日志。资源权限校验必须绑定租户 ctx。
 6. **多租户配置覆盖要有优先级规则**：global → tenant →（可选）app/user，避免策略“叠加失控”。
 
 ---

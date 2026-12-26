@@ -129,6 +129,9 @@ typed request 共同字段：
 | `execution_mode` | `immediate`（默认）或 `stream`；以所选 operation 支持为准 |
 | `idempotency_key` | 建议对有副作用/计费的请求设置；相同 key 必须对应相同请求体 |
 | `task_options.parent_id` | 可选父任务 |
+| `task_options.omit_input` | 可选布尔值。设为 `true` 时，Task Manager 的请求快照只保留省略原因、字节数与指纹。含 Base64 或 URL 资源时自动生效 |
+
+若应用必须省略任务输入，应先在不带敏感内容的 `route.resolve` 响应中确认 `supports_task_input_omission` 为 `true`，再在实际请求中指定该选项。该选项不影响业务结果或 `INFO` 诊断日志。
 
 Helper 与 `route.resolve` 另接受 `logical_model`、`requirements`、`disable`、`policy` 和可选
 `route_group`（调用者自己的一个路由策略组 ID，通常由 lib_opendan 按会话绑定传入）。不存在或不属于调用者的组当作没传，不报错，响应的 `route_trace.route_group_ignored = true`，两种情况不作区分；组是否生效看 `route_trace.usecase_layer` 是否为 `route_group`，组里没给这个用途设模型时由下层决定（[aicc_api设计.md §3.7](aicc_api设计.md#37-route-trace)）。需要组必须生效的调用方，先用 `route.resolve`（不推理、不计费）检查这两个字段再调用。请求字段默认拒绝未知字段，调用方应尽早发现拼写错误；已删除的 `session_overlay`、`allow_fallback`、`runtime_failover` 会被拒绝。响应相反：`route_trace` 会增加字段，解析时忽略不认识的字段。

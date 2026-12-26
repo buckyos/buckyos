@@ -607,7 +607,19 @@ key 为 `<app>/<对象 id 前 16 位>/<name>`，`<app>` 是调用的业务 App�
 
 物化后执行两道公共门禁：第一道验证本次被物化的 payload 没有以其它字符串副本残留；第二道按 `runner_complete` 的实际 `{ result: { output } }` 包装计算 JSON 大小，必须低于 kRPC 1 MiB 上限并保留 64 KiB envelope 余量。大小门禁位于 usage/billing 和 staging 之前，并在 staged result recovery/commit 时重复执行。超限属于明确的任务失败，不能让任务停留在 Accepted/running；错误 `details` 带 `serialized_bytes`、`max_bytes`、`finish_reason`、`output_tokens`。新得到的 LLM 结果超限标 `retriable`：它只是一次采样（例如失控的重复生成），调用方重发通常就能得到正常结果；其它能力的结果和 recovery 时的暂存结果再做一次也一样大，不可重试。
 
-这里的 1 MiB 是 **TaskMgr** 的 kRPC 上限。AICC 服务自己接收请求的上限是 32 MiB（`AICC_MAX_RPC_BODY_SIZE`），超过仍返回 `413 Payload Too Large`。请求侧随之约定：AICC 建任务时，序列化 ≤ 256 KiB 的 canonical 请求原样写进 `input.request.request`；更大的只写 `input.request.request_summary`（`bytes`、`fingerprint`、`messages.count/by_role`、`tools` 名、标量 `params`、`provider_state_bytes`（消息内容块里 `provider_state` 的序列化字节数，没有时为 0）），不存原文，`trace_id` 指向调用方保有完整上下文的 run。两种形态对同一请求都是确定性的，TaskMgr 的 `input_digest` 幂等重放与 AICC 的 `body_fingerprint` 保持一致。
+这里的 1 MiB 是 **TaskMgr** 的 kRPC 上限。AICC 服务自己接收请求的上限是 32 MiB（`AICC_MAX_RPC_BODY_SIZE`），超过仍返回 `413 Payload Too Large`。
+
+AICC 在创建 TaskMgr 任务前，按以下顺序决定输入快照的内容。
+
+1. typed inference 和 Helper 都接受可选布尔值 `task_options.omit_input`。设为 `true`，或规范请求中包含 `ResourceRef::Base64`、`ResourceRef::Url` 时，无论大小都省略 `input.request.request`。`input.request.request_summary` 仅包含 `reason: "sensitive"`、`bytes` 和 `fingerprint`。显式传 `false` 不能取消资源保护。任务仍保留租户和 `trace_id` 等关联信息，调用方不应把隐私内容放在标识中。
+2. 使用个人音色时，摘要隐去旁白。
+3. 其余规范请求序列化后 ≤ 256 KiB 时原样写入 `input.request.request`。超过该值时只写统计摘要，包含 `bytes`、`fingerprint`、`messages.count/by_role`、工具名、标量 `params` 和 `provider_state_bytes`。
+
+要求省略输入的应用应先发不含用户内容的 `route.resolve`，仅在响应中 `supports_task_input_omission` 为 `true` 时发送带 `task_options.omit_input: true` 的推理请求。缺失或为 `false` 时停止提交。AICC 仍以原始规范请求计算幂等指纹。同一请求的快照确定，改变省略选项后应使用新幂等键。
+
+第 1 类任务向 TaskMgr 报告失败时只传错误码和可重试标志。进度保留状态，流式增量只投影已识别的文本与索引，不转发原始事件、工具参数或中间媒体。应用仍能获取完整的最终业务结果和用量。该约定不清理历史任务，也不控制 `INFO` 诊断日志、AICC 自身的执行与恢复记录或第三方 Provider 的数据留存。
+
+跨 Zone 使用另一个 AICC 作为 Provider 时，合同版本 3 开始支持转发 `task_options.omit_input: true`。预检会检查选定上游的合同版本，编码实际请求时再次检查。版本未知或过旧时，不向该上游发送显式要求省略输入的请求。父任务 ID 只在本地使用。
 
 当 `obj_id` 指向 FileObject 时，AICC 从 FileObject meta 获取资源属性：
 

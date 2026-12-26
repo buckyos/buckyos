@@ -1260,6 +1260,7 @@
   "aiCenter.playground.subtitle": "اختر نوع API ونموذجًا دقيقًا لاختبار مقدم الخدمة ، ثم فحص الاستجابة الكاملة.",
   "aiCenter.playground.taskRequest": "طلب AICC JSON",
   "aiCenter.playground.taskRequestHint": "مع هذا JSON في مركز \"الآي\" للـ\"بلايند باور\" لإستعادة الطلب.",
+  "aiCenter.playground.taskRequestSensitive": "لحماية الخصوصية، حفظ مدير المهام ملخصًا فقط لهذا الطلب. لا يمكن نسخ المدخلات الأصلية إلى Playground.",
   "aiCenter.playground.taskRequestSummary": "AICC طلب ملخص",
   "aiCenter.playground.taskRequestTooLarge": "كان الطلب كبيرًا جدًا ({{size}}) للحفاظ على حرفيًا ، لذلك تم تخزين هذا الملخص فقط ولا يمكن نسخه إلى Playground. السياق الكامل في تشغيل المتصل (trace_id {{traceId}}).",
   "aiCenter.playground.title": "ساحة التجربة",

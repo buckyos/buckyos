@@ -108,7 +108,7 @@ use crate::execution::{
     NativeTaskResumeDescriptor, NativeTaskUrlFallback, NativeTaskUrlFallbackTarget,
     PinnedProviderTask, ProviderExecution, ProviderExecutionPort, ProviderStartFailure,
     ResumeCredential, ResumeCredentialKind, TaskBinding, TaskManagerPort, TaskRequestView,
-    TaskSpec, task_request_view,
+    TaskSpec,
 };
 use crate::health::{HealthFailureKind, ModelHealthRegistry};
 #[cfg(test)]

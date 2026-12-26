@@ -369,6 +369,7 @@ impl InferencePort for FakeInference {
             disabled_capabilities: Vec::new(),
             input_limits: Default::default(),
             input_mime_types: Default::default(),
+            supports_task_input_omission: true,
             route_trace: RouteTrace {
                 final_model: Some("model-a@primary".to_string()),
                 ..RouteTrace::default()
@@ -630,6 +631,7 @@ async fn route_helper_and_typed_handlers_use_inference_port() {
         .await
         .unwrap();
     assert_eq!(route.selected_exact_model, "model-a@primary");
+    assert!(route.supports_task_input_omission);
 
     let mut chat_request = LlmChatInvokeRequest::new("model-a@primary", Vec::new());
     chat_request.trace_id = Some("trace-chat".to_string());
@@ -3344,7 +3346,7 @@ async fn rule_preview_requires_settings_write_permission() {
 
 mod body_limit {
     use super::*;
-    use crate::execution::canonical_body_fingerprint;
+    use crate::execution::{canonical_body_fingerprint, task_request_view};
 
     fn body(bytes: impl Into<Bytes>) -> BoxBody<Bytes, ServerError> {
         BoxBody::new(http_body_util::Full::new(bytes.into()).map_err(|never| match never {}))
@@ -3405,6 +3407,76 @@ mod body_limit {
         assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
         assert_eq!(bytes, Bytes::from("Payload Too Large"));
         assert!(fixture.inference.calls.lock().await.is_empty());
+    }
+
+    fn assert_sensitive_task_input(method: &str, params: Value) {
+        let call = AiccCall::from_method_and_params(method, params).unwrap();
+        let body = call.to_params().unwrap();
+        let fingerprint = canonical_body_fingerprint(&body).unwrap();
+        let view = task_request_view(body.clone(), &fingerprint);
+        assert_eq!(view, task_request_view(body.clone(), &fingerprint));
+        let input = ports::task_input_json("tenant-a", Some("trace-9"), view);
+        assert_eq!(
+            input,
+            json!({"request": {
+                "version": 1, "tenant_id": "tenant-a", "trace_id": "trace-9",
+                "request_summary": {
+                    "reason": "sensitive", "bytes": serde_json::to_vec(&body).unwrap().len(),
+                    "fingerprint": fingerprint,
+                }
+            }})
+        );
+        let task: buckyos_api::AiccComputeTaskData = serde_json::from_value(input).unwrap();
+        assert!(task.request.request.is_none());
+        assert!(task.request.request_summary.is_some());
+    }
+
+    #[test]
+    fn sensitive_task_input_omits_media_and_all_other_parameters_at_any_size() {
+        use buckyos_api::ai_methods;
+        for (mime, data) in [
+            ("image/jpeg", "/9j/2Q==".to_owned()),
+            ("image/png", "iVBORw0KGgo=".to_owned()),
+            ("image/png", "QUJD".repeat(70 * 1024)),
+        ] {
+            let image = json!({"kind": "base64", "mime": mime, "data_base64": data});
+            assert_sensitive_task_input(
+                ai_methods::HELPER_LLM_CHAT,
+                json!({
+                    "logical_model": "llm.vision",
+                    "task_options": {"omit_input": false},
+                    "messages": [{"role": "user", "content": [
+                        {"type": "text", "text": "private prompt"},
+                        {"type": "image", "source": image}
+                    ]}]
+                }),
+            );
+            assert_sensitive_task_input(
+                ai_methods::VISION_CAPTION,
+                json!({
+                    "exact_model": "model-a@primary", "image": image, "style": "private style"
+                }),
+            );
+        }
+        assert_sensitive_task_input(
+            ai_methods::VISION_CAPTION,
+            json!({
+                "exact_model": "model-a@primary",
+                "image": {"kind": "url", "url": "https://example.invalid/image?sig=private"}
+            }),
+        );
+    }
+
+    #[test]
+    fn task_input_omission_is_explicit_for_text_and_strictly_typed() {
+        let method = buckyos_api::ai_methods::HELPER_TEXT_TO_IMAGE;
+        let mut params = json!({
+            "logical_model": "image.generate", "prompt": "private prompt",
+            "task_options": {"parent_id": "task-1", "omit_input": true}
+        });
+        assert_sensitive_task_input(method, params.clone());
+        params["task_options"]["omit_input"] = json!("true");
+        assert!(AiccCall::from_method_and_params(method, params).is_err());
     }
 
     #[test]
@@ -4227,6 +4299,7 @@ fn video_record(user_id: &str, method: &str, state: crate::execution::ExecutionS
         principal: None,
         request_model: "sora-2@openai-main".into(),
         body_fingerprint: "fingerprint".into(),
+        omit_task_input: false,
         task_id: "task-v1".into(),
         event_ref: "event-1".into(),
         state,

@@ -78,6 +78,8 @@ Indexes：
 - `idx_aicc_execution_record_state(state, created_at_ms)`：启动时查找未终结任务。
 - `idx_aicc_execution_record_expiry(expires_at_ms)`：过期清理。
 
+`record_json.omit_task_input` 为可选布尔值，历史记录缺失时按 `false` 读取。设为 `true` 时，进程重启后仍按省略输入的规则向 TaskMgr 报告进度和失败。该标志不改变 AICC 自身的原生任务恢复数据。
+
 Constraints：同一主键不同 fingerprint 必须返回 idempotency conflict；恢复只使用已持久的 Provider/Adapter/runtime generation/credential reference，不改用当前路由。binding 固定受理时的 `origin_provider` 和 `origin_model`，恢复不查当前库存：模型下架（Model Driver exclude 或删除）只拦新请求，上游已受理的原生任务按受理时的上下文做完 status、result、cancel 和同一调用内的 URL fallback 重提。只有 Provider 实例被删除，或凭据引用、指纹、类型和受理时不一致、凭据解析失败时，旧任务才失败，错误信息分别写明原因（`provider_error`，不可重试）。
 
 ### 4.2 Table: `aicc_route_trace_event`

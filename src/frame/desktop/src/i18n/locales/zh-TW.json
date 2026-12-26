@@ -1260,6 +1260,7 @@
   "aiCenter.playground.subtitle": "選擇 API 型別和精確模型，測試 Provider 並檢查完整呼叫結果。",
   "aiCenter.playground.taskRequest": "AICC 請求 JSON",
   "aiCenter.playground.taskRequestHint": "將此 JSON 貼上到 AI Center → Playground → 高階模式，可提取引數重新呼叫。",
+  "aiCenter.playground.taskRequestSensitive": "為保護隱私，工作管理員只儲存了請求摘要，無法將原始輸入複製到 Playground。",
   "aiCenter.playground.taskRequestSummary": "AICC 請求摘要",
   "aiCenter.playground.taskRequestTooLarge": "請求過大（{{size}}），未儲存原文，只保留此摘要，無法複製到 Playground；完整上下文在呼叫方的 run（trace_id {{traceId}}）。",
   "aiCenter.playground.title": "測試環境",

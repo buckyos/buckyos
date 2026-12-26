@@ -1922,6 +1922,9 @@ fn resource_ref_mime(source: &ResourceRef) -> Option<String> {
 pub struct AiTaskOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<String>,
+    /// Keep the request body out of Task Manager. Does not control INFO logs or results.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub omit_input: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -2019,6 +2022,9 @@ pub struct RouteResolveResponse {
     /// `audio`, `video`, `document`); a kind not listed takes any of its kind.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub input_mime_types: BTreeMap<String, Vec<String>>,
+    /// The service honors `task_options.omit_input`. Older services omit this field.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub supports_task_input_omission: bool,
     #[serde(default, skip_serializing_if = "is_default")]
     pub route_trace: RouteTrace,
     pub inventory_revision: String,

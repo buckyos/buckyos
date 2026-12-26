@@ -1,0 +1,14 @@
+{
+  "method": "chat.completions.create",
+  "params": {
+    "aicc_contract_version": 3,
+    "exact_model": "gpt-test@openai-main",
+    "execution_mode": "immediate",
+    "idempotency_key": "aicc-task-1:0",
+    "messages": [
+      {"role": "user", "content": [{"type": "text", "text": "hello"}]}
+    ],
+    "task_options": {"omit_input": true}
+  },
+  "sys": [0, "<api token>"]
+}

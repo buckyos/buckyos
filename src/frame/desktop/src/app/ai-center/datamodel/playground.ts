@@ -137,8 +137,19 @@ export function importRequest(source: string, selectedApi: ApiType): { api: ApiT
   }
   if (typeof value.exact_model !== 'string' || !value.exact_model.includes('@')) throw new Error('invalidImport')
   const params = structuredClone(value)
-  const removed = ['idempotency_key', 'trace_id', 'task_options'].filter((key) => key in params)
+  const removed = ['idempotency_key', 'trace_id'].filter((key) => key in params)
   for (const key of [...removed, 'api_type']) delete params[key]
+  if ('task_options' in params) {
+    const options = record(params.task_options)
+    if ('omit_input' in options && typeof options.omit_input !== 'boolean') throw new Error('invalidImport')
+    if (options.omit_input === true) {
+      params.task_options = { omit_input: true }
+      for (const key of Object.keys(options)) if (key !== 'omit_input') removed.push(`task_options.${key}`)
+    } else {
+      delete params.task_options
+      removed.push('task_options')
+    }
+  }
   return { api, params, removed }
 }
 

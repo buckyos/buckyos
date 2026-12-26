@@ -877,6 +877,7 @@ fn execution_record(task_id: &str, key: &str) -> ExecutionRecord {
         principal: None,
         request_model: "llm.chat".into(),
         body_fingerprint: format!("fingerprint-{task_id}"),
+        omit_task_input: false,
         task_id: task_id.into(),
         event_ref: format!("event-{task_id}"),
         state: ExecutionState::Submitted,
@@ -1013,7 +1014,15 @@ async fn execution_store_persists_claim_binding_and_terminal_cas() {
         .await
         .unwrap();
 
-    let running = execution_record("task-running", "key-running");
+    let mut running = execution_record("task-running", "key-running");
+    let legacy = serde_json::to_value(&running).unwrap();
+    assert!(legacy.get("omit_task_input").is_none());
+    assert!(
+        !serde_json::from_value::<ExecutionRecord>(legacy)
+            .unwrap()
+            .omit_task_input
+    );
+    running.omit_task_input = true;
     assert!(matches!(
         db.claim(running.clone()).await.unwrap(),
         IdempotencyClaim::Created(_)
@@ -1042,6 +1051,7 @@ async fn execution_store_persists_claim_binding_and_terminal_cas() {
         .await
         .unwrap();
     let restored = db.get_task(&running.task_id).await.unwrap().unwrap();
+    assert!(restored.omit_task_input);
     assert_eq!(restored.state, ExecutionState::Running);
     assert_eq!(restored.binding, Some(provider_binding()));
     let restored_binding = restored.binding.as_ref().unwrap();

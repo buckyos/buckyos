@@ -1260,6 +1260,7 @@
   "aiCenter.playground.subtitle": "Выберите тип API и точную модель для тестирования провайдера, затем проверьте полный ответ.",
   "aiCenter.playground.taskRequest": "JSON-запрос AICC",
   "aiCenter.playground.taskRequestHint": "Вставьте этот JSON в AI Center → Playground → Advanced mode, чтобы воспроизвести запрос.",
+  "aiCenter.playground.taskRequestSensitive": "Для защиты конфиденциальности диспетчер задач сохранил только сводку запроса. Исходные данные нельзя скопировать в Playground.",
   "aiCenter.playground.taskRequestSummary": "AICC запросить резюме",
   "aiCenter.playground.taskRequestTooLarge": "Запрос был слишком большим ({{size}}) для сохранения в исчерпывающем виде, поэтому сохранен только краткий описание. Полный контекст хранится в данных вызова (trace_id {{traceId}}).",
   "aiCenter.playground.title": "Песочница",

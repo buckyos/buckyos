@@ -1260,6 +1260,7 @@
   "aiCenter.playground.subtitle": "選ぶ API プロバイダーをテストするために、型と正確なモデルを入力し、完全な応答を検査します。",
   "aiCenter.playground.taskRequest": "AICCリクエストJSON",
   "aiCenter.playground.taskRequestHint": "ペースト JSON リクエストを再現するAIセンター→プレイグラウンド→アドバンストモードへ。",
+  "aiCenter.playground.taskRequestSensitive": "プライバシー保護のため、タスクマネージャーにはリクエストの概要のみが保存されています。元の入力を Playground にコピーすることはできません。",
   "aiCenter.playground.taskRequestSummary": "AICC リクエストサマリー",
   "aiCenter.playground.taskRequestTooLarge": "要求は大きすぎて ({{size}}) 文字通りに保存できませんでした。この要約のみを保存し、Playground にコピーできません。全てのコンテキストは呼び出し者のラン (trace_id {{traceId}}) にあります。",
   "aiCenter.playground.title": "プレイグラウンド",

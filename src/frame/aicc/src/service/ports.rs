@@ -317,6 +317,13 @@ pub(crate) fn task_input_json(
     match view {
         TaskRequestView::Inline(body) => request["request"] = body,
         TaskRequestView::Summary(summary) => request["request_summary"] = summary,
+        TaskRequestView::Sensitive { bytes, fingerprint } => {
+            request["request_summary"] = json!({
+                "reason": "sensitive",
+                "bytes": bytes,
+                "fingerprint": fingerprint,
+            });
+        }
     }
     json!({ "request": request })
 }
@@ -338,11 +345,7 @@ impl TaskManagerPort for TaskManagerExecutionPort {
                 name: format!("AICC {}", spec.method),
                 schema_id: AICC_COMPUTE_TASK_SCHEMA_ID.to_string(),
                 schema_version: None,
-                input: task_input_json(
-                    &spec.tenant_id,
-                    spec.trace_id.as_deref(),
-                    task_request_view(spec.input, &spec.body_fingerprint),
-                ),
+                input: task_input_json(&spec.tenant_id, spec.trace_id.as_deref(), spec.input),
                 creator: spec.creator,
                 runner_app_instance_id: None,
                 parent_id: spec.parent_id,

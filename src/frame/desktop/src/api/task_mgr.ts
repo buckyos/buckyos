@@ -122,12 +122,7 @@ export interface Task {
   schemaType: string | null
   payload: Record<string, unknown>
   aiccRequest?: { method: string; params: Record<string, unknown> }
-  /**
-   * Present instead of `aiccRequest` when AICC did not store the request
-   * verbatim (over its 256 KiB inline limit): size, fingerprint, message and
-   * tool counts, scalar params. The full context is in the caller's run,
-   * reachable through `traceId`.
-   */
+  /** Sensitive or oversized requests have a summary instead of a copyable input. */
   aiccRequestSummary?: AiccRequestSummary
   children: Task[]
   /**
@@ -243,24 +238,28 @@ export interface TaskCenterModel {
 // only owns the projection from the 2.0 protocol onto the Task Center's view
 // model (coarse status, task type/source buckets, schedule payload).
 
-export interface AiccRequestSummary {
+export type AiccRequestSummary = {
   method: string
   bytes: number
   fingerprint: string | null
+} & ({ reason: 'sensitive' } | {
+  reason?: undefined
   messages: { count: number; byRole: Record<string, number> }
   tools: string[]
   params: Record<string, unknown>
   providerStateBytes: number | null
   traceId: string | null
-}
+})
 
 /** `aiccRequest` or `aiccRequestSummary` of an `aicc.compute/v1` task, from its immutable input. */
 function aiccRequestFields(summary: TaskSummary, detail: TaskMgrTask): Pick<Task, 'aiccRequest' | 'aiccRequestSummary'> {
   const method = summary.name.replace(/^AICC /, '')
   const request = asRecord(asRecord(detail.input).request)
+  const raw = asRecord(request.request_summary)
+  const fields = { method, bytes: asNumber(raw.bytes) ?? 0, fingerprint: asString(raw.fingerprint) }
+  if (raw.reason === 'sensitive') return { aiccRequestSummary: { ...fields, reason: 'sensitive' } }
   const params = asRecord(request.request)
   if (Object.keys(params).length > 0) return { aiccRequest: { method, params } }
-  const raw = asRecord(request.request_summary)
   if (Object.keys(raw).length === 0) return {}
   const messages = asRecord(raw.messages)
   const byRole: Record<string, number> = {}
@@ -270,9 +269,7 @@ function aiccRequestFields(summary: TaskSummary, detail: TaskMgrTask): Pick<Task
   }
   return {
     aiccRequestSummary: {
-      method,
-      bytes: asNumber(raw.bytes) ?? 0,
-      fingerprint: asString(raw.fingerprint),
+      ...fields,
       messages: { count: asNumber(messages.count) ?? 0, byRole },
       tools: Array.isArray(raw.tools) ? raw.tools.map(asString).filter((name): name is string => name !== null) : [],
       params: asRecord(raw.params),
@@ -428,11 +425,11 @@ export function notifyCardPath(notifyId: string): string {
 }
 
 /** Payload view of a task: result wins, then progress, then immutable input. */
-function taskPayload(detail: TaskMgrTask | null): Record<string, unknown> {
+function taskPayload(detail: TaskMgrTask | null, includeInput: boolean): Record<string, unknown> {
   if (!detail) return {}
   if (detail.result !== undefined && detail.result !== null) return asRecord(detail.result)
   if (detail.progress !== undefined && detail.progress !== null) return asRecord(detail.progress)
-  return asRecord(detail.input)
+  return includeInput ? asRecord(detail.input) : {}
 }
 
 function waitReasonText(reason: TaskWaitReason | null | undefined): string | null {
@@ -515,7 +512,8 @@ export function toTaskCenterTask({ summary, detail }: TaskSnapshot, agentAppIds:
   const updatedAt = toIsoTime(summary.updated_at)
   const waitReason = summary.wait_reason ?? null
   const errorMessage = detail?.error?.message ?? null
-  const data = taskPayload(detail)
+  const aicc = summary.schema_id === 'aicc.compute/v1' && detail ? aiccRequestFields(summary, detail) : {}
+  const data = taskPayload(detail, aicc.aiccRequestSummary?.reason !== 'sensitive')
   const notifyId = notifyIdOf(detail)
   const download = downloadInfoOf(summary, detail)
   const isSchedule = summary.schema_id === WORKFLOW_SCHEDULE_TASK_SCHEMA_ID
@@ -546,7 +544,7 @@ export function toTaskCenterTask({ summary, detail }: TaskSnapshot, agentAppIds:
     progress: toProgressPercent(detail?.progress),
     schemaType: summary.schema_id,
     payload: isSchedule ? normalizeSchedulePayload(summary, data, status) : data,
-    ...(summary.schema_id === 'aicc.compute/v1' && detail ? aiccRequestFields(summary, detail) : {}),
+    ...aicc,
     children: [],
     phase: summary.phase,
     outcome: summary.outcome ?? null,

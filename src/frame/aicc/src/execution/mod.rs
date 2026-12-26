@@ -1004,6 +1004,8 @@ pub(crate) struct ExecutionRecord {
     pub principal: Option<crate::policy::PolicyPrincipal>,
     pub request_model: String,
     pub body_fingerprint: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub omit_task_input: bool,
     pub task_id: String,
     pub event_ref: String,
     pub state: ExecutionState,
@@ -1099,9 +1101,7 @@ pub(crate) struct TaskSpec {
     pub trace_id: Option<String>,
     pub idempotency_key: String,
     pub parent_id: Option<String>,
-    pub input: Value,
-    /// `canonical_body_fingerprint` of `input`, computed once by the engine.
-    pub body_fingerprint: String,
+    pub input: TaskRequestView,
 }
 
 fn task_actor(
@@ -1128,9 +1128,29 @@ fn task_actor(
 pub(crate) enum TaskRequestView {
     /// The request itself, stored verbatim (`input.request.request`).
     Inline(Value),
-    /// Only a summary (`input.request.request_summary`); the full context is
-    /// in the caller's run, found through the task's `trace_id`.
     Summary(Value),
+    Sensitive {
+        bytes: usize,
+        fingerprint: String,
+    },
+}
+
+fn contains_inline_or_url_resource(value: &Value) -> bool {
+    match value {
+        Value::Object(fields) => {
+            let resource = match fields.get("kind").and_then(Value::as_str) {
+                Some("base64") => {
+                    fields.get("data_base64").is_some_and(Value::is_string)
+                        && fields.get("mime").is_some_and(Value::is_string)
+                }
+                Some("url") => fields.get("url").is_some_and(Value::is_string),
+                _ => false,
+            };
+            resource || fields.values().any(contains_inline_or_url_resource)
+        }
+        Value::Array(items) => items.iter().any(contains_inline_or_url_resource),
+        _ => false,
+    }
 }
 
 /// Decides between storing the request verbatim and storing a summary. Pure
@@ -1138,6 +1158,14 @@ pub(crate) enum TaskRequestView {
 /// (`input_digest`) and the engine's own `body_fingerprint` keep agreeing.
 pub(crate) fn task_request_view(input: Value, fingerprint: &str) -> TaskRequestView {
     let bytes = serde_json::to_vec(&input).map(|v| v.len()).unwrap_or(usize::MAX);
+    if input.pointer("/task_options/omit_input").and_then(Value::as_bool) == Some(true)
+        || contains_inline_or_url_resource(&input)
+    {
+        return TaskRequestView::Sensitive {
+            bytes,
+            fingerprint: fingerprint.to_owned(),
+        };
+    }
     // Narration for a personal voice stays out of the shared task record.
     if input
         .pointer("/voice/voice_ref")
@@ -1816,6 +1844,8 @@ impl ExecutionEngine {
                 false,
             ));
         }
+        let input = task_request_view(request.canonical_body, &fingerprint);
+        let omit_task_input = matches!(input, TaskRequestView::Sensitive { .. });
         let task = self
             .tasks
             .ensure_task(TaskSpec {
@@ -1829,8 +1859,7 @@ impl ExecutionEngine {
                 trace_id: request.trace_id.clone(),
                 idempotency_key: request.idempotency_key.clone(),
                 parent_id: request.parent_task_id,
-                input: request.canonical_body,
-                body_fingerprint: fingerprint.clone(),
+                input,
             })
             .await?;
         let initial = ExecutionRecord {
@@ -1843,6 +1872,7 @@ impl ExecutionEngine {
             principal: request.principal,
             request_model: request.request_model,
             body_fingerprint: fingerprint,
+            omit_task_input,
             task_id: task.task_id,
             event_ref: task.event_ref,
             state: ExecutionState::Submitted,
@@ -2059,12 +2089,10 @@ impl ExecutionEngine {
                             .await?;
                         return self
                             .consume_stream(
-                                &record.task_id,
-                                &record.scope,
+                                &record,
                                 binding,
                                 stream,
                                 cancellation.clone(),
-                                record.trace_id.as_deref(),
                             )
                             .await;
                     }
@@ -2471,7 +2499,11 @@ impl ExecutionEngine {
                             .report_state(
                                 task_id,
                                 ExecutionState::from(state),
-                                json_state("provider_progress", progress, record.trace_id.as_deref()),
+                                json_state(
+                                    "provider_progress",
+                                    progress.filter(|_| !record.omit_task_input),
+                                    record.trace_id.as_deref(),
+                                ),
                             )
                             .await
                         {
@@ -2741,13 +2773,13 @@ impl ExecutionEngine {
 
     async fn consume_stream(
         &self,
-        task_id: &str,
-        scope: &IdempotencyScope,
+        record: &ExecutionRecord,
         binding: PinnedProviderTask,
         mut stream: ProtocolStream,
         cancellation: Cancellation,
-        trace_id: Option<&str>,
     ) -> Result<ExecutionReceipt, AiccError> {
+        let task_id = record.task_id.as_str();
+        let trace_id = record.trace_id.as_deref();
         loop {
             let event = tokio::select! {
                 _ = cancellation.cancelled() => {
@@ -2763,6 +2795,14 @@ impl ExecutionEngine {
             };
             match event {
                 Ok(ProtocolEvent::Delta(delta)) => {
+                    let delta = if record.omit_task_input {
+                        let Some(text) = task_text_delta(&delta) else {
+                            continue;
+                        };
+                        text
+                    } else {
+                        delta
+                    };
                     self.tasks
                         .report_state(
                             task_id,
@@ -2776,13 +2816,17 @@ impl ExecutionEngine {
                         .report_state(
                             task_id,
                             ExecutionState::Running,
-                            json_state("progress", Some(progress), trace_id),
+                            json_state(
+                                "progress",
+                                (!record.omit_task_input).then_some(progress),
+                                trace_id,
+                            ),
                         )
                         .await?;
                 }
                 Ok(ProtocolEvent::Final(output)) => {
                     return self
-                        .finish_success(task_id, scope, binding, output, true)
+                        .finish_success(task_id, &record.scope, binding, output, true)
                         .await;
                 }
                 Err(error) => {
@@ -2998,12 +3042,18 @@ impl ExecutionEngine {
         task_id: &str,
         error: AiccError,
     ) -> Result<ExecutionReceipt, AiccError> {
-        if let Some(binding) = self.store.get_task(task_id).await?.and_then(|record| record.binding) {
-            self.providers.release_native_inputs(&binding, true).await;
+        let record = self.store.get_task(task_id).await?;
+        if let Some(binding) = record.as_ref().and_then(|record| record.binding.as_ref()) {
+            self.providers.release_native_inputs(binding, true).await;
         }
         if self.store.try_fail(task_id, error.clone()).await? {
             self.log_llm_terminal(task_id, false).await;
-            self.tasks.fail_task(task_id, &error).await?;
+            let task_error = if record.is_some_and(|record| record.omit_task_input) {
+                aicc_error(error.code, error.code.as_str(), error.retriable)
+            } else {
+                error
+            };
+            self.tasks.fail_task(task_id, &task_error).await?;
         }
         self.remove_active(task_id);
         self.current_receipt(task_id).await
@@ -3041,7 +3091,10 @@ impl ExecutionEngine {
             event["response"] = Value::Object(response);
             log::info!("aicc.llm.output {}", event);
         } else if let Some(error) = record.error.as_ref() {
-            event["error"] = serde_json::json!(error);
+            event["error"] = serde_json::json!({
+                "code": error.code,
+                "retriable": error.retriable,
+            });
             log::warn!("aicc.llm.error {}", event);
         }
     }
@@ -3066,6 +3119,25 @@ impl ExecutionEngine {
             .expect("active execution lock")
             .remove(task_id);
     }
+}
+
+fn task_text_delta(delta: &Value) -> Option<Value> {
+    let content = delta.get("content").unwrap_or(delta);
+    let kind = content.get("type")?.as_str()?;
+    if !matches!(kind, "text" | "text_delta" | "thinking" | "thinking_delta") {
+        return None;
+    }
+    let text = content.get("text")?.as_str()?;
+    let mut result = serde_json::json!({"type": kind, "text": text});
+    if delta.get("content").is_some() {
+        result = serde_json::json!({"content": result});
+    }
+    for key in ["index", "output_index", "content_index"] {
+        if let Some(index) = delta.get(key).and_then(Value::as_u64) {
+            result[key] = Value::from(index);
+        }
+    }
+    Some(result)
 }
 
 /// Task progress projection in the typed `aicc.compute` shape
@@ -3392,6 +3464,7 @@ pub(crate) mod tests {
         commit_error: Mutex<Option<AiccError>>,
         report_error: Mutex<Option<AiccError>>,
         failed: Mutex<Vec<(String, Option<String>)>>,
+        failure_data: Mutex<Vec<AiccError>>,
         cancelled: Mutex<Vec<(String, Option<String>, ActorRef)>>,
     }
 
@@ -3463,7 +3536,8 @@ pub(crate) mod tests {
             Ok(())
         }
 
-        async fn fail_task(&self, task_id: &str, _error: &AiccError) -> Result<(), AiccError> {
+        async fn fail_task(&self, task_id: &str, error: &AiccError) -> Result<(), AiccError> {
+            self.failure_data.lock().unwrap().push(error.clone());
             self.failed
                 .lock()
                 .unwrap()
@@ -4337,7 +4411,11 @@ pub(crate) mod tests {
 
     #[test]
     fn task_request_view_keeps_small_requests_verbatim() {
-        let body = json!({"exact_model": "m@p", "messages": [{"role": "user", "content": "hi"}]});
+        let body = json!({"exact_model": "m@p", "messages": [{"role": "user", "content": [
+            {"type": "text", "text": "hi"},
+            {"type": "image", "source": {"kind": "named_object", "obj_id": "chunk:123456"}},
+            {"type": "tool_use", "args": {"data_base64": "field name only", "url": "label"}}
+        ]}]});
         let fingerprint = canonical_body_fingerprint(&body).unwrap();
         assert_eq!(
             task_request_view(body.clone(), &fingerprint),
@@ -4417,11 +4495,10 @@ pub(crate) mod tests {
         assert_eq!(receipt.state, ExecutionState::Succeeded);
         let specs = tasks.specs.lock().unwrap();
         assert_eq!(specs.len(), 1);
-        assert_eq!(specs[0].body_fingerprint, expected);
-        assert!(matches!(
-            task_request_view(specs[0].input.clone(), &specs[0].body_fingerprint),
-            TaskRequestView::Summary(_)
-        ));
+        let TaskRequestView::Summary(summary) = &specs[0].input else {
+            panic!("only the summary should reach Task Manager");
+        };
+        assert_eq!(summary["fingerprint"], expected);
     }
 
     pub(crate) fn pending_chat(
@@ -4589,11 +4666,11 @@ pub(crate) mod tests {
                 ["aicc.llm.input", "aicc.llm.error"]
             );
             assert_eq!(events[1].1["task_id"], events[0].1["task_id"]);
-            assert_eq!(events[1].1["error"]["code"], "provider_error");
             assert_eq!(
-                events[1].1["error"]["message"],
-                "provider primary: provider denied request"
+                events[1].1["error"],
+                json!({"code": "provider_error", "retriable": false})
             );
+            assert!(!events[1].1.to_string().contains("provider denied request"));
             assert_eq!(
                 events[1].1["provider_instance_name"],
                 if mode == "stream" {
@@ -5214,6 +5291,102 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn sensitive_task_withholds_provider_echoes_on_retry_and_failure() {
+        let providers = Arc::new(FakeProviders::default());
+        providers.plans.lock().unwrap().extend([
+            StartPlan::Failure(ProviderStartFailure::before_accept(
+                ProtocolError::new(ProtocolErrorKind::Transport, "private-marker"),
+                true,
+            )),
+            StartPlan::Success(ProviderExecution::Stream(ProtocolStream {
+                events: Box::pin(stream::iter(vec![
+                    Ok(ProtocolEvent::Progress(json!({"request": "private-marker"}))),
+                    Ok(ProtocolEvent::Delta(json!({"provider_state": {"value": "private-marker"}}))),
+                    Ok(ProtocolEvent::Delta(json!({"content": {"type": "provider_state", "value": "private-marker"}}))),
+                    Ok(ProtocolEvent::Delta(json!({"type": "unknown", "value": "private-marker"}))),
+                    Ok(ProtocolEvent::Delta(json!({"type": "text", "text": "answer", "raw": "private-marker"}))),
+                    Ok(ProtocolEvent::Delta(json!({"index": 1, "content": {"type": "text", "text": "nested", "raw": "private-marker"}}))),
+                    Err(ProtocolError::new(ProtocolErrorKind::Authentication, "private-marker")),
+                ])),
+            })),
+        ]);
+        let (engine, store, tasks, usage) = make_engine(providers.clone());
+        let mut req = request(call("primary"));
+        req.canonical_body = json!({
+            "prompt": "private-marker",
+            "image": {"kind": "base64", "mime": "image/jpeg", "data_base64": "/9j/2Q=="}
+        });
+        let receipt = engine.execute(req).await.unwrap();
+        assert_eq!(receipt.state, ExecutionState::Failed);
+        assert_eq!(providers.starts.lock().unwrap().len(), 2);
+        assert!(usage.writes.lock().unwrap().is_empty());
+        assert!(
+            store
+                .get_task(&receipt.task_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .omit_task_input
+        );
+        assert!(matches!(
+            tasks.specs.lock().unwrap()[0].input,
+            TaskRequestView::Sensitive { .. }
+        ));
+        let events = serde_json::to_string(&*tasks.events.lock().unwrap()).unwrap();
+        assert!(
+            events.contains("same_model_retry")
+                && events.contains("answer")
+                && events.contains("nested")
+        );
+        assert!(!events.contains("private-marker"));
+        let errors = tasks.failure_data.lock().unwrap();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].code, AiccErrorCode::ProviderError);
+        assert!(!errors[0]
+            .to_task_event_data()
+            .to_string()
+            .contains("private-marker"));
+        assert!(receipt.error.unwrap().message.contains("private-marker"));
+    }
+
+    #[tokio::test]
+    async fn sensitive_task_replays_without_resending_or_storing_text() {
+        let providers = Arc::new(FakeProviders::default());
+        providers
+            .plans
+            .lock()
+            .unwrap()
+            .push_back(StartPlan::Success(ProviderExecution::Immediate(output(
+                "ok",
+            ))));
+        let (engine, _, tasks, usage) = make_engine(providers.clone());
+        let mut req = request(call("primary"));
+        req.canonical_body["task_options"] = json!({"omit_input": true});
+        let mut body = req.canonical_body.clone();
+        let method = req.primary.method.clone();
+        let receipt = engine.execute(req).await.unwrap();
+        assert!(matches!(
+            tasks.specs.lock().unwrap()[0].input,
+            TaskRequestView::Sensitive { .. }
+        ));
+        let (replay, _) = engine
+            .replay("tenant-1", &test_attribution(), &method, "idem-1", &body)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(replay.task_id, receipt.task_id);
+        assert_eq!(replay.output.unwrap().value["text"], "ok");
+        body.as_object_mut().unwrap().remove("task_options");
+        let conflict = engine
+            .replay("tenant-1", &test_attribution(), &method, "idem-1", &body)
+            .await
+            .unwrap_err();
+        assert_eq!(conflict.code, AiccErrorCode::IdempotencyConflict);
+        assert_eq!(providers.starts.lock().unwrap().len(), 1);
+        assert_eq!(usage.writes.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
     async fn stream_provider_error_fails_without_usage_completion() {
         let providers = Arc::new(FakeProviders::default());
         providers
@@ -5485,6 +5658,7 @@ pub(crate) mod tests {
         let running = tokio::spawn(async move {
             let mut req = request(call("primary"));
             req.trace_id = Some("llm-log-test-cancel".into());
+            req.canonical_body["task_options"] = json!({"omit_input": true});
             running_engine.execute(req).await.unwrap()
         });
         let task_id = loop {
@@ -5502,6 +5676,10 @@ pub(crate) mod tests {
             .unwrap());
         let receipt = running.await.unwrap();
         assert_eq!(receipt.state, ExecutionState::Cancelled);
+        assert!(matches!(
+            tasks.specs.lock().unwrap()[0].input,
+            TaskRequestView::Sensitive { .. }
+        ));
         assert!(usage.writes.lock().unwrap().is_empty());
         assert!(!engine
             .cancel("tenant-1", &test_attribution(), &task_id)
@@ -6072,7 +6250,7 @@ pub(crate) mod tests {
         providers.polls.lock().unwrap().extend([
             NativeTaskPoll::Pending(
                 NativeTaskState::Running,
-                Some(json!({"frames_generated": 2})),
+                Some(json!({"frames_generated": 2, "input": "private-marker"})),
                 None,
             ),
             NativeTaskPoll::Complete(output("video")),
@@ -6082,7 +6260,9 @@ pub(crate) mod tests {
             currency: "EUR".into(),
         });
         let (engine, store, tasks, usage) = make_engine(providers.clone());
-        let started = engine.execute(request(call("primary"))).await.unwrap();
+        let mut req = request(call("primary"));
+        req.canonical_body["task_options"] = json!({"omit_input": true});
+        let started = engine.execute(req).await.unwrap();
         assert_eq!(started.state, ExecutionState::Queued);
         assert_eq!(started.provider_task_ref.as_deref(), Some("remote-1"));
         assert_eq!(started.initial_poll_after, Some(Duration::from_secs(2)));
@@ -6102,6 +6282,9 @@ pub(crate) mod tests {
         let restarted = ExecutionEngine::new(store, tasks.clone(), providers, usage.clone());
         let recovered = restarted.recover().await.unwrap();
         assert_eq!(recovered[0].state, ExecutionState::Succeeded);
+        let progress = serde_json::to_string(&*tasks.events.lock().unwrap()).unwrap();
+        assert!(progress.contains("provider_progress"));
+        assert!(!progress.contains("private-marker"));
         let writes = usage.writes.lock().unwrap();
         assert_eq!(writes.len(), 1);
         let completion = writes.values().next().unwrap();
@@ -6792,6 +6975,7 @@ pub(crate) mod tests {
             principal: None,
             request_model: orphan_request.request_model.clone(),
             body_fingerprint: canonical_body_fingerprint(&orphan_request.canonical_body).unwrap(),
+            omit_task_input: false,
             task_id: "orphan-task".into(),
             event_ref: "orphan-task/events".into(),
             state: ExecutionState::Submitted,

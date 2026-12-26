@@ -330,6 +330,45 @@ fn inference_lookup_requires_a_v2_upstream() {
 }
 
 #[test]
+fn task_input_omission_requires_a_v3_upstream_and_does_not_forward_the_parent() {
+    let expected: Value = serde_json::from_str(include_str!(
+        "testdata/aicc_contract/v3/requests/chat.completions.create.json"
+    ))
+    .unwrap();
+    let method = buckyos_api::ai_methods::CHAT_COMPLETIONS_CREATE;
+    let input = input(
+        AiccCall::from_method_and_params(
+            method,
+            json!({
+                "exact_model": EXACT,
+                "messages": [{"role": "user", "content": [{"type": "text", "text": "hello"}]}],
+                "task_options": {"parent_id": "downstream-parent", "omit_input": true}
+            }),
+        )
+        .unwrap(),
+    );
+    let mut context = materialized_context(&input.canonical_request);
+    context.base_url = "https://omit-input.example/kapi/aicc".into();
+    for version in [1, 2] {
+        record_upstream_contract(&context.base_url, version);
+        let error = encode_params(&input, &context, method).unwrap_err();
+        assert_eq!(error.kind, ProtocolErrorKind::UnsupportedOperation);
+    }
+    record_upstream_contract(&context.base_url, 3);
+    let request = registry()
+        .encode(AICC_KRPC_ADAPTER_ID, method, ApiType::Llm, &input, &context)
+        .unwrap();
+    let mut sent = body(&request).clone();
+    sent["sys"][1] = json!("<api token>");
+    assert_eq!(
+        sent["params"][AICC_CONTRACT_VERSION_PARAM],
+        AICC_CONTRACT_VERSION
+    );
+    sent["params"][AICC_CONTRACT_VERSION_PARAM] = json!(3);
+    assert_eq!(sent, expected);
+}
+
+#[test]
 fn requests_carry_the_token_contract_and_upstream_identity() {
     let registry = registry();
     let request = encode(&registry, ApiType::Llm, &input(sample_request(ApiType::Llm)));

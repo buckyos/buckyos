@@ -106,10 +106,15 @@ pub(crate) struct ContractAddition {
     pub since: u32,
 }
 
-/// The contract version table of this client (§4.8). Version 1 is the 0.7.0
-/// interface, so it is empty until the first change after the release; each
-/// later request field, method or enum value is listed here with its version.
-pub(crate) const CONTRACT_ADDITIONS: &[ContractAddition] = &[];
+pub(crate) const TASK_INPUT_OMISSION_SINCE: u32 = 3;
+
+/// Request fields and enum values added since the version 1 (0.7.0) contract.
+pub(crate) const CONTRACT_ADDITIONS: &[ContractAddition] = &[ContractAddition {
+    method: "*",
+    pointer: "/task_options/omit_input",
+    value: None,
+    since: TASK_INPUT_OMISSION_SINCE,
+}];
 
 pub(crate) fn method_since(method: &str) -> u32 {
     match method {
@@ -425,7 +430,11 @@ fn encode_params(
         Value::String(upstream_exact_model(exact_model)?),
     );
     object.insert("execution_mode".to_owned(), json!("immediate"));
-    object.remove("task_options");
+    if let Some(options) = object.remove("task_options") {
+        if options.get("omit_input").and_then(Value::as_bool) == Some(true) {
+            object.insert("task_options".into(), json!({"omit_input": true}));
+        }
+    }
     object.remove("idempotency_key");
     if let Some(key) = input
         .resolved_parameters

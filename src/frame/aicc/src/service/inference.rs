@@ -1059,7 +1059,7 @@ impl InferencePort for RuntimeInferencePort {
                 },
             )
             .await?;
-        let mut response = route_response(&routed.decision);
+        let mut response = route_response(&routed.decision, &routed.snapshot);
         if request.api_type == buckyos_api::ApiType::Llm {
             llm_route_input_limits(
                 &mut response.input_limits,
@@ -2677,8 +2677,20 @@ fn media_the_model_cannot_take(
     })
 }
 
-fn route_response(decision: &RouteDecision) -> RouteResolveResponse {
+fn route_response(
+    decision: &RouteDecision,
+    snapshot: &crate::runtime::RuntimeSnapshot,
+) -> RouteResolveResponse {
+    use crate::protocol::aicc_krpc::{upstream_contract_version, TASK_INPUT_OMISSION_SINCE};
     let selected = &decision.selected;
+    let supports_task_input_omission = selected.protocol_adapter_id
+        != crate::protocol::AICC_KRPC_ADAPTER_ID
+        || snapshot
+            .providers
+            .get(&selected.provider_instance_name)
+            .is_some_and(|provider| {
+                upstream_contract_version(&provider.config.base_url) >= TASK_INPUT_OMISSION_SINCE
+            });
     RouteResolveResponse {
         selected_exact_model: selected.exact_model.clone(),
         selected_model_uid: selected.model_uid.clone(),
@@ -2694,6 +2706,7 @@ fn route_response(decision: &RouteDecision) -> RouteResolveResponse {
         disabled_capabilities: selected.disabled_capabilities.clone(),
         input_limits: selected.input_limits.clone(),
         input_mime_types: selected.input_mime_types.clone(),
+        supports_task_input_omission,
         route_trace: public_route_trace(decision),
         inventory_revision: selected.inventory_revision.clone(),
     }

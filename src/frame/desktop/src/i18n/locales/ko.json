@@ -1260,6 +1260,7 @@
   "aiCenter.playground.subtitle": "제공자를 테스트하기 위해 API 유형과 정확한 모델을 선택한 후, 전체 응답을 검토하세요.",
   "aiCenter.playground.taskRequest": "AICC 요청 JSON",
   "aiCenter.playground.taskRequestHint": "이 JSON을 AI Center → Playground → Advanced mode에 붙여넣어 요청을 재현하세요.",
+  "aiCenter.playground.taskRequestSensitive": "개인정보 보호를 위해 작업 관리자는 이 요청의 요약만 저장했습니다. 원래 입력을 플레이그라운드로 복사할 수 없습니다.",
   "aiCenter.playground.taskRequestSummary": "AICC 요청 요약",
   "aiCenter.playground.taskRequestTooLarge": "요청이 너무 커서({{size}}) 원문 대신 요약만 저장했습니다. 이 요청은 플레이그라운드로 복사할 수 없습니다. 전체 내용은 호출한 쪽의 실행 기록(trace_id {{traceId}})에서 확인하세요.",
   "aiCenter.playground.title": "플레이그라운드",

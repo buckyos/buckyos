@@ -184,6 +184,8 @@ Protocol 内部错误还保留 request id、retry-after 与是否可重试等信
 4. 增加 request/response round-trip、未知字段、dispatcher、错误映射与 protocol golden tests；
 5. Beta 2.2 直接切换，不加兼容 alias；§1 第 7 条覆盖的接口在 0.7.0 发布后只能加方法、加可选请求字段（缺省保持旧行为）、加响应字段、加枚举值：请求 DTO 保留 `deny_unknown_fields`；每次添加让 `AICC_CONTRACT_VERSION` 加 1，并在 `frame/aicc/src/service/contract.rs`（上游按调用方版本去掉之后才有的响应字段）与 `aicc-krpc` 的版本表（下游不发上游不认识的字段）各登记一行，合同快照测试同步加一组样例。
 
+合同版本 3 为推理请求增加可选的 `task_options.omit_input`，为 `route.resolve` 响应增加 `supports_task_input_omission`。调用旧上游时，显式指定的输入保护不能被静默移除。版本样例见 `src/frame/aicc/src/protocol/testdata/aicc_contract/v3/`。
+
 ## 8. 关联文档
 
 - [AICC 用户接口冻结文档](frozen_user_api.md)

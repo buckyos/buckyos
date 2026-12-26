@@ -1135,14 +1135,11 @@ pub struct AiccComputeTaskRequest {
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_session_id: Option<String>,
-    /// The canonical request, stored verbatim only when it is small (AICC
-    /// `MAX_TASK_REQUEST_INLINE_BYTES`, 256 KiB); otherwise `request_summary`
-    /// is present instead.
+    /// The canonical request, stored verbatim only for eligible requests up to 256 KiB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<Value>,
-    /// Summary of a request too large to store: `{bytes, fingerprint,
-    /// messages: {count, by_role}, tools: [name], params, provider_state_bytes}`.
-    /// The full context lives in the caller's run, reachable via `trace_id`.
+    /// Withheld inputs have only `{reason: "sensitive", bytes, fingerprint}`.
+    /// Oversized requests may also report message counts, tools and parameters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_summary: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

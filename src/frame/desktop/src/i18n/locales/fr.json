@@ -1260,6 +1260,7 @@
   "aiCenter.playground.subtitle": "Choisissez un type d’API et un modèle précis pour tester un fournisseur, puis examinez la réponse complète.",
   "aiCenter.playground.taskRequest": "AICC demande JSON",
   "aiCenter.playground.taskRequestHint": "Collez ce JSON dans l’AI Center → Playground → Mode avancé pour reproduire la demande.",
+  "aiCenter.playground.taskRequestSensitive": "Pour préserver la confidentialité, le gestionnaire de tâches a enregistré uniquement un résumé de cette requête. La saisie d’origine ne peut pas être copiée dans le Playground.",
   "aiCenter.playground.taskRequestSummary": "AICC résumé de la demande",
   "aiCenter.playground.taskRequestTooLarge": "La requête était trop grande ({{size}}) pour être conservée textuellement. Seul ce résumé a été stocké et ne peut pas être copié sur le Playground. Le contexte complet se trouve dans l'exécution de l'appelant (trace_id {{traceId}}).",
   "aiCenter.playground.title": "Banc d’essai",

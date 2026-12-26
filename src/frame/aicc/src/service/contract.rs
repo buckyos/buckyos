@@ -8,7 +8,11 @@ use serde_json::Value;
 /// A response field added after contract version 1: `(method, JSON pointer
 /// of the field, first contract version that has it)`. Empty at version 1;
 /// every later addition to a covered response gets a row here.
-pub(crate) const RESPONSE_FIELDS_SINCE: &[(&str, &str, u32)] = &[];
+pub(crate) const RESPONSE_FIELDS_SINCE: &[(&str, &str, u32)] = &[(
+    buckyos_api::ai_methods::ROUTE_RESOLVE,
+    "/supports_task_input_omission",
+    crate::protocol::aicc_krpc::TASK_INPUT_OMISSION_SINCE,
+)];
 
 /// Removes from `result` what `version` cannot parse.
 pub(crate) fn downgrade_response(
@@ -45,9 +49,19 @@ mod tests {
         assert_eq!(result["usage"]["thinking_seconds"], 1.5);
         downgrade_response(&fields, "chat.completions.create", 1, &mut result);
         assert_eq!(result, json!({"usage": {"input_tokens": 3}}));
-        assert!(
-            RESPONSE_FIELDS_SINCE.is_empty(),
-            "v2 adds a method without changing v1 fields"
-        );
+    }
+
+    #[test]
+    fn only_v3_and_later_advertise_task_input_omission() {
+        let mut result: Value = serde_json::from_str(include_str!(
+            "../protocol/testdata/aicc_contract/v3/responses/route.resolve.json"
+        ))
+        .unwrap();
+        downgrade_response(RESPONSE_FIELDS_SINCE, "route.resolve", 3, &mut result);
+        assert_eq!(result["supports_task_input_omission"], true);
+        downgrade_response(RESPONSE_FIELDS_SINCE, "route.resolve", 2, &mut result);
+        assert!(result.get("supports_task_input_omission").is_none());
+        let legacy: buckyos_api::RouteResolveResponse = serde_json::from_value(result).unwrap();
+        assert!(!legacy.supports_task_input_omission);
     }
 }

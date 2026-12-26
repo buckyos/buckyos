@@ -95,6 +95,11 @@ test('canonical API coverage, task request wrappers, identifier cleanup and reso
   }
   expect(validateRequest('llm', { ...sample('llm'), messages: [{ role: 'user', content: [{ type: '__proto__' }] }] })).toContainEqual({ path: 'messages[0].content[0]', code: 'invalid' })
   expect(() => importRequest('{broken', 'llm')).toThrow()
+  const protectedInput = { ...sample('llm'), task_options: { parent_id: 'previous', omit_input: true } }
+  const imported = importRequest(JSON.stringify(protectedInput), 'llm')
+  expect(imported.params.task_options).toEqual({ omit_input: true })
+  expect(imported.removed).toEqual(['task_options.parent_id'])
+  expect(() => importRequest(JSON.stringify({ ...protectedInput, task_options: { omit_input: 'true' } }), 'llm')).toThrow('invalidImport')
   expect(() => importRequest(JSON.stringify({ method: 'provider.delete', params: sample('llm') }), 'llm')).toThrow('unsupportedApi')
   expect(validateRequest('image.inpaint', { ...sample('image.inpaint'), mask: { kind: 'url', url: 'javascript:alert(1)' } })).toContainEqual({ path: 'mask', code: 'resource' })
   expect(validateRequest('audio.asr', { ...sample('audio.asr'), audio: { kind: 'base64', mime: 'audio/wav', data_base64: 'broken!' } })).toContainEqual({ path: 'audio', code: 'resource' })
@@ -148,8 +153,9 @@ test('all API forms import and submit canonical parameters without losing extens
   await openPlayground(page)
   await page.getByRole('checkbox', { name: 'Advanced mode / import request JSON' }).check()
   for (const api of apis) {
-    const params = { ...sample(api), session_id: 'session-keep' }
-    await page.getByRole('textbox', { name: 'Request JSON to import' }).fill(JSON.stringify({ method: PLAYGROUND_APIS[api].method, params }))
+    const params = { ...sample(api), session_id: 'session-keep', task_options: { omit_input: true } }
+    const source = { ...params, task_options: { ...params.task_options, parent_id: 'old-parent' } }
+    await page.getByRole('textbox', { name: 'Request JSON to import' }).fill(JSON.stringify({ method: PLAYGROUND_APIS[api].method, params: source }))
     await page.getByRole('button', { name: 'Extract parameters', exact: true }).click()
     await expect(page.getByRole('combobox', { name: 'API type', exact: true })).toHaveValue(api)
     await page.getByRole('button', { name: 'Run request', exact: true }).click()
@@ -316,6 +322,33 @@ test('Task Center retains original AICC input alongside a terminal result', asyn
   expect(mapped.aiccRequest.method).toBe('chat.completions.create')
   expect(mapped.aiccRequest.params.messages[0].content[0].text).toBe('Original input')
   expect(record(mapped.payload)).toHaveProperty('result')
+})
+
+test('Task Center distinguishes sensitive inputs from oversized requests and never offers to copy them', async ({ page }) => {
+  await page.route(/\/src\/api\/task_mgr_mock\.ts(?!\?base)/, route => route.fulfill({ contentType: 'application/javascript', body: `
+    export { TaskCenterMockStore } from '/src/api/task_mgr_mock.ts?base'
+    export async function mockAiccTask(taskId) {
+      const { toTaskCenterTask } = await import('/src/api/task_mgr.ts')
+      const request = taskId === 'sensitive'
+        ? { request_summary: { reason: 'sensitive', bytes: 90, fingerprint: 'safe-id', params: { prompt: 'hidden' } },
+            trace_id: 'private-trace', request: { prompt: 'private-input' } }
+        : { request_summary: { bytes: 300000, fingerprint: 'large-id' }, trace_id: 'large-trace' }
+      return toTaskCenterTask({
+        summary: { task_id: taskId, root_id: taskId, creator: { app_id: 'desktop', user_id: 'alice' },
+          schema_id: 'aicc.compute/v1', name: 'AICC chat.completions.create', phase: 'Running', created_at: 100, updated_at: 200 },
+        detail: { input: { request } },
+      })
+    }
+  ` }))
+  const detail = page.getByTestId('task-detail')
+  await page.goto('/taskcenter?taskid=sensitive')
+  await expect(detail).toContainText('For privacy')
+  await expect(detail).toContainText('safe-id')
+  await expect(detail).not.toContainText(/too large|private-input|private-trace|hidden/)
+  await expect(detail.getByRole('button', { name: 'Copy request for Playground' })).toHaveCount(0)
+  await page.goto('/taskcenter?taskid=large')
+  await expect(detail).toContainText('too large')
+  await expect(detail).toContainText('large-trace')
 })
 
 test('file completion preserves recent edits and cannot overwrite another API form', async ({ page }) => {

@@ -362,10 +362,12 @@ export function TaskDetailPage({ taskId, page, variant, onNavigate, onClose }: T
         <section className="tc-section min-w-0">
           <h3 className="tc-heading">{t('aiCenter.playground.taskRequestSummary')}</h3>
           <p className="tc-muted mb-2 text-xs">
-            {t('aiCenter.playground.taskRequestTooLarge', undefined, {
-              size: formatBytes(task.aiccRequestSummary.bytes),
-              traceId: task.aiccRequestSummary.traceId ?? '-',
-            })}
+            {task.aiccRequestSummary.reason === 'sensitive'
+              ? t('aiCenter.playground.taskRequestSensitive')
+              : t('aiCenter.playground.taskRequestTooLarge', undefined, {
+                  size: formatBytes(task.aiccRequestSummary.bytes),
+                  traceId: task.aiccRequestSummary.traceId ?? '-',
+                })}
           </p>
           <pre className="tc-code">{JSON.stringify(task.aiccRequestSummary, null, 2)}</pre>
         </section>

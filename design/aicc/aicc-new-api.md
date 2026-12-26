@@ -356,5 +356,5 @@ Beta 2.2 采用一次性切换，不保留向前兼容：
 - OpenAI-compatible Provider 调用 Claude 模型时使用 Claude Model Driver 语义，但不得应用 GPT 特判或切换 Anthropic endpoint。
 - 同一 origin model 在不同 Provider 可以解析出不同 operation 和价格。
 - Adapter 执行层不按模型家族字符串或 base URL 猜测 operation。
-- 业务结果精确保存；日志与 provider I/O 摘要独立脱敏。
+- 业务结果精确保存。生产常驻日志与 provider I/O 摘要独立脱敏，`INFO` 诊断日志按 [AICC 服务设计 §9](AICC.md#9-可观测性建议的最小集) 处理。
 - 所有 hard constraints 要么正确映射，要么在发起 Provider HTTP 请求前明确失败。
