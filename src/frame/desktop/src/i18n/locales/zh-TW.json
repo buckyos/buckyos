@@ -2585,6 +2585,7 @@
   "filebrowser.host.noAccess": "電腦上的這個賬戶無法開啟“{{name}}”",
   "filebrowser.host.sudoRequired": "解鎖這臺電腦後才能檢視它的目錄",
   "filebrowser.host.unavailable": "這裡無法開啟電腦上的目錄",
+  "filebrowser.path.unsupported": "「檔案」無法開啟這個位址，請輸入目錄的路徑。",
   "filebrowser.host.unlock": "解鎖",
   "filebrowser.host.unlockHint": "確認密碼後可檢視這臺電腦上的全部目錄",
   "filebrowser.host.unlockReason": "檢視這臺電腦上的全部目錄。",

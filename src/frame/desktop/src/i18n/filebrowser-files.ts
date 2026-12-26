@@ -21,6 +21,7 @@ export const fileBrowserFilesEn: Record<string, string> = {
   'filebrowser.host.lockedTitle': 'This computer is locked',
   'filebrowser.host.lockedBody': 'Confirm your password to see every folder on this computer. The unlock lasts 30 minutes, or until this window closes.',
   'filebrowser.host.unavailable': 'This computer\'s folders cannot be opened here',
+  'filebrowser.path.unsupported': 'Files cannot open this address. Enter the path of a folder.',
   'filebrowser.host.noAccess': 'This computer account cannot open "{{name}}"',
   'filebrowser.operation.MOVE_SOURCE_KEPT': 'Copied, but the original could not be removed',
   // Clipboard and drags (剪贴板规范 §3, §6)
@@ -73,6 +74,7 @@ export const fileBrowserFilesZh: Record<string, string> = {
   'filebrowser.host.lockedTitle': '这台电脑已上锁',
   'filebrowser.host.lockedBody': '确认密码后可查看这台电脑上的全部目录。解锁 30 分钟内有效，关闭此窗口即失效。',
   'filebrowser.host.unavailable': '这里无法打开电脑上的目录',
+  'filebrowser.path.unsupported': '“文件”打不开这个地址，请输入目录的路径。',
   'filebrowser.host.noAccess': '电脑上的这个账户无法打开“{{name}}”',
   'filebrowser.operation.MOVE_SOURCE_KEPT': '已复制，但未能删除原文件',
   // Clipboard and drags (剪贴板规范 §3, §6)

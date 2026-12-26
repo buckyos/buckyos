@@ -144,6 +144,17 @@ export function pathOfFileUri(input: string): string | null {
   return normalizePath(decoded.replace(/\\/g, '/'))
 }
 
+/** The DFS path a pasted `cyfs:///<path>` names (what `copyPathText` writes), or null. */
+export function pathOfCyfsUrl(input: string): string | null {
+  const path = /^cyfs:\/\/(\/.*)$/i.exec(input.trim())?.[1]
+  if (!path) return null
+  try {
+    return normalizePath(decodeURIComponent(path))
+  } catch {
+    return normalizePath(path)
+  }
+}
+
 /**
  * What "Copy path" puts on the clipboard: a DFS location (a bare path or a dfs url) as its Zone file URL
  * `cyfs:///<path>`, the form nfs-server's `canonical_path` and the previews use. Names stay readable; only `%`, `?`

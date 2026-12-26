@@ -2610,6 +2610,7 @@
   "filebrowser.host.noAccess": "Указанный компьютерный аккаунт не может открыть “{{name}}”.",
   "filebrowser.host.sudoRequired": "Разблокировать компьютер для просмотра его папок",
   "filebrowser.host.unavailable": "Папки этого компьютера не могут быть открыты здесь.",
+  "filebrowser.path.unsupported": "Приложение «Файлы» не может открыть этот адрес. Введите путь к папке.",
   "filebrowser.host.unlock": "Разблокировать",
   "filebrowser.host.unlockHint": "Подтвердите пароль, чтобы увидеть все папки на этом компьютере",
   "filebrowser.host.unlockReason": "Просмотр всех папок на этом компьютере.",

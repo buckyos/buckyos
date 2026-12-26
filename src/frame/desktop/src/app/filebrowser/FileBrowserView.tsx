@@ -72,7 +72,8 @@ import '../../components/preview/files.css'
 import './filebrowser.css'
 import type { FileItem } from './data/FolderReader'
 import { fileBrowserDataMode, installFileBrowserData } from './data/install'
-import { resolveReader } from './data/readerRegistry'
+import { hasReader, resolveReader } from './data/readerRegistry'
+import { resolveTarget } from './data/targetResolver'
 import { collectionTitleSchema, entryNameSchema, entryNameSchemaFor, validationFallback } from './data/schemas'
 import { dfsFolderChildren, forgetFolderChildren, useSidebarDfs, useSidebarHost, useSidebarTopics } from './data/sidebarSources'
 import { useMyHome, type MyHome } from './data/myHome'
@@ -109,6 +110,7 @@ import {
   normalizeUrl,
   parentUrl,
   parseDeviceUrl,
+  pathOfCyfsUrl,
   pathOfFileUri,
   deviceUrl,
   PUBLISH_URL,
@@ -116,6 +118,7 @@ import {
   archiveRootUrl,
   archiveSplit,
   isArchiveName,
+  urlScheme,
 } from './data/urls'
 import type {
   BrowserTab,
@@ -393,12 +396,21 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
     }
   }, [unlockComputer])
   const hostRoot = hostRootUrl(hostKey)
-  /** Location input from the address bar: a pasted `file:` URI opens the computer folder it names. */
-  const toLocation = (input: string): string | null => {
+  /** Opens a crumb or what was typed in the address bar; an address Files cannot open leaves the pane where it is. */
+  const openAddress = (input: string, navigate: (url: string) => void) => {
     const filePath = pathOfFileUri(input)
-    if (filePath === null) return input
-    if (!hostInfo) { showToast(t('filebrowser.host.unavailable', 'This computer\'s folders cannot be opened here')); return null }
-    return deviceUrl(hostKey, filePath)
+    if (filePath !== null) {
+      if (hostInfo) navigate(deviceUrl(hostKey, filePath))
+      else showToast(t('filebrowser.host.unavailable', 'This computer\'s folders cannot be opened here'))
+      return
+    }
+    const address = pathOfCyfsUrl(input) ?? input
+    const url = normalizeUrl(address)
+    const refuse = () => showToast(t('filebrowser.path.unsupported', 'Files cannot open this address. Enter the path of a folder.'))
+    if (!hasReader(url)) refuse()
+    else if (address.startsWith('/') || urlScheme(address)) navigate(url)
+    // Without a leading `/` it can be any text, so the folder has to exist.
+    else void resolveTarget(url).then((entry) => { if (entry?.kind === 'folder') navigate(url); else refuse() })
   }
   /** Tabs on a fixed sidebar place carry its name. */
   const placeTitles: Record<string, string | undefined> = {
@@ -2289,7 +2301,7 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
           currentPath={left.currentUrl}
           locationTitle={left.list.meta?.title}
           computerLabel={hostInfo?.label}
-          onNavigate={(input) => { const target = toLocation(input); if (target) left.navigate(target) }}
+          onNavigate={(input) => openAddress(input, left.navigate)}
           onBack={left.back}
           onForward={left.forward}
           onUp={left.goUp}
@@ -2369,7 +2381,7 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
             currentPath={right.currentUrl}
             locationTitle={right.list.meta?.title}
             computerLabel={hostInfo?.label}
-            onNavigate={(input) => { const target = toLocation(input); if (target) right.navigate(target) }}
+            onNavigate={(input) => openAddress(input, right.navigate)}
             onBack={right.back}
             onForward={right.forward}
             onUp={right.goUp}

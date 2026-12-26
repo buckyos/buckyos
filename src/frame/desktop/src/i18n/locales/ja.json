@@ -2585,6 +2585,7 @@
   "filebrowser.host.noAccess": "このコンピュータアカウントでは「{{name}}」を開くことができません。",
   "filebrowser.host.sudoRequired": "このコンピュータをロック解除してフォルダを確認する。",
   "filebrowser.host.unavailable": "このコンピュータのフォルダーはここでは開けられません。",
+  "filebrowser.path.unsupported": "「ファイル」ではこのアドレスを開けません。フォルダーのパスを入力してください。",
   "filebrowser.host.unlock": "ロック解除",
   "filebrowser.host.unlockHint": "このコンピュータ上のすべてのフォルダを確認するには、パスワードを確認してください。",
   "filebrowser.host.unlockReason": "このコンピュータのすべてのフォルダを表示します。",

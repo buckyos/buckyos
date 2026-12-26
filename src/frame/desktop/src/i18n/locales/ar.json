@@ -2610,6 +2610,7 @@
   "filebrowser.host.noAccess": "حساب الكمبيوتر هذا لا يمكنه فتح “{{name}}”.",
   "filebrowser.host.sudoRequired": "افتح هذا الكمبيوتر لترى مجلداته",
   "filebrowser.host.unavailable": "لا يمكن فتح المجلدات الموجودة على الكمبيوتر في هذا المكان.",
+  "filebrowser.path.unsupported": "لا يمكن لتطبيق الملفات فتح هذا العنوان. أدخل مسار مجلد.",
   "filebrowser.host.unlock": "فتح فتح",
   "filebrowser.host.unlockHint": "تأكد من كلمة مرورك لعرض كل المجلدات على هذا الكمبيوتر.",
   "filebrowser.host.unlockReason": "عرض كل المجلدات على هذا الكمبيوتر.",

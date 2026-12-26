@@ -2610,6 +2610,7 @@
   "filebrowser.host.noAccess": "Esta cuenta de equipo no puede abrir \"{{name}}\"",
   "filebrowser.host.sudoRequired": "Desbloquea este ordenador para ver sus carpetas",
   "filebrowser.host.unavailable": "Las carpetas de este ordenador no se pueden abrir aquí",
+  "filebrowser.path.unsupported": "Archivos no puede abrir esta dirección. Introduzca la ruta de una carpeta.",
   "filebrowser.host.unlock": "Desbloquear",
   "filebrowser.host.unlockHint": "Confirme su contraseña para ver todas las carpetas de este ordenador.",
   "filebrowser.host.unlockReason": "Ver todas las carpetas de este equipo.",

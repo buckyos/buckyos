@@ -2610,6 +2610,7 @@
   "filebrowser.host.noAccess": "이 컴퓨터 계정에서 \"{{name}}\" 을( 를) 열 수 없습니다.",
   "filebrowser.host.sudoRequired": "이 컴퓨터의 폴더를 확인하려면 잠금을 해제하세요.",
   "filebrowser.host.unavailable": "이 컴퓨터의 폴더를 여기서 열 수 없습니다",
+  "filebrowser.path.unsupported": "파일 앱에서는 이 주소를 열 수 없습니다. 폴더 경로를 입력하세요.",
   "filebrowser.host.unlock": "잠금 해제",
   "filebrowser.host.unlockHint": "이 컴퓨터의 모든 폴더를 확인하기 위해 비밀번호를 입력하세요.",
   "filebrowser.host.unlockReason": "이 컴퓨터의 모든 폴더 보기",

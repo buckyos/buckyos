@@ -27,7 +27,18 @@ export function resolveReader(url: string): FolderReader {
   const scheme = urlScheme(canonical)
   const provider = scheme ? providers.get(scheme) : null
   if (!provider) {
-    throw new Error(`filebrowser: no reader registered for "${canonical}"`)
+    // Only the scheme: the address may carry a credential.
+    throw new Error(`filebrowser: no reader registered for ${scheme}://`)
   }
   return provider.create(canonical)
+}
+
+/** Whether Files has a reader for this address; creating one does not contact the server. */
+export function hasReader(url: string): boolean {
+  try {
+    resolveReader(url)
+    return true
+  } catch {
+    return false
+  }
 }
