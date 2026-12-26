@@ -2169,6 +2169,13 @@ function SurfaceView({ surface, mode, focus }: { surface: EntityEnvelope; mode: 
       <div className="aiws-canvas-view" data-testid="aiws-canvas-view" data-mode={mode} inert={!!ui.annotationFilter || onWall}>
         <div className="aiws-canvas-body" ref={hostRef} data-testid="aiws-canvas-body">
           <div ref={mainRef} style={themeStyle} data-themed={!!Object.keys(themeStyle).length || undefined} data-fullscreen={floating.fullscreen || undefined} data-edge-to-edge={floating.edges || undefined} data-reading={reading || undefined} className={`aiws-canvas-main${shell.prefs.grid ? '' : ' no-grid'}${showObjectToolbar && !collapsed ? ' has-left-tools' : ''}`}
+            onContextMenuCapture={(event) => {
+              if (!placing || event.button !== 2) return
+              if (!(event.target as Element).closest('.aiws-canvas, .aiws-floating-frame')) return
+              event.preventDefault()
+              event.stopPropagation()
+              setPlacing(null)
+            }}
             // a drop takes what a paste takes, at the drop point (剪贴板规范 §4): dragover looks at the types only; a drop an
             // inner target claimed (a text editor, a directory editor) is not taken again
             onDragOver={(event) => {
