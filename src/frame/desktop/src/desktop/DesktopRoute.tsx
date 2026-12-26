@@ -258,8 +258,8 @@ export function DesktopRoute() {
     launchHandled.current = true
     const { request: { source, session }, hints } = open
     if (open.target === 'preview') openPreview({ source, session })
-    else if (open.target === 'chooser') requestOpenWith({ source, session, name: hints.name ?? contentDescriptor(source).name ?? '', mediaType: hints.mime, size: hints.size, exclude: open.from })
-    else void openContent({ source, session }, { name: hints.name, mime: hints.mime, size: hints.size })
+    else if (open.target === 'chooser') requestOpenWith({ source, session, name: hints.name ?? contentDescriptor(source).name ?? '', mediaType: hints.mime, size: hints.size, schema: hints.schema, exclude: open.from })
+    else void openContent({ source, session }, hints)
   }, [snap.status, searchParams])
 
   // Another App's page that is not in the desktop (`/?open-app=<app>&path=…&window=…&mode=…`).

@@ -23,7 +23,7 @@ export async function pickPackage(windowDialog: WindowDialogApi, title: string):
     size: 'lg',
     dismissible: true,
     closeOnBackdrop: false,
-    renderBody: ({ close }) => <SelectDialog input={input} callerId="app-installer" compact={compact} onDone={close} />,
+    renderBody: ({ close }) => <SelectDialog input={input} caller={{ id: 'app-installer' }} compact={compact} onDone={close} />,
   })
   const item = result?.action === 'selected' ? result.items[0] : undefined
   if (!item) return null
@@ -55,7 +55,7 @@ export async function pickZoneFolder(windowDialog: WindowDialogApi, title: strin
     size: 'lg',
     dismissible: true,
     closeOnBackdrop: false,
-    renderBody: ({ close }) => <SelectDialog input={input} callerId="app-installer-mount" compact={compact} onDone={close} />,
+    renderBody: ({ close }) => <SelectDialog input={input} caller={{ id: 'app-installer-mount' }} compact={compact} onDone={close} />,
   })
   const item = result?.action === 'selected' ? result.items[0] : undefined
   if (!item || item.origin !== 'zone' || item.kind !== 'folder' || item.source.kind !== 'cyfs-path') return null

@@ -26,6 +26,8 @@ export interface OpenWithTarget {
   name: string
   mediaType?: string
   size?: number
+  /** The document format the object holds, as the App that asked says. */
+  schema?: string
   readRef?: PreviewReadRef
   displayName?: string
   /** AppId (or AppInstanceId) of the App asking: its own handlers are not offered back to it. */
@@ -44,14 +46,14 @@ export function OpenWithSheet({ target, onClose, preferFullApp, overlay = 'absol
   const { t } = useI18n()
   const [handlers, setHandlers] = useState<HandlerPlan[]>([])
   const [readRef, setReadRef] = useState<PreviewReadRef | undefined>(target.readRef)
-  const { source, session, name, mediaType, size, exclude, includePreview } = target
+  const { source, session, name, mediaType, size, schema, exclude, includePreview } = target
   useEffect(() => {
     let current = true
-    void contentHandlers({ source, session }, { name, mime: mediaType, size }).then(plans => {
+    void contentHandlers({ source, session }, { name, mime: mediaType, size, schema }).then(plans => {
       if (current) setHandlers(plans.filter(p => (p.appInstanceId ? !exclude || !handlerOfApp(p, exclude) : includePreview)))
     })
     return () => { current = false }
-  }, [source, session, name, mediaType, size, exclude, includePreview])
+  }, [source, session, name, mediaType, size, schema, exclude, includePreview])
   useEffect(() => {
     if (target.readRef || !(isCyfsPathRef(source) || isObjectIdRef(source))) return
     let current = true
@@ -133,7 +135,7 @@ export function OpenWithSheet({ target, onClose, preferFullApp, overlay = 'absol
             : t('previewApp.openWith.elsewhereDownload', 'To open it elsewhere, download it to this device.')}
         </p>
         <div className="mt-3 flex flex-col gap-2">
-          {handlers.map(plan => <button type="button" key={plan.handlerKey} className="rounded-xl border px-3 py-2 text-left" onClick={() => { void openContent({ source, session, origin: target.origin }, { handlerKey: plan.handlerKey, name, mime: mediaType, size, exclude }); onClose() }}>{handlerLabel(plan)}</button>)}
+          {handlers.map(plan => <button type="button" key={plan.handlerKey} className="rounded-xl border px-3 py-2 text-left" onClick={() => { void openContent({ source, session, origin: target.origin }, { handlerKey: plan.handlerKey, name, mime: mediaType, size, schema, exclude }); onClose() }}>{handlerLabel(plan)}</button>)}
           {zoneSave ? (
             <button type="button" onClick={save} disabled={saving?.phase === 'saving'} data-testid="preview-open-with-save" data-state={saving?.phase ?? 'idle'} className="flex items-center gap-2 rounded-xl border border-[color:var(--cp-border)] px-3 py-2 text-left text-[13px] hover:border-[color:var(--cp-accent)] disabled:opacity-60">
               {saving?.phase === 'saving' ? <LoadingOrb size={15} decorative /> : saving?.phase === 'saved' ? <FolderCheck size={15} className="shrink-0" /> : <FolderDown size={15} className="shrink-0" />}

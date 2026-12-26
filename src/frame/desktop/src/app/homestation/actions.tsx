@@ -162,7 +162,10 @@ export function useItemActions() {
       },
       async retryResources(objId: ObjId) {
         const state = await store.retryResources(objId)
-        toast({ text: state === 'unavailable' ? t('homestation.resources.stillUnavailable', 'Still unavailable: none of the known holders answered.') : t('homestation.resources.ready', 'Ready to play.'), tone: state === 'unavailable' ? 'warning' : 'success' })
+        const text = state === 'denied' ? t('homestation.resources.denied', 'Not shared with you by its publisher')
+          : state === 'unavailable' ? t('homestation.resources.stillUnavailable', 'Still unavailable: none of the known holders answered.')
+            : t('homestation.resources.ready', 'Ready to play.')
+        toast({ text, tone: state === 'denied' || state === 'unavailable' ? 'warning' : 'success' })
       },
     }
   }, [dialog, nav, requireTerms, store, t, toast])

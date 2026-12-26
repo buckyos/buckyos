@@ -1,6 +1,6 @@
 import { createRoot } from 'react-dom/client'
 import { buckyos, bucket } from 'buckyos'
-import { NfspClient } from 'buckyos/nfsp'
+import { NfspClient, NfspError } from 'buckyos/nfsp'
 import { AppFrameClient, embedderOrigin, originInZone, TransferError, type AppFrameTransferHandlers, type FrameInit, type TransferPoint } from 'buckyos/app-frame'
 import { type OpenRequest, type ShareRequest } from 'buckyos/content'
 import { EditorView } from '@codemirror/view'
@@ -226,6 +226,9 @@ async function start(): Promise<void> {
       const paths = [...new Set([...workspace!.documents.values()].flatMap(d => d.source?.kind === 'cyfs-path' ? [d.source.path.slice(0, d.source.path.lastIndexOf('/'))] : []))].sort()
       if (paths.join('|') === watchKey) return
       watchKey = paths.join('|'); watch?.close()
+      // Without watch the 15-second and focus checks above are what notices changes on disk.
+      if (paths.length) await store.connect()
+      if (!client.canWatch) return
       const listings = await Promise.all(paths.map(path => client.list(path, { limit: 1 }).catch(error => {
         if (isMissing(error)) return undefined
         throw error
@@ -234,7 +237,10 @@ async function start(): Promise<void> {
       if (!tokens.length) return
       watch = client.watch({ tokens })
       try { for await (const _event of watch) await workspace!.checkDisk() }
-      catch { watchKey = ''; setTimeout(updateWatch, 3000) }
+      catch (error) {
+        if (error instanceof NfspError && error.code === 'UNSUPPORTED') return
+        watchKey = ''; setTimeout(updateWatch, 3000)
+      }
     })()), 500)
   }
   workspace.subscribe(updateWatch); updateWatch()

@@ -34,6 +34,8 @@ async function readNfspText(page: Page, path: string) {
 }
 
 test.describe('File browser on real nfs_server', () => {
+  // One nfs_server on one port: the tests share a worker.
+  test.describe.configure({ mode: 'serial' })
   test.skip(!process.env.FB_NFSP_E2E && !process.env.FB_NFSP_AUTO, 'set FB_NFSP_E2E=1 with a running nfs_server + proxy')
 
   test('list, mkdir, rename, upload, collection, search, delete against NFSP', async ({
@@ -182,5 +184,37 @@ test.describe('File browser on real nfs_server', () => {
       0,
       { timeout: 15000 },
     )
+  })
+
+  test('a change made elsewhere shows up without watch: on coming back, and by itself in front', async ({ page, services }) => {
+    test.skip(!process.env.FB_NFSP_AUTO, 'writes into the fixture export')
+    test.setTimeout(60_000)
+    const watching: string[] = []
+    page.on('request', request => { if (request.url().includes('/nfs/v1/watch')) watching.push(request.url()) })
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto('/?scenario=normal&fbData=nfsp')
+    await page.getByTestId('desktop-app-files').click()
+    const win = page.getByTestId('window-files')
+    const sidebar = win.locator('aside').first()
+    await sidebar.getByRole('button', { name: 'Expand Home' }).click({ timeout: 15_000 })
+    await sidebar.getByRole('button', { name: 'Documents', exact: true }).click()
+    await expect(win.getByRole('cell', { name: /^notes.txt/ })).toBeVisible()
+
+    const documents = join(services!.root, 'home/Documents')
+    await writeFile(join(documents, 'from-an-agent.txt'), 'written past the file service')
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect(win.getByRole('cell', { name: /^from-an-agent.txt/ })).toBeVisible({ timeout: 5_000 })
+
+    await rm(join(documents, 'from-an-agent.txt'))
+    await writeFile(join(documents, 'later.txt'), 'nobody touched the page')
+    await expect(win.getByRole('cell', { name: /^later.txt/ })).toBeVisible({ timeout: 25_000 })
+    await expect(win.getByRole('cell', { name: /^from-an-agent.txt/ })).toHaveCount(0)
+
+    // The folder on screen goes away: the person is told, not left with an old list.
+    await rm(documents, { recursive: true })
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect(win.getByRole('cell', { name: /^later.txt/ })).toHaveCount(0)
+    await expect(win.getByRole('button', { name: 'Retry' })).toBeVisible()
+    expect(watching).toEqual([])
   })
 })

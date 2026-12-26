@@ -4,7 +4,7 @@ let clock = 0
 let files = new Map()
 // Bucket bindings `<bucket_id>/<key>` of the editor's buffers / recovery buckets (data plane PUT/GET + kRPC list/delete).
 const objects = new Map()
-const uploads = new Map(), leases = new Map(), sessions = new Set(), streams = new Set()
+const uploads = new Map(), leases = new Map(), sessions = new Set()
 let failure = '', leasedPath = '', dropCommits = 0
 const replies = new Map()
 // A stand-in for the system Preview page (`/embed/preview`): speaks buckyos.preview-embed by hand, from another origin.
@@ -63,7 +63,7 @@ const info = path => {
   const f = files.get(path); if (!f) throw { code: 'NOT_FOUND', message: path }
   return { kind: f.dir ? 'dir' : 'file', state: 'live', ref: ref(path), node_id: path, name: path.split('/').pop(), size: f.bytes?.length ?? 0, etag: String(f.version), capabilities: { list: !!f.dir, read: !f.dir, accepts_content: true, accepts_references: false, remove_semantics: 'destroy', ordered: false } }
 }
-function put(path, bytes, dir = false) { files.set(path, { dir, bytes: Buffer.from(bytes), version: ++clock }); for (const stream of streams) stream.write(`event: container_changed\ndata: {}\n\n`) }
+function put(path, bytes, dir = false) { files.set(path, { dir, bytes: Buffer.from(bytes), version: ++clock }) }
 function reset() { files = new Map(); objects.clear(); uploads.clear(); leases.clear(); replies.clear(); failure = ''; leasedPath = ''; dropCommits = 0; for (const path of ['/', '/home', '/home/test-user', '/home/test-user/notes']) put(path, '', true); put('/home/test-user/notes/demo.md', '# Hello\n\nOriginal\n'); put('/home/test-user/notes/other.txt', 'Other file\n'); put('/home/test-user/notes/page.html', '<h1>Heading</h1>\n'); put('/home/test-user/notes/binary.bin', Buffer.from([0, 1, 2])); }
 reset()
 const server = http.createServer(async (req, res) => {
@@ -111,7 +111,6 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'PATCH') { if (Number(req.headers['upload-offset']) !== upload.bytes.length) throw { code: 'TARGET_MISMATCH' }; upload.bytes = Buffer.concat([upload.bytes, data]); res.statusCode = 204 }
       res.setHeader('Upload-Offset', upload.bytes.length); return res.end()
     }
-    if (path === '/nfs/v1/watch') { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); streams.add(res); res.write('event: resync\ndata: {}\n\n'); req.on('close', () => streams.delete(res)); return }
     const method = path.split('/').pop(); const body = data.length ? JSON.parse(data) : {}; const a = body.args ?? {}
     if (method === 'hello') { const session = randomUUID(); sessions.add(session); return send({ ok: true, result: { version: 'nfsp/0', session, features: [], limits: {}, realms: [] } }) }
     if (!sessions.has(body.session)) throw { code: 'PERMISSION_DENIED', message: 'invalid session' }
@@ -120,7 +119,7 @@ const server = http.createServer(async (req, res) => {
     const locate = at => normalize(at?.uri ?? at?.path ?? at?.ref?.node_id)
     let result = {}
     if (method === 'resolve' || method === 'stat') result = info(locate(body.at))
-    if (method === 'list') { const parent = locate(body.at); result = { container: info(parent), entries: [...files].filter(([p]) => p !== parent && p.slice(0, p.lastIndexOf('/')) === parent).map(([p]) => ({ name: p.split('/').pop(), binding: 'native', target: { ref: ref(p), kind: files.get(p).dir ? 'dir' : 'file', attrs: { size: files.get(p).bytes.length } } })), watch_token: parent } }
+    if (method === 'list') { const parent = locate(body.at); result = { container: info(parent), entries: [...files].filter(([p]) => p !== parent && p.slice(0, p.lastIndexOf('/')) === parent).map(([p]) => ({ name: p.split('/').pop(), binding: 'native', target: { ref: ref(p), kind: files.get(p).dir ? 'dir' : 'file', attrs: { size: files.get(p).bytes.length } } })) } }
     if (method === 'mkdir' && a.name) { const target = `${normalize(a.parent_ref?.node_id ?? locate(body.at))}/${a.name}`; if (!files.has(target)) put(target, '', true); result = { ref: ref(target), existed: true } }
     if (method === 'mkdir' && !a.name) {
       const target = locate(body.at); let existed = true; let at = ''

@@ -2393,6 +2393,7 @@ const text: Record<string, string> = {
   'aiworkspace.ext.building': 'Сборка…',
   'aiworkspace.ext.pull': 'Загрузить',
   'aiworkspace.ext.watch': 'Собирать при сохранении',
+  'aiworkspace.ext.watchUnsupported': 'Эту папку нельзя собирать при сохранении. Нажмите «Собрать» после изменения файлов.',
   'aiworkspace.ext.pulled': 'Версия из рабочего пространства теперь в {{path}}.',
   'aiworkspace.ext.removeLabel': 'Убрать элемент управления «{{name}}»',
   'aiworkspace.ext.insertInstance': 'Вставить экземпляр…',

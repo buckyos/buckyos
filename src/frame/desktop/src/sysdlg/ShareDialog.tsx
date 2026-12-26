@@ -1,10 +1,12 @@
 /**
  * System share dialog (`sysdlg/share`, design §3.12): one place to share a
- * file or folder — a link (holder or password, with an expiry), or a hand-off
- * to MessageHub / HomeStation. Opening and closing it has no side effects:
- * only `share.plan` and `share.capabilities` run until the user acts.
- * Without the Desktop shell (`shell={false}`: the Preview embed page) only
- * links are offered: hand-offs and My Content open Desktop windows.
+ * file, a folder or an object — a link (holder or password, with an expiry), or
+ * a hand-off to MessageHub / HomeStation. Opening and closing it has no side
+ * effects: only `share.plan` and `share.capabilities` run until the user acts.
+ * An App may ask for it (`caller`): the user then sees what is really shared,
+ * and closing the dialog drops what is still being prepared. Without the
+ * Desktop shell (`shell={false}`: the embed pages) the target app opens in a
+ * tab of its own.
  */
 
 import { invokeToJump, zoneUrlToInvoke } from 'buckyos/invoke'
@@ -18,14 +20,17 @@ import {
   toShareError,
   waitShareOperation,
   type ShareCapabilities,
+  type ShareHandoff,
   type ShareOperation,
   type SharePlan,
   type ShareService,
+  type ShareSource,
   type ShareTargetApp,
 } from '../api/shares'
 import {
   EXPIRY_CHOICES,
   accessLabel,
+  appName,
   expiryFor,
   expiryLabel,
   formatBytes,
@@ -34,16 +39,20 @@ import {
   timeZone,
   type ExpiryChoice,
 } from './shareFormat'
-import { openShareTarget } from './shareTargets'
+import { openShareTarget, shareTargetAddress } from './shareTargets'
+import type { SystemDialogCaller } from './caller'
 import { desktopUIStore } from '../models/DesktopUIDataModel'
 import { useOpenPikgInstaller } from './app_installer/open'
 
 export const SHARE_DIALOG_PATH = 'sysdlg/share' as const
 
 export interface ShareDialogParams {
-  /** DFS path of the file or folder, e.g. `/home/alice/report.pdf`. */
-  source: string
+  /** A DFS path, e.g. `/home/alice/report.pdf`, or an object. */
+  source: ShareSource
   title?: string
+  /** Words for the post or message. */
+  caption?: string
+  /** Where the dialog starts; the user can go back and choose something else. */
   preferred?: 'link' | ShareTargetApp
 }
 
@@ -58,6 +67,8 @@ type Step =
   | { kind: 'target'; app: ShareTargetApp; plan: SharePlan | null }
   | { kind: 'progress'; op: ShareOperation }
   | { kind: 'created'; op: ShareOperation }
+  /** The browser refused to open the target's tab by itself. */
+  | { kind: 'handed_off'; handoff: ShareHandoff }
   | { kind: 'site' }
   | { kind: 'pikg' }
 
@@ -120,7 +131,17 @@ function CopyField({ url, testId }: { url: string; testId: string }) {
   )
 }
 
-export function ShareDialog({ params, onDone, shell = true }: { params: ShareDialogParams; onDone: (result: ShareDialogResult) => void; shell?: boolean }) {
+export interface ShareDialogProps {
+  params: ShareDialogParams
+  /** The App that asked, for a dialog no system page opened itself. */
+  caller?: SystemDialogCaller
+  shell?: boolean
+  /** A share exists from here on, however the dialog is closed. */
+  onMade?: (result: ShareDialogResult) => void
+  onDone: (result: ShareDialogResult) => void
+}
+
+export function ShareDialog({ params, caller, onMade, onDone, shell = true }: ShareDialogProps) {
   const { t, locale } = useI18n()
   const [service, setService] = useState<ShareService | null>(null)
   const [caps, setCaps] = useState<ShareCapabilities | null>(null)
@@ -135,9 +156,22 @@ export function ShareDialog({ params, onDone, shell = true }: { params: ShareDia
   const [allowDownload, setAllowDownload] = useState(true)
   const [reload, setReload] = useState(0)
   const following = useRef<AbortController | null>(null)
+  const preparing = useRef<{ service: ShareService; operationId: string } | null>(null)
+  const gone = useRef(false)
+  const started = useRef(false)
   const openPikgInstaller = useOpenPikgInstaller()
+  const sourceApp = caller?.app
+  const sourceKey = JSON.stringify(params.source)
 
-  useEffect(() => () => following.current?.abort(), [])
+  useEffect(() => {
+    gone.current = false
+    return () => {
+      gone.current = true
+      following.current?.abort()
+      const left = preparing.current
+      if (left) void left.service.operation(left.operationId, { cancel: true }).catch(() => {})
+    }
+  }, [])
 
   useEffect(() => {
     let alive = true
@@ -145,7 +179,7 @@ export function ShareDialog({ params, onDone, shell = true }: { params: ShareDia
       .then(async (svc) => {
         if (!alive) return
         setService(svc)
-        const [c, p] = await Promise.all([svc.capabilities(), svc.plan(params.source)])
+        const [c, p] = await Promise.all([svc.capabilities(), svc.plan(JSON.parse(sourceKey) as ShareSource, { sourceApp })])
         if (!alive) return
         setCaps(c)
         setPlan(p)
@@ -155,22 +189,34 @@ export function ShareDialog({ params, onDone, shell = true }: { params: ShareDia
     return () => {
       alive = false
     }
-  }, [params.source, reload])
+  }, [sourceKey, sourceApp, reload])
 
   const blocked = useMemo(() => new Map((caps?.blocked ?? []).map((b) => [b.action, b.reason])), [caps])
-  const name = params.title || plan?.source.name || params.source.split('/').pop() || params.source
+  const path = typeof params.source === 'string' ? params.source : null
+  const sourceName = plan?.source.name ?? path?.split('/').pop() ?? ''
+  const name = params.title || sourceName || path || ''
   const isDir = plan?.source.kind === 'dir'
-  const isPikg = /\.pikg$/i.test(name)
+  const isPikg = path !== null && /\.pikg$/i.test(name)
   const expiresAt = expiryFor(expiry, customDate)
   const passwordMissing = access === 'password' && !password
 
+  const handedOff = (handoff: ShareHandoff): ShareDialogResult => ({ action: 'handed_off', shareId: handoff.share_id, app: handoff.launch.appId })
+
   const finish = (op: ShareOperation) => {
+    preparing.current = null
     if (op.state === 'completed') {
       if (op.intent === 'app_handoff' && op.handoff) {
-        void openShareTarget(op.handoff)
-        onDone({ action: 'handed_off', shareId: op.handoff.share_id, app: op.handoff.launch.appId })
+        const { handoff } = op
+        onMade?.(handedOff(handoff))
+        if (shell) void openShareTarget(handoff)
+        else if (!window.open(shareTargetAddress(handoff), '_blank')) {
+          setStep({ kind: 'handed_off', handoff })
+          return
+        }
+        onDone(handedOff(handoff))
         return
       }
+      onMade?.({ action: 'created', shareId: op.share_id ?? '', url: op.url ?? '' })
       setStep({ kind: 'created', op })
       return
     }
@@ -179,12 +225,20 @@ export function ShareDialog({ params, onDone, shell = true }: { params: ShareDia
     setStep({ kind: 'home' })
   }
 
+  // The App was already told that nothing was shared.
+  const drop = async (svc: ShareService, op: ShareOperation) => {
+    if (op.state !== 'completed') await svc.operation(op.operation_id, { cancel: true })
+    else if (op.share_id) await svc.stop(op.share_id, (await svc.get(op.share_id)).revision, 'canceled')
+  }
+
   const follow = async (svc: ShareService, op: ShareOperation) => {
+    if (caller && gone.current) return drop(svc, op)
     if (op.state === 'running' || op.state === 'preparing') {
       setStep({ kind: 'progress', op })
       following.current?.abort()
       const ctl = new AbortController()
       following.current = ctl
+      if (caller) preparing.current = { service: svc, operationId: op.operation_id }
       const done = await waitShareOperation(svc, op, { signal: ctl.signal, onProgress: (cur) => !ctl.signal.aborted && setStep({ kind: 'progress', op: cur }) })
       if (ctl.signal.aborted) return
       finish(done)
@@ -205,7 +259,7 @@ export function ShareDialog({ params, onDone, shell = true }: { params: ShareDia
       const op = await service.create(
         params.source,
         { access, password: access === 'password' ? password : undefined, expires_at: expiresAt, allow_download: allowDownload },
-        { title: params.title, idempotencyKey: newKey(), planFingerprint: redoFrom ? undefined : plan.plan_fingerprint },
+        { title: params.title, idempotencyKey: newKey(), planFingerprint: redoFrom ? undefined : plan.plan_fingerprint, sourceApp },
       )
       await follow(service, op)
     } catch (err) {
@@ -222,7 +276,7 @@ export function ShareDialog({ params, onDone, shell = true }: { params: ShareDia
     setStep({ kind: 'target', app, plan: null })
     setError(null)
     try {
-      const p = await service.plan(params.source, { intent: 'app_handoff', target: app })
+      const p = await service.plan(params.source, { intent: 'app_handoff', target: app, sourceApp })
       setStep({ kind: 'target', app, plan: p })
     } catch (err) {
       setError(toShareError(err))
@@ -230,12 +284,21 @@ export function ShareDialog({ params, onDone, shell = true }: { params: ShareDia
     }
   }
 
+  const preferred = params.preferred
+  useEffect(() => {
+    if (!plan || started.current) return
+    started.current = true
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the App's preferred start, asked of the server once the content is known
+    if (preferred && preferred !== 'link' && !blocked.get('app_handoff')) void chooseTarget(preferred)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once
+  }, [plan])
+
   const handoff = async (app: ShareTargetApp) => {
     if (!service) return
     setBusy(true)
     setError(null)
     try {
-      const op = await service.handoff(params.source, app, { title: params.title, idempotencyKey: newKey() })
+      const op = await service.handoff(params.source, app, { title: params.title, caption: params.caption, idempotencyKey: newKey(), sourceApp })
       await follow(service, op)
     } catch (err) {
       setError(toShareError(err))
@@ -263,11 +326,43 @@ export function ShareDialog({ params, onDone, shell = true }: { params: ShareDia
               {plan.estimate.excluded.length > 0 && <> · {t('share.dialog.excluded', '{{count}} left out', { count: plan.estimate.excluded.length })}</>}
             </>
           ) : (
-            params.source
+            path
           )}
         </p>
+        {plan && (caller || name !== sourceName) && (
+          <p className="break-all text-xs text-[var(--cp-muted)]" data-testid="share-dialog-from">
+            {t('share.dialog.from', 'From {{source}}', { source: path ?? [caller?.name, !isDir && sourceName].filter(Boolean).join(' · ') })}
+          </p>
+        )}
       </div>
     </div>
+  )
+
+  const listed = plan?.estimate.files ?? []
+  const contents = plan && (step.kind === 'home' || step.kind === 'target') && (
+    <>
+      {isDir && listed.length > 0 && (
+        <details className="text-xs" open={!!caller} data-testid="share-dialog-contents">
+          <summary className="cursor-pointer text-[var(--cp-muted)]">{t('share.dialog.contents', 'Files in it')} ({plan.estimate.item_count})</summary>
+          <ul className="mt-1 max-h-40 space-y-0.5 overflow-y-auto">
+            {listed.map((file) => (
+              <li key={file.path} className="flex justify-between gap-2"><span className="truncate font-mono">{file.path}</span><span className="shrink-0 text-[var(--cp-muted)]">{formatBytes(file.size)}</span></li>
+            ))}
+            {plan.estimate.item_count > listed.length && <li className="text-[var(--cp-muted)]">{t('share.dialog.moreFiles', 'and {{count}} more', { count: plan.estimate.item_count - listed.length })}</li>}
+          </ul>
+        </details>
+      )}
+      {plan.estimate.excluded.length > 0 && (
+        <details className="text-xs" data-testid="share-dialog-excluded">
+          <summary className="cursor-pointer text-[var(--cp-muted)]">{t('share.dialog.excludedTitle')} ({plan.estimate.excluded.length})</summary>
+          <ul className="mt-1 space-y-0.5">
+            {plan.estimate.excluded.slice(0, 50).map((x) => (
+              <li key={x.path} className="flex justify-between gap-2"><span className="truncate font-mono">{x.path}</span><span className="shrink-0 text-[var(--cp-muted)]">{t(`share.dialog.excludedReason.${x.reason}`, x.reason)}</span></li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </>
   )
 
   const body = (() => {
@@ -293,7 +388,7 @@ export function ShareDialog({ params, onDone, shell = true }: { params: ShareDia
           <p className="text-xs text-[var(--cp-muted)]">{t('share.dialog.progress', '{{done}} of {{total}}', { done: formatBytes(done), total: formatBytes(total) })}</p>
           <div className="flex flex-wrap justify-end gap-2">
             <Btn testId="share-dialog-cancel-prepare" onClick={() => service && void service.operation(step.op.operation_id, { cancel: true })}>{t('share.dialog.cancelPrepare')}</Btn>
-            <Btn primary testId="share-dialog-background" onClick={() => onDone({ action: 'background', operationId: step.op.operation_id })}>{t('share.dialog.background')}</Btn>
+            {!caller && <Btn primary testId="share-dialog-background" onClick={() => onDone({ action: 'background', operationId: step.op.operation_id })}>{t('share.dialog.background')}</Btn>}
           </div>
         </section>
       )
@@ -329,6 +424,20 @@ export function ShareDialog({ params, onDone, shell = true }: { params: ShareDia
         </section>
       )
     }
+    if (step.kind === 'handed_off') {
+      const { handoff } = step
+      return (
+        <section className="space-y-3" data-testid="share-dialog-handed-off">
+          <p className="text-sm">{t('share.dialog.target.ready', 'Ready. Finish in {{app}}.', { app: appName(handoff.launch.appId) })}</p>
+          <div className="flex justify-end">
+            <a href={shareTargetAddress(handoff)} target="_blank" rel="noreferrer" data-testid="share-dialog-open-target" onClick={() => onDone(handedOff(handoff))}
+              className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl border border-[var(--cp-accent)] bg-[var(--cp-accent)] px-4 py-2 text-sm font-semibold text-[var(--cp-surface-opaque)]">
+              <ExternalLink size={16} aria-hidden />{t('share.dialog.target.open', 'Open {{app}}', { app: appName(handoff.launch.appId) })}
+            </a>
+          </div>
+        </section>
+      )
+    }
     if (step.kind === 'target') {
       const fit = step.plan?.target_fit
       return (
@@ -342,6 +451,13 @@ export function ShareDialog({ params, onDone, shell = true }: { params: ShareDia
               {t('share.dialog.target.link', '', { reason: t(`share.dialog.target.reason.${fit.reason ?? 'too_large'}`) })}
             </Notice>
           )}
+          {params.caption && (
+            <figure className="space-y-1" data-testid="share-dialog-caption">
+              <figcaption className="text-xs text-[var(--cp-muted)]">{t('share.dialog.caption', 'Text that goes with it; you can change it there')}</figcaption>
+              <blockquote className="max-h-32 overflow-y-auto whitespace-pre-wrap break-words rounded-xl bg-[var(--cp-surface-2)] px-3 py-2 text-sm">{params.caption}</blockquote>
+            </figure>
+          )}
+          <p className="text-xs text-[var(--cp-muted)]">{t('share.dialog.target.deadline', 'Finish within 24 hours. After that, share it again.')}</p>
           <div className="flex flex-wrap justify-end gap-2">
             <Btn testId="share-dialog-target-back" onClick={() => setStep({ kind: 'home' })}>{t('share.dialog.target.back')}</Btn>
             <Btn primary disabled={!fit || busy} testId="share-dialog-target-continue" onClick={() => void handoff(step.app)}>
@@ -362,7 +478,7 @@ export function ShareDialog({ params, onDone, shell = true }: { params: ShareDia
             {step.kind === 'pikg' && (
               <Btn primary testId="share-dialog-pikg-install" onClick={() => {
                 onDone({ action: 'close' })
-                if (shell) void openPikgInstaller({ zonePath: params.source, source: { kind: 'zone_file' } }).catch(() => desktopUIStore.openAppWindow('app-service'))
+                if (shell && path) void openPikgInstaller({ zonePath: path, source: { kind: 'zone_file' } }).catch(() => desktopUIStore.openAppWindow('app-service'))
                 else desktopUIStore.openAppWindow('app-service')
               }}>{t('appInstaller.share.install', 'Install this package')}</Btn>
             )}
@@ -431,16 +547,6 @@ export function ShareDialog({ params, onDone, shell = true }: { params: ShareDia
             {t('share.dialog.allowDownload')}
           </label>
           <p className="text-xs text-[var(--cp-muted)]">{t('share.dialog.snapshotNote')}</p>
-          {plan.estimate.excluded.length > 0 && (
-            <details className="text-xs" data-testid="share-dialog-excluded">
-              <summary className="cursor-pointer text-[var(--cp-muted)]">{t('share.dialog.excludedTitle')} ({plan.estimate.excluded.length})</summary>
-              <ul className="mt-1 space-y-0.5">
-                {plan.estimate.excluded.slice(0, 50).map((x) => (
-                  <li key={x.path} className="flex justify-between gap-2"><span className="truncate font-mono">{x.path}</span><span className="shrink-0 text-[var(--cp-muted)]">{t(`share.dialog.excludedReason.${x.reason}`, x.reason)}</span></li>
-                ))}
-              </ul>
-            </details>
-          )}
           {linkBlocked ? (
             <Notice tone="warn">{t(`share.dialog.blocked.${linkBlocked}`, linkBlocked)}</Notice>
           ) : (
@@ -452,16 +558,16 @@ export function ShareDialog({ params, onDone, shell = true }: { params: ShareDia
             </div>
           )}
         </form>
-        {shell && <section className="space-y-2">
+        <section className="space-y-2">
           <h3 className="text-xs text-[var(--cp-muted)]">{t('share.dialog.withApp')}</h3>
           <div className="flex flex-wrap gap-2">
             <Btn disabled={!!appBlocked} testId="share-dialog-messagehub" onClick={() => void chooseTarget('messagehub')}><MessageSquare size={16} aria-hidden />{t('share.dialog.messagehub')}</Btn>
             <Btn disabled={!!appBlocked} testId="share-dialog-homestation" onClick={() => void chooseTarget('homestation')}><Home size={16} aria-hidden />{t('share.dialog.homestation')}</Btn>
-            {(plan.site.has_index_html || isPikg) && (
+            {shell && !caller && path !== null && (plan.site.has_index_html || isPikg) && (
               <Btn testId="share-dialog-golive" onClick={() => setStep({ kind: isPikg ? 'pikg' : 'site' })}><Rocket size={16} aria-hidden />{t('share.dialog.goLive')}</Btn>
             )}
           </div>
-        </section>}
+        </section>
         {plan.existing.length > 0 && (
           <section className="space-y-2" data-testid="share-dialog-existing">
             <h3 className="text-xs text-[var(--cp-muted)]">{t('share.dialog.existing')}</h3>
@@ -481,6 +587,7 @@ export function ShareDialog({ params, onDone, shell = true }: { params: ShareDia
     <div className="space-y-4 p-1" data-testid="share-dialog">
       {header}
       {error && <Notice tone="error" testId="share-dialog-error">{shareErrorMessage(t, error)}</Notice>}
+      {contents}
       {body}
       {step.kind === 'home' && (
         <div className="flex justify-end border-t border-[var(--cp-border)] pt-3">

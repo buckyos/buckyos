@@ -318,6 +318,49 @@ test('a mount is turned on by choosing a Zone folder: the plan carries its cyfs:
   await expect(page.getByTestId('app-installer-approved-summary')).not.toContainText('/library')
 })
 
+test('who reaches the App, the folders it opens and what it stores itself are told apart (#806)', async ({ page }, testInfo) => {
+  const declared = (fingerprint: string, params?: Record<string, unknown>) => {
+    const result = params ? inspection(fingerprint, {}, 'dapp', params) : inspection(fingerprint)
+    Object.assign(result.plan.app_doc.service_config_tips, {
+      external_mount_points: { '/opt/buckyos/bing-archive': { mount_point_name: 'Pictures/bing', access: 'read_write' } },
+      buckets: { library: { kind: 'data', data_policy: 'documents' }, tmp: { kind: 'data', data_policy: 'temp' }, board: { kind: 'object', data_policy: 'app_data', scope: 'zone' } },
+    })
+    return result
+  }
+  const calls = await realInstaller(page, call => {
+    switch (call.method) {
+      case 'apps.staging.finalize': return staged
+      case 'apps.inspect': return declared('planfp:first')
+      case 'zone.devices.list': return { devices: [] }
+      case 'apps.plan.recompute': return declared('planfp:second', call.params.install_params as Record<string, unknown>)
+      case 'apps.staging.release': return {}
+      default: throw new Error(`unexpected ${call.method}`)
+    }
+  }, { zonePath: '/home/alice/Downloads/notes.pikg', source: { kind: 'zone_file' } })
+  await page.goto('/sysdlg/app_installer?identifier=placeholder')
+  const service = page.getByTestId('app-installer-service')
+  await expect(service).toContainText('www · People sign in to your Zone to open it')
+  await expect(service).toContainText('Inside the App: http port 80. Your network does not see this port.')
+  const folders = page.getByTestId('app-installer-folders')
+  await expect(folders).toContainText('No folder yet: you choose one on the next page · Read and write')
+  await expect(folders).toContainText('The App sees it as /opt/buckyos/bing-archive')
+  const own = page.getByTestId('app-installer-buckets').getByRole('listitem')
+  await expect(own).toHaveText([
+    'Your documents. They show in Files, in the Apps folder, and stay when the App is removed',
+    'Temporary files, cleaned up by themselves',
+    'The App’s own data, not shown in Files · shared by everyone in the Zone',
+  ])
+  await page.screenshot({ path: testInfo.outputPath('check.png'), fullPage: true })
+
+  await page.getByTestId('app-installer-configure').click()
+  await page.getByLabel('Who can open it').selectOption({ label: 'Anyone who has its address can open it, without signing in' })
+  await page.getByTestId('app-installer-recheck').click()
+  const summary = page.getByTestId('app-installer-approved-summary')
+  await expect(summary).toContainText('www: Anyone who has its address can open it, without signing in')
+  await expect(summary).toContainText('Temporary files, cleaned up by themselves')
+  expect(calls.find(call => call.method === 'apps.plan.recompute')!.params.install_params).toMatchObject({ service_settings: { services: { www: { enabled: true, expose: { allow_guest: true } } } } })
+})
+
 test('a non-administrator sees the inspection and stops at "needs an administrator"; closing releases the staging', async ({ page }) => {
   const calls = await realInstaller(page, call => {
     switch (call.method) {

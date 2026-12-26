@@ -5,7 +5,7 @@
  * listeners from watch events / revalidation. Same-client correctness (§8.4:
  * "watch is not required for same-client correctness") therefore needs this
  * small bus: folder ops notify the parent path they changed, and readers on
- * that path reload immediately instead of waiting for the SSE round-trip.
+ * that path reload immediately instead of waiting for the next check of the server.
  */
 
 const listenersByPath = new Map<string, Set<() => void>>()

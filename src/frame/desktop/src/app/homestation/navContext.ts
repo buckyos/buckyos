@@ -15,8 +15,9 @@ export type HsPage =
   | { name: 'prefs' }
   | { name: 'detail'; objId: ObjId; comment?: string }
   | { name: 'me' }
-  /** The full composer: a new post, a new version of an own post (`edit`, E1) or a saved draft (`draftId`, P4). */
-  | { name: 'publish'; edit?: { entry: EntryUrl; objId: ObjId }; draftId?: string; mode?: DraftMode; share?: ShareRequest }
+  /** The full composer: a new post, a new version of an own post (`edit`, E1), a saved draft (`draftId`, P4), or a post of
+   * what the system share dialog handed over (`shareId`). */
+  | { name: 'publish'; edit?: { entry: EntryUrl; objId: ObjId }; draftId?: string; shareId?: string; mode?: DraftMode; share?: ShareRequest }
   | { name: 'drafts' }
   | { name: 'mentions' }
   /** The BuckyOS HomeStation publishing agreement (L3). */

@@ -23,6 +23,7 @@ export function DeleteDialog({ request, onClose }: { request: DeleteRequest | nu
       <ul className="my-3 max-h-48 overflow-auto">{request.items.map((item) => <li className="break-all py-1" key={item.key}>{item.entry.name}</li>)}</ul>
       <p>{request.references ? t('filebrowser.operation.refsRemain', 'Original files remain in their folders.') : t('filebrowser.operation.cannotUndo', 'This cannot be undone. There is no recycle bin on this server.')}</p>
       {!request.references && request.items.some((item) => item.entry.kind === 'folder') && <p className="mt-2 font-semibold">{t('filebrowser.operation.folderContents', 'All contents of the selected folders will also be permanently deleted.')}</p>}
+      {!request.references && request.items.some((item) => item.entry.appDocument) && <p className="mt-2" data-testid="delete-app-documents">{t('filebrowser.operation.appDocuments', 'The App loses this too. Shares you made keep working until you stop them in My Content, and older versions the App keeps stay in its storage.')}</p>}
     </DialogContent>
     <DialogActions><Button onClick={onClose}>{t('common.cancel', 'Cancel')}</Button><Button color="error" onClick={() => { onClose(); request.submit() }}>{title}</Button></DialogActions>
   </Dialog>

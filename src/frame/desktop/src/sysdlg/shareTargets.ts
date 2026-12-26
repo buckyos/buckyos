@@ -1,7 +1,6 @@
 /**
- * Opens the app a share was handed to (design §3.10). MessageHub needs its
- * own viewer context in the launch payload; HomeStation takes `compose`.
- * Both apps report the outcome back with `reportShareDelivery`.
+ * Opens the app a share was handed to (design §3.10) with the share id alone: MessageHub and HomeStation ask nfs-server
+ * for the content (`handedOff`) and report the outcome back (`reportShareDelivery`).
  */
 
 import type { ShareHandoff } from '../api/shares'
@@ -19,6 +18,9 @@ export function composeInHomeStation(compose: HomeStationCompose, zoneOrigin: st
   window.open(`${zoneOrigin}${systemAppAddress('homestation', appPath('', { compose: JSON.stringify(compose) }))}`, '_blank', 'noopener')
 }
 
+/** The target app's own page for a share, on this origin. */
+export const shareTargetAddress = (handoff: ShareHandoff) => systemAppAddress(handoff.launch.appId, appPath('', { share: handoff.share_id }))
+
 export async function openShareTarget(handoff: ShareHandoff) {
   const requestId = crypto.randomUUID()
   if (handoff.launch.appId === 'messagehub') {
@@ -29,9 +31,9 @@ export async function openShareTarget(handoff: ShareHandoff) {
     } catch {
       // the view reports load errors itself
     }
-    const payload = { kind: 'messagehub', entityId: null, context: hub.defaultContext(), share: handoff.launch.payload.share }
+    const payload = { kind: 'messagehub', entityId: null, context: hub.defaultContext(), shareId: handoff.share_id }
     desktopUIStore.openAppWindow('messagehub', { launch: { requestId, payload } })
     return
   }
-  desktopUIStore.openAppWindow('homestation', { launch: { requestId, payload: handoff.launch.payload } })
+  desktopUIStore.openAppWindow('homestation', { launch: { requestId, payload: { shareId: handoff.share_id } } })
 }

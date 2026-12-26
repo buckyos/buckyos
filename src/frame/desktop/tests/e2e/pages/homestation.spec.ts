@@ -93,7 +93,10 @@ test.describe('HomeStation prototype (architecture v0.6)', () => {
     const unavailable = card(page, 'Boss fight preview')
     await expect(unavailable.getByTestId('hs-resource-state')).toHaveAttribute('data-state', 'unavailable')
     await expect(unavailable.getByTestId('hs-play')).toHaveCount(0)
-    await expect(unavailable.getByRole('button', { name: 'Retry' })).toBeVisible()
+    await unavailable.getByRole('button', { name: 'Retry' }).click()
+    await expect(unavailable.getByTestId('hs-resource-state')).toHaveAttribute('data-state', 'denied')
+    await expect(unavailable.getByTestId('hs-resource-state')).toHaveText('Not shared with you by its publisher')
+    await expect(unavailable.getByRole('button', { name: 'Retry' })).toHaveCount(0)
     expect(errors).toEqual([])
   })
 

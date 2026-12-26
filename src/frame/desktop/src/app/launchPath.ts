@@ -137,6 +137,7 @@ const pages: Readonly<Record<string, AppPages>> = {
         return undefined
       }
       if (params.get('new') === 'post') return { newPost: true }
+      if (params.get('share')) return { shareId: params.get('share') }
       if (params.get('new') === 'thread') return { newThread: { follow: params.get('follow') === '1' } }
       if (params.get('source')) return { source: { kind: params.get('source_kind'), id: params.get('source'), ...(params.get('title') ? { title: params.get('title') } : {}) } }
       try { return { compose: JSON.parse(params.get('compose') ?? '') } } catch { return undefined }
@@ -146,6 +147,7 @@ const pages: Readonly<Record<string, AppPages>> = {
       if (!launch.success) return undefined
       if ('entry' in launch.data || 'draft' in launch.data) return appPath('', launch.data)
       if ('newPost' in launch.data) return appPath('', { new: 'post' })
+      if ('shareId' in launch.data) return appPath('', { share: launch.data.shareId })
       if ('newThread' in launch.data) return appPath('', { new: 'thread', follow: launch.data.newThread.follow ? '1' : undefined })
       if ('source' in launch.data) return appPath('', { source: launch.data.source.id, source_kind: launch.data.source.kind, title: launch.data.source.title })
       return appPath('', { compose: JSON.stringify(launch.data.compose) })

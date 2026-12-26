@@ -129,16 +129,27 @@ export function subscribeWatch(defEntityId: string, listener: () => void): () =>
   return () => w.listeners.delete(listener)
 }
 
-/** Rebuild `dir` whenever it changes (debounced; identical objects build nothing). */
-export function startWatch(store: WorkspaceStore, defEntityId: string, dir: string, onBuilt?: (outcome: BuildOutcome) => void): void {
+/** Whether the Zone reports changes of files, so that saving can build; otherwise the user builds. */
+export async function canBuildOnSave(): Promise<boolean> {
+  return (await homeFiles()).canWatch
+}
+
+/** Rebuild `dir` whenever it changes (debounced; identical objects build nothing). `onUnsupported`: it stopped, or
+ * never started, because the Zone does not report changes of that folder. */
+export function startWatch(store: WorkspaceStore, defEntityId: string, dir: string, onBuilt: (outcome: BuildOutcome) => void, onUnsupported: () => void): void {
   stopWatch(defEntityId)
   const w: Watch = { dir, controller: new AbortController(), last: null, listeners: new Set() }
   watches.set(defEntityId, w)
   void homeFiles().then((nfsp) => watchControl(nfsp, dir, async () => {
     w.last = await buildFromHome(store, dir)
-    onBuilt?.(w.last)
+    onBuilt(w.last)
     for (const l of w.listeners) l()
-  }, { signal: w.controller.signal })).catch(() => undefined)
+  }, { signal: w.controller.signal })).catch((error: unknown) => {
+    if (watches.get(defEntityId) !== w) return
+    stopWatch(defEntityId)
+    if ((error as { code?: string }).code === 'UNSUPPORTED') onUnsupported()
+    else onBuilt(buildFailure(error))
+  })
 }
 
 export function stopWatch(defEntityId: string): void {

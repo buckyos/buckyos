@@ -1,11 +1,14 @@
-import { ImageOff } from 'lucide-react'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { ImageOff, Lock, RefreshCw } from 'lucide-react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { usePreviewThumbnail } from '../../components/preview/thumbnail'
 import { useI18n } from '../../i18n/provider'
 import { homeStationTransport } from './api/transport'
 import { fileSourceRef, mediaUrl } from './media'
 import type { ndn } from 'buckyos'
 import type { ObjId } from './protocol/feed'
+
+/** Why a picture does not show: its publisher does not share it with the reader, or loading it once more may help. */
+export type MediaProblem = { kind: 'denied' } | { kind: 'missing'; retry: () => void }
 
 /** Where the shown size cannot be measured (not laid out yet). */
 const DEFAULT_EDGE = 640
@@ -37,8 +40,9 @@ function shownEdge(element: HTMLElement | null, file: ndn.FileObjectJson | undef
  * (measured, or `edge` CSS px), so HEIC/HEVC show on every browser and a phone loads a still, not the original. The
  * original stands in only where the node has no Pipeline for it (or for a small one); a failed conversion is an icon.
  * `still`: an animated picture stays on its first frame until the feed's player gives it a turn.
+ * `onProblem`: the place has room to say why it does not show, and offers the retry itself.
  */
-export function MediaThumb({ objId, file, alt, className, style, loading, still = false, edge }: {
+export function MediaThumb({ objId, file, alt, className, style, loading, still = false, edge, onProblem }: {
   objId: ObjId
   file?: ndn.FileObjectJson
   alt?: string
@@ -48,6 +52,7 @@ export function MediaThumb({ objId, file, alt, className, style, loading, still 
   still?: boolean
   /** The long edge it is shown at, in CSS px, where measuring the box would not tell (a background). */
   edge?: number
+  onProblem?: (problem: MediaProblem | null) => void
 }) {
   const { t } = useI18n()
   const [failedUrl, setFailedUrl] = useState<string>()
@@ -68,12 +73,32 @@ export function MediaThumb({ objId, file, alt, className, style, loading, still 
   useEffect(() => () => {
     if (frozenUrl) URL.revokeObjectURL(frozenUrl)
   }, [frozenUrl])
-  if (thumb.status === 'error' || (src && src === failedUrl)) {
-    const label = t('preview.error.unsupported')
+  const failed = thumb.status === 'error' || (!!src && src === failedUrl)
+  const error = thumb.status === 'error' ? thumb.error : undefined
+  const problem = !failed ? null
+    : error?.code === 'PERMISSION_DENIED' && error.status === 403 ? 'denied' as const
+      : !error || error.retryable || error.code === 'NOT_FOUND' ? 'missing' as const : null
+  const retryThumb = thumb.retry
+  const retry = useCallback(() => {
+    setFailedUrl(undefined)
+    retryThumb()
+  }, [retryThumb])
+  useEffect(() => {
+    onProblem?.(problem === 'missing' ? { kind: problem, retry } : problem ? { kind: problem } : null)
+  }, [onProblem, problem, retry])
+  if (failed) {
+    const label = problem === 'denied' ? t('homestation.resources.denied', 'Not shared with you by its publisher')
+      : problem === 'missing' ? t('homestation.media.missing', 'This picture could not be loaded')
+        : t('preview.error.unsupported')
+    const Icon = problem === 'denied' ? Lock : ImageOff
     return (
       <span className={className} style={{ ...style, display: 'inline-grid', placeItems: 'center' }}
-        role="img" aria-label={alt ? `${alt} (${label})` : label} title={label} data-thumb="error" data-object={objId}>
-        <ImageOff aria-hidden size={20} />
+        role="img" aria-label={alt ? `${alt} (${label})` : label} title={label} data-thumb="error" data-problem={problem ?? undefined} data-object={objId}>
+        <span className="flex max-w-full flex-col items-center gap-1 px-3 text-center text-[13px] leading-5" style={{ color: 'var(--cp-muted)' }}>
+          <Icon aria-hidden size={20} />
+          {onProblem ? label : null}
+          {onProblem && problem === 'missing' ? <span className="flex items-center gap-1 font-medium" style={{ color: 'var(--cp-text)' }}><RefreshCw aria-hidden size={13} />{t('common.retry', 'Retry')}</span> : null}
+        </span>
       </span>
     )
   }

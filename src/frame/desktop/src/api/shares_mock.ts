@@ -19,7 +19,7 @@ import type {
   ShareTargetApp,
   ShareTargetFit,
 } from './nfsp_client'
-import { ShareError, type ShareChanges, type ShareService } from './shares'
+import { ShareError, type ShareChanges, type ShareService, type ShareSource } from './shares'
 
 const SHARE_BASE = 'https://share.example.zone'
 const PUBLIC_BASE = 'https://public.example.zone'
@@ -59,6 +59,8 @@ function kindOf(mime: string | null, dir: boolean): ShareInfo['content_kind'] {
 }
 
 interface MockSource {
+  /** `cyfs:///<path>` or `object:<id>`. */
+  source: string
   path: string
   name: string
   dir: boolean
@@ -67,13 +69,22 @@ interface MockSource {
   items: number
 }
 
-function describe(source: string): MockSource {
+function describe(source: ShareSource): MockSource {
+  if (typeof source !== 'string') {
+    const id = 'obj_id' in source ? source.obj_id : `cydir:${hash(`${source.bucket_id}/${source.key}@${source.version}`).toString(16)}`
+    const dir = !id.startsWith('cyfile:')
+    const name = 'key' in source ? baseName(source.key) : dir ? 'page' : 'picture.png'
+    return { source: `object:${id}`, path: id, name, dir, mime: dir ? null : mimeOf(name), size: 2 * MIB, items: dir ? 3 : 1 }
+  }
   const path = source.startsWith('/') ? source : `/${source}`
   const name = baseName(path)
   const dir = !name.includes('.')
   const size = name.includes('big') ? 300 * MIB : dir ? 4 * MIB + (hash(path) % (20 * MIB)) : 2048 + (hash(path) % (6 * MIB))
-  return { path, name, dir, mime: dir ? null : mimeOf(name), size, items: dir ? 3 + (hash(path) % 40) : 1 }
+  return { source: `cyfs://${path}`, path, name, dir, mime: dir ? null : mimeOf(name), size, items: dir ? 3 + (hash(path) % 40) : 1 }
 }
+
+/** An object is shared whole. */
+const leftOut = (src: MockSource) => (src.dir && !src.source.startsWith('object:') ? [{ path: '.env', reason: 'secret' }] : [])
 
 function fit(target: ShareTargetApp, src: MockSource): ShareTargetFit {
   const kind = kindOf(src.mime, src.dir) ?? 'file'
@@ -90,6 +101,7 @@ function fit(target: ShareTargetApp, src: MockSource): ShareTargetFit {
 interface Record_ {
   info: ShareInfo
   password?: string
+  caption?: string
   audit: ShareDetail['audit']
   series: ShareStatsPoint[]
 }
@@ -154,9 +166,9 @@ export function createMockShareService(): ShareService {
       total_size: src.size,
       item_count: src.items,
       content_kind: kindOf(src.mime, src.dir),
-      excluded: src.dir ? [{ path: '.env', reason: 'secret' }] : [],
+      excluded: leftOut(src),
       prepared_at: t,
-      source_path: `cyfs://${src.path}`,
+      source_path: src.source,
       retained: true,
       stats: { views: 0, downloads: 0, bytes: 0, visitors: 0 },
       ...extra,
@@ -178,7 +190,7 @@ export function createMockShareService(): ShareService {
   insert(describe('/home/devtest/Pictures/Trip'), 'link', { created_at: t0 - 25 * DAY, expires_at: null, access: 'password', has_password: true }, seriesFor('trip', 25, 0.8))
   insert(describe('/home/devtest/Videos/demo.mp4'), 'link', { created_at: t0 - 40 * DAY, expires_at: t0 - 10 * DAY, status: 'expired', retained: false, stopped_at: t0 - 10 * DAY }, seriesFor('demo', 30, 0.5))
   insert(describe('/home/devtest/Documents/notes.txt'), 'link', { created_at: t0 - 8 * DAY, expires_at: t0 + 20 * DAY, status: 'stopped', stopped_at: t0 - 3 * DAY, retained: false, revision: 2 }, seriesFor('notes', 5, 0.3))
-  insert(describe('/home/devtest/Pictures/sunset.jpg'), 'app_delivery', { created_at: t0 - 2 * DAY, target_app: 'homestation', delivery_state: 'confirmed', handoff_at: t0 - 2 * DAY, reported_at: (t0 - 2 * DAY + 40) * 1000, business_ref: { entry: 'https://example.zone/home/devtest/posts/@/p1' } })
+  insert(describe('/home/devtest/Pictures/sunset.jpg'), 'app_delivery', { created_at: t0 - 2 * DAY, status: 'stopped', status_reason: 'confirmed', stopped_at: t0 - 2 * DAY + 40, retained: false, target_app: 'homestation', delivery_state: 'confirmed', handoff_at: t0 - 2 * DAY, reported_at: (t0 - 2 * DAY + 40) * 1000, business_ref: { entry: 'https://example.zone/home/devtest/posts/@/p1' } })
   insert(describe('/home/devtest/Documents/contract.pdf'), 'app_delivery', { created_at: t0 - 1 * DAY, target_app: 'messagehub', delivery_state: 'handed_off', handoff_at: t0 - DAY })
 
   const find = (id: string) => {
@@ -199,16 +211,15 @@ export function createMockShareService(): ShareService {
     return structuredClone(m.op)
   }
 
-  const handoffView = (delivery: Record_, link?: Record_): ShareHandoff => {
+  const handoffView = (delivery: Record_): ShareHandoff => {
     const d = delivery.info
-    const mode = link ? 'link' : 'attachment'
-    const target = d.target_app as ShareTargetApp
-    const payload = target === 'messagehub'
-      ? { share: link ? { shareId: d.share_id, name: d.name, size: d.total_size, mime: d.mime, url: link.info.url, title: d.title } : { shareId: d.share_id, objId: d.obj_id, name: d.name, size: d.total_size, mime: d.mime } }
-      : { compose: link ? { shareId: d.share_id, link: { url: link.info.url, title: d.title.slice(0, 120) } } : { shareId: d.share_id, attachments: [{ kind: d.content_kind, name: d.name, object: d.obj_id, status: 'uploaded' }] } }
+    const link = d.related_share_id ? shares.get(d.related_share_id) : undefined
+    const open = d.status === 'active'
     return {
-      share_id: d.share_id, obj_id: d.obj_id, name: d.name ?? d.title, size: d.total_size ?? 0, mime: d.mime, kind: d.content_kind ?? 'file',
-      mode, link_share_id: link?.info.share_id ?? null, url: link?.info.url ?? null, launch: { appId: target, payload },
+      share_id: d.share_id, name: d.name ?? d.title, size: d.total_size ?? 0, mime: d.mime, kind: d.content_kind ?? 'file',
+      mode: link ? 'link' : 'attachment', open, delivery_state: d.delivery_state ?? 'unknown', deadline: ((d.handoff_at ?? now()) + DAY) * 1000,
+      ...(open ? { obj_id: d.obj_id, title: d.title, caption: delivery.caption ?? null, link_share_id: link?.info.share_id ?? null, url: link?.info.url ?? null } : {}),
+      launch: { appId: d.target_app as ShareTargetApp, payload: { shareId: d.share_id } },
     }
   }
 
@@ -251,13 +262,16 @@ export function createMockShareService(): ShareService {
     async plan(source, opts): Promise<SharePlan> {
       await wait()
       const src = describe(source)
-      const existing = [...shares.values()].filter((r) => r.info.kind === 'link' && r.info.source_path === `cyfs://${src.path}` && view(r).status === 'active').map(view)
+      const existing = [...shares.values()].filter((r) => r.info.kind === 'link' && r.info.source_path === src.source && view(r).status === 'active').map(view)
       const inPublish = src.path.startsWith('/srv/publish/')
       return {
         plan_fingerprint: hash(src.path).toString(16),
-        source: { path: `cyfs://${src.path}`, name: src.name, kind: src.dir ? 'dir' : 'file', mime: src.mime },
-        estimate: { total_size: src.size, item_count: src.items, excluded: src.dir ? [{ path: '.env', reason: 'secret' }] : [] },
-        warnings: [...(src.dir ? ['excluded_items'] : []), ...(src.size > 64 * MIB ? ['runs_in_background'] : []), ...(inPublish ? ['already_public'] : [])],
+        source: { path: src.source, name: src.name, kind: src.dir ? 'dir' : 'file', mime: src.mime },
+        estimate: {
+          total_size: src.size, item_count: src.items, excluded: leftOut(src),
+          files: src.dir ? Array.from({ length: src.items }, (_, i) => ({ path: i ? `images/${i}.png` : 'index.html', size: Math.floor(src.size / src.items) })) : [],
+        },
+        warnings: [...(leftOut(src).length ? ['excluded_items'] : []), ...(src.size > 64 * MIB ? ['runs_in_background'] : []), ...(inPublish ? ['already_public'] : [])],
         requires_task: src.size > 64 * MIB,
         existing,
         source_public: { in_publish_dir: inPublish, public_acl: inPublish, public_url: inPublish ? `${PUBLIC_BASE}${src.path.slice('/srv/publish'.length)}` : null },
@@ -357,13 +371,17 @@ export function createMockShareService(): ShareService {
       const f = fit(target, src)
       return startOp('app_handoff', opts?.idempotencyKey, src, () => {
         const delivery = insert(src, 'app_delivery', { title: opts?.title || src.name, target_app: target, delivery_state: 'handed_off', handoff_at: now() })
-        let link: Record_ | undefined
         if (f.mode === 'link') {
-          link = insert(src, 'link', { title: delivery.info.title, expires_at: null, related_share_id: delivery.info.share_id })
+          const link = insert(src, 'link', { title: delivery.info.title, expires_at: null, related_share_id: delivery.info.share_id })
           delivery.info.related_share_id = link.info.share_id
         }
-        return { share: delivery, handoff: handoffView(delivery, link) }
+        delivery.caption = opts?.caption
+        return { share: delivery, handoff: handoffView(delivery) }
       })
+    },
+    async handedOff(id) {
+      await wait(60)
+      return handoffView(find(id))
     },
     async report(id, state, opts) {
       await wait(40)
@@ -373,10 +391,9 @@ export function createMockShareService(): ShareService {
       rec.info.delivery_state = state
       rec.info.reported_at = at
       if (opts?.businessRef) rec.info.business_ref = opts.businessRef
-      if (state === 'canceled' || state === 'failed') {
-        for (const r of [rec, rec.info.related_share_id ? shares.get(rec.info.related_share_id) : undefined]) {
-          if (r && r.info.status === 'active') Object.assign(r.info, { status: 'stopped', stopped_at: now(), retained: false, status_reason: state })
-        }
+      const link = state === 'canceled' || state === 'failed' ? shares.get(rec.info.related_share_id ?? '') : undefined
+      for (const r of [rec, link]) {
+        if (r && r.info.status === 'active') Object.assign(r.info, { status: 'stopped', stopped_at: now(), retained: false, status_reason: state })
       }
       return { accepted: true, delivery_state: state }
     },

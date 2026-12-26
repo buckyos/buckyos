@@ -3,7 +3,9 @@ import { useI18n } from '../../i18n/provider'
 import { useWindowDialog } from '../../desktop/windows/dialogs'
 import { useMobileBackHandler } from '../../desktop/windows/MobileNavContext'
 import { NOTIFY_PERMISSION } from '../../shared/permissions.ts'
+import { FolderList } from './FolderList'
 import { pickZoneFolder, readableZoneFolder } from './pick'
+import { useBucketTexts, useServiceReach } from './reach'
 import { listNodes, recomputePlan, submit, toInstallerError, type InstallerCallError, type PlanInput } from './rpc'
 import { isSatisfied, newIdempotencyKey, packageBlockers, type InspectedPackage } from './session'
 import { Busy, Button, CallError, Footer, formatBytes, localized, Notice, Row, Section } from './ui'
@@ -97,6 +99,8 @@ export function AppFlow({ pkg, mayInstall, onInspection, onSubmitted, onOpenApp,
   const components = Object.entries(doc.pkg_list ?? {})
   const optionalComponents = components.filter(([, desc]) => desc.required === false)
   const envs = Object.entries(tips.bash_envs ?? {})
+  const reachOf = useServiceReach()
+  const bucketTexts = useBucketTexts(tips)
   const highRisk = {
     container_param: inspection.high_risk_params?.container_param ?? tips.container_param ?? null,
     start_param: inspection.high_risk_params?.start_param ?? tips.start_param ?? null,
@@ -211,15 +215,15 @@ export function AppFlow({ pkg, mayInstall, onInspection, onSubmitted, onOpenApp,
             {endpoints.map(([name, tip]) => {
               const setting = service(name)
               return (
-                <li key={name} className="break-words">
-                  {name} · {tip.protocol}:{tip.inner_port}
-                  {setting.enabled ? '' : ` · ${t('appInstaller.app.serviceOff', 'off')}`}
-                  {setting.enabled && setting.expose ? ` · ${t(setting.expose.scope === 'zone' ? 'app22.zoneOnly' : 'app22.public')}${setting.expose.allow_guest ? ` · ${t('app22.guest')}` : ''}` : ''}
+                <li key={name} className="break-words" data-testid="app-installer-service">
+                  {name} · {reachOf(setting)}
+                  <span className="block text-xs text-[var(--cp-muted)]">{t('appInstaller.access.inner', 'Inside the App: {{protocol}} port {{port}}. Your network does not see this port.', { protocol: tip.protocol, port: tip.inner_port })}</span>
                   {localized(tip.description, locale) ? <span className="block text-xs text-[var(--cp-muted)]">{localized(tip.description, locale)}</span> : null}
                 </li>
               )
             })}
           </ul>
+          <p className="text-xs leading-5 text-[var(--cp-muted)]">{t('appInstaller.access.outgoing', 'This is how others reach the App. Connections it makes to the internet itself are not limited.')}</p>
         </Section>
       ) : null}
       <Section title={t('app22.permissions')} testId="app-installer-permissions">
@@ -234,17 +238,12 @@ export function AppFlow({ pkg, mayInstall, onInspection, onSubmitted, onOpenApp,
           </ul>
         ) : <p className="text-sm text-[var(--cp-muted)]">{t('appInstaller.app.noPermissions', 'No permissions asked for.')}</p>}
       </Section>
-      <Section title={t('app22.storage')}>
-        <ul className="space-y-1 text-sm">
-          {(['data', 'local_cache', 'external'] as const).flatMap(kind => Object.entries(tips[`${kind}_mount_points`] ?? {}).map(([path, tip]) => (
-            <li key={`${kind}:${path}`} className="break-all">
-              {t(`app22.mount.${kind}`)} · {path}{tip?.access ? ` · ${t(`app22.access.${tip.access}`, tip.access)}` : ''}
-              {localized(tip?.reason, locale) ? <span className="block text-xs text-[var(--cp-muted)]">{localized(tip?.reason, locale)}</span> : null}
-            </li>
-          )))}
-          {!['data', 'local_cache', 'external'].some(kind => Object.keys(tips[`${kind}_mount_points` as 'data_mount_points'] ?? {}).length) ? <li className="text-[var(--cp-muted)]">—</li> : null}
-        </ul>
-      </Section>
+      <Section title={t('appInstaller.folders.title', 'Folders it can open')}><FolderList tips={tips} params={params} /></Section>
+      {bucketTexts.length ? (
+        <Section title={t('appInstaller.buckets.title', 'What it stores itself')} testId="app-installer-buckets">
+          <ul className="space-y-1 text-sm">{bucketTexts.map(text => <li key={text}>{text}</li>)}</ul>
+        </Section>
+      ) : null}
       {envs.length ? (
         <Section title={t('app22.environment')}>
           <ul className="space-y-1 text-sm">
@@ -341,18 +340,10 @@ export function AppFlow({ pkg, mayInstall, onInspection, onSubmitted, onOpenApp,
                 <div key={name} className="space-y-3 rounded-xl border border-[var(--cp-border)] p-4">
                   <label className="flex min-h-11 items-center gap-3 text-sm">
                     <input type="checkbox" checked={setting.enabled} disabled={tip.required} onChange={event => setService(name, current => { current.enabled = event.target.checked })} />
-                    <span className="break-all">{name} · {tip.protocol}:{tip.inner_port}{tip.required ? ` · ${t('app22.required')}` : ''}</span>
+                    <span className="break-all">{name}{tip.required ? ` · ${t('app22.required')}` : ''}</span>
                   </label>
                   {setting.enabled && setting.expose ? (
                     <>
-                      <label className="block text-sm">
-                        {t('app22.exposure')}
-                        <select className="mt-2 min-h-11 w-full rounded-xl border border-[var(--cp-border)] bg-[var(--cp-surface)] px-3" value={setting.expose.scope === 'zone' ? 'zone' : ''}
-                          onChange={event => setService(name, current => { current.expose = { ...current.expose!, scope: event.target.value, ...(event.target.value === 'zone' ? { allow_guest: false } : {}) } })}>
-                          <option value="zone">{t('app22.zoneOnly')}</option>
-                          <option value="">{t('app22.public')}</option>
-                        </select>
-                      </label>
                       {route?.type === 'port' ? (
                         <label className="block text-sm">
                           {t('app22.port')}
@@ -360,10 +351,13 @@ export function AppFlow({ pkg, mayInstall, onInspection, onSubmitted, onOpenApp,
                             onChange={event => setService(name, current => { current.expose = { ...current.expose!, route: { type: 'port', expose_port: Number(event.target.value) } } })} />
                         </label>
                       ) : null}
-                      <label className="flex min-h-11 items-center gap-3 text-sm">
-                        <input type="checkbox" checked={setting.expose.allow_guest === true} disabled={setting.expose.scope === 'zone'}
-                          onChange={event => setService(name, current => { current.expose = { ...current.expose!, allow_guest: event.target.checked } })} />
-                        {t('app22.guest')}
+                      <label className="block text-sm">
+                        {t('appInstaller.access.who', 'Who can open it')}
+                        <select className="mt-2 min-h-11 w-full rounded-xl border border-[var(--cp-border)] bg-[var(--cp-surface)] px-3" value={setting.expose.allow_guest ? 'anyone' : 'signIn'}
+                          onChange={event => setService(name, current => { const guest = event.target.value === 'anyone'; current.expose = { ...current.expose!, allow_guest: guest, ...(guest && current.expose!.scope === 'zone' ? { scope: '' } : {}) } })}>
+                          <option value="signIn">{t('appInstaller.access.signIn', 'People sign in to your Zone to open it')}</option>
+                          <option value="anyone">{t('appInstaller.access.anyone', 'Anyone who has its address can open it, without signing in')}</option>
+                        </select>
                       </label>
                     </>
                   ) : null}
@@ -452,7 +446,9 @@ export function AppFlow({ pkg, mayInstall, onInspection, onSubmitted, onOpenApp,
             <Row label={t('app22.download')}>{formatBytes(inspection.status.estimated_download_bytes ?? null, locale)}</Row>
             <Row label={t('app22.components')}>{plan.selected_packages.map(item => item.sub_pkg_name).join(', ') || '—'}</Row>
             <Row label={t('app22.permissions')}>{(plan.install_params.permissions ?? []).map(item => item.scope_path === NOTIFY_PERMISSION ? t('permission.notify', 'Send you notifications') : item.scope_path).join('; ') || '—'}</Row>
-            <Row label={t('app22.storage')}>{(['data', 'external'] as const).flatMap(kind => Object.entries(plan.install_params[`${kind}_mount_points`] ?? {}).map(([path, mount]) => `${path} → ${readableZoneFolder(mount.target_path)} (${t(`app22.access.${mount.access}`, mount.access)})`)).join('; ') || '—'}</Row>
+            {endpoints.length ? <Row label={t('app22.services')}>{endpoints.map(([name]) => `${name}: ${reachOf(plan.install_params.service_settings?.services?.[name] ?? service(name))}`).join('; ')}</Row> : null}
+            <Row label={t('appInstaller.folders.title', 'Folders it can open')}>{(['data', 'external'] as const).flatMap(kind => Object.entries(plan.install_params[`${kind}_mount_points`] ?? {}).map(([path, mount]) => `${path} → ${readableZoneFolder(mount.target_path)} (${t(`app22.access.${mount.access}`, mount.access)})`)).join('; ') || '—'}</Row>
+            {bucketTexts.length ? <Row label={t('appInstaller.buckets.title', 'What it stores itself')}>{bucketTexts.join('; ')}</Row> : null}
             <Row label={t('app22.environment')}>{Object.entries(plan.install_params.bash_envs ?? {}).map(([name, value]) => `${name}=${SECRET_ENV.test(name) ? '••••••' : value}`).join('; ') || '—'}</Row>
             <Row label={t('app22.autoStart')}>{t(plan.install_params.auto_start === false ? 'app22.no' : 'app22.yes')}</Row>
           </dl>

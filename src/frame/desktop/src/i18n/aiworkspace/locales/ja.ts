@@ -2316,6 +2316,7 @@ const text: Record<string, string> = {
   'aiworkspace.ext.building': 'ビルド中…',
   'aiworkspace.ext.pull': 'プル',
   'aiworkspace.ext.watch': '保存時にビルド',
+  'aiworkspace.ext.watchUnsupported': 'このフォルダーは保存時にビルドできません。ファイルを変更したら「ビルド」を押してください。',
   'aiworkspace.ext.pulled': 'ワークスペースのバージョンを {{path}} に書き出しました。',
   'aiworkspace.ext.removeLabel': 'コントロール「{{name}}」を削除',
   'aiworkspace.ext.insertInstance': 'インスタンスを挿入…',

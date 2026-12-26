@@ -1,8 +1,9 @@
-/* What a composer starts from — an empty post, a post handed over by the share dialog, a saved draft or the current
+/* What a composer starts from — an empty post, a post handed over by another app or the share dialog, a saved draft or the current
  * version of an own post (E1) — and how its state becomes a publish input, a draft or an edit. */
 
 import type { ndn } from 'buckyos'
 import type { ShareRequest } from 'buckyos/content'
+import type { ShareHandoff } from '../../../api/shares'
 import { sharedItemText } from '../../standalone/share'
 import type { HomeStationCompose } from '../launch'
 import { linkCardSchema, type AttachmentInput, type EditInput, type PublishInput } from '../datamodel/inputs'
@@ -50,19 +51,35 @@ export function coverKey(input: Pick<PublishInput, 'attachments' | 'link' | 'art
   return parts.map(attachment => `${attachment.kind}:${attachment.object ?? attachment.id}`).join('|')
 }
 
-export function seedFromShare(compose: HomeStationCompose, audience: AudienceSpec): ComposerSeed {
+export function seedFromCompose(compose: HomeStationCompose, audience: AudienceSpec): ComposerSeed {
   return {
     mode: 'post',
     input: {
       ...emptyInput(audience),
       text: compose.text ?? '',
-      attachments: (compose.attachments ?? []).map(attachment => ({ ...attachment, id: crypto.randomUUID() })),
       link: compose.link ? { url: compose.link.url, title: compose.link.title, summary: compose.link.summary ?? '', ...(compose.link.cover ? { cover: compose.link.cover } : {}) } : null,
       ...(compose.category ? { category: compose.category } : {}),
     },
     article: emptyArticle(),
     mentions: [],
-    shareId: compose.shareId,
+  }
+}
+
+/** What the system share dialog handed over: a picture, video or sound is attached, anything else is a link. */
+export function seedFromHandoff(share: ShareHandoff, audience: AudienceSpec): ComposerSeed {
+  const kind = share.kind === 'image' || share.kind === 'video' || share.kind === 'audio' ? share.kind : null
+  const attached = share.mode === 'attachment' && kind && share.obj_id
+  return {
+    mode: 'post',
+    input: {
+      ...emptyInput(audience),
+      text: share.caption ?? '',
+      attachments: attached ? [{ id: crypto.randomUUID(), kind, name: share.name.slice(0, 200), object: attached, status: 'uploaded' }] : [],
+      link: !attached && share.url ? { url: share.url, title: (share.title ?? share.name).slice(0, 120), summary: '' } : null,
+    },
+    article: emptyArticle(),
+    mentions: [],
+    shareId: share.share_id,
   }
 }
 

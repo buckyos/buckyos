@@ -58,6 +58,13 @@ export const filePermissionsEn: Record<string, string> = {
   'settings.filePermissions.updated': 'Changed by {{who}} · {{when}}',
   'settings.filePermissions.remove': 'Remove',
   'settings.filePermissions.edit': 'Edit',
+  'settings.appAccess.title': 'Folders apps can read',
+  'settings.appAccess.description': 'You allowed these apps to read a folder by themselves, even when you are away. Ending access takes effect within a minute.',
+  'settings.appAccess.empty': 'No app has been given a folder.',
+  'settings.appAccess.read': 'Read',
+  'settings.appAccess.list': 'Names, sizes and dates only',
+  'settings.appAccess.until': '{{app}} · until {{when}}',
+  'settings.appAccess.revoke': 'End access',
 }
 
 export const filePermissionsZh: Record<string, string> = {
@@ -120,4 +127,11 @@ export const filePermissionsZh: Record<string, string> = {
   'settings.filePermissions.updated': '{{who}} 修改于 {{when}}',
   'settings.filePermissions.remove': '移除',
   'settings.filePermissions.edit': '编辑',
+  'settings.appAccess.title': '应用可以读取的文件夹',
+  'settings.appAccess.description': '你允许这些应用自行读取文件夹，你不在时也可以。收回后一分钟内生效。',
+  'settings.appAccess.empty': '没有给任何应用开放文件夹。',
+  'settings.appAccess.read': '读取内容',
+  'settings.appAccess.list': '仅名称、大小和时间',
+  'settings.appAccess.until': '{{app}} · 到 {{when}} 为止',
+  'settings.appAccess.revoke': '收回',
 }

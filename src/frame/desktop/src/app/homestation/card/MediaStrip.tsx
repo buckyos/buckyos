@@ -1,11 +1,11 @@
-import { useCallback, useMemo, useRef, type CSSProperties } from 'react'
+import { useCallback, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { usePreviewInlineVideo } from '../../../components/preview/inlineVideo'
 import type { PreviewSessionContext } from '../../../components/preview/types'
 import { useI18n } from '../../../i18n/provider'
 import type { ResolvedMedia } from '../datamodel/types'
 import { isAnimatedImage, usePlaybackTurn, useReducedMotion } from '../feed/playback'
 import { fileSourceRef } from '../media'
-import { MediaThumb } from '../MediaThumb'
+import { MediaThumb, type MediaProblem } from '../MediaThumb'
 import { useMediaViewer } from './mediaViewer'
 
 /**
@@ -13,12 +13,20 @@ import { useMediaViewer } from './mediaViewer'
  * them a turn, then their inline clip (an MP4, made from a GIF), and the still again after (F2). One
  * without a clip stays still; the viewer shows the original.
  */
-export function FeedImage({ part, className, style, loading }: { part: ResolvedMedia; className?: string; style?: CSSProperties; loading?: 'lazy' | 'eager' }) {
-  if (!isAnimatedImage(part.file, part.alt)) return <MediaThumb objId={part.object} file={part.file} alt={part.alt} loading={loading} className={className} style={style} />
-  return <AnimatedImage part={part} className={className} style={style} loading={loading} />
+export function FeedImage({ part, className, style, loading, onProblem }: FeedImageProps) {
+  if (!isAnimatedImage(part.file, part.alt)) return <MediaThumb objId={part.object} file={part.file} alt={part.alt} loading={loading} className={className} style={style} onProblem={onProblem} />
+  return <AnimatedImage part={part} className={className} style={style} loading={loading} onProblem={onProblem} />
 }
 
-function AnimatedImage({ part, className, style, loading }: { part: ResolvedMedia; className?: string; style?: CSSProperties; loading?: 'lazy' | 'eager' }) {
+interface FeedImageProps {
+  part: ResolvedMedia
+  className?: string
+  style?: CSSProperties
+  loading?: 'lazy' | 'eager'
+  onProblem?: (problem: MediaProblem | null) => void
+}
+
+function AnimatedImage({ part, className, style, loading, onProblem }: FeedImageProps) {
   const ref = useRef<HTMLSpanElement>(null)
   const reduced = useReducedMotion()
   const turn = usePlaybackTurn(ref, !reduced)
@@ -27,7 +35,7 @@ function AnimatedImage({ part, className, style, loading }: { part: ResolvedMedi
   const playing = turn && clip.status === 'ready'
   return (
     <span ref={ref} className="relative block h-full w-full" data-testid="hs-animated" data-playing={playing ? 'true' : 'false'} data-clip={clip.status}>
-      <MediaThumb objId={part.object} file={part.file} alt={part.alt} loading={loading} className={className} style={style} still />
+      <MediaThumb objId={part.object} file={part.file} alt={part.alt} loading={loading} className={className} style={style} still onProblem={onProblem} />
       {playing ? <video src={clip.url} muted loop playsInline autoPlay aria-hidden="true" className={className} style={{ ...style, position: 'absolute', inset: 0 }} data-thumb="inline" /> : null}
     </span>
   )
@@ -125,6 +133,28 @@ function useDragScroll() {
   return { onPointerDown, onPointerMove, onPointerUp: end, onPointerCancel: end, onClickCapture }
 }
 
+/** One picture of a post: a tap opens it, or loads it again when it could not be. */
+function PictureButton({ part, onOpen, className, style, imageClassName, ...rest }: {
+  part: ResolvedMedia
+  onOpen: () => void
+  className: string
+  style: CSSProperties
+  imageClassName: string
+  draggable?: boolean
+  'data-testid': string
+}) {
+  const { t } = useI18n()
+  const [problem, setProblem] = useState<MediaProblem | null>(null)
+  const name = part.alt ?? t('homestation.media.open', 'Open images')
+  const label = problem?.kind === 'missing' ? `${t('homestation.media.missing', 'This picture could not be loaded')} · ${t('common.retry', 'Retry')}`
+    : problem ? t('homestation.resources.denied', 'Not shared with you by its publisher') : undefined
+  return (
+    <button type="button" onClick={event => { event.stopPropagation(); if (problem?.kind === 'missing') problem.retry(); else if (!problem) onOpen() }} className={className} style={style} aria-label={label ? `${name} (${label})` : name} aria-disabled={problem?.kind === 'denied' || undefined} {...rest}>
+      <FeedImage part={part} loading="lazy" className={imageClassName} onProblem={setProblem} />
+    </button>
+  )
+}
+
 /**
  * Pictures at their own proportions. One fits the column; several sit in a strip of one height
  * that starts at the text column and, scrolled, runs out to the card's edges (Threads, F3).
@@ -139,19 +169,13 @@ export function MediaGrid({ media, large = false }: { media: ResolvedMedia[]; la
     const part = media[0]
     const ratio = ratioOf(part, 4 / 3)
     const maxHeight = large ? 560 : 440
-    return (
-      <button type="button" onClick={event => { event.stopPropagation(); openViewer(media, 0) }} className="hs-media mt-3 block" style={{ aspectRatio: String(ratio), width: `min(100%, ${Math.round(maxHeight * ratio)}px)` }} aria-label={part.alt ?? t('homestation.media.open', 'Open images')} data-testid="hs-media-grid">
-        <FeedImage part={part} loading="lazy" className="h-full w-full object-cover" />
-      </button>
-    )
+    return <PictureButton part={part} onOpen={() => openViewer(media, 0)} className="hs-media mt-3 block" style={{ aspectRatio: String(ratio), width: `min(100%, ${Math.round(maxHeight * ratio)}px)` }} imageClassName="h-full w-full object-cover" data-testid="hs-media-grid" />
   }
   const height = large ? 360 : 260
   return (
     <div className="hs-strip mt-3" role="group" aria-label={t('homestation.media.open', 'Open images')} data-testid="hs-media-grid" {...drag}>
       {media.map((part, index) => (
-        <button key={`${index}-${part.object}`} type="button" onClick={event => { event.stopPropagation(); openViewer(media, index) }} className="hs-media" style={{ height, aspectRatio: String(sizes[index]) }} aria-label={part.alt ?? t('homestation.media.open', 'Open images')} data-testid="hs-strip-item" draggable={false}>
-          <FeedImage part={part} loading="lazy" className="pointer-events-none h-full w-full object-cover" />
-        </button>
+        <PictureButton key={`${index}-${part.object}`} part={part} onOpen={() => openViewer(media, index)} className="hs-media" style={{ height, aspectRatio: String(sizes[index]) }} imageClassName="pointer-events-none h-full w-full object-cover" data-testid="hs-strip-item" draggable={false} />
       ))}
     </div>
   )

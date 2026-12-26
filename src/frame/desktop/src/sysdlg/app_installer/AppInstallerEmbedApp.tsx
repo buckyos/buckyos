@@ -1,7 +1,6 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import { buckyos } from 'buckyos'
 import { SelectEmbedHost, originInZone, type SelectEmbedInit } from 'buckyos/app-frame'
-import type { SelectDialogResult } from 'buckyos/content'
 import { I18nProvider, useI18n } from '../../i18n/provider'
 import { PrototypeThemeProvider } from '../../theme/provider'
 import { matchSupportedLocale } from '../../models/ui'
@@ -33,7 +32,7 @@ const host = new SelectEmbedHost({
 })
 const subscribe = (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn) } }
 const answer = (result: Parameters<typeof appInstallerEmbedResult>[0]) =>
-  host.result(appInstallerEmbedResult(result) as unknown as SelectDialogResult)
+  host.result(appInstallerEmbedResult(result))
 
 function EmbedOnlyNotice() {
   const { t } = useI18n()

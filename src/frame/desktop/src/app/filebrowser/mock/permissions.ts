@@ -1,7 +1,7 @@
 import { operationError } from '../data/folderOps'
 import { mockDelay } from '../data/mockReader'
 import { registerPermissionSource } from '../data/permissions'
-import type { AclGrant, AclRecordView } from '../data/permissions'
+import type { AclGrant, AclRecordView, AppGrantView } from '../data/permissions'
 import { mockEntryByPath } from './data'
 
 /** The mock signs in as the zone owner (control_panel_mock account alice/admin). */
@@ -18,6 +18,17 @@ const records = new Map<string, MockRecord>([
   ['/shared', { inherit: true, entries: [{ principal: 'zone_users', level: 'write' }], updatedBy: 'user:alice', updatedAt: '2026-10-02T08:00:00.000Z', rev: 1 }],
   ['/home/Projects', { inherit: true, entries: [{ principal: 'user:bob', level: 'write' }, { principal: 'user:carol', level: 'read' }], updatedBy: 'user:alice', updatedAt: '2026-10-03T08:00:00.000Z', rev: 1 }],
 ])
+
+const nowSeconds = () => Math.floor(Date.now() / 1000)
+const appGrants = new Map<string, AppGrantView>()
+let grantSeq = 0
+function putAppGrant(path: string, app: string, ops: AppGrantView['ops'], ttl: number): AppGrantView {
+  const old = [...appGrants.values()].find((g) => g.path === path && g.app === app)
+  const grant = { id: old?.id ?? `cap_mock${++grantSeq}`, path, app, ops, createdAt: nowSeconds(), expiresAt: nowSeconds() + ttl }
+  appGrants.set(grant.id, grant)
+  return grant
+}
+putAppGrant('/home/Projects', 'notes@alice', ['list', 'read'], 30 * 86400)
 
 const parentOf = (path: string) => (path === '/' ? null : path.slice(0, path.lastIndexOf('/')) || '/')
 const revisionOf = (path: string) => `mock-${records.get(path)?.rev ?? 0}`
@@ -55,7 +66,7 @@ export function registerMockPermissionSource() {
     },
     async setAcl(path, acl, expectedRevision) {
       await mockDelay(20, 60)
-      if (expectedRevision && expectedRevision !== revisionOf(path)) throw operationError('REVISION_MISMATCH', 'Permissions changed elsewhere. Reload and try again.')
+      if (expectedRevision && expectedRevision !== revisionOf(path)) throw operationError('REV_MISMATCH', 'Permissions changed elsewhere. Reload and try again.')
       if (acl.entries.some((entry) => entry.principal === 'public' && entry.level !== 'read')) throw operationError('INVALID_ARGUMENT', 'Public access can only be read')
       const rev = (records.get(path)?.rev ?? 0) + 1
       if (acl.inherit && acl.entries.length === 0) records.delete(path)
@@ -70,6 +81,21 @@ export function registerMockPermissionSource() {
     },
     async listUsers() {
       return users.map((user) => ({ ...user }))
+    },
+    async listAppGrants() {
+      await mockDelay(20, 60)
+      return [...appGrants.values()].filter((g) => g.expiresAt > nowSeconds()).map((g) => ({ ...g }))
+    },
+    async grantApp(path, app, { ops, ttl }) {
+      await mockDelay(20, 60)
+      const entry = mockEntryByPath(path)
+      if (!entry) throw operationError('NOT_FOUND', 'This item no longer exists')
+      if (entry.kind !== 'folder') throw operationError('INVALID_ARGUMENT', 'Only a folder can be opened to an App')
+      return { ...putAppGrant(path, app, ops, ttl) }
+    },
+    async revokeAppGrant(id) {
+      await mockDelay(20, 60)
+      if (!appGrants.delete(id)) throw operationError('NOT_FOUND', 'This item no longer exists')
     },
   })
 }

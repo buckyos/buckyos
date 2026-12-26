@@ -2378,6 +2378,7 @@ const text: Record<string, string> = {
   'aiworkspace.ext.building': 'Wird erstellt …',
   'aiworkspace.ext.pull': 'Herunterladen',
   'aiworkspace.ext.watch': 'Beim Speichern erstellen',
+  'aiworkspace.ext.watchUnsupported': 'Dieser Ordner kann nicht beim Speichern erstellt werden. Klicken Sie nach Änderungen auf „Erstellen“.',
   'aiworkspace.ext.pulled': 'Die Version des Arbeitsbereichs liegt jetzt in {{path}}.',
   'aiworkspace.ext.removeLabel': 'Steuerelement „{{name}}“ entfernen',
   'aiworkspace.ext.insertInstance': 'Instanz einfügen …',

@@ -1,12 +1,13 @@
 /**
- * NFSP permission source: nfs-server get_acl / set_acl / list_acls. Users for
- * the principal picker come from control-panel `user.list`.
+ * NFSP permission source: nfs-server get_acl / set_acl / list_acls and grant /
+ * revoke / list_grants. Users for the principal picker come from control-panel
+ * `user.list`.
  */
 
-import type { AclEntry, AclInfo, AclRecordInfo } from '../../../../api/nfsp_client'
+import type { AclEntry, AclInfo, AclRecordInfo, AppGrant } from '../../../../api/nfsp_client'
 import { fetchUserList } from '../../../../api/user_mgr'
 import { registerPermissionSource } from '../permissions'
-import type { AclRecordView, AclView, PrincipalOption } from '../permissions'
+import type { AclRecordView, AclView, AppGrantView, PrincipalOption } from '../permissions'
 import { ensureSession, nfspClient } from './client'
 import { nfspToUiError } from './errors'
 import { notifyDfsPath } from './invalidation'
@@ -53,6 +54,9 @@ function recordOf(r: AclRecordInfo): AclRecordView {
   }
 }
 
+const appGrantOf = (g: AppGrant): AppGrantView =>
+  ({ id: g.cap_id, path: dfs(g.subtree), app: g.app_instance, ops: g.ops, createdAt: g.created_at, expiresAt: g.expires_at })
+
 export function registerNfspPermissionSource() {
   return registerPermissionSource({
     getAcl: (path) => run(async () => viewOf(await nfspClient().raw.getAcl(path))),
@@ -74,6 +78,9 @@ export function registerNfspPermissionSource() {
         .filter((u) => parseUserType(u.user_type) !== 'root' && !String(u.state).startsWith('deleted'))
         .map((u) => ({ principal: `user:${u.user_id}`, label: u.show_name || u.user_id, detail: u.user_id }))
     },
+    listAppGrants: () => run(async () => (await nfspClient().raw.listGrants()).map(appGrantOf)),
+    grantApp: (path, app, opts) => run(async () => appGrantOf(await nfspClient().raw.grant(path, app, opts))),
+    revokeAppGrant: (id) => run(async () => { await nfspClient().raw.revoke(id) }),
   })
 }
 

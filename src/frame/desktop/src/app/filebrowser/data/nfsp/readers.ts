@@ -62,6 +62,22 @@ const PROVISIONAL_VIEW: LocationCapabilities = {
   defaultSortKey: 'manual',
 }
 
+const GONE_CODES = new Set(['NOT_FOUND', 'STALE', 'NOT_A_CONTAINER', 'PERMISSION_DENIED'])
+const RECHECK_MS = 15_000
+
+/** Runs `check` when the page comes back to the front, and every 15 seconds while it is there. */
+function whileInFront(check: () => void): () => void {
+  const visible = () => { if (document.visibilityState === 'visible') check() }
+  const timer = setInterval(visible, RECHECK_MS)
+  document.addEventListener('visibilitychange', visible)
+  window.addEventListener('focus', visible)
+  return () => {
+    clearInterval(timer)
+    document.removeEventListener('visibilitychange', visible)
+    window.removeEventListener('focus', visible)
+  }
+}
+
 /**
  * Base reader over one NFSP container. Subclasses supply the locator (a dfs
  * path, a view/collection URI, or a walked group Ref) and the entry mapping.
@@ -82,6 +98,10 @@ export abstract class NfspContainerReader implements FolderReader {
   /** Container identities seen in responses — watch events match on these. */
   protected containerRefIds = new Set<string>()
   private localListeners = new Set<() => void>()
+  /** The first page handed out last, to tell whether the folder on screen is out of date. */
+  private shown: { at: LocatorLike; opts: ListOptions; print: string } | null = null
+  private rechecking = false
+  private stopRechecks: (() => void) | null = null
   private clientUnsub: (() => void) | null = null
   private pathUnsub: (() => void) | null = null
 
@@ -112,8 +132,8 @@ export abstract class NfspContainerReader implements FolderReader {
 
   /**
    * Cache mode for list calls. Group containers bypass the cache: direct
-   * collection_patch invalidation and watch events address the collection
-   * root, so cached group pages could go stale otherwise.
+   * collection_patch invalidation addresses the collection root, so cached
+   * group pages could go stale otherwise.
    */
   protected cacheMode(): 'no-cache' | undefined {
     return undefined
@@ -169,6 +189,7 @@ export abstract class NfspContainerReader implements FolderReader {
     if (offset === 0) {
       const listing = await client.list(at, base, LIST_WANT, opts)
       if (!listing) throw nfspToError({ code: 'NOT_FOUND', message: 'listing unavailable' })
+      this.shown = { at, opts: base, print: JSON.stringify(listing) }
       return listing
     }
     const known = this.cursorByOffset.get(offset)
@@ -220,11 +241,38 @@ export abstract class NfspContainerReader implements FolderReader {
     for (const listener of this.localListeners) listener()
   }
 
+  /**
+   * Compare the listing on screen with the server: where the server does not push changes, nobody else says that an
+   * Agent, another device or a program on the machine wrote here. The comparison is with what this reader handed out,
+   * not with the cache, which other tabs refresh too. It covers the first page and the container's revision.
+   */
+  private async recheck() {
+    const shown = this.shown
+    const client = this.client()
+    if (!shown || this.rechecking || !client.mustRecheck) return
+    this.rechecking = true
+    try {
+      const listing = await client.list(shown.at, shown.opts, LIST_WANT, { cache: 'no-cache' })
+      if (this.shown === shown && JSON.stringify(listing) !== shown.print) this.notifyLocal()
+    } catch (err) {
+      const { code, details } = err as { code?: string; details?: { reason?: string } }
+      // Gone, no longer readable, or its mount went away: listing again tells the person which.
+      if (this.shown === shown && (GONE_CODES.has(code ?? '') || details?.reason === 'mount_offline')) {
+        await client.invalidateContainer(shown.at)
+        this.notifyLocal()
+      }
+      // Otherwise the network or the server is away: what is on screen stays until the next check.
+    } finally {
+      this.rechecking = false
+    }
+  }
+
   watch(onInvalidate: () => void): () => void {
     this.localListeners.add(onInvalidate)
+    this.stopRechecks ??= whileInFront(() => void this.recheck())
     if (!this.clientUnsub) {
-      // Cache-layer signal: watch SSE container_changed/resync and background
-      // revalidation both land here (§8.4).
+      // Cache-layer signal: background revalidation and, where the server
+      // offers watch, its events land here (§8.4).
       this.clientUnsub = this.client().onInvalidate((ref) => {
         if (ref === null || this.containerRefIds.has(refIdOf(ref))) this.notifyLocal()
       })
@@ -240,6 +288,9 @@ export abstract class NfspContainerReader implements FolderReader {
 
   dispose() {
     this.localListeners.clear()
+    this.stopRechecks?.()
+    this.stopRechecks = null
+    this.shown = null
     this.clientUnsub?.()
     this.clientUnsub = null
     this.pathUnsub?.()

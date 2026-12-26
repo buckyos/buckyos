@@ -1,61 +1,41 @@
 import { useEffect, useSyncExternalStore } from 'react'
-import { X } from 'lucide-react'
-import { buckyos } from 'buckyos'
-import { SelectEmbedHost, originInZone, type SelectEmbedInit } from 'buckyos/app-frame'
+import { SelectEmbedHost, type SelectEmbedInit } from 'buckyos/app-frame'
+import { acceptEmbedder } from '../../components/conversation/embed/origin'
 import { I18nProvider, useI18n } from '../../i18n/provider'
 import { PrototypeThemeProvider } from '../../theme/provider'
-import { matchSupportedLocale, type SupportedLocale } from '../../models/ui'
-import { isMockRuntime } from '../../runtime'
+import { matchSupportedLocale } from '../../models/ui'
+import type { SystemDialogCaller } from '../caller'
+import { EmbedDialogFrame, EmbedOnlyNotice, embedCaller } from '../embed'
 import { SelectDialog } from './SelectDialog'
 import { parseSelectDialogParams, type SelectDialogInput } from './schemas'
 
-function acceptEmbedder(origin: string): boolean {
-  if (isMockRuntime()) return /^https?:\/\/([a-z0-9-]+\.)*(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)
-  const zone = buckyos.getZoneHostName()
-  return !!zone && originInZone(origin, zone)
-}
-
-function toLocale(locale: string): SupportedLocale {
-  return matchSupportedLocale(locale) ?? 'en'
-}
-
 // One request per document: the App creates the page for a single pick and removes it afterwards.
-let view: { init: SelectEmbedInit; input: SelectDialogInput } | null = null
+let view: { init: SelectEmbedInit; input: SelectDialogInput; caller: SystemDialogCaller } | null = null
 const listeners = new Set<() => void>()
 const host = new SelectEmbedHost({
   accept: acceptEmbedder,
   onInit: init => {
     // The embedding App is untrusted input: its parameters go through the same schema as every other caller's.
-    try { view = { init, input: parseSelectDialogParams(init.params) } }
+    let input: SelectDialogInput
+    try { input = parseSelectDialogParams(init.params) }
     catch { host.error('invalid_params'); return }
-    listeners.forEach(fn => fn())
+    const show = (caller: SystemDialogCaller) => { view = { init, input, caller }; listeners.forEach(fn => fn()) }
+    const site = new URL(host.parentOrigin!).host
+    if (!input.grant) return show({ id: site, name: site })
+    void embedCaller(host.parentOrigin!).then(caller => { if (caller.app) show(caller); else host.error('unsupported') })
   },
 })
 const subscribe = (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn) } }
 
-function Panel({ input, caller }: { input: SelectDialogInput; caller: string }) {
+function Panel({ input, caller }: { input: SelectDialogInput; caller: SystemDialogCaller }) {
   const { t } = useI18n()
   const compact = useSyncExternalStore(
     fn => { const query = window.matchMedia('(max-width: 640px)'); query.addEventListener('change', fn); return () => query.removeEventListener('change', fn) },
     () => window.matchMedia('(max-width: 640px)').matches)
-  const title = input.title ?? t(`sysdlg.select.title.${input.mode}`)
   return (
-    <div className={`flex h-[100dvh] w-full justify-center p-3 sm:p-4 ${compact ? 'items-end' : 'items-center'}`} data-testid="select-embed">
-      <section role="dialog" aria-modal="true" aria-label={title}
-        className="files-ui flex max-h-full w-full max-w-3xl flex-col overflow-hidden rounded-[16px] border border-[color:var(--cp-border)] bg-[color:var(--cp-surface-opaque,var(--cp-surface))] shadow-[var(--cp-panel-shadow)]">
-        <header className="relative border-b border-[color:var(--files-hairline)] px-5 pb-4 pt-5 pr-14">
-          <button type="button" data-testid="select-close" aria-label={t('common.close', 'Close')} onClick={() => host.result({ action: 'cancelled' })}
-            className="files-icon-btn absolute right-3 top-3">
-            <X size={16} />
-          </button>
-          <h2 className="text-lg font-medium text-[color:var(--cp-text)]">{title}</h2>
-          <p className="mt-1 text-[13px] leading-5 text-[color:var(--cp-muted)]">{t('sysdlg.select.requestedBy', 'Requested by {{name}}', { name: caller })}</p>
-        </header>
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
-          <SelectDialog input={input} callerId={caller} compact={compact} onDone={result => host.result(result)} />
-        </div>
-      </section>
-    </div>
+    <EmbedDialogFrame name="select" title={input.title ?? t(`sysdlg.select.title.${input.mode}`)} caller={caller} compact={compact} onClose={() => host.result({ action: 'cancelled' })}>
+      <SelectDialog input={input} caller={caller} compact={compact} onDone={result => host.result(result)} />
+    </EmbedDialogFrame>
   )
 }
 
@@ -63,11 +43,6 @@ function Panel({ input, caller }: { input: SelectDialogInput; caller: string }) 
  * The system file picker alone, for a standalone App tab to frame over itself (`buckyos.sysdlg-embed`): no Desktop
  * shell. It browses with this origin's own session; the App only receives what the user confirmed.
  */
-function EmbedOnlyNotice() {
-  const { t } = useI18n()
-  return <p role="alert" className="p-6 text-sm">{t('sysdlg.select.embedOnly')}</p>
-}
-
 export function SelectEmbedApp() {
   const current = useSyncExternalStore(subscribe, () => view)
   // The App's page shows through around the dialog.
@@ -76,8 +51,8 @@ export function SelectEmbedApp() {
   if (!current) return null
   return (
     <PrototypeThemeProvider mode={current.init.theme}>
-      <I18nProvider locale={toLocale(current.init.locale)}>
-        <Panel input={current.input} caller={new URL(host.parentOrigin).host} />
+      <I18nProvider locale={matchSupportedLocale(current.init.locale) ?? 'en'}>
+        <Panel input={current.input} caller={current.caller} />
       </I18nProvider>
     </PrototypeThemeProvider>
   )

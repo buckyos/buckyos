@@ -1,7 +1,7 @@
 /* ── MessageHub opened on an address (`/messagehub?…`): in a page of its own or in a window ── */
 
-import { useEffect, useMemo, useState, type CSSProperties } from 'react'
-import { messageHubLinkShare, messageHubRouteContext } from './launch'
+import { useEffect, useState, type CSSProperties } from 'react'
+import { messageHubRouteContext, shareIdSchema } from './launch'
 import { MessageHubView } from './MessageHubView'
 import { getNotifyWatch, NotificationArrival } from './notify'
 import { getMessageHubStore } from './store'
@@ -49,8 +49,6 @@ export function MessageHubLink({ search, windowId, onHome, onExitObserver }: { s
   const { t } = useI18n()
   const notifyId = search.get('notify')
   const notifyLink = useNotifyLink(notifyId)
-  const share = search.get('share')
-  const initialShare = useMemo(() => messageHubLinkShare(new URLSearchParams(share ? { share } : {})), [share])
   const { target } = notifyLink
   // On a phone the alert sits below the title row, and the hub under it no longer runs under the row.
   const phone = useFormFactor() === 'mobile'
@@ -60,7 +58,7 @@ export function MessageHubLink({ search, windowId, onHome, onExitObserver }: { s
       <div className="min-h-0 flex-1" style={phone && notifyLink.failed ? { '--buckyos-inset-top': '0px' } as CSSProperties : undefined}>
         {notifyLink.loading
           ? <div className="flex h-full items-center justify-center"><p role="status">{t('messagehub.notify.opening')}</p></div>
-          : <MessageHubView key={notifyId ?? ''} initialEntityId={target ? target.entityId : search.get('entityId')} initialSessionId={target?.sessionId ?? search.get('sessionId')} initialMessageId={target?.messageId ?? search.get('messageId')} linkedMessageDetails={!target} initialShare={initialShare} contextRequest={messageHubRouteContext(search)} windowId={windowId} onHome={onHome} onExitObserver={onExitObserver} />}
+          : <MessageHubView key={notifyId ?? ''} initialEntityId={target ? target.entityId : search.get('entityId')} initialSessionId={target?.sessionId ?? search.get('sessionId')} initialMessageId={target?.messageId ?? search.get('messageId')} linkedMessageDetails={!target} initialShareId={shareIdSchema.safeParse(search.get('share')).data} contextRequest={messageHubRouteContext(search)} windowId={windowId} onHome={onHome} onExitObserver={onExitObserver} />}
       </div>
     </NotificationArrival.Provider>
   )

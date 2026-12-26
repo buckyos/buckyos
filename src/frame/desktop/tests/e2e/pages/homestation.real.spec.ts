@@ -451,6 +451,58 @@ test.describe('HomeStation on the homestation service (devnet)', () => {
     await expect(grid.locator('[data-thumb="error"]')).toBeVisible()
     await expect(grid.locator('img')).toHaveCount(0)
   })
+
+  test('a picture that cannot be shown says whether it is not shared or can be tried again', async ({ page }) => {
+    await routeToNfsServer(page)
+    await openHomeStation(page)
+    await page.getByTestId('hs-info-open').click()
+    const text = `A picture that comes and goes (${Date.now().toString(36)})`
+    const photo = await page.evaluate(() => {
+      const canvas = document.createElement('canvas')
+      canvas.width = canvas.height = 96
+      canvas.getContext('2d')!.fillRect(0, 0, 48, 96)
+      return canvas.toDataURL('image/png').split(',')[1]
+    })
+    const registered = page.waitForResponse(response => response.url().endsWith('/kapi/homestation') && response.request().postDataJSON()?.method === 'object.register')
+    await page.getByTestId('hs-quick-file').setInputFiles({ name: 'comes-and-goes.png', mimeType: 'image/png', buffer: Buffer.from(photo, 'base64') })
+    const { result: { objId } } = await (await registered).json() as { result: { objId: string } }
+    await expect(page.getByTestId('hs-quick-attachments').locator('li')).toHaveAttribute('data-status', 'uploaded')
+    await page.getByTestId('hs-quick-text').fill(text)
+    await page.getByTestId('hs-quick-submit').click()
+    await expect(page.getByTestId('hs-toast').filter({ hasText: 'Published to your feed' })).toBeVisible()
+
+    const errors = trackErrors(page)
+    // As HomeStation answers for a friend's picture it has the description of, not the bytes.
+    let content: number | null = 404
+    await page.route(url => url.pathname.startsWith(`/home/me/objects/${encodeURIComponent(objId)}/`), async route => {
+      const path = new URL(route.request().url()).pathname
+      if (content === null) return route.fallback()
+      if (path.endsWith('/ref')) return route.fulfill({ status: 204 })
+      return route.fulfill({ status: path.endsWith('/content') ? content : 404, body: 'no' })
+    })
+    await page.goto(`/homestation/me?${DEV}`)
+    const tile = post(page, text).getByTestId('hs-media-grid')
+    await expect(tile.locator('[data-problem="missing"]')).toContainText('This picture could not be loaded')
+    await expect(tile).toContainText('Retry')
+    await tile.screenshot({ path: test.info().outputPath('missing.png') })
+    content = 403
+    await tile.click()
+    await expect(tile.locator('[data-problem="denied"]')).toHaveText('Not shared with you by its publisher')
+    await tile.screenshot({ path: test.info().outputPath('denied.png') })
+    await expect(tile).toHaveAttribute('aria-disabled', 'true')
+    await tile.click({ force: true })
+    await expect(page.getByTestId('hs-image-preview')).toHaveCount(0)
+
+    content = 404
+    await page.reload()
+    await expect(tile.locator('[data-problem="missing"]')).toBeVisible()
+    content = null
+    await tile.click()
+    await expect(tile.locator('img')).toBeVisible()
+    await tile.click()
+    await expect(page.getByTestId('hs-image-preview')).toBeVisible()
+    expect(errors.filter(error => error.includes('Maximum update depth'))).toEqual([])
+  })
 })
 
 /** What the page asks the node's Preview Pipeline (`repr`): the purpose, a still's ladder step, the answer's state. */

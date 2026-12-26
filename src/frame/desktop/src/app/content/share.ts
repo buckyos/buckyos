@@ -1,4 +1,3 @@
-import type { ShareDialogParams } from '../../sysdlg/ShareDialog'
 import { cyfsPathToLocal } from '../../components/preview/session'
 import { isCyfsPathRef, type ContentRef } from '../../components/preview/types'
 
@@ -7,7 +6,7 @@ import { isCyfsPathRef, type ContentRef } from '../../components/preview/types'
  * Content known only by object id, a bucket key, a chat attachment or a draft blob has none yet, nor has a pinned
  * version of a file (the dialog shares what the path holds now): null, and the caller says why.
  */
-export function shareParamsOf(source: ContentRef, title: string): ShareDialogParams | null {
+export function shareParamsOf(source: ContentRef, title: string): { source: string; title: string } | null {
   if (!isCyfsPathRef(source) || source.version) return null
   if (/^(cyfs|dfs):\/\/[^/]/.test(source.path.trim())) return null
   const path = cyfsPathToLocal(source.path)

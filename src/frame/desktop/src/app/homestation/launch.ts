@@ -14,17 +14,15 @@ export const homeStationSourceSchema = z.object({
 
 export type HomeStationSource = z.infer<typeof homeStationSourceSchema>
 
-/** Launch parameters of HomeStation: a new post, empty or pre-filled by the system share dialog (`sysdlg/share`, with its
- * share record `shareId`) or by AI Workspace's “发布到 HomeStation” (`work`, no share record); everything one source
+/** Launch parameters of HomeStation: a new post, empty, with what the system share dialog handed over (`shareId`: its
+ * content is asked for with this id) or pre-filled by AI Workspace's “发布到 HomeStation” (`compose`); everything one source
  * brought in (`source`, the Agent browser's source list); the AI Thread wizard (`newThread`, with `follow` its
  * “Follow up” part open: the Agent browser's “add a pictorial”). */
 export const homeStationLaunchSchema = z.union([
   z.object({ entry: z.string().min(1), comment: z.string().min(1) }),
   z.object({ draft: z.string().min(1) }),
-  z.object({ newPost: z.literal(true) }), z.object({
+  z.object({ newPost: z.literal(true) }), z.object({ shareId: z.string().min(1).max(64) }), z.object({
   compose: z.object({
-    shareId: z.string().min(1).optional(),
-    attachments: z.array(z.object({ kind: z.enum(['image', 'video', 'audio']), name: z.string().min(1).max(200), object: z.string().min(1), status: z.literal('uploaded') })).max(9).optional(),
     link: z.object({ url: z.string().url(), title: z.string().min(1).max(120), summary: z.string().max(280).optional(), cover: z.string().min(1).optional() }).optional(),
     text: z.string().max(2000).optional(),
     /** `work`: the link is an AI workspace or canvas shared from AI Workspace (P3, P8). */

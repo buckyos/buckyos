@@ -32,16 +32,25 @@ function webAppAddress(host: string | undefined, path = '/'): string | null {
   return URL.canParse(path, origin) ? new URL(path, origin).href : null
 }
 
-/** The installed App an id names (its AppId or AppInstanceId), as the desktop lists it. */
-async function installedApp(appId: string): Promise<DesktopAppItem | undefined> {
-  let apps: DesktopAppItem[]
+async function installedApps(): Promise<DesktopAppItem[]> {
   if (isMockRuntime()) {
     const { fetchDesktopPayload } = await loadDesktopMock()
-    apps = (await fetchDesktopPayload({ formFactor: 'desktop', scenario: 'normal' })).apps
-  } else {
-    apps = (await fetchAppList()).data?.apps.map(createBackendAppDefinitionMapper([])) ?? []
+    return (await fetchDesktopPayload({ formFactor: 'desktop', scenario: 'normal' })).apps
   }
-  return apps.find((app) => app.id === appId || app.logicalAppId === appId || app.appInstanceId === appId)
+  return (await fetchAppList()).data?.apps.map(createBackendAppDefinitionMapper([])) ?? []
+}
+
+/** The installed App an id names (its AppId or AppInstanceId), as the desktop lists it. */
+async function installedApp(appId: string): Promise<DesktopAppItem | undefined> {
+  return (await installedApps()).find((app) => app.id === appId || app.logicalAppId === appId || app.appInstanceId === appId)
+}
+
+/** The installed App whose own site `origin` is. */
+export async function installedAppAt(origin: string): Promise<DesktopAppItem | undefined> {
+  return (await installedApps()).find((app) => app.webHosts?.some((host) => {
+    const address = webAppAddress(host)
+    return address !== null && new URL(address).origin === origin
+  }))
 }
 
 /** Where the address of an app without a page of its own goes: an installed App's own site, else the desktop, which

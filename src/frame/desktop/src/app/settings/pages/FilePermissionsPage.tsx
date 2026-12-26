@@ -8,6 +8,7 @@ import type { AclRecordList, AclRecordView, PrincipalOption } from '../../filebr
 import { toUiError, type UiError } from '../../filebrowser/data/state'
 import { PermissionsDialog } from '../../filebrowser/dialogs/PermissionsDialog'
 import { levelLabel, principalLabel } from '../../filebrowser/dialogs/permissionLabels'
+import { AppFolderAccess } from '../components/AppFolderAccess'
 import { ListCard, Section, SectionNote, StatusBadge } from '../components/shared/Section'
 import { formatDateTime } from '../components/shared/format'
 
@@ -116,6 +117,7 @@ export function FilePermissionsPage() {
           ))}
         </div>
       </Section>
+      <AppFolderAccess />
       {editing && (
         <PermissionsDialog
           key={editing.path}

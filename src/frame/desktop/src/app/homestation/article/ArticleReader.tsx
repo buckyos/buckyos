@@ -2,7 +2,7 @@
  * article's `cydir` (`images/<name>` → the file's object). Links open in a new tab; addresses other than the article's
  * own pictures are not loaded. */
 
-import { FileText, RefreshCw } from 'lucide-react'
+import { FileText, Lock, RefreshCw } from 'lucide-react'
 import type { Mark, Node as PMNode } from 'prosemirror-model'
 import { Fragment, useMemo, type ReactNode } from 'react'
 import useSWR from 'swr'
@@ -88,6 +88,7 @@ export function ArticleReader({ view }: { view: CardView }) {
   const body = useSWR(['hs-body', store.id, view.item.objId], () => store.getWrappedBody(view.item.objId), { revalidateOnFocus: false, shouldRetryOnError: false })
   const content = view.item.object.content
   const state = body.isLoading ? 'loading' : body.data?.state ?? 'unavailable'
+  const denied = body.data?.state === 'unavailable' && body.data.reason === 'not_shared'
   return (
     <div className="mt-4" data-testid="hs-article-body" data-state={state}>
       {content?.title ? <h1 className="text-[24px] font-semibold leading-8">{content.title}</h1> : null}
@@ -106,9 +107,9 @@ export function ArticleReader({ view }: { view: CardView }) {
         ) : null}
         {state === 'unavailable' ? (
           <div className="hs-note is-warning flex-wrap items-center">
-            <FileText size={16} />
-            <span className="min-w-0 flex-1">{t('homestation.article.unavailable', 'The full text isn’t available from any known holder right now.')}</span>
-            <button type="button" className="hs-btn is-small" onClick={() => void body.mutate()}><RefreshCw size={14} />{t('common.retry', 'Retry')}</button>
+            {denied ? <Lock size={16} /> : <FileText size={16} />}
+            <span className="min-w-0 flex-1">{denied ? t('homestation.resources.denied', 'Not shared with you by its publisher') : t('homestation.article.unavailable', 'The full text isn’t available from any known holder right now.')}</span>
+            {denied ? null : <button type="button" className="hs-btn is-small" onClick={() => void body.mutate()}><RefreshCw size={14} />{t('common.retry', 'Retry')}</button>}
           </div>
         ) : null}
         {body.data?.state === 'ready' ? (

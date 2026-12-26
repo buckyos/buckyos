@@ -560,7 +560,7 @@ export function seedDatabase(now: number, options: { empty?: boolean; noSpider?:
   const resources: Array<[ObjId, ResourceState]> = [[b1, 'local'], [a3, 'reachable'], [d1, 'preparing'], [d4, 'unavailable'], [f1, 'reachable'], [f2, 'preparing'], [b4, 'reachable']]
   for (const [objId, state] of resources) db.resources.set(objId, state)
   db.resourceRetry.set(d1, 'local')
-  db.resourceRetry.set(d4, 'unavailable')
+  db.resourceRetry.set(d4, 'denied')
   db.resourceRetry.set(f2, 'local')
 
   /* ── Followed candidates not in the feed ── */

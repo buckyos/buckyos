@@ -4,8 +4,7 @@
  *
  * The real implementation talks to nfs-server's `share.*` NFSP methods over
  * the File Browser's session (one NFSP session per Desktop); the mock keeps
- * an in-memory set so the UI runs without a backend. Sources are DFS paths
- * (`/home/alice/report.pdf`), as the File Browser shows them.
+ * an in-memory set so the UI runs without a backend.
  */
 
 import type {
@@ -13,8 +12,11 @@ import type {
   ShareCapabilities,
   ShareDeliveryState,
   ShareDetail,
+  ShareForApp,
+  ShareHandoff,
   ShareInfo,
   ShareListFilter,
+  ShareObjectSource,
   ShareOperation,
   SharePlan,
   SharePolicyInput,
@@ -37,6 +39,7 @@ export type {
   ShareInfo,
   ShareKind,
   ShareListFilter,
+  ShareObjectSource,
   ShareOperation,
   SharePlan,
   SharePolicyInput,
@@ -53,17 +56,23 @@ export interface ShareChanges {
   allow_download?: boolean
 }
 
+/** A DFS path, or an object: one version of a bucket key, or a File or Dir of this Zone. */
+export type ShareSource = string | ShareObjectSource
+
+/** `sourceApp`: the App whose content is shared, when one asked for the dialog. */
 export interface ShareService {
   capabilities(): Promise<ShareCapabilities>
-  plan(source: string, opts?: { intent?: 'create_link' | 'app_handoff'; target?: ShareTargetApp }): Promise<SharePlan>
-  create(source: string, policy: SharePolicyInput, opts?: { title?: string; idempotencyKey?: string; planFingerprint?: string }): Promise<ShareOperation>
+  plan(source: ShareSource, opts?: { intent?: 'create_link' | 'app_handoff'; target?: ShareTargetApp } & ShareForApp): Promise<SharePlan>
+  create(source: ShareSource, policy: SharePolicyInput, opts?: { title?: string; idempotencyKey?: string; planFingerprint?: string } & ShareForApp): Promise<ShareOperation>
   operation(operationId: string, opts?: { cancel?: boolean }): Promise<ShareOperation>
   get(shareId: string): Promise<ShareDetail>
   list(filter?: ShareListFilter): Promise<{ items: ShareInfo[]; next_cursor?: string | null }>
   update(shareId: string, revision: number, changes: ShareChanges): Promise<{ revision: number; share: ShareInfo }>
   stop(shareId: string, revision: number, reason?: string): Promise<{ status: ShareStatus; revision: number }>
   hide(shareId: string, hidden: boolean): Promise<{ hidden: boolean; revision: number }>
-  handoff(source: string, target: ShareTargetApp, opts?: { title?: string; idempotencyKey?: string }): Promise<ShareOperation>
+  handoff(source: ShareSource, target: ShareTargetApp, opts?: { title?: string; caption?: string; idempotencyKey?: string } & ShareForApp): Promise<ShareOperation>
+  /** What the target app was launched with (`shareId`): its content while the handoff is open. */
+  handedOff(shareId: string): Promise<ShareHandoff | null>
   report(
     shareId: string,
     state: Exclude<ShareDeliveryState, 'handed_off'>,
@@ -154,6 +163,7 @@ async function createNfspShareService(): Promise<ShareService> {
     stop: (id, revision, reason) => run((c) => c.shareStop(id, revision, reason)),
     hide: (id, hidden) => run((c) => c.shareHide(id, hidden)),
     handoff: (source, target, opts) => run((c) => c.shareAppHandoff(source, target, opts)),
+    handedOff: (id) => run((c) => c.shareHandoff(id)),
     report: (id, state, opts) => run((c) => c.shareAppReport(id, state, opts)),
     publicList: (opts) => run((c) => c.sharePublicList(opts)),
     stats: (opts) => run((c) => c.shareStats(opts)),

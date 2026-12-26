@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { previewSourceResolverFor } from './hostSources'
 import { readAll, readProbe } from './io'
 import { classifyMedia, decideDirect, ensureRuntimeProfile, thumbnailEdge, type MediaClassification } from './mediaTypes'
@@ -522,5 +522,6 @@ export function usePreviewThumbnail(
     return () => controller.abort()
   }, [key])
   const state: PreviewThumbnailState = !key ? { status: 'idle' } : entry?.key === key ? entry.state : { status: 'loading' }
-  return { ...state, retry: () => setAttempt((value) => value + 1) }
+  const retry = useCallback(() => setAttempt((value) => value + 1), [])
+  return { ...state, retry }
 }

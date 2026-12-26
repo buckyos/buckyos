@@ -166,6 +166,13 @@ export interface WireMountTip {
   reason?: Record<string, string>
 }
 
+/** `BucketDecl`: storage the App has of its own. */
+export interface WireBucketDecl {
+  kind: 'data' | 'object'
+  data_policy: string
+  scope?: 'user' | 'zone'
+}
+
 export interface WireAppDoc {
   did: string
   version: string
@@ -186,6 +193,7 @@ export interface WireAppDoc {
     data_mount_points?: Record<string, WireMountTip | null>
     local_cache_mount_points?: Record<string, WireMountTip | null>
     external_mount_points?: Record<string, WireMountTip | null>
+    buckets?: Record<string, WireBucketDecl>
     bash_envs?: Record<string, { required: boolean; description?: Record<string, string> }>
     container_param?: string | null
     start_param?: string | null

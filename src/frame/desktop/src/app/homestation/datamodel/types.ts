@@ -38,7 +38,8 @@ export interface EntryState {
   versionCount: number
 }
 
-export type ResourceState = 'local' | 'reachable' | 'preparing' | 'unavailable'
+/** `unavailable`: nobody answered or the bytes are gone, trying again may help. `denied`: its publisher does not share it with the owner. */
+export type ResourceState = 'local' | 'reachable' | 'preparing' | 'unavailable' | 'denied'
 
 export interface ResolvedMedia {
   object: ObjId

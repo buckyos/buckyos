@@ -1,18 +1,8 @@
 import { z } from 'zod'
 import type { MessageHubContext } from './types'
 
-/** A share handed over by the system share dialog: an attachment (`objId`) or a link (`url`). */
-export const sharedLaunchSchema = z.object({
-  shareId: z.string().min(1),
-  objId: z.string().min(1).optional(),
-  name: z.string(),
-  size: z.number().optional(),
-  mime: z.string().nullable().optional(),
-  url: z.string().url().nullable().optional(),
-  title: z.string().optional(),
-})
-
-export type SharedLaunch = z.infer<typeof sharedLaunchSchema>
+/** A share handed over by the system share dialog; its content is asked for with this id. */
+export const shareIdSchema = z.string().min(1).max(64)
 
 export const messageHubLaunchSchema = z.object({
   kind: z.literal('messagehub'),
@@ -22,7 +12,7 @@ export const messageHubLaunchSchema = z.object({
   /** Locates this message (the ObjId of its anchor) in the session and opens its details. */
   messageId: z.string().min(1).nullable().optional(),
   context: z.object({ viewerDid: z.string().startsWith('did:'), ownerDid: z.string().startsWith('did:'), mode: z.enum(['self', 'observe']) }),
-  share: sharedLaunchSchema.optional(),
+  shareId: shareIdSchema.optional(),
 })
 
 export const MESSAGE_HUB_LINK_KIND = 'messagehub-link'
@@ -37,12 +27,8 @@ export function messageHubLinkParams(launch: z.infer<typeof messageHubLaunchSche
   for (const [key, value] of Object.entries({ entityId: launch.entityId, sessionId: launch.sessionId, messageId: launch.messageId, ownerDid: observe ? launch.context.ownerDid : null, mode: observe ? 'observe' : null })) {
     if (value) params.set(key, value)
   }
-  if (launch.share) params.set('share', JSON.stringify(launch.share))
+  if (launch.shareId) params.set('share', launch.shareId)
   return params
-}
-
-export function messageHubLinkShare(params: URLSearchParams): SharedLaunch | undefined {
-  try { return sharedLaunchSchema.parse(JSON.parse(params.get('share') ?? '')) } catch { return undefined }
 }
 
 /** Partial context from a route / launch; the viewer is always the logged-in user. */

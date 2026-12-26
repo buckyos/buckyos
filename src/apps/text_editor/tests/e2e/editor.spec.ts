@@ -90,9 +90,13 @@ test('kept buffer recovers in another browser context', async ({ page, browser }
   await context.close()
 })
 test('clean file refreshes after external changes and binary opens read only in the embedded Preview', async ({ page }) => {
+  // The file service offers no watch: the editor finds changes itself and never asks for the stream.
+  const watching: string[] = []
+  page.on('request', request => { if (request.url().includes('/nfs/v1/watch')) watching.push(request.url()) })
   await open(page)
   await page.request.post('http://127.0.0.1:3260/test/modify', { data: { path, text: '# Changed outside\n' } })
   await expect(page.locator('.cm-content')).toContainText('Changed outside', { timeout: 20000 })
+  expect(watching).toEqual([])
   await page.goto('/?src=cyfs:///home/test-user/notes/binary.bin')
   await expect(page.locator('.preview-pane')).toHaveAttribute('data-status', 'ready')
   await expect(page.frameLocator('.preview-pane iframe').getByTestId('fake-preview')).toHaveText('preview /home/test-user/notes/binary.bin')

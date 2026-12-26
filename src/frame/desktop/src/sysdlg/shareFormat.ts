@@ -88,11 +88,23 @@ export function shareErrorMessage(t: T, err: ShareError | null | undefined): str
   return t('share.error.generic', 'Something went wrong: {{message}}', { message: err.message })
 }
 
-/** DFS display path from `cyfs:///home/a/b`. */
-export function displaySourcePath(sourcePath: string): string {
-  return sourcePath.replace(/^cyfs:\/\//, '') || '/'
+/** The DFS path (from `cyfs:///home/a/b`), or that an object was shared: its id says nothing to people. */
+export function displaySource(t: T, share: Pick<ShareInfo, 'source_path' | 'name'>): string {
+  if (share.source_path.startsWith('object:')) return t('myContent.source.object', 'Content of an app')
+  return share.source_path.replace(/^cyfs:\/\//, '') || '/'
+}
+
+/** What became of a delivery says more than that its share ended with it. */
+export function shareStatus(share: Pick<ShareInfo, 'kind' | 'status' | 'delivery_state'>): string {
+  if (share.kind !== 'app_delivery' || !share.delivery_state) return share.status
+  return share.delivery_state === 'handed_off' && share.status !== 'active' ? share.status : share.delivery_state
 }
 
 export function statusLabel(t: T, status: string): string {
   return t(`myContent.status.${status}`, status)
+}
+
+export function shareStatusLabel(t: T, share: Pick<ShareInfo, 'kind' | 'status' | 'delivery_state'>): string {
+  const status = shareStatus(share)
+  return share.kind === 'app_delivery' && status === share.delivery_state && status !== 'handed_off' ? t(`myContent.delivery.${status}`, status) : statusLabel(t, status)
 }

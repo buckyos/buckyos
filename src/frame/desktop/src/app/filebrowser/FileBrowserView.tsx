@@ -1315,7 +1315,7 @@ function FileBrowserWindow({ windowId, openRequest, home }: FileBrowserProps & {
     if (entries.some((entry) => parseDeviceUrl(entry.path)) && !isHostUnlocked(hostKey) && !await unlockComputer()) return
     const results: OperationResult[] = entries.map((entry) => {
       const url = folderOps().downloadUrl(entry)
-      if (!url) return { entry, status: 'skipped', error: { code: 'UNSUPPORTED', messageKey: entry.kind === 'folder' ? 'filebrowser.operation.folderDownloadUnsupported' : 'filebrowser.toast.downloadUnavailable', fallback: entry.kind === 'folder' ? 'Folder download is not supported by this server' : 'Download is not available here', retryable: false } }
+      if (!url) return { entry, status: 'skipped', error: { code: 'UNSUPPORTED', messageKey: entry.kind === 'folder' ? 'filebrowser.operation.folderDownloadUnsupported' : 'filebrowser.toast.downloadUnavailable', fallback: entry.kind === 'folder' ? 'Browsers cannot download a folder. Open it and select its files' : 'Download is not available here', retryable: false } }
       const anchor = document.createElement('a')
       anchor.href = url; anchor.download = entry.name; anchor.click()
       return { entry, status: 'success' }

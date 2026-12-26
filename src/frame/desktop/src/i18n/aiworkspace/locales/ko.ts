@@ -2316,6 +2316,7 @@ const text: Record<string, string> = {
   'aiworkspace.ext.building': '빌드 중…',
   'aiworkspace.ext.pull': '가져오기',
   'aiworkspace.ext.watch': '저장하면 빌드',
+  'aiworkspace.ext.watchUnsupported': '이 폴더는 저장할 때 빌드할 수 없습니다. 파일을 변경한 뒤 ‘빌드’를 누르세요.',
   'aiworkspace.ext.pulled': '워크스페이스 버전을 {{path}}에 저장했습니다.',
   'aiworkspace.ext.removeLabel': '컨트롤 ‘{{name}}’ 제거',
   'aiworkspace.ext.insertInstance': '인스턴스 삽입…',

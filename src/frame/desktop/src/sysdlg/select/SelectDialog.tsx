@@ -6,11 +6,13 @@ import { useI18n } from '../../i18n/provider'
 import { normalizeCyfsPath } from '../../components/preview/session'
 import { zoneContentOfEntry } from '../../transfer/zone'
 import { FileThumb } from '../../components/preview/FileThumb'
+import type { SystemDialogCaller } from '../caller'
 import { useMobileBackHandler } from '../../desktop/windows/MobileNavContext'
 import { useCollections } from '../../app/filebrowser/data/collectionDirectory'
 import type { FileItem } from '../../app/filebrowser/data/FolderReader'
 import { folderOps } from '../../app/filebrowser/data/folderOps'
 import { installFileBrowserData } from '../../app/filebrowser/data/install'
+import { permissionSource } from '../../app/filebrowser/data/permissions'
 import { resolveReader } from '../../app/filebrowser/data/readerRegistry'
 import { entryNameSchema } from '../../app/filebrowser/data/schemas'
 import { useSidebarDfs } from '../../app/filebrowser/data/sidebarSources'
@@ -88,8 +90,8 @@ async function resolveStart(input: SelectDialogInput, callerId: string): Promise
 
 export interface SelectDialogProps {
   input: SelectDialogInput
-  /** Whose "last used folder" to start from. */
-  callerId?: string
+  /** Who asked: `id` keys the folder to start from; `app` is the App a `grant` is for. */
+  caller?: SystemDialogCaller
   /** Narrow layout: locations collapse into a drop-down above the list. */
   compact?: boolean
   onDone: (result: SelectDialogResult) => void
@@ -101,7 +103,7 @@ export interface SelectDialogProps {
  */
 export function SelectDialog(props: SelectDialogProps) {
   const { t } = useI18n()
-  const callerId = props.callerId ?? 'desktop'
+  const callerId = props.caller?.id ?? 'desktop'
   const [start, setStart] = useState<StartLocation | null>(null)
   useEffect(() => {
     let cancelled = false
@@ -113,9 +115,10 @@ export function SelectDialog(props: SelectDialogProps) {
   return <SelectBrowser {...props} callerId={callerId} start={start} />
 }
 
-function SelectBrowser({ input, callerId, compact, onDone, start }: SelectDialogProps & { callerId: string; start: StartLocation }) {
-  const { t } = useI18n()
-  const { mode } = input
+function SelectBrowser({ input, caller, callerId, compact, onDone, start }: SelectDialogProps & { callerId: string; start: StartLocation }) {
+  const { t, locale } = useI18n()
+  const { mode, grant } = input
+  const [grantUntil] = useState(() => grant ? Date.now() + grant.ttl * 1000 : 0)
   const selectable = useCallback((entry: FileEntry) =>
     mode === 'open' && entry.kind !== 'folder' && entry.path.startsWith('/') && !entry.link?.broken && accepted(input.accept, entry.name, entry.sizeBytes),
   [mode, input.accept])
@@ -217,7 +220,18 @@ function SelectBrowser({ input, callerId, compact, onDone, start }: SelectDialog
     if (mode === 'folder') {
       const folderName = splitPath(path).name
       const objId = objIds.current.get(path)
-      return finish({ action: 'selected', items: [{ origin: 'zone', kind: 'folder', source: refOf(path), ...(objId ? { objId } : {}), hints: folderName ? { name: folderName } : {} }] })
+      const items: SelectedContent[] = [{ origin: 'zone', kind: 'folder', source: refOf(path), ...(objId ? { objId } : {}), hints: folderName ? { name: folderName } : {} }]
+      if (!grant) return finish({ action: 'selected', items })
+      const source = permissionSource()
+      if (!source || !caller?.app) return
+      setBusy(true); setNotice(null)
+      try {
+        const given = await source.grantApp(path, caller.app, grant)
+        finish({ action: 'selected', items, grant: { capId: given.id, ops: given.ops, expiresAt: given.expiresAt } })
+      } catch (error) {
+        setNotice(t('sysdlg.select.grantFailed', 'Access was not given: {{error}}', { error: toUiError(error).fallback }))
+      } finally { setBusy(false) }
+      return
     }
     if (!nameCheck.success) return
     const fileName = nameCheck.data
@@ -277,7 +291,8 @@ function SelectBrowser({ input, callerId, compact, onDone, start }: SelectDialog
     : list.status === 'loading' ? t('sysdlg.select.loading', 'Loading…')
       : list.status === 'error' ? list.error?.message ?? ''
         : notice ?? (mode === 'open' && selected.size ? t('sysdlg.select.selectedCount', '{{count}} selected', { count: selected.size }) : '')
-  const confirmLabel = input.confirmLabel ?? t(`sysdlg.select.confirm.${mode}`)
+  // What the button gives away is said in the system's words, not the App's.
+  const confirmLabel = grant ? t('sysdlg.select.confirm.grant', 'Allow access') : input.confirmLabel ?? t(`sysdlg.select.confirm.${mode}`)
   const buttonClass = 'files-btn files-btn-lg'
 
   return (
@@ -385,6 +400,10 @@ function SelectBrowser({ input, callerId, compact, onDone, start }: SelectDialog
 
       {mode !== 'open' && path !== null && ready && !writable && (mode === 'save' || input.writable) && <p role="alert" className="text-sm text-[color:var(--cp-danger)]" data-testid="select-readonly">{t('sysdlg.select.readOnly', 'You cannot save to this location. Choose another folder.')}</p>}
       {excluded && <p role="alert" className="text-sm text-[color:var(--cp-danger)]" data-testid="select-excluded">{t('sysdlg.select.excluded', 'This folder cannot be the destination')}</p>}
+      {grant && path !== null && ready && !excluded && <p className="rounded-[10px] bg-[color:var(--cp-surface-2-opaque)] px-3 py-2 text-[13px] leading-5" data-testid="select-grant">
+        {t(grant.ops.includes('read') ? 'sysdlg.select.grant.read' : 'sysdlg.select.grant.list', '', {
+          app: caller?.name ?? caller?.app ?? '', folder: splitPath(path).name || '/', date: new Date(grantUntil).toLocaleDateString(locale, { dateStyle: 'medium' }),
+        })}</p>}
       {notice && <p role="alert" className="text-sm text-[color:var(--cp-danger)]" data-testid="select-notice">{notice}</p>}
       {conflict && <div role="alertdialog" aria-label={t('sysdlg.select.replace', 'Replace')} className="flex flex-wrap items-center gap-2 rounded-[10px] border border-[color:var(--cp-border)] p-3 text-[14px]" data-testid="select-conflict">
         <p className="min-w-0 flex-1">{t('sysdlg.select.exists', '“{{name}}” already exists here. Replace it?', { name: conflict })}</p>

@@ -2377,6 +2377,7 @@ const text: Record<string, string> = {
   'aiworkspace.ext.building': 'Compilando…',
   'aiworkspace.ext.pull': 'Traer',
   'aiworkspace.ext.watch': 'Compilar al guardar',
+  'aiworkspace.ext.watchUnsupported': 'Esta carpeta no se puede compilar al guardar. Pulsa «Compilar» después de cambiar sus archivos.',
   'aiworkspace.ext.pulled': 'La versión del espacio de trabajo ya está en {{path}}.',
   'aiworkspace.ext.removeLabel': 'Quitar el control «{{name}}»',
   'aiworkspace.ext.insertInstance': 'Insertar una instancia…',

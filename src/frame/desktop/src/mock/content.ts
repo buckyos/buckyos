@@ -14,12 +14,15 @@ export const contentFixtureApps = (base: AppDefinition): AppDefinition[] => ['no
   labelKey: name, summaryKey: '', text: { title: `${name === 'notes' ? 'Notebook' : 'Reader'} Fixture` }, tier: 'sdk', webHosts: [`${name}-fixture`],
   ...(name === 'notes' ? { manifest: { ...base.manifest, ...declaredWindow() } } : {}),
 }))
-const registry: ContentRegistry = { schema_version: 1, handlers: Object.fromEntries(['notes', 'reader'].map(name => {
+const registry: ContentRegistry = { schema_version: 1, handlers: Object.fromEntries(['notes', 'reader'].flatMap(name => {
   const instance = `${name}.fixture.bns.did@owner`
-  return [`${instance}#text`, { provider: 'app', app_instance_id: instance, handler_id: 'text', handler_version: 1,
+  return [[`${instance}#text`, { provider: 'app', app_instance_id: instance, handler_id: 'text', handler_version: 1,
     enabled: true, selectors: [{ mime: 'text/markdown' }], intents: { open: {
       entry: { type: 'web', path: '/open?src={source}&session={session}' }, modes: ['edit'], window: name === 'notes' ? 'reuse' : 'new', priority: name === 'notes' ? 60 : 40,
-    } } }]
+    } } }], [`${instance}#document`, { provider: 'app', app_instance_id: instance, handler_id: 'document', handler_version: 1,
+    enabled: true, selectors: [{ objType: 'jobj', schema: name === 'notes' ? 'notes.page.v1' : ['reader.book.v1', 'reader.book.v2'] }], intents: { open: {
+      entry: { type: 'web', path: '/document?src={source}' }, modes: ['view'], window: 'new',
+    } } }]]
 })) }
 export const mockContentRegistry = new ContentRegistryClient({
   get: async key => ({ value: key === 'system/content_registry' ? JSON.stringify(registry) : localStorage.getItem('mock.content.defaults') ?? JSON.stringify(emptyDefaults()) }),

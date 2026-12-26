@@ -2316,6 +2316,7 @@ const text: Record<string, string> = {
   'aiworkspace.ext.building': '建置中…',
   'aiworkspace.ext.pull': '拉取',
   'aiworkspace.ext.watch': '儲存時自動建置',
+  'aiworkspace.ext.watchUnsupported': '這個資料夾不支援儲存時自動建置，修改檔案後請按「建置」。',
   'aiworkspace.ext.pulled': '工作區中的版本已寫入 {{path}}。',
   'aiworkspace.ext.removeLabel': '移除控制項「{{name}}」',
   'aiworkspace.ext.insertInstance': '插入實例…',

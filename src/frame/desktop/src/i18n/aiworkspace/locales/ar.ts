@@ -2962,6 +2962,7 @@ const text: Record<string, string> = {
   "aiworkspace.ext.building": "بناية...",
   "aiworkspace.ext.pull": "سحب",
   "aiworkspace.ext.watch": "بناء على حفظ",
+  "aiworkspace.ext.watchUnsupported": "لا يمكن بناء هذا المجلد عند الحفظ. اضغط على زر البناء بعد تعديل ملفاته.",
   "aiworkspace.ext.pulled": "نسخة مساحة العمل الآن في {{path}}.",
   "aiworkspace.ext.removeLabel": "إزالة عنصر التحكم “{{name}}”",
   "aiworkspace.ext.insertInstance": "إدراج a مثيل.",

@@ -45,8 +45,8 @@
 .mc-tab { min-height: 36px; padding: 6px 12px; border-radius: 10px; font-size: 13px; color: var(--cp-muted); border: 1px solid transparent; }
 .mc-tab[aria-selected='true'] { color: var(--cp-text); background: var(--mc-selected-bg); border-color: var(--mc-selected-border); font-weight: 600; }
 .mc-chip { display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; padding: 1px 8px; font-size: 11px; border: 1px solid var(--cp-border); white-space: nowrap; }
-.mc-chip[data-status='active'] { border-color: color-mix(in srgb, var(--cp-success) 55%, var(--cp-border)); }
-.mc-chip[data-status='expired'], .mc-chip[data-status='stopped'], .mc-chip[data-status='stopping'] { color: var(--cp-muted); }
+.mc-chip[data-status='active'], .mc-chip[data-status='confirmed'] { border-color: color-mix(in srgb, var(--cp-success) 55%, var(--cp-border)); }
+.mc-chip[data-status='expired'], .mc-chip[data-status='stopped'], .mc-chip[data-status='stopping'], .mc-chip[data-status='canceled'], .mc-chip[data-status='unknown'] { color: var(--cp-muted); }
 .mc-chip[data-status='failed'] { border-color: var(--cp-danger); }
 .mc-detail-layer {
   position: absolute; inset: 0; z-index: 5; display: flex; justify-content: flex-end;

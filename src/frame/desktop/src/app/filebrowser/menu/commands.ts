@@ -50,6 +50,7 @@ export function commandState(command: string, ctx: FileMenuContext): CommandStat
   }
   if (command === 'add-existing' && !ctx.capabilities.acceptsReferences) return unsupported('This location does not accept references')
   if (['remove-from-collection', 'remove-broken'].includes(command) && (ctx.capabilities.removal !== 'remove-ref' || ctx.searching)) return unsupported('Select references in a writable collection')
+  if (command === 'download' && ctx.entries.length && ctx.entries.every((entry) => entry.kind === 'folder')) return unsupported('Browsers cannot download a folder. Open it and select its files')
   if (command === 'copy-image' || command === 'send-copy') {
     if (ctx.entries.length !== 1 || ctx.entries[0].kind === 'folder') return unsupported('Select one file')
     if (command === 'send-copy' && ctx.delivery?.sendCopy !== 'ready') return { state: 'loading', reason: 'Preparing a copy' }

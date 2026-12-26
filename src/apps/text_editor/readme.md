@@ -86,7 +86,7 @@ Text Editor 本质上是一个**网络编辑器**：它编辑的文件位于 Zon
 | 保存路径 | `open_write({ref})` → `PATCH /nfs/v1/uploads/{fb}` → `commit_file`，最后一步原子 rename（保存后是新 inode） | `src/frame/nfs_server/src/mutate.rs` |
 | 并发控制 | 没有文件级 revision 或 If-Match；`commit_file.expected_revision` 只校验**父目录**；`open_write` 记录 (size, mtime) 快照，commit 时若文件被旁路修改返回 `TARGET_MISMATCH{reason:"bypass_modified"}`（409）；另一会话持有租约时返回 `LEASE_CONFLICT`（423）；租约 600 s，没有放弃（abort）方法 | `mutate.rs`、`session.rs`、`error.rs` |
 | 版本标识 | 文件 `etag = "<size>-<mtime>"`，mtime 精度为整秒；读端点返回 `ETag: W/"<size>-<mtime>"`（格式与 stat 不同，需要归一化）；未锚定文件的 ref（`nh_…`）在 inode 变化后返回 `STALE`（410） | `namespace.rs`、`server.rs`、`handle.rs` |
-| 变更通知 | 当前 `GET /nfs/v1/watch` 按目录推送 `container_changed`，旁路修改靠 Reconciler 扫描。关闭 Watch 后的处理见 §8.10 | `server.rs`、`watch.rs`、`reconciler.rs` |
+| 变更通知 | 本机文件系统后端不提供 `GET /nfs/v1/watch`，编辑器自己复查（§8.10）；旁路修改由 Reconciler 扫描后更新目录版本 | `server.rs`、`revision.rs`、`reconciler.rs` |
 | 鉴权 | NFSP 控制面只要求 `hello` 会话，读端点与上传端点不校验身份；`grant` 签发的 token 没有任何地方校验；没有按 App 的访问范围 | `server.rs`、nfs_server README |
 | App 数据区 | `/home/$user/.local/share/$appid` ↔ `cyfs:///home/$user/.local/share/$appid`，是 App 有读写权限的永久数据区，卸载时用户可选删除；本编辑器不使用它，自己的数据放在对象桶（§8.2） | `design/path_usage.md` |
 | 点目录 | nfs_server 只跳过 `data/` 下以 `.` 开头的一级导出根，home 内的 `.local` 可以正常寻址；`mkdir` 只建一级 | `src/frame/nfs_server/src/config.rs`、`mutate.rs` |
@@ -802,8 +802,8 @@ interface RecoveryEntry {
 
 ### 8.10 外部变化感知
 
-- **现状。** 每个窗口用打开文档的父目录 `watch_token` 订阅 `GET /nfs/v1/watch`。父目录集合变化时重新订阅（去抖 500 ms）。收到事件后调用 `checkDisk()` 复查打开的文档。页面可见时每 15 秒复查一次，窗口重新获得焦点或页面恢复可见时也复查。
-- **迁移目标。** [NFS §6](../../../product/bucky_file/nfs_server.md#6-watch-通知面) 计划在本机文件系统后端关闭 Watch。`hello.features` 不含 `watch.sse` 时，编辑器不连接也不重试 Watch。保留上述定时和焦点检查，保存前仍按 §8.7 复查文件版本。
+- 页面可见时每 15 秒复查一次打开的文档（`checkDisk()`），窗口重新获得焦点或页面恢复可见时也复查。保存前仍按 §8.7 复查文件版本。
+- 文件服务提供 Watch 时（`hello.features` 含 `watch.sse`），另外用打开文档的父目录 `watch_token` 订阅 `GET /nfs/v1/watch`，收到事件就复查。父目录集合变化时重新订阅（去抖 500 ms）。本机文件系统后端不提供 Watch（[NFS §6](../../../product/bucky_file/nfs_server.md#6-watch-通知面)），这时不连接也不重试；中途返回 `UNSUPPORTED` 时停止订阅。
 - etag 变化：
   - 文档无修改且开启“自动重新加载”（默认开）→ 静默重新加载，按行列保留光标与滚动位置；
   - 文档有修改 → 标签与状态栏显示“磁盘上的文件已更改”，保存时进入冲突流程，用户也可以主动“重新加载（我的版本先存入恢复区）/ 对比”。
@@ -1041,7 +1041,7 @@ macOS 上非保留键用 `⌘` 替代 `Ctrl`；`⌥` 组合在 macOS 输入时�
 
 原始需求第 4 点。P0 只保证不与下列设计冲突，不实现。
 
-- **分享入口**：编辑器经 App Frame 发 `share.request{ sources }`（新增消息，P2），由系统通用分享窗口（`product/BuckyOS Sys Dlg.md` 的 `sysdlg/share`）处理。分享对象是不可变快照：`ShareContentMgr` 把内容发布为 ObjId 并设置 `public | token_required | encrypted` 策略，而不是把活文件暴露出去。
+- **分享入口**：编辑器经 SDK 的 `AppFrameClient.shareContent()` 拉起系统通用分享窗口（`product/BuckyOS Sys Dlg.md` 的 `sysdlg/share`，2026-12-25 起可用，编辑器还没有接）。分享对象是不可变快照：`ShareContentMgr` 把内容发布为 ObjId 并设置 `public | token_required | encrypted` 策略，而不是把活文件暴露出去。
 - **批注不写入原文件**：批注是独立的 overlay 对象，锚定到被批注快照的 ObjId，使用 W3C Web Annotation 风格的双选择器：`TextQuoteSelector{ exact, prefix, suffix }` + `TextPositionSelector{ start, end }`。位置用于快速定位，引文用于在内容变化后重新锚定。
 - **存储候选**：AI Workspace 的 `buckyos.annotation` overlay（`design/workspace/BuckyOS AI Workspace 第一期内置对象详细设计.md` §3.7，已有 `shared` / `user:<x>` 作用域和 `comment` 权限，文本范围锚点已预留但未实现），或 msg-center 会话线程。NFSP `user` meta 不合适：没有按用户隔离、不能删除、没有 CAS。
 - **编辑器侧**：接收方以只读“批注模式”打开快照，选中文本添加批注；所有者在活文件视图中按引文重新锚定后显示批注，锚定失败的批注集中列为“已失效”。

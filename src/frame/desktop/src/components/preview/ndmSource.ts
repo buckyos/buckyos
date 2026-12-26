@@ -87,7 +87,8 @@ export async function resolveNdmSource(
     } catch {
       throw new PreviewError('INVALID_SOURCE', 'Invalid object ID')
     }
-    if (!id.isFileObject() && !id.isChunk() && !id.isChunkList()) {
+    const document = id.objType === 'jobj'
+    if (!document && !id.isFileObject() && !id.isChunk() && !id.isChunkList()) {
       throw new PreviewError('UNSUPPORTED', 'This object does not contain previewable file content')
     }
     const objId = id.toString()
@@ -107,6 +108,23 @@ export async function resolveNdmSource(
         throw httpStatusToError(response.status)
       }
       return response
+    }
+    // An App's own document format: without the App that reads it, the original JSON can still be read and saved.
+    if (document) {
+      const { obj_data } = await (await request('/ndm/v1/store/get_object')).json()
+      if (typeof obj_data !== 'string') throw new PreviewError('CORRUPTED', 'The object cannot be read')
+      const blob = new Blob([obj_data], { type: 'application/json' })
+      checkSize(blob.size)
+      return {
+        originalSource: source,
+        sourceObjectId: objId,
+        inputObjectId: objId,
+        displayName: `${objId.replace(':', '-')}.json`,
+        size: blob.size,
+        objectType: 'file',
+        mediaTypeHints: ['application/json'],
+        readRef: { kind: 'blob', blob },
+      }
     }
     let name = objId
     let size: number | undefined

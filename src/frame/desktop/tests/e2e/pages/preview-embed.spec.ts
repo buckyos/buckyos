@@ -78,7 +78,7 @@ test('an App shows the system Preview inline and its Open with goes to the shell
   await expect(page.getByTestId('window-reader-fixture')).toBeVisible()
 })
 
-test('the embedded Preview names the file in its own compact bar, can let it hide, and shares the file there with links only', async ({ page }) => {
+test('the embedded Preview names the file in its own compact bar, can let it hide, and shares the file there', async ({ page }) => {
   const { app, embed } = await openFixture(page, 'cyfs:///samples/release-notes.md')
   const preview = embed.getByTestId('content-preview')
   await expect(preview).toHaveAttribute('data-status', 'ready', { timeout: 15_000 })
@@ -99,8 +99,8 @@ test('the embedded Preview names the file in its own compact bar, can let it hid
   await toolbar.getByTestId('content-preview-share').click()
   const share = embed.getByTestId('preview-embed-share')
   await expect(share.getByTestId('share-dialog-name')).toHaveText('release-notes.md')
-  // Hand-offs to other apps and My Content need the Desktop shell: only links here.
-  await expect(share.getByTestId('share-dialog-messagehub')).toHaveCount(0)
+  // My Content opens a Desktop window, which there is none of here.
+  await expect(share.getByTestId('share-dialog-messagehub')).toBeEnabled()
   await share.getByTestId('share-dialog-create').click()
   await expect(share.getByTestId('share-dialog-created')).toBeVisible({ timeout: 10_000 })
   await expect(share.getByTestId('share-dialog-manage')).toHaveCount(0)

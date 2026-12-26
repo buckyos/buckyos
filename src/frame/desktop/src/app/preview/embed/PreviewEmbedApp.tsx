@@ -43,8 +43,8 @@ function StandaloneNotice() {
  * The system Preview component alone, for an App to show inside its own UI (`buckyos.preview-embed`): no
  * Desktop shell, no Preview App window. The content is read with this origin's own session; the App only ever
  * hands over a reference (or, for a draft, the bytes it already holds). The toolbar starts shown (the App asked
- * for a viewer) and the user may let it hide; Share opens the system share dialog here, with links only (hand-offs
- * to other apps need the Desktop shell).
+ * for a viewer) and the user may let it hide; Share opens the system share dialog here; another app it
+ * is handed to opens in a tab of its own.
  */
 export function PreviewEmbedApp() {
   const { init, theme, locale } = useSyncExternalStore(subscribe, () => view)

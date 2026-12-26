@@ -982,7 +982,7 @@ whose `from` is the version the Workspace holds when its caller gives no migrati
 CLI (`buckyos aiws`, buckyos-websdk `cli/modules/aiws.ts`; `aiws import` / `aiws export` stay the Block-control outline
 verbs): `build <dir> --workspace <ws> [--folder <id>] [--watch] [--dry-run] [--force] [--zone-path]` (`<dir>` is a local
 folder when one exists there — its files go inline — or a Zone path, e.g. `/home/alice/AI Workspace/Demo/controls/kpi-card`;
-`.aiws-build.json` there keeps the base; `--watch` follows a Zone folder; sub-folders are part of the source; past 4 MiB
+`.aiws-build.json` there keeps the base; `--watch` follows a Zone folder where the file service reports changes (today's does not: `UNSUPPORTED`); sub-folders are part of the source; past 4 MiB
 inline the largest files go to your `exports` bucket and are sent by reference), `pull <def> --workspace <ws> --out <dir>
 [--local]`, `ext-export <def,…> --workspace <ws> --out <local dir> [--name <pkg>] [--version <v>] [--owner <did>]
 [--pikg] [--install] [--migrations <file>]` (writes `<out>/aiws/`, then `pikg init/build/pack` in `<out>`; `--install`

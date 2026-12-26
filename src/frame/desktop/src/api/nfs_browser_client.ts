@@ -11,14 +11,17 @@
  *
  * 默认 stale-while-revalidate:
  * - 命中且未过期 → 直接返回缓存,不发请求;
- * - 命中但过期 → 立即返回缓存,后台 revalidate;结果与条目内 `rev` 不同
- *   (rev 为 null 的条目比较序列化数据)则更新缓存并触发 `onInvalidate(ref)`;
+ * - 命中但过期 → 立即返回缓存,后台 revalidate;结果与条目不同则更新缓存并
+ *   触发 `onInvalidate(ref)`。`rev` 相同也要比较数据:旁路写入在服务端扫描到
+ *   之前不改目录版本,挂载目录里的变化则一直不改;
  * - 未命中 → 透传 NfspClient 并写入缓存。
  * 可选 `{ cache }`:`'no-cache'` 强制回源并刷新缓存;`'only-if-cached'`
  * 只查缓存,未命中返回 null。带 cursor 的 list 一律透传不缓存(D10)。
  *
  * TTL:条目年龄 > hello 的 `limits.attr_ttl_ms`(默认 5000ms)视为过期。
  * watch 健康时也不放宽:挂载目录里的变化和断开都没有推送,等不到失效。
+ * 后台 revalidate 只由读触发,不会自己发现正在显示的列表已经过时;界面要按
+ * `mustRecheck` 决定是否定期核对(见 filebrowser/data/nfsp/readers.ts)。
  *
  * ## 写路径(mkdir / move / delete / bindRef / unlink / commitFile /
  * uploadFile / setMeta / collectionPatch)
@@ -40,6 +43,8 @@
  *
  * ## watch 生命周期
  *
+ * watch 是可选能力:每次 hello 后按 `features` 重新判断,服务端声明
+ * `watch.sse` 才连接,不再声明就断开;请求被回以 `UNSUPPORTED` 时停止,不重试。
  * `connectWatch()` / `disconnectWatch()`;`autoWatch`(默认 true)在 hello
  * 成功后自动连接。v1 用无 tokens 过滤的全量 watch。断线指数退避重连
  * (1s→2s→…→30s 封顶);重连首事件恒为 resync,自然触发全量失效。
@@ -106,7 +111,7 @@ export interface NfsBrowserClientOptions {
   baseUrl: string
   /** 默认 LocalStorageCacheStore;测试注入内存实现。 */
   store?: CacheStore
-  /** hello 成功后自动连接 watch,默认 true。 */
+  /** hello 成功且服务端提供 watch 时自动连接,默认 true。 */
   autoWatch?: boolean
   /** 覆盖底层 NfspClient(测试注入计数 fetch 时用)。 */
   client?: NfspClient
@@ -331,8 +336,11 @@ export class NfsBrowserClient {
     // 已失效,关掉让重连循环用新 session 重建。首次 hello 由 connectWatch 新开的
     // 流不能在这里被关掉(否则白白等一次退避重连)。
     const wasRunning = this.watchRunning
-    if (this.autoWatch) this.connectWatch()
-    if (wasRunning) this.watchConn?.close()
+    if (!this.raw.canWatch) this.disconnectWatch()
+    else {
+      if (this.autoWatch) this.connectWatch()
+      if (wasRunning) this.watchConn?.close()
+    }
     return r
   }
 
@@ -352,9 +360,14 @@ export class NfsBrowserClient {
     this.watchConn?.close()
   }
 
-  /** watch 连接当前是否健康(影响容器条目的 TTL 放宽)。 */
+  /** watch 连接当前是否健康。 */
   get watchConnected(): boolean {
     return this.watchHealthy
+  }
+
+  /** 要跟随服务端变化但没有 watch 推送:正在显示的内容由界面自己核对。 */
+  get mustRecheck(): boolean {
+    return this.autoWatch && !this.watchHealthy
   }
 
   private async watchLoop(): Promise<void> {
@@ -370,7 +383,12 @@ export class NfsBrowserClient {
             this.watchHealthy = true
             await this.handleWatchEvent(ev)
           }
-        } catch {
+        } catch (e) {
+          // 会话重建后能力消失,或旧会话直接打到不再提供 watch 的服务端:停下。
+          if (e instanceof NfspError && e.code === 'UNSUPPORTED') {
+            this.watchWanted = false
+            break
+          }
           // 连接失败或流中断:退避后重试。
         }
         this.watchHealthy = false
@@ -653,7 +671,7 @@ export class NfsBrowserClient {
     return data
   }
 
-  /** 后台重验证(按键去重);revision 变化时更新缓存并通知 UI。 */
+  /** 后台重验证(按键去重);revision 或数据变化时更新缓存并通知 UI。 */
   private revalidate<T>(
     key: string,
     fetcher: () => Promise<T>,
@@ -668,11 +686,7 @@ export class NfsBrowserClient {
         // 多标签页共享存储:比较用条目内的 rev(现读),不用内存副本。
         const prev = await this.readEntry(key)
         const newRev = revOf(data)
-        const changed =
-          prev === null ||
-          (newRev === null && prev.rev === null
-            ? JSON.stringify(data) !== JSON.stringify(prev.data)
-            : newRev !== prev.rev)
+        const changed = prev === null || newRev !== prev.rev || JSON.stringify(data) !== JSON.stringify(prev.data)
         await this.putEntry(key, newRev, data, scopesOf(data))
         if (changed) this.fire(refOf(data))
       } catch (e) {

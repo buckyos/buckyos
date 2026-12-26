@@ -50,7 +50,7 @@ const BY_CODE: Record<string, ErrorShape> = {
     fallback: 'This name already exists here',
     retryable: false,
   },
-  REVISION_MISMATCH: {
+  REV_MISMATCH: {
     messageKey: 'filebrowser.error.conflict',
     fallback: 'The folder changed while you were working — refresh and retry',
     retryable: true,

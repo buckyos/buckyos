@@ -63,7 +63,7 @@ buckyos aiws build ./hello/aiws/controls/kpi --workspace $WS                    
 
 ### 第 3 步 build [P0 可用]
 
-三种触发：Desktop 控件详情里的 **构建** 按钮、**保存即构建**（watch）开关，或 CLI。在工作区自己的域名 `aiws-<id>.<zone>` 上打开也一样（Q24 裁决：网关按路径把 `/nfs/v1` 交给 nfs-server，P0 的 Desktop 门在 P1 去掉）：
+两种触发：Desktop 控件详情里的 **构建** 按钮，或 CLI。**保存即构建**（CLI 的 `--watch`）需要文件服务推送变化，当前的文件服务不提供，开关不可用。在工作区自己的域名 `aiws-<id>.<zone>` 上打开也一样（Q24 裁决：网关按路径把 `/nfs/v1` 交给 nfs-server，P0 的 Desktop 门在 P1 去掉）：
 
 ```bash
 buckyos aiws build "/home/alice/AI Workspace/Team Tasks/controls/hello-kpi" --workspace $WS
@@ -95,7 +95,7 @@ Agent 用 `doc.commit` 写同样的 Cell；手册 `aiworkspace_template_dev.md` 
 
 ### 第 5 步 改、再 build、多人 [P0 可用]
 
-Alice 把 `metric` 的 label 改成 "Open"，保存，watch 自动 build，所有实例更新；实例的 `config` 覆盖、绑定、位置都不动。
+Alice 把 `metric` 的 label 改成 "Open"，保存后重新 build，所有实例更新；实例的 `config` 覆盖、绑定、位置都不动。
 
 Bob（同工作区协作者，或跨 Zone）想改这个控件：
 
@@ -210,7 +210,7 @@ Agent 没有 Desktop，只有手册和 CLI：`aiws library list` 找到控件 �
 | --- | --- | --- | --- |
 | 发现 | 插入目录 **扩展** 页签（工作区已有）；**从本机库添加…**（本机库） | `library list` | 同 CLI + `describe` 读自述 |
 | 新建 / 编辑 | **新建控件…** 建骨架；**编辑控件源码…** 打开 home 目录（Text Editor / File Browser）；桌面与 `aiws-<id>.<zone>` 独立页都可（P1） | `pikg init --kind aiws-controls [--composite]`；任意编辑器；源码可有子目录 | 直接写本地目录 |
-| 生效 | **构建** / **保存即构建**；诊断面板 | `build [--watch \| --dry-run \| --force]` | `build <本地目录>` |
+| 生效 | **构建**；诊断面板 | `build [--dry-run \| --force]` | `build <本地目录>` |
 | 协作 | **拉取**；基线冲突提示 | `pull` → 改 → `build` | 同 CLI |
 | 实例 | 初始化表单（属性 + 命名绑定 + 事件绑定 [P2]）；Inspector 改覆盖（`entity.set_props`） | `doc.commit` 写 Cell | 同 CLI |
 | 组合 [P1] | **定义为控件…**；composite 宿主、slots、Chrome | 手写 `composition.json` + `build`；`deps` | 同 CLI；复制实例用 `tree.clone` |

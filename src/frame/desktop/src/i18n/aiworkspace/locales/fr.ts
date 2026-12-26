@@ -2380,6 +2380,7 @@ const text: Record<string, string> = {
   'aiworkspace.ext.building': 'Compilation…',
   'aiworkspace.ext.pull': 'Récupérer',
   'aiworkspace.ext.watch': 'Compiler à l\'enregistrement',
+  'aiworkspace.ext.watchUnsupported': 'Ce dossier ne peut pas être compilé à l’enregistrement. Après avoir modifié ses fichiers, cliquez sur « Compiler ».',
   'aiworkspace.ext.pulled': 'La version de l\'espace de travail se trouve maintenant dans {{path}}.',
   'aiworkspace.ext.removeLabel': 'Retirer le contrôle « {{name}} »',
   'aiworkspace.ext.insertInstance': 'Insérer une instance…',

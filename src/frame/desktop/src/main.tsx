@@ -12,7 +12,7 @@ import { dictionaries, localeDictionary } from './i18n/dictionaries'
 import { savedLocale, showTextLocale } from './i18n/language'
 import { isPublicRoute } from './publicRoutes'
 import { acceptEmbedder } from './components/conversation/embed/origin'
-import { ConversationEmbedHost, CONVERSATION_EMBED_PATH, PREVIEW_EMBED_PATH, SELECT_EMBED_PATH } from 'buckyos/app-frame'
+import { ConversationEmbedHost, CONVERSATION_EMBED_PATH, PREVIEW_EMBED_PATH, SELECT_EMBED_PATH, SHARE_EMBED_PATH } from 'buckyos/app-frame'
 import { isPortalRoot } from './app/homestation/links'
 import { registerDesktopServiceWorker } from './serviceWorker'
 import { setPresentationViewer } from './presentation/zone'
@@ -27,6 +27,7 @@ function viewerKey(identity: CurrentIdentity): string | null {
 
 const isPreviewEmbedRoute = (pathname: string) => pathname.replace(/\/+$/, '') === PREVIEW_EMBED_PATH
 const isSelectEmbedRoute = (pathname: string) => pathname.replace(/\/+$/, '') === SELECT_EMBED_PATH
+const isShareEmbedRoute = (pathname: string) => pathname.replace(/\/+$/, '') === SHARE_EMBED_PATH
 const isConversationEmbedRoute = (pathname: string) => pathname.replace(/\/+$/, '') === CONVERSATION_EMBED_PATH
 const isAppInstallerEmbedRoute = (pathname: string) => pathname.replace(/\/+$/, '') === '/embed/sysdlg/app_installer'
 
@@ -99,6 +100,17 @@ async function bootstrap() {
     createRoot(document.getElementById('root')!).render(
       <StrictMode>
         <SelectEmbedApp />
+      </StrictMode>,
+    )
+    return
+  }
+
+  // A standalone App tab frames the system share dialog over itself: only the dialog, without the Desktop shell.
+  if (isShareEmbedRoute(window.location.pathname)) {
+    const { ShareEmbedApp } = await import('./sysdlg/share/ShareEmbedApp')
+    createRoot(document.getElementById('root')!).render(
+      <StrictMode>
+        <ShareEmbedApp />
       </StrictMode>,
     )
     return

@@ -1486,7 +1486,7 @@ reads, writes, and watch invalidation. UI components and <code>FileItemList</cod
 API are unchanged; NFSP readers never promise <code>totalCount</code>, so all NFSP listings run
 in the unknown-total sequential mode (§5.1). Direct writes additionally notify a small local
 path bus (<code>data/nfsp/invalidation.ts</code>) because the cache layer only fires listeners
-from watch events and revalidation — same-client reloads must not wait for the SSE round-trip.
+from revalidation (and watch events, where offered) — same-client reloads must not wait for the next look at the server.
 
 ~~~
 FileBrowser UI
@@ -1544,16 +1544,20 @@ Collection ID.
 | Create/rename group | Collection patch | Use validated name; rename uses group entry_ref |
 | Read/write metadata | <code>get_meta/set_meta</code> | Only authorized writable namespaces |
 | Search | <code>search</code> | Cursor-based; v1 name mode, response remains extensible |
-| Share | <code>grant/revoke</code> | Do not expose as complete until data-plane cap enforcement exists |
+| Share | <code>share.*</code> | Snapshot shares through <code>sysdlg/share</code>; managed in My Content |
+| Folders Apps can read | <code>grant/revoke/list_grants</code> | Granted in the system file picker, ended in Settings › File Permissions (nfs_server.md §11.4) |
 | Permissions | <code>get_acl/set_acl/list_acls</code> | "Permissions…" dialog and Settings › File Permissions; entries carry <code>access_level</code> (nfs_server.md §11) |
 
 ### 8.4 Revision, cache, and watch rules
 
-**Watch availability.** Files currently opens a watch after <code>hello</code>. The plan for the OS
-filesystem backend is to disable watch ([NFS §6](../../../../../../product/bucky_file/nfs_server.md#6-watch-通知面)).
-When <code>hello.features</code> omits <code>watch.sse</code>, Files and the system file picker must
-skip watch connections and retries, keep local write invalidation, and refresh the visible directory
-on activation or on demand. The event rules below apply only when watch is available.
+**Watch availability.** Watch is an optional NFSP capability, negotiated by every
+<code>hello</code> (<code>features</code> contains <code>watch.sse</code>). The OS filesystem backend does
+not offer it ([NFS §6](../../../../../../product/bucky_file/nfs_server.md#6-watch-通知面)). Without it the adapter opens
+no connection and retries nothing. A reader that is on screen compares its first page and the
+container's revision with the server when the page returns to the front, and every 15 seconds while
+it is there; it reloads only when they differ, or when the folder is gone, no longer readable, or
+its mount is offline (<code>recheck</code> in <code>data/nfsp/readers.ts</code>). Local writes invalidate at
+once as before. The event rules below apply only when watch is available.
 
 - Revision is an opaque equality token. It is never numerically ordered or compared across
   containers.

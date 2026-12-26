@@ -50,6 +50,9 @@ test('a control from home: build, an instance with a binding, rebuild, a refused
   expect(outline.find((e: { entity_id: string }) => e.entity_id === defId).ident).toBe(`did:bns:alice#${NAME}`)
 
   // an instance: the catalog opens at the control and asks for its binding
+  // the file service reports no changes: building on save is not offered, and the dialog says what to do instead
+  await expect(dialog.getByTestId('aiws-ext-watch')).toBeDisabled()
+  await expect(dialog.getByTestId('aiws-ext-watch-unsupported')).toBeVisible()
   await dialog.getByTestId('aiws-ext-insert').click()
   await expect(dialog).toBeHidden()
   const catalog = page.getByTestId('aiws-catalog')

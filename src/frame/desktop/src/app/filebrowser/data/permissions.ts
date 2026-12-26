@@ -58,6 +58,21 @@ export interface PrincipalOption {
   detail?: string
 }
 
+export type AppGrantOp = 'list' | 'read'
+/** A folder one of the user's Apps may read as itself, also while the user is away. */
+export interface AppGrantView {
+  id: string
+  /** DFS path of the folder. */
+  path: string
+  /** `<app id>@<user>` */
+  app: string
+  /** `list`: names, sizes and times; `read`: contents too. */
+  ops: AppGrantOp[]
+  /** Unix seconds. */
+  createdAt: number
+  expiresAt: number
+}
+
 export interface PermissionSource {
   getAcl(path: string): Promise<AclView>
   /** Replaces the item's own entries; inherit + no entries removes the record. */
@@ -65,6 +80,11 @@ export interface PermissionSource {
   listAcls(): Promise<AclRecordList>
   /** Zone users that can be granted access (the caller included). */
   listUsers(): Promise<PrincipalOption[]>
+  /** The folders Apps can read now, as far as the caller may take the access back. */
+  listAppGrants(): Promise<AppGrantView[]>
+  /** `ttl` in seconds. Granting the same folder again renews the grant. */
+  grantApp(path: string, app: string, opts: { ops: AppGrantOp[]; ttl: number }): Promise<AppGrantView>
+  revokeAppGrant(id: string): Promise<void>
 }
 
 const LEVEL_RANK: Record<AccessLevel, number> = { none: 0, traverse: 1, read: 2, write: 3, manage: 4 }

@@ -100,3 +100,25 @@ test('Files shows unknown projection dates in lists and details without hiding r
   await win.getByRole('cell', { name: 'Collected', exact: true }).dblclick()
   await unknown('Bookmarks')
 })
+
+test('deleting what an App keeps says what goes and what stays; other files are not told so', async ({ page }) => {
+  await page.goto('/?scenario=normal&fbData=mock')
+  const root = '/home/app-documents'
+  await page.evaluate(async (entries) => {
+    const { mapEntryToItem } = await import('/src/app/filebrowser/data/nfsp/' + 'mapping.ts')
+    const { mockAddEntry } = await import('/src/app/filebrowser/mock/' + 'data.ts')
+    for (const wire of entries) mockAddEntry(mapEntryToItem(wire, {}).entry)
+  }, [entry(root, 'dir', 'native', 1793145600), entry(`${root}/page.md`, 'file', 'projection', 1793145600), entry(`${root}/own.txt`, 'file', 'native', 1793145600)])
+  await page.getByTestId('desktop-app-files').click()
+  const win = page.getByTestId('window-files')
+  await win.getByRole('cell', { name: 'app-documents', exact: true }).dblclick()
+  for (const [name, count] of [['page.md', 1], ['own.txt', 0]] as const) {
+    await win.getByRole('cell', { name, exact: true }).click({ button: 'right' })
+    await page.getByRole('menuitem', { name: /^Delete/ }).click()
+    const dialog = page.getByTestId('delete-dialog')
+    await expect(dialog).toContainText(name)
+    await expect(dialog.getByTestId('delete-app-documents')).toHaveCount(count)
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await expect(dialog).toHaveCount(0)
+  }
+})

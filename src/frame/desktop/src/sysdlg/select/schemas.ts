@@ -1,6 +1,6 @@
 import { portableName } from 'buckyos'
 import { z } from 'zod'
-import { isTransferableRef, readSelectDialogResult, type ContentSelector, type SelectDialogParams, type SelectDialogResult, type TransferableContentRef } from 'buckyos/content'
+import { isTransferableRef, readSelectDialogResult, type ContentSelector, type FolderGrant, type SelectDialogParams, type SelectDialogResult, type TransferableContentRef } from 'buckyos/content'
 import { entryNameSchema } from '../../app/filebrowser/data/schemas'
 import { normalizeCyfsPath } from '../../components/preview/session'
 
@@ -13,6 +13,12 @@ const selectorSchema = z.object({
   maxSize: z.number().int().min(0).optional(),
 }).strict()
 const startSchema = z.custom<TransferableContentRef>((value) => isTransferableRef(value) && value.kind === 'cyfs-path' && value.path.length <= 4096)
+
+const DAY = 86400
+const grantSchema = z.object({
+  ops: z.array(z.enum(['list', 'read'])).min(1).max(2).optional(),
+  ttl: z.number().int().min(60).max(365 * DAY).optional(),
+}).strict()
 
 /** `sysdlg/select` parameters as a caller sends them. Callers may be untrusted Apps: every bound is enforced here. */
 export const selectDialogParamsSchema = z.object({
@@ -27,7 +33,8 @@ export const selectDialogParamsSchema = z.object({
   exclude: z.array(startSchema).max(1000).optional(),
   suggestedName: z.string().max(1024).optional(),
   allowLocal: z.boolean().optional(),
-}).strict()
+  grant: grantSchema.optional(),
+}).strict().refine((p) => !p.grant || (p.mode === 'folder' && !p.allowLocal), 'grant needs a folder of the Zone')
 
 /** Validated parameters with defaults applied and the fields of other modes dropped. */
 export interface SelectDialogInput {
@@ -43,6 +50,8 @@ export interface SelectDialogInput {
   exclude: string[]
   suggestedName: string
   allowLocal: boolean
+  /** folder: the asking App may read the chosen folder as itself, for `ttl` seconds. */
+  grant?: { ops: FolderGrant['ops']; ttl: number }
 }
 
 export function parseSelectDialogParams(params: unknown): SelectDialogInput {
@@ -63,12 +72,13 @@ export function parseSelectDialogParams(params: unknown): SelectDialogInput {
     exclude: mode === 'open' ? [] : (p.exclude ?? []).map((ref) => normalizeCyfsPath((ref as { path: string }).path).slice('cyfs://'.length)),
     suggestedName: suggested?.success ? suggested.data : '',
     allowLocal: p.allowLocal === true && mode !== 'save' && !writable,
+    ...(p.grant ? { grant: { ops: p.grant.ops && !p.grant.ops.includes('read') ? ['list'] : ['list', 'read'], ttl: p.grant.ttl ?? 30 * DAY } } : {}),
   }
 }
 
 /** A result is only handed to a caller when it has the contract's shape. */
-export function checkSelectDialogResult(result: SelectDialogResult, input: Pick<SelectDialogInput, 'allowLocal'>): SelectDialogResult {
-  const checked = readSelectDialogResult(result, { allowLocal: input.allowLocal })
+export function checkSelectDialogResult(result: SelectDialogResult, input: Pick<SelectDialogInput, 'allowLocal' | 'grant'>): SelectDialogResult {
+  const checked = readSelectDialogResult(result, { allowLocal: input.allowLocal, grant: !!input.grant })
   if (!checked) throw new Error('sysdlg/select produced an invalid result')
   return checked
 }

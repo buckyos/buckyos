@@ -124,6 +124,8 @@ test('My Content: overview, detail, password change and stop', async ({ page }) 
   // App deliveries are not counted; their state is shown as reported.
   await win.getByTestId('mc-search').fill('')
   await win.getByTestId('mc-tab-apps').click()
+  await expect(rows.filter({ hasText: 'sunset.jpg' }).getByTestId('mc-status')).toHaveText('Delivered')
+  await expect(rows.filter({ hasText: 'contract.pdf' }).getByTestId('mc-status')).toHaveText('Not finished')
   await rows.filter({ hasText: 'contract.pdf' }).click()
   await expect(win.getByTestId('mc-detail-delivery')).toContainText('Not confirmed')
   await expect(win.getByTestId('mc-detail')).toContainText('Statistics are not available')

@@ -19,7 +19,7 @@ import {
 } from '../../api/shares'
 import { desktopUIStore, useFormFactor } from '../../models/DesktopUIDataModel'
 import { filesOpenLaunch } from '../filebrowser/launch'
-import { accessLabel, appName, displaySourcePath, formatBytes, formatTime, shareErrorMessage } from '../../sysdlg/shareFormat'
+import { accessLabel, appName, displaySource, formatBytes, formatTime, shareErrorMessage } from '../../sysdlg/shareFormat'
 import { ConsumptionChart } from './ConsumptionChart'
 import { ShareDetail } from './ShareDetail'
 import { StatusChip } from './StatusChip'
@@ -272,13 +272,13 @@ export function MyContentView({ launch }: { launch?: MyContentLaunch }) {
                               <KindIcon share={s} />
                               <span className="min-w-0">
                                 <span className="block truncate font-medium">{s.title}{s.hidden ? ' ·' : ''}</span>
-                                <span className="block truncate font-mono text-[11px] text-[var(--cp-muted)]">{displaySourcePath(s.source_path)}</span>
+                                <span className="block truncate font-mono text-[11px] text-[var(--cp-muted)]">{displaySource(t, s)}</span>
                               </span>
                             </span>
                           </td>
                           <td className="inline-block px-3 text-xs md:table-cell md:py-2">{s.kind === 'link' ? t('myContent.kind.link') : t('myContent.kind.app_delivery', '', { app: appName(s.target_app) })}</td>
                           <td className="inline-block px-3 text-xs md:table-cell md:py-2">{accessLabel(t, s)}</td>
-                          <td className="inline-block px-3 md:table-cell md:py-2"><StatusChip status={s.status} /></td>
+                          <td className="inline-block px-3 md:table-cell md:py-2"><StatusChip share={s} /></td>
                           <td className="inline-block px-3 text-xs tabular-nums md:table-cell md:py-2 md:text-right">{s.kind === 'link' ? s.stats.views : '—'}</td>
                           <td className="inline-block px-3 pb-2 text-xs text-[var(--cp-muted)] md:table-cell md:py-2">{formatTime(s.updated_at, locale)}</td>
                         </tr>

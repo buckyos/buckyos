@@ -11,5 +11,5 @@ export function MessageHubAppPanel({ launch, windowId }: AppContentLoaderProps) 
   // An invalid launch payload must not fall back to another identity's data:
   // it opens an observer context with an empty owner, which the store denies.
   const contextRequest = payload.success ? payload.data.context : launch ? { ownerDid: '', mode: 'observe' as const } : undefined
-  return <div className="h-full"><MessageHubView key={launch?.requestId} initialEntityId={payload.success ? payload.data.entityId : null} initialSessionId={payload.success ? payload.data.sessionId ?? null : null} initialMessageId={payload.success ? payload.data.messageId ?? null : null} initialShare={payload.success ? payload.data.share : undefined} contextRequest={contextRequest} windowId={windowId} /></div>
+  return <div className="h-full"><MessageHubView key={launch?.requestId} initialEntityId={payload.success ? payload.data.entityId : null} initialSessionId={payload.success ? payload.data.sessionId ?? null : null} initialMessageId={payload.success ? payload.data.messageId ?? null : null} initialShareId={payload.success ? payload.data.shareId : undefined} contextRequest={contextRequest} windowId={windowId} /></div>
 }

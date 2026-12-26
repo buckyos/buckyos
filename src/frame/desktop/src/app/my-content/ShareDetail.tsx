@@ -13,14 +13,14 @@ import {
   EXPIRY_CHOICES,
   accessLabel,
   appName,
-  displaySourcePath,
+  displaySource,
   expiryFor,
   expiryLabel,
   formatBytes,
   formatTime,
   localDateInput,
   shareErrorMessage,
-  statusLabel,
+  shareStatusLabel,
   type ExpiryChoice,
 } from '../../sysdlg/shareFormat'
 import { ConsumptionChart } from './ConsumptionChart'
@@ -142,14 +142,14 @@ export function ShareDetail({
     <aside className="mc-detail" data-testid="mc-detail" aria-label={detail.title}>
       {phone ? (
         <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--cp-muted)]" data-testid="mc-detail-status">
-          <StatusChip status={detail.status} />
+          <StatusChip share={detail} />
         </div>
       ) : (
         <header className="flex items-start gap-2">
           <div className="min-w-0 flex-1">
             <h2 className="break-words text-base font-semibold" data-testid="mc-detail-title">{detail.title}</h2>
             <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[var(--cp-muted)]">
-              <StatusChip status={detail.status} />
+              <StatusChip share={detail} />
               <span>{kindLabel}</span>
             </div>
           </div>
@@ -217,13 +217,14 @@ export function ShareDetail({
         {related && (
           <Row label={t('myContent.detail.related')}>
             <button type="button" className="text-left text-[var(--cp-accent)]" data-testid="mc-detail-related" onClick={() => onSelect(related.share_id)}>
-              {related.kind === 'link' ? t('myContent.kind.link') : t('myContent.kind.app_delivery', '', { app: appName(related.target_app) })} · {statusLabel(t, related.status)}
+              {related.kind === 'link' ? t('myContent.kind.link') : t('myContent.kind.app_delivery', '', { app: appName(related.target_app) })} · {shareStatusLabel(t, related)}
             </button>
           </Row>
         )}
         <Row label={t('myContent.detail.size')}>{formatBytes(detail.total_size)}{detail.content_kind === 'folder' && detail.item_count != null ? ` · ${t('share.dialog.items', '', { count: detail.item_count })}` : ''}</Row>
         <Row label={t('myContent.detail.created')}>{formatTime(detail.created_at, locale)}</Row>
-        <Row label={t('myContent.detail.source')}><span className="font-mono text-xs">{displaySourcePath(detail.source_path)}</span></Row>
+        <Row label={t('myContent.detail.source')}><span className="font-mono text-xs">{displaySource(t, detail)}</span></Row>
+        {detail.created_by_app?.includes('@') && <Row label={t('myContent.detail.requestedBy', 'Asked for by')} testId="mc-detail-requested-by">{detail.created_by_app.replace(/^app:/, '').split('@')[0]}</Row>}
         <Row label={t('myContent.detail.snapshot')}>
           <details>
             <summary className="cursor-pointer font-mono text-xs">{detail.obj_id.slice(0, 18)}…</summary>
@@ -232,7 +233,7 @@ export function ShareDetail({
           </details>
         </Row>
         <Row label={t('myContent.detail.retention')}>
-          {detail.retained ? t('myContent.detail.retained') : t('myContent.detail.released', '', { time: formatTime(detail.stopped_at, locale) })}
+          {detail.retained ? t(isLink ? 'myContent.detail.retained' : 'myContent.detail.retainedDelivery') : t('myContent.detail.released', '', { time: formatTime(detail.stopped_at, locale) })}
         </Row>
       </dl>
 

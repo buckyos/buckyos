@@ -263,6 +263,14 @@ export function ResourceOverlay({ state, objId, kind }: { state: ResourceState; 
       </span>
     )
   }
+  if (state === 'denied') {
+    return (
+      <span className="flex items-center gap-2 rounded-full px-3 py-1 text-[13px] font-medium" style={{ background: ON_MEDIA, color: 'white' }} data-testid="hs-resource-state" data-state="denied">
+        <Lock size={14} />
+        {t('homestation.resources.denied', 'Not shared with you by its publisher')}
+      </span>
+    )
+  }
   return (
     <span className="flex flex-col items-center gap-2" data-testid="hs-resource-state" data-state="unavailable">
       <span className="flex items-center gap-2 rounded-full px-3 py-1 text-[13px] font-medium" style={{ background: ON_MEDIA, color: 'white' }}>
@@ -406,6 +414,8 @@ export function AudioBlock({ item, resources }: { item: FeedItemView; resources:
   const part = item.media[0]
   const ready = resources === 'local' || resources === 'reachable'
   const duration = part?.file?.duration_ms
+  const missing = resources === 'denied' ? t('homestation.resources.denied', 'Not shared with you by its publisher')
+    : resources === 'unavailable' ? t('homestation.resources.unavailable', 'Unavailable: no reachable source') : null
   return (
     <div className="mt-3 flex items-center gap-3 rounded-xl px-3 py-3" style={{ border: '1px solid var(--hs-line)' }} data-testid="hs-audio-block">
       {ready ? (
@@ -420,7 +430,7 @@ export function AudioBlock({ item, resources }: { item: FeedItemView; resources:
           <span key={index} className="w-[3px] rounded-full" style={{ height: `${20 + ((index * 37) % 70)}%`, background: playing && index < 12 ? 'var(--cp-text)' : 'var(--hs-line-strong)' }} />
         ))}
       </div>
-      <span className="text-[13px] tabular-nums" style={{ color: 'var(--cp-muted)' }}>{ready && duration ? formatDuration(duration) : t('homestation.resources.preparingShort', 'Preparing')}</span>
+      <span className="text-[13px] tabular-nums" style={{ color: 'var(--cp-muted)' }}>{ready && duration ? formatDuration(duration) : missing ?? t('homestation.resources.preparingShort', 'Preparing')}</span>
     </div>
   )
 }

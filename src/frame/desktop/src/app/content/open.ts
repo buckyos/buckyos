@@ -1,5 +1,5 @@
 import { buckyos } from 'buckyos'
-import { ContentRegistryClient, contentDescriptor, handlerOfApp, isTransferableRef, isTransferableSession, resolveContentHandlers, emptyDefaults, type OpenRequest, type HandlerPlan } from 'buckyos/content'
+import { ContentRegistryClient, contentDescriptor, handlerOfApp, isTransferableRef, isTransferableSession, resolveContentHandlers, emptyDefaults, type ContentHints, type OpenRequest, type HandlerPlan } from 'buckyos/content'
 import type { AppFrameHost } from 'buckyos/app-frame'
 import { desktopUIStore } from '../../models/DesktopUIDataModel'
 import { openPreview } from '../preview/launch'
@@ -30,7 +30,7 @@ export async function contentRegistry(): Promise<ContentRegistryClient | undefin
   return registry
 }
 export async function refreshContentRegistry(): Promise<void> { if (registry) registry.updatedAt = 0; await contentRegistry() }
-export async function contentHandlers(request: PreviewOpenRequest, hints: { name?: string; mime?: string; size?: number } = {}): Promise<HandlerPlan[]> {
+export async function contentHandlers(request: PreviewOpenRequest, hints: ContentHints = {}): Promise<HandlerPlan[]> {
   if (!isTransferableRef(request.source) || request.session && !isTransferableSession(request.session)) return []
   const client = await contentRegistry().catch(() => undefined)
   const snapshot = desktopUIStore.getSnapshot()
@@ -42,10 +42,10 @@ export function handlerLabel(plan: HandlerPlan): string {
   return app ? appTitleNow(app) : plan.appInstanceId.split('@')[0]
 }
 /** `exclude`: an App that asked the system to open this content elsewhere; none of its handlers is chosen for it. */
-export async function openContent(request: PreviewOpenRequest, options: { handlerKey?: string; newWindow?: boolean; name?: string; mime?: string; size?: number; exclude?: string } = {}): Promise<string | null> {
+export async function openContent(request: PreviewOpenRequest, options: ContentHints & { handlerKey?: string; newWindow?: boolean; exclude?: string } = {}): Promise<string | null> {
   if (!isTransferableRef(request.source) || request.session && !isTransferableSession(request.session)) return openPreview(request)
   // In a window of the BuckyOS client the client knows which windows are open.
-  if (!options.handlerKey && desktopUIStore.isStandalone() && standaloneFrame.openContent({ source: request.source, session: request.session }, { newWindow: options.newWindow ?? request.newWindow, hints: { name: options.name, mime: options.mime, size: options.size } })) return null
+  if (!options.handlerKey && desktopUIStore.isStandalone() && standaloneFrame.openContent({ source: request.source, session: request.session }, { newWindow: options.newWindow ?? request.newWindow, hints: { name: options.name, mime: options.mime, size: options.size, schema: options.schema } })) return null
   const candidates = (await contentHandlers(request, options)).filter(plan => !options.exclude || !handlerOfApp(plan, options.exclude))
   const selected = candidates.find(p => p.handlerKey === options.handlerKey) ?? candidates[0]
   if (!selected || selected.binding.entry.type === 'builtin') return openPreview({ ...request, newWindow: options.newWindow ?? request.newWindow })

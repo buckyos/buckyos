@@ -190,6 +190,7 @@ export function mapEntryToItem(entry: Entry, context: EntryMapContext): FileItem
     fileEntry.link = { targetUrl: `${DFS_SCHEME}${path}`, broken: true }
   }
   if (mount) fileEntry.mount = mount
+  if (entry.binding === 'projection') fileEntry.appDocument = true
   return {
     key: entry.entry_ref ?? refIdOf(target.ref),
     entry: fileEntry,

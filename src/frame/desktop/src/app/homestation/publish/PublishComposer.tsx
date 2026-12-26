@@ -8,7 +8,8 @@ import { useWindowDialog } from '../../../desktop/windows/dialogs'
 import { useI18n } from '../../../i18n/provider'
 import { standaloneFrame } from '../../standalone/frame'
 import { readShareFiles, shareErrorText } from '../../standalone/share'
-import { reportShareDelivery } from '../../../api/shares'
+import { reportShareDelivery, shareService, toShareError } from '../../../api/shares'
+import { shareErrorMessage } from '../../../sysdlg/shareFormat'
 import type { ArticleEditorApi } from '../article/ArticleEditor'
 import { ArticleImages } from '../article/images'
 import { docText, fromMarkdown, imageSources, toMarkdown } from '../article/markdown'
@@ -39,7 +40,7 @@ import { LeaveBody, MentionAudienceBody, ScheduleBody, type LeaveChoice, type Me
 import { LinkCardView, LinkOffer, LinkUrlRow } from './LinkCard'
 import { DetailButtons, PlaceOffer, PostDetails, type DetailField } from './PostDetails'
 import { prepareForUpload } from './privacy'
-import { articleSummary, draftOf, editOf, emptyArticle, emptyInput, hasContent, seedFromCard, seedFromDraft, seedFromReceived, seedFromShare, type ArticleState, type ComposerSeed } from './seed'
+import { articleSummary, draftOf, editOf, emptyArticle, emptyInput, hasContent, seedFromCard, seedFromCompose, seedFromDraft, seedFromHandoff, seedFromReceived, type ArticleState, type ComposerSeed } from './seed'
 import { acceptsDrag, readComposerTransfer } from './transfer'
 import { useAttachments } from './useAttachments'
 import { useDraftAutosave } from './useDraftAutosave'
@@ -62,6 +63,8 @@ export interface PublishComposerProps {
   edit?: { entry: EntryUrl; objId: ObjId }
   /** A saved draft to go on with (P4). */
   draftId?: string
+  /** What the system share dialog handed over. */
+  shareId?: string
   mode?: DraftMode
   /** What another App shared, to post. */
   share?: ShareRequest
@@ -69,7 +72,7 @@ export interface PublishComposerProps {
 }
 
 /** The composer: a new post or long read, a draft, or the edit of an own post (its current version as the start). */
-export function PublishComposer({ variant = 'full', onPublished, edit, draftId, mode, share, guardRef }: PublishComposerProps) {
+export function PublishComposer({ variant = 'full', onPublished, edit, draftId, shareId, mode, share, guardRef }: PublishComposerProps) {
   const { t } = useI18n()
   const store = useHomeStationStore()
   const settings = useStoreSelector(selectSettings)
@@ -77,12 +80,12 @@ export function PublishComposer({ variant = 'full', onPublished, edit, draftId, 
   const [fresh] = useState<ComposerSeed>(() => {
     if (share) return seedFromReceived(share, settings.defaultAudience)
     const prefill = variant === 'compact' ? null : prefillSource.peek()
-    if (prefill) return seedFromShare(prefill, settings.defaultAudience)
+    if (prefill) return seedFromCompose(prefill, settings.defaultAudience)
     return { mode: mode ?? 'post', input: emptyInput(settings.defaultAudience), article: emptyArticle(), mentions: [] }
   })
   const identity = useCallback((did: Did) => store.peekIdentity(did), [store])
   const loaded = useSWR(
-    edit ? ['hs-compose-edit', store.id, edit.objId] : draftId ? ['hs-compose-draft', store.id, draftId] : null,
+    edit ? ['hs-compose-edit', store.id, edit.objId] : draftId ? ['hs-compose-draft', store.id, draftId] : shareId ? ['hs-compose-share', store.id, shareId] : null,
     async (): Promise<ComposerSeed | null> => {
       if (edit) {
         const view = await store.getItem(edit.objId)
@@ -90,13 +93,23 @@ export function PublishComposer({ variant = 'full', onPublished, edit, draftId, 
         const body = view.item.contentType === 'article' ? await store.getWrappedBody(edit.objId) : null
         return seedFromCard(view, body, identity)
       }
+      if (shareId) {
+        const handoff = await shareService().then(service => service.handedOff(shareId)).catch((error: unknown) => {
+          if (toShareError(error).code === 'NOT_FOUND') return null
+          throw error
+        })
+        return handoff?.open ? seedFromHandoff(handoff, settings.defaultAudience) : null
+      }
       const draft = draftId ? await store.getDraft(draftId) : null
       return draft ? seedFromDraft(draft, identity) : null
     },
     { revalidateOnFocus: false, revalidateIfStale: false, revalidateOnReconnect: false, shouldRetryOnError: false },
   )
-  if (edit || draftId) {
+  if (edit || draftId || shareId) {
     if (loaded.isLoading) return <ListSkeleton rows={1} />
+    if (!loaded.data && shareId) {
+      return <EmptyState icon={<FilePen size={28} />} title={loaded.error ? shareErrorMessage(t, toShareError(loaded.error)) : t('share.received.expired')} />
+    }
     if (!loaded.data) {
       return <EmptyState icon={<FilePen size={28} />} title={edit ? t('homestation.compose.editMissing', 'This post can’t be edited here') : t('homestation.compose.draftMissing', 'This draft is gone')} body={edit ? t('homestation.compose.editMissingBody', 'It may have been withdrawn, or it isn’t one of your posts.') : t('homestation.compose.draftMissingBody', 'It was published or deleted on another device.')} />
     }
@@ -157,8 +170,9 @@ function Composer({ seed, variant, edit, onPublished, guardRef }: { seed: Compos
   const [failed, setFailed] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [publishKey, setPublishKey] = useState(newPublishKey)
-  const [sharedId, setSharedId] = useState(seed.shareId ?? null)
+  const sharedId = seed.shareId
+  // One handoff makes one post, however often its page is opened.
+  const [publishKey, setPublishKey] = useState(() => (sharedId ? `share-${sharedId}` : newPublishKey()))
   const [draft, setDraft] = useState(seed.draft ?? null)
 
   const attachments = useAttachments(form, found => {
@@ -201,7 +215,7 @@ function Composer({ seed, variant, edit, onPublished, guardRef }: { seed: Compos
     return JSON.stringify(edit ? editOf(compose()) : snapshot())
   }, [compose, edit, imagesVersion, snapshot, values])
   // what the share dialog handed over is new content: it can be kept as a draft like anything typed
-  const [initialKey, setInitialKey] = useState(() => (seed.shareId || seed.received ? JSON.stringify(null) : snapshotKey))
+  const [initialKey, setInitialKey] = useState(() => (sharedId || seed.received ? JSON.stringify(null) : snapshotKey))
   const dirty = snapshotKey !== initialKey
   useEffect(() => {
     if (dirty) scheduleSave()
@@ -299,18 +313,16 @@ function Composer({ seed, variant, edit, onPublished, guardRef }: { seed: Compos
   }
 
   const received = seed.received
+  // A post of a draft or of a handoff has the composer page to itself.
+  const ownPage = (!!draft || !!sharedId) && !compact
   const finish = (task?: PublishTask) => {
     if (received) standaloneFrame.settleShare(received.requestId, 'done')
-    if (sharedId) {
-      reportShareDelivery(sharedId, 'confirmed', { businessRef: { entry: task?.entry ?? null, obj_id: task?.objId ?? null } })
-      setSharedId(null)
-      prefillSource.clear()
-    }
-    const leaving = !!draft && !compact
-    reset(leaving)
+    if (sharedId) reportShareDelivery(sharedId, 'confirmed', { businessRef: { entry: task?.entry ?? null, obj_id: task?.objId ?? null } })
+    if (!compact) prefillSource.clear()
+    reset(ownPage)
     toast({ text: t('homestation.publish.done', 'Published to your feed. It’s also in My publications.'), tone: 'success', action: { label: t('homestation.toast.viewPublished', 'View'), onClick: () => nav.navigate({ name: 'published' }, { reset: true }) } })
     onPublished?.()
-    if (leaving) nav.back()
+    if (ownPage) nav.back()
   }
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
@@ -364,10 +376,9 @@ function Composer({ seed, variant, edit, onPublished, guardRef }: { seed: Compos
       await autosave.stop()
       await store.saveDraft(draftOf(input, mode, at), autosave.draftId() ?? undefined)
       if (received) standaloneFrame.settleShare(received.requestId, 'done')
-      const leaving = !!draft && !compact
-      reset(leaving)
+      reset(ownPage)
       toast({ text: t('homestation.compose.scheduledToast', 'Scheduled · {{time}}', { time: formatScheduled(at, locale) }), tone: 'success', action: { label: t('homestation.compose.drafts', 'Drafts'), onClick: () => nav.navigate({ name: 'drafts' }) } })
-      if (leaving) nav.back()
+      if (ownPage) nav.back()
     } finally {
       setBusy(false)
     }
@@ -379,10 +390,12 @@ function Composer({ seed, variant, edit, onPublished, guardRef }: { seed: Compos
       if (!dirty) return true
       return await dialog.open<LeaveChoice>({ title: t('homestation.compose.leave.editTitle', 'Discard changes?'), size: 'sm', renderBody: controls => <LeaveBody controls={controls} edit /> }) === 'discard'
     }
-    if (!hasContent(compose(), mode)) {
+    const discard = async () => {
       await autosave.discard()
+      if (sharedId) reportShareDelivery(sharedId, 'canceled')
       return true
     }
+    if (!hasContent(compose(), mode)) return await discard()
     if (!dirty) return true
     const choice = await dialog.open<LeaveChoice>({ title: t('homestation.compose.leave.title', 'Save as draft?'), size: 'sm', renderBody: controls => <LeaveBody controls={controls} edit={false} /> })
     if (choice === 'save') {
@@ -390,12 +403,8 @@ function Composer({ seed, variant, edit, onPublished, guardRef }: { seed: Compos
       toast({ text: t('homestation.compose.leave.saved', 'Saved to Drafts.'), action: { label: t('homestation.compose.drafts', 'Drafts'), onClick: () => nav.navigate({ name: 'drafts' }) } })
       return true
     }
-    if (choice === 'discard') {
-      await autosave.discard()
-      return true
-    }
-    return false
-  }, [autosave, busy, compose, dialog, dirty, edit, mode, nav, t, toast])
+    return choice === 'discard' ? await discard() : false
+  }, [autosave, busy, compose, dialog, dirty, edit, mode, nav, sharedId, t, toast])
   useEffect(() => {
     if (guardRef) guardRef.current = leave
   })
@@ -412,10 +421,11 @@ function Composer({ seed, variant, edit, onPublished, guardRef }: { seed: Compos
 
   const tookShare = useRef(false)
   useEffect(() => {
-    if (!received || tookShare.current) return
+    if ((!received && !sharedId) || tookShare.current) return
     tookShare.current = true
     if (seed.input.text.trim().length > TEXT_LIMIT) notice(t('homestation.compose.share.textTooLong', undefined, { limit: TEXT_LIMIT }))
     if (receivedLink) void linkFetch.fetchCard(receivedLink.url)
+    if (!received) return
     const files = received.items.filter(item => item.kind === 'file').length
     if (!files) return
     if (files > ATTACHMENT_LIMIT) notice(t('homestation.compose.share.tooManyFiles', undefined, { limit: ATTACHMENT_LIMIT, count: files }))

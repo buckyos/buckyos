@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, expect, type Frame, type Page } from '@playwright/test'
-import { routeAppHost, routeAppSdk } from '../fixtures/desktop'
+import { openFromAllApps, routeAppHost, routeAppSdk } from '../fixtures/desktop'
 import { closeSelect, putZoneFile, selectGoto, selectRow } from '../fixtures/selectDialog'
 
 // The fixture App is fulfilled by Playwright (no address) and reaches the dev server on 127.0.0.1; see preview-embed.spec.ts.
@@ -90,7 +90,7 @@ test('open: the shell draws the picker over the App window; accept, limit and se
 
 test('refusals: unknown dialog, invalid parameters, and cancelling is a result', async ({ page }) => {
   const { app, dialog } = await openInWindow(page)
-  await app.evaluate(() => (window as any).raw('sysdlg/share', {}))
+  await app.evaluate(() => (window as any).raw('sysdlg/entity_info', {}))
   // the installer is on the list (PIKG §3.6), but only for a Zone file by its DFS path and the kinds it knows
   await app.evaluate(() => (window as any).raw('sysdlg/app_installer', { zone_path: '/home/../etc/x.pikg' }))
   await app.evaluate(() => (window as any).raw('sysdlg/select', { mode: 'open', limit: 9999 }))
@@ -135,6 +135,58 @@ test('save: an existing name is asked about and reported as overwrite; folder: o
   await expect.poll(async () => (await results(app)).length).toBe(3)
   const picked = (await results(app)).at(-1)
   expect(picked).toEqual({ action: 'selected', items: [{ origin: 'zone', kind: 'folder', source: ref('/home/Documents'), hints: { name: 'Documents' } }] })
+})
+
+test('folder with a grant: the user is told what the App may read and until when, and can take it back in Settings', async ({ page }) => {
+  const { app, dialog } = await openInWindow(page)
+  // a grant is for one folder of the Zone
+  for (const params of [{ mode: 'open', grant: {} }, { mode: 'folder', allowLocal: true, grant: {} }, { mode: 'folder', grant: { ops: ['write'] } }, { mode: 'folder', grant: { ttl: 400 * 86400 } }]) {
+    await pick(app, params)
+    await expect.poll(async () => (await results(app)).at(-1)).toEqual({ error: 'invalid_params' })
+    await app.evaluate(() => { (window as any).results = [] })
+  }
+  await pick(app, { mode: 'folder', start: ref('/home/Documents'), confirmLabel: 'Next', grant: { ttl: 7 * 86400 } })
+  await expect(dialog.getByTestId('select-grant')).toContainText('Notebook Fixture will be able to read everything in “Documents”, even when you are away, until')
+  await expect(dialog.getByTestId('select-confirm')).toHaveText('Allow access')
+  await selectGoto(dialog, '/home/Pictures')
+  await expect(dialog.getByTestId('select-grant')).toContainText('“Pictures”')
+  await dialog.getByTestId('select-confirm').click()
+  await expect.poll(async () => (await results(app)).length).toBe(1)
+  const { grant, ...picked } = (await results(app))[0]
+  expect(picked).toEqual({ action: 'selected', items: [{ origin: 'zone', kind: 'folder', source: ref('/home/Pictures'), hints: { name: 'Pictures' } }] })
+  expect(grant).toEqual({ capId: expect.any(String), ops: ['list', 'read'], expiresAt: expect.any(Number) })
+  expect(Math.abs(grant.expiresAt - (Date.now() / 1000 + 7 * 86400))).toBeLessThan(120)
+
+  await pick(app, { mode: 'folder', start: ref('/home/Documents'), grant: { ops: ['list'] } })
+  await expect(dialog.getByTestId('select-grant')).toContainText('but not open it')
+  await closeSelect(page)
+  await expect.poll(async () => (await results(app)).at(-1)).toEqual({ action: 'cancelled' })
+
+  await openFromAllApps(page, 'settings')
+  const settings = page.getByTestId('window-settings')
+  await settings.getByText('File Permissions', { exact: true }).click()
+  const given = settings.getByTestId('app-folder-access-notes.fixture.bns.did@owner')
+  await expect(given).toContainText('Notebook Fixture')
+  await expect(given).toContainText('/home/Pictures')
+  await given.getByRole('button', { name: 'End access' }).click()
+  await expect(given).toHaveCount(0)
+  await expect(settings.getByTestId('settings-app-folder-access')).toContainText('/home/Projects')
+})
+
+test('standalone tab: a grant is for the App the page belongs to', async ({ page }) => {
+  await routeFixture(page)
+  await page.goto('http://notes-fixture.localhost:4173/')
+  await page.waitForFunction(() => (window as any).ready === true)
+  const app = page.mainFrame()
+  // a page of no installed App has nobody to give access to
+  await pick(app, { mode: 'folder', grant: {} })
+  await expect.poll(async () => (await results(app)).at(-1), { timeout: 20_000 }).toEqual({ error: 'unsupported' })
+  await page.route(`${SHELL}/embed/sysdlg/select`, route => route.fulfill({ status: 302, headers: { location: '/embed/sysdlg/select?contentApps=1' } }))
+  await pick(app, { mode: 'folder', start: ref('/home/Documents'), grant: {} })
+  const picker = page.frameLocator('[data-buckyos-sysdlg] iframe')
+  await expect(picker.getByTestId('select-grant')).toContainText('Notebook Fixture will be able to read', { timeout: 20_000 })
+  await picker.getByTestId('select-confirm').click()
+  await expect.poll(async () => (await results(app)).at(-1)).toMatchObject({ action: 'selected', grant: { ops: ['list', 'read'] } })
 })
 
 test('folder and save need a writable folder only when it will be written to', async ({ page }) => {

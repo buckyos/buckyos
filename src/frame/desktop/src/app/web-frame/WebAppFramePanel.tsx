@@ -18,11 +18,12 @@ import { currentZoneHost, useZonePresentation } from '../../presentation/zone'
 import { useAppLaunch } from './launch'
 import { AppLaunchStatus } from './AppLaunchStatus'
 import { frameTransfer } from './transfer'
-import { APP_INSTALLER_DIALOG_PATH, SELECT_DIALOG_PATH, useSystemDialog, type SelectDialogParams } from '../../sysdlg'
+import { APP_INSTALLER_DIALOG_PATH, SELECT_DIALOG_PATH, SHARE_DIALOG_PATH, useSystemDialog, type SelectDialogParams } from '../../sysdlg'
 import { readAppInstallerEmbedParams, appInstallerEmbedResult } from '../../sysdlg/app_installer/embed'
+import { appShareResult, readAppShareParams } from '../../sysdlg/share/app'
 
 /** System dialogs an App may ask the shell to show over its window (`sysdlg.open`). */
-const APP_DIALOGS: ReadonlySet<string> = new Set([SELECT_DIALOG_PATH, APP_INSTALLER_DIALOG_PATH])
+const APP_DIALOGS: ReadonlySet<string> = new Set([SELECT_DIALOG_PATH, SHARE_DIALOG_PATH, APP_INSTALLER_DIALOG_PATH])
 export function WebAppFramePanel({ app, windowId, launch: requested, themeMode, locale }: AppContentLoaderProps) {
   const [launch, setLaunch] = useState(requested)
   const iframe = useRef<HTMLIFrameElement>(null)
@@ -92,7 +93,7 @@ export function WebAppFramePanel({ app, windowId, launch: requested, themeMode, 
     const frame = new AppFrameHost({ target: () => iframe.current?.contentWindow ?? null, origin,
       init: { nonce, windowId, theme: { mode: themeMode, accent }, locale, formFactor, launch: request, presentation: 'window', container: getRuntimeEnvironment().container,
         ...(mobile ? { insets: windowInsets } : {}),
-        shellCapabilities: ['content.open', 'app.open', 'beforeClose', 'back', SELECT_DIALOG_PATH, APP_INSTALLER_DIALOG_PATH, TRANSFER_CAPABILITY, ...(mobile ? [HEADER_V2_CAPABILITY, HEADER_V3_CAPABILITY] : [])] },
+        shellCapabilities: ['content.open', 'app.open', 'beforeClose', 'back', SELECT_DIALOG_PATH, SHARE_DIALOG_PATH, APP_INSTALLER_DIALOG_PATH, TRANSFER_CAPABILITY, ...(mobile ? [HEADER_V2_CAPABILITY, HEADER_V3_CAPABILITY] : [])] },
       ...transfer.callbacks,
       onHeader: (next) => setHeader(next),
       onScroll: (scroll) => chromeStore?.scrolled(windowId, scroll),
@@ -102,8 +103,8 @@ export function WebAppFramePanel({ app, windowId, launch: requested, themeMode, 
         const requester = app.appInstanceId ?? app.id
         const req = { source: next.source, session: next.session, origin: { app: requester, windowId }, newWindow }
         if (target === 'preview') openPreview(req)
-        else if (target === 'chooser') requestOpenWith({ source: next.source, session: next.session, name: hints.name ?? contentDescriptor(next.source).name ?? '', mediaType: hints.mime, size: hints.size, exclude: requester, origin: req.origin })
-        else void openContent(req, { name: hints.name, mime: hints.mime, size: hints.size })
+        else if (target === 'chooser') requestOpenWith({ source: next.source, session: next.session, name: hints.name ?? contentDescriptor(next.source).name ?? '', mediaType: hints.mime, size: hints.size, schema: hints.schema, exclude: requester, origin: req.origin })
+        else void openContent(req, hints)
       },
       onAppOpen: ({ zone, ...open }) => {
         const own = !zone || zone === latest.current.zoneDid || zone === zoneHost || zone === `did:web:${zoneHost}`
@@ -120,8 +121,15 @@ export function WebAppFramePanel({ app, windowId, launch: requested, themeMode, 
           try { return { ok: true, result: appInstallerEmbedResult(await latest.current.systemDialog.open(APP_INSTALLER_DIALOG_PATH, launch)) } }
           finally { iframe.current?.focus() }
         }
+        const caller = { id: app.appInstanceId ?? app.id, name: latest.current.title, app: app.appInstanceId }
+        if (path === SHARE_DIALOG_PATH) {
+          const share = readAppShareParams(params)
+          if (!share) return { ok: false, code: 'invalid_params' }
+          try { return { ok: true, result: appShareResult(await latest.current.systemDialog.open(SHARE_DIALOG_PATH, share, caller)) } }
+          finally { iframe.current?.focus() }
+        }
         let pending
-        try { pending = latest.current.systemDialog.open(SELECT_DIALOG_PATH, params as SelectDialogParams, { id: app.appInstanceId ?? app.id, name: latest.current.title }) }
+        try { pending = latest.current.systemDialog.open(SELECT_DIALOG_PATH, params as SelectDialogParams, caller) }
         catch { return { ok: false, code: 'invalid_params' } }
         try { return { ok: true, result: await pending } }
         finally { iframe.current?.focus() }

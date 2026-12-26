@@ -15,7 +15,7 @@ import { Modal } from '../shell/dialogs'
 import { saveBlob } from '../shell/download'
 import { controlDefinitions, interfaceChanges, type InterfaceChanges } from './controls'
 import {
-  buildFailure, buildFromHome, createSource, exportToHome, hasSource, homeControlDir, homeExportDir, pullToHome, sourceStateKey, startWatch, stopWatch, subscribeWatch, unbuiltDefinitions, watchOf, type BuildOutcome,
+  buildFailure, buildFromHome, canBuildOnSave, createSource, exportToHome, hasSource, homeControlDir, homeExportDir, pullToHome, sourceStateKey, startWatch, stopWatch, subscribeWatch, unbuiltDefinitions, watchOf, type BuildOutcome,
 } from './controlSources'
 import { requestInsertDefinition } from './extEvents'
 import { accepted } from '../canvas/surfaceManage'
@@ -188,6 +188,12 @@ function DefinitionPanel({ def, canBuild, onInsert, onUpgrade }: { def: EntityEn
   const [busy, setBusy] = useState<string | null>(null)
   const [outcome, setOutcome] = useState<BuildOutcome | null>(null)
   const watching = useSyncExternalStore(useCallback((l: () => void) => subscribeWatch(def.entity_id, l), [def.entity_id]), () => watchOf(def.entity_id))
+  const [buildsOnSave, setBuildsOnSave] = useState(true)
+  useEffect(() => {
+    let live = true
+    if (canBuild) void canBuildOnSave().then((can) => { if (live) setBuildsOnSave(can) }).catch(() => undefined)
+    return () => { live = false }
+  }, [canBuild])
   const users = store.outline.all().filter((e) => (e.type_id === 'buckyos.cell' || e.type_id === 'buckyos.container') && e.def_id === def.entity_id && !e.deleted)
   // the home folder holds changes this Workspace has not built (P0 遗留 L3): said here, never blocking
   const [unbuilt, setUnbuilt] = useState(false)
@@ -286,8 +292,9 @@ function DefinitionPanel({ def, canBuild, onInsert, onUpgrade }: { def: EntityEn
             <button type="button" data-testid="aiws-ext-edit" disabled={busy !== null} onClick={() => void editSource()}>{t('aiworkspace.ext.editSource')}</button>
             <button type="button" data-testid="aiws-ext-pull" disabled={busy !== null} onClick={() => void pull()}><RefreshCw size={15} aria-hidden="true" />{t('aiworkspace.ext.pull')}</button>
             <span className="aiws-grow" />
-            <label className="aiws-ext-check"><input type="checkbox" data-testid="aiws-ext-watch" checked={watching !== null} onChange={(event) => { if (event.target.checked) { remember(dir); startWatch(store, def.entity_id, dir, setOutcome) } else stopWatch(def.entity_id) }} />{t('aiworkspace.ext.watch')}</label>
+            <label className="aiws-ext-check"><input type="checkbox" data-testid="aiws-ext-watch" disabled={!buildsOnSave && watching === null} checked={watching !== null} onChange={(event) => { if (event.target.checked) { remember(dir); startWatch(store, def.entity_id, dir, setOutcome, () => setBuildsOnSave(false)) } else stopWatch(def.entity_id) }} />{t('aiworkspace.ext.watch')}</label>
           </div>
+          {!buildsOnSave && <div className="aiws-ext-hint" data-testid="aiws-ext-watch-unsupported">{t('aiworkspace.ext.watchUnsupported')}</div>}
           <Diagnostics outcome={outcome ?? watching?.last ?? null} />
         </section>
       )}

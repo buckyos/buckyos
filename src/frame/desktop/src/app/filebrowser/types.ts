@@ -134,6 +134,8 @@ export interface FileEntry {
   story?: StoryEntry[]
   /** Item-level soft link; independent of Collection membership. */
   link?: FileLink
+  /** A document an App keeps in its own storage, shown under Apps or Collected. */
+  appDocument?: boolean
   /** Set on a folder that is a mount: a link to another address (`smb://`, `file://`). */
   mount?: FileMount
 }

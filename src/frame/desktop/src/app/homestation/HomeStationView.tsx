@@ -150,6 +150,7 @@ function launchPages(launch: HomeStationLaunch | undefined): HsPage[] {
   if ('entry' in launch) return [{ name: 'feed' }, { name: 'detail', objId: launch.entry, comment: launch.comment }]
   if ('source' in launch) return [{ name: 'feed' }, { name: 'source', source: launch.source }]
   if ('newThread' in launch) return [{ name: 'feed' }, { name: 'thread-wizard', follow: !!launch.newThread.follow }]
+  if ('shareId' in launch) return [{ name: 'feed' }, { name: 'publish', shareId: launch.shareId }]
   return [{ name: 'feed' }, { name: 'publish' }]
 }
 

@@ -79,6 +79,21 @@ Deno.test('raw chunks use the authenticated reader without file metadata', async
   })
 })
 
+Deno.test('a native JSON object is offered as its original JSON', async () => {
+  const pageId = `jobj:${'d'.repeat(64)}`
+  const requests: string[] = []
+  await withFetch(async (url) => {
+    requests.push(String(url))
+    return Response.json({ obj_id: pageId, obj_data: '{"kind":"page","title":"Kyoto"}' })
+  }, async () => {
+    const result = await resolveNdmSource({ kind: 'object-id', objectId: pageId }, endpoint, null)
+    equal(requests, [`${endpoint}/ndm/v1/store/get_object`])
+    equal([result.displayName, result.inputObjectId, result.mediaTypeHints], [`jobj-${'d'.repeat(64)}.json`, pageId, ['application/json']])
+    if (result.readRef.kind !== 'blob') throw new Error('Expected a Blob read reference')
+    equal(await result.readRef.blob.text(), '{"kind":"page","title":"Kyoto"}')
+  })
+})
+
 Deno.test('object read failures preserve permission, missing, timeout and server errors', async () => {
   for (const stage of ['metadata', 'content']) {
     for (const [status, code] of [[401, 'PERMISSION_DENIED'], [403, 'PERMISSION_DENIED'], [404, 'NOT_FOUND'], [413, 'TOO_LARGE'], [415, 'UNSUPPORTED'], [504, 'TIMEOUT'], [503, 'NETWORK']] as const) {

@@ -84,6 +84,28 @@ test('Desktop contains no built-in dependency on the editor identity', async () 
   await inspect(root)
 })
 
+test('an App names the format of a native object and only a reader of that format opens it', async ({ page }) => {
+  const file = await files(page)
+  await file.dblclick()
+  const notes = page.getByTestId('window-notes-fixture').frameLocator('[data-testid="web-app-frame"]').locator('#source')
+  await expect(notes).toContainText('Kyoto Trip Plan.md')
+  const ask = (digit: string, hints: Record<string, unknown>) => notes.evaluate((_, [objectId, given]) => parent.postMessage({
+    protocol: 'buckyos.app-frame', version: 1, id: crypto.randomUUID(), type: 'content.open',
+    payload: { request: { source: { kind: 'object-id', objectId } }, target: 'default', hints: given },
+  }, '*'), [`jobj:${digit.repeat(64)}`, hints] as const)
+  await ask('a', { name: 'Ledger', schema: 'reader.book.v2' })
+  await expect(page.getByTestId('window-reader-fixture')).toBeVisible()
+  await expect(page.getByTestId('window-reader-fixture').getByTestId('web-app-frame')).toHaveAttribute('src', /reader-fixture\..*document/)
+  // A newer version nobody reads, and an object whose format was not named, go to Preview.
+  for (const [digit, hints] of [['b', { schema: 'reader.book.v3' }], ['c', {}]] as const) {
+    await ask(digit, hints)
+    await expect(page.getByTestId('window-preview')).toBeVisible()
+    await expect(page.getByTestId('window-reader-fixture')).toHaveCount(1)
+    await page.getByTestId('window-preview').getByRole('button', { name: 'Close' }).first().click()
+    await expect(page.getByTestId('window-preview')).toHaveCount(0)
+  }
+})
+
 test('clicking inside a web app iframe raises its window', async ({ page }) => {
   const file = await files(page)
   await file.dblclick()
