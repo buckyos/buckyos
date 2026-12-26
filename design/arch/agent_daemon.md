@@ -85,6 +85,8 @@ URL 形式为 `wss://<zone>/kapi/control-panel/executor/manage?executor_id=<uuid
 
 管理通道按顺序执行 `hello → welcome → ready`。hello 带进程级随机 instance_id；welcome 带服务端时间、绝对到期时间、配置、generation 和仅驻留内存的恢复凭据。核心初始化及配置验证成功后才发送 ready。控制面收到 ready 才公布可用目标。
 
+0.7.1 的 daemon 接收 `welcome` 和 `snapshot` 时兼容 0.7.0 控制面下发的 `config.profiles.<id>.baseline`（`standard` 或 `extended`）。该字段不参与授权，也不再发出。落盘的执行器配置仍由 Node Updater 在升级时迁移。
+
 每 5 秒发送 heartbeat/授权 snapshot；15 秒未收到有效心跳则移除在线路由。正常 goodbye/关闭立即移除。重连换 generation，同进程必须出示恢复凭据才能接管仍保留的旧连接。旧 heartbeat/close 不影响新 generation。独立的第二个进程不能凭同 URL 接管活动实例。
 
 Agent 使用 `executor.stream.open` 取得 Agent 侧票据和 route URL；管理通道同时通知 daemon 打开独立 data WSS。两侧票据互不通用，绑定 executor、generation、profile、请求方、短期有效期，使用一次即消耗。浏览器以首帧发送票据，收到 `{ready:true}` 后才发送 Command Stream；原生客户端可使用认证头。
