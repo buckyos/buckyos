@@ -154,10 +154,12 @@ buckyos-api 的 `wait_for_task_end_kevent` 等待 task-manager 里的一个任�
 | --- | --- |
 | task-manager | 任务变化 `/obj/taskmgr/<task_id>/changed`；任务树 `/obj/taskmgr/<root_id>/tree` |
 | msg-center | 邮箱变化，形如 `/obj/msg-center/owners/<owner>/sessions/<sid>/<event>` |
-| nfs-server | 应用对象桶变化 `/bucket/<bucket_id>`；配额告警 `/bucket-quota/<kind>/<pool>` |
+| nfs-server | 桶内对象变化和单桶配额告警共用 `/bucket/<bucket_id>`，资源池告警走 `/bucket-quota/<kind>/<pool>` |
 | aiworkspace、OpenDAN 的对象提供者 | 各自对象的变化，统一用 `/obj/<host>/...` 的形式 |
 
-订阅方有 HomeStation、OpenDAN、Desktop 等。对象事件名由 `obj_event_key` 统一构造，订阅一个对象及其子对象用 `obj_event_pattern` 得到的 `.../**` 模式。
+订阅方有 HomeStation、OpenDAN、Desktop 等。`/obj/…` 形式的对象事件名由 `obj_event_key` 统一构造，订阅一个对象及其子对象用 `obj_event_pattern` 得到的 `.../**` 模式。当前桶主题按桶区分，尚不支持服务端按键过滤。
+
+> **规划：** 应用首期只能按完整键名订阅当前用户在本应用 `user` 桶里的对象变化。例如笔记应用订阅 `heads/library`，收到提醒后通过 `bucket.head` 核对入口版本。通知最多包含桶、键和变化类型，不含配额告警。整桶、前缀、通配和跨应用订阅暂不开放。应用在重连后主动回读，平时低频轮询，无法订阅时也能同步。
 
 kmsg 在系统里的主要使用者是 OpenDAN 的会话输入。
 

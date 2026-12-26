@@ -2,7 +2,7 @@
 
 状态：2026-12-25 立项，当天 7 项都已修复、推送到 main 并回复 issue，等报告人复测，issue 都没有关闭。当天部署到本机 Zone，经真实网关对照了修复前后的行为，结果见[本机 Zone 验证](#本机-zone-验证)。下面“代码核对基线”和各项的行号是修复前的。
 
-来源：12-25 对 `buckyos/buckyos` 里 21 个仍然开着的 NFS / 对象桶 issue 的梳理。需要先定方案的问题写在[整体设计](../design/nfs_server/nfs-bucket-design.md)里，这里只收不必等裁决的。
+来源：12-25 对 `buckyos/buckyos` 里 21 个仍然开着的 NFS / 对象桶 issue 的梳理。这里只收可以独立修复的 bug。涉及协议或数据格式的工作见[整体设计](../design/nfs_server/nfs-bucket-design.md)。
 
 代码核对基线：buckyos `92ca04e90`、cyfs-ndn `5464ded`、buckyos-websdk `6b4ac7a`，行号都以它们为准。
 
@@ -107,4 +107,4 @@
 
 `#897` 的桶事件部分已定首期范围，只做本应用、当前用户的精确键提醒，见[整体设计 §4](../design/nfs_server/nfs-bucket-design.md#4-事件的发布订阅和撤权)。通用 KEvent 授权另议。
 
-`#896`、`#881`、`#877`、`#840`、`#917`、`#918` 要先定方案，见整体设计 §12。`#824` 已定由 BuckyOS App 实现。
+`#896`、`#881`、`#877`、`#840`、`#918` 的首期范围见[整体设计 §12](../design/nfs_server/nfs-bucket-design.md#12-首期设计决议)。`#917` 的目录同步分期见[§8.2](../design/nfs_server/nfs-bucket-design.md#82-目录变化怎样追踪)和[§8.3](../design/nfs_server/nfs-bucket-design.md#83-luz-相册怎样快速建库和同步)。`#824` 已定由 BuckyOS App 实现。

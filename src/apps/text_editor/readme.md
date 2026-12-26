@@ -86,7 +86,7 @@ Text Editor 本质上是一个**网络编辑器**：它编辑的文件位于 Zon
 | 保存路径 | `open_write({ref})` → `PATCH /nfs/v1/uploads/{fb}` → `commit_file`，最后一步原子 rename（保存后是新 inode） | `src/frame/nfs_server/src/mutate.rs` |
 | 并发控制 | 没有文件级 revision 或 If-Match；`commit_file.expected_revision` 只校验**父目录**；`open_write` 记录 (size, mtime) 快照，commit 时若文件被旁路修改返回 `TARGET_MISMATCH{reason:"bypass_modified"}`（409）；另一会话持有租约时返回 `LEASE_CONFLICT`（423）；租约 600 s，没有放弃（abort）方法 | `mutate.rs`、`session.rs`、`error.rs` |
 | 版本标识 | 文件 `etag = "<size>-<mtime>"`，mtime 精度为整秒；读端点返回 `ETag: W/"<size>-<mtime>"`（格式与 stat 不同，需要归一化）；未锚定文件的 ref（`nh_…`）在 inode 变化后返回 `STALE`（410） | `namespace.rs`、`server.rs`、`handle.rs` |
-| 变更通知 | `GET /nfs/v1/watch` SSE，按**目录** watch_token 推送 `container_changed`；没有文件级事件；旁路修改靠 Reconciler 扫描（BuckyOS 模式 30 s） | `server.rs`、`watch.rs`、`reconciler.rs` |
+| 变更通知 | 当前 `GET /nfs/v1/watch` 按目录推送 `container_changed`，旁路修改靠 Reconciler 扫描。关闭 Watch 后的处理见 §8.10 | `server.rs`、`watch.rs`、`reconciler.rs` |
 | 鉴权 | NFSP 控制面只要求 `hello` 会话，读端点与上传端点不校验身份；`grant` 签发的 token 没有任何地方校验；没有按 App 的访问范围 | `server.rs`、nfs_server README |
 | App 数据区 | `/home/$user/.local/share/$appid` ↔ `cyfs:///home/$user/.local/share/$appid`，是 App 有读写权限的永久数据区，卸载时用户可选删除；本编辑器不使用它，自己的数据放在对象桶（§8.2） | `design/path_usage.md` |
 | 点目录 | nfs_server 只跳过 `data/` 下以 `.` 开头的一级导出根，home 内的 `.local` 可以正常寻址；`mkdir` 只建一级 | `src/frame/nfs_server/src/config.rs`、`mutate.rs` |
@@ -802,14 +802,13 @@ interface RecoveryEntry {
 
 ### 8.10 外部变化感知
 
-- 每个窗口维持一个 `GET /nfs/v1/watch` SSE，`tokens` 是所有打开文档的父目录 watch_token（来自对父目录的 `list`）；打开文档的集合变化时重连（去抖 500 ms）。
-- 收到父目录的 `container_changed` → 对该目录下的打开文档 `stat`；收到 `resync` → 对全部打开文档 `stat`；`frame.focusChanged{focused:true}` 或 `visibilitychange` 变为可见时也执行一次全量 `stat`。
+- **现状。** 每个窗口用打开文档的父目录 `watch_token` 订阅 `GET /nfs/v1/watch`。父目录集合变化时重新订阅（去抖 500 ms）。收到事件后调用 `checkDisk()` 复查打开的文档。页面可见时每 15 秒复查一次，窗口重新获得焦点或页面恢复可见时也复查。
+- **迁移目标。** [NFS §6](../../../product/bucky_file/nfs_server.md#6-watch-通知面) 计划在本机文件系统后端关闭 Watch。`hello.features` 不含 `watch.sse` 时，编辑器不连接也不重试 Watch。保留上述定时和焦点检查，保存前仍按 §8.7 复查文件版本。
 - etag 变化：
   - 文档无修改且开启“自动重新加载”（默认开）→ 静默重新加载，按行列保留光标与滚动位置；
   - 文档有修改 → 标签与状态栏显示“磁盘上的文件已更改”，保存时进入冲突流程，用户也可以主动“重新加载（我的版本先存入恢复区）/ 对比”。
 - 文件消失 → 标记 `deleted`。重命名跟踪 P1。
-- 编辑器自己保存后会收到同一目录的事件，复查时 etag 与第 7 步一致，不会误报。缓冲区与恢复区的写入在桶里，不在任何被监视的目录中。
-- 旁路修改（宿主机直接改文件）最长约 30 s（Reconciler 周期）后才会被感知，窗口回到前台时的 stat 可以缩短这一延迟。
+- 编辑器自己保存后，复查时 etag 与第 7 步一致，不会误报。缓冲区与恢复区的写入在桶里。
 
 ---
 
@@ -910,7 +909,7 @@ interface Workspace {
 - 每项显示文件名与状态：已打开、未保存（●）、有遗留缓冲区（可恢复标记）、只读（锁）。所有项都在编辑器内打开：文本进编辑器，其它进预览标签（§7.6）。
 - 单击：在当前组打开为预览标签；双击或开始编辑：转为固定标签（Sublime / VS Code 习惯）。
 - `Ctrl+P` 快速打开：在当前 Session Items 中模糊匹配（P0）。
-- 目录变化（watch 事件）时刷新 `container` 列表。
+- 每次复查磁盘状态时刷新 `container` 列表（§8.10）。
 - P1：“打开文件夹”树形模式，可在目录间导航。
 
 ### 9.4 导航区·大纲

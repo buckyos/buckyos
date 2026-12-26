@@ -1549,6 +1549,12 @@ Collection ID.
 
 ### 8.4 Revision, cache, and watch rules
 
+**Watch availability.** Files currently opens a watch after <code>hello</code>. The plan for the OS
+filesystem backend is to disable watch ([NFS §6](../../../../../../product/bucky_file/nfs_server.md#6-watch-通知面)).
+When <code>hello.features</code> omits <code>watch.sse</code>, Files and the system file picker must
+skip watch connections and retries, keep local write invalidation, and refresh the visible directory
+on activation or on demand. The event rules below apply only when watch is available.
+
 - Revision is an opaque equality token. It is never numerically ordered or compared across
   containers.
 - The adapter retains the container Ref, revision, cursor chain, and watch token outside the

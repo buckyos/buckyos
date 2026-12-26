@@ -535,7 +535,7 @@ buckyos aiws build ./aiws/controls/hello --workspace $WS
 - 成功是一次提交：定义、源码快照和构建记录一起写入，画布上所有实例立刻更新。结果里有定义的 `def_entity_id` 和身份 `ident`，同时写进目录里的 `.aiws-build.json`。
 - 失败时什么都不提交，返回 `BUILD_FAILED` 和诊断列表，每条有 `file`、`line`、`col`、`severity`、`message`，必要时还有 `code`、受影响的实例 `instances` 和依赖它的定义 `dependents`。
 - `--id-seed` 对应 `ext.build.id_seed`，在干净工作区构建时可复现定义和源码目录 ID。用于模板发布时，先放置实例并绑定来源，再用 `ext.export_template` 获取模板和控件清单，用 `ext.export` 的 `purpose:"package"` 导出控件及依赖。模板的 `requires.controls` 和 `requires.host_api` 要与包清单和实际文件一致。
-- `--dry-run` 只检查不提交。`--watch` 跟着 Zone 里的目录，文件变化时自动重新构建，相当于 Desktop 的“保存即构建”；本地目录不支持 `--watch`，改完自己再执行一次 `build`。
+- `--dry-run` 只检查不提交。`--watch` 和 Desktop 的“保存即构建”依赖 Zone 文件服务的 `watch.sse` 能力。当前只订阅源码根目录，单独修改深层文件可能不会触发构建。本地目录或文件服务未提供 Watch 时，修改后手动执行 `build`。
 - 定义默认放在工作区的 `data/extensions` 文件夹，`--folder` 可以换。
 
 ### 放到画布上

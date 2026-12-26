@@ -125,7 +125,7 @@ cyfs://<objid>.<zone>/inner   同上，并给出内容来源 Zone 线索
 
 ## 7. 对象事件的 kevent 命名
 
-对象事件的 kevent key 统一为对象路径形式，发布者与订阅者使用同一规则，不再各服务自定前缀：
+通用对象事件的 kevent key 采用对象路径形式，发布者与订阅者使用同一规则。
 
 ```text
 /obj/<host>/<inner-path...>/<event>
@@ -140,6 +140,8 @@ cyfs://<objid>.<zone>/inner   同上，并给出内容来源 Zone 线索
 - 实现：Rust `buckyos_api::{obj_event_key, obj_event_pattern, ObjectUrl::object_event_key}`，websdk `objectUrl.{objEventKey, objEventPattern, objectEventKey}`。
 - Profile 声明的事件名就是最后一段 `<event>`，与 kevent key 一一对应，不再需要 bridge 映射表。
 - 首期只做本 Zone 的事件；远端订阅能力按实际实现报告。
+
+**桶键提醒。** 现有 `/bucket/<bucket_id>` 是传输主题。首期[精确键订阅设计](nfs_server/nfs-bucket-design.md#4-事件的发布订阅和撤权)以 `obj://bucket/<bucket_id>/<key>` 判权，单独传递并匹配完整键。键名不拼入事件模式，超长也不扩大到父路径或整桶。
 
 ## 8. 缩写路径的展开
 

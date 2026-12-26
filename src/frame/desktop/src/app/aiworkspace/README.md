@@ -666,6 +666,10 @@ sent by reference (`assetUploader`, Q22).
   put it straight into my library. Exports name the controls whose home folder has unbuilt changes and go on. The
   folder each person builds from is their `user_state` `aiws:src:<def>`; `.aiws-build.json` in it keeps the base of
   the next build.
+- **Build on save** currently uses NFSP watch. The plan for the OS filesystem backend is to disable
+  watch ([NFS §6](../../../../../../product/bucky_file/nfs_server.md#6-watch-通知面)). When `hello.features` omits `watch.sse`, the dialog
+  and `buckyos aiws build --watch` must report that automatic builds are unavailable and direct the user
+  to build manually, without opening or retrying a watch. Workspace data subscriptions are unaffected.
 - The home folder is reached on a Workspace's own host (`aiws-<id>.<zone>`) as on the Desktop: the gateway gives
   `/nfs/v1` to the file service whatever the host (Q24). Phones list only.
 - **Instance initialization** (`ui/extensions/InstanceForm.tsx`, `controls.ts`): the insert catalog shows a control's

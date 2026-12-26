@@ -136,7 +136,11 @@ nfs-server 把 `$BUCKYOS_ROOT/data/` 下每个可见的一级目录作为一个�
 
 已安装产品的版本（edition）是 `lite` 时，nfs-server 还把这台电脑自己的文件作为一个单独的区域显示，这部分不在 Zone 数据区里。
 
-> **规划：** 分布式文件系统 DCFS 尚未实现，目前 `cyfs:///` 就是运行 nfs-server 的那个节点上的 `data/` 目录。cyfs-ndn 仓库里的 NamedFileSystem（路径元数据 `fs_meta` 加 NamedStore 的设计）没有被 nfs-server 使用。
+目前 nfs-server 直接访问本机文件系统。文件协议 NFSP 的 `watch.sse` 是可选能力，当前实现仍会发送目录刷新提示。其他程序可以绕过服务端改写文件，应用不能靠这些提示或父目录的版本号判断整棵树是否变化。
+
+> **规划：** 现有本机文件系统后端将关闭 Watch。完整的分布式文件系统（DCFS）将接入 CYFS 的 NamedFileSystem，由 `fs_meta` 管理可变的文件树，NamedStore 保存不可变的文件和目录对象。
+>
+> 让应用在用户已有的文件上快速建立内容库，是自研 CYFS 的核心目标之一。以 Luz 相册为例，首次建库可以遍历已发布的目录对象，直接取得照片的文件对象 ID，复用已处理过的结果。新照片加入后，Watch 提醒相册核对最新快照。相册比较新旧根目录的对象 ID，只展开变化的子树。即使离线期间错过多次通知，恢复后也能直接核对最新版本。
 
 ## 和运行时目录的对应
 
@@ -182,6 +186,7 @@ nfs-server 把 `$BUCKYOS_ROOT/data/` 下每个可见的一级目录作为一个�
 - `src/kernel/buckyos-api/src/nfs_server_client.rs`：nfs-server 设置（含 `named_store_gc_evict`）
 - `src/frame/nfs_server/src/main.rs`、`config.rs`：服务模式下以 `data/` 为根、导出根的发现
 - `src/frame/nfs_server/src/server.rs`：`/nfs/v1`、`/ndn`、`/ndm/*`、`/bucket/v1`、`/s3`、`/kapi/nfs-server`、`/kapi/dfs` 路由
+- `src/frame/nfs_server/src/watch.rs` 和 `src/frame/nfs_server/src/reconciler.rs` 负责目录版本、变更提示和后台扫描。
 - `src/frame/nfs_server/src/filedb.rs`、`filedb.sql`：filedb
 - `src/frame/nfs_server/src/bucket/`：桶的 kRPC、HTTP 数据面、S3、Files 投影、维护循环
 - `src/frame/nfs_server/src/ndm/`：上传、代理与持有

@@ -1,7 +1,7 @@
 # nfs_server 技术需求文档(v1,无 fs_meta 阶段)
 
 > 文档状态:Draft
-> 日期:2026-09-01
+> 日期:2026-09-01，2026-12-25 补充 Watch 的后端边界（§6）
 > 代码位置:`buckyos/src/frame/nfs_server`(frame 服务,形态对齐 `smb_service`)
 > 上游协议:[NFSP v0](../../../cyfs-ndn/doc/NamedFileSystem_Protocol_v0.md)
 > 产品需求:[filebrowser_PRD.md](./filebrowser_PRD.md)
@@ -11,12 +11,14 @@
 
 ## 1. 定位与总体策略
 
-### 1.1 一句话定位
+### 1.1 两个阶段
 
-**nfs_server 是 NFSP v0 的一个"降级但诚实"的服务端实现**:在没有 fs_meta 的环境里,
-以服务器本地文件系统为实体树真相源、以 filedb 为虚拟 Node / Binding 真相源,
-对 WebUI(File Browser)提供统一的 Node / Entry / Container 协议服务;
-后续通过替换实体树实现平滑过渡到 cyfs-ndn 的 DFS(fs_meta)。
+**第一阶段的 `nfs-server` 优先实现 NFSP 文件访问协议。** 实体目录和文件由本机文件系统（OS FS）管理，
+虚拟 Node 和 Binding 由 filedb 管理。WebUI 通过统一的 Node / Entry / Container 接口访问两者。
+
+**完整 NFS 以 CYFS 的 NamedFileSystem 为后端。** `fs_meta` 管理可变命名空间，NamedStore 保存不可变的文件和目录对象。
+让应用在已有文件树上快速建库、跨设备增量同步，是自研 CYFS 的核心目标之一。以 Luz 相册为例，首次建库可直接使用
+目录里的文件对象 ID，后续核对可以跳过版本未变的子树。OS FS 阶段没有持续发布的目录树版本。
 
 ```
 阶段一:WebUI → nfs_server(本地FS实体树 + filedb虚拟Binding/View/Collection + NamedStore)
@@ -25,10 +27,9 @@
 
 ### 1.2 为什么这条路成立
 
-NFSP 的六条不变式(Ops_v3 I1–I6)里,I3/I4/I5/I6 依赖 fs_meta 作为强一致真相源。
-但在"网页访问服务器上的文件系统"这个产品形态下,**所有协议客户端的写入都必经
-nfs_server 进程**,唯一的旁路写入者只剩服务器本机进程——这与传统 NFS/Samba 服务器
-面对的局面完全相同,是有成熟解法的工程问题,而不是不可能的强一致模拟。
+NFSP 的 I3–I6 依赖 `fs_meta` 的一致性保证。第一阶段的协议写入经过 `nfs-server`，
+本机程序仍能直接修改文件，挂载目标也能被其他设备改写。访问时校验与后台扫描可以帮助发现冲突，
+无法提供一棵随时可核对的不可变目录树。协议允许按后端协商能力，第二阶段可以沿用同一组基本接口。
 
 ### 1.3 平滑过渡的三条依赖
 
@@ -38,8 +39,8 @@ nfs_server 进程**,唯一的旁路写入者只剩服务器本机进程——这
    阶段二 feature 集合变大,老客户端无感。
 2. **结构化三态错误**(NFSP §8):客户端从第一天就必须处理 `NEED_PULL` / `REFERRAL` /
    `STALE`,即使 v1 服务端永远不返回前两者。
-3. **opaque `revision` 是唯一正确性来源、watch 事件有损 + `resync`**(NFSP §5.6 / D11):
-   v1 的目录计数器、View/Collection generation 与 watch 都统一在这个语义框架内降级。
+3. **目录版本与通知分开**（NFSP §5.6 / D11）。`revision` 用于本容器的相等性检查。Watch 单独协商，
+   OS FS 阶段关闭。CYFS 同步以已发布的目录对象树为依据。
 
 ### 1.4 目标与非目标
 
@@ -84,8 +85,7 @@ nfs_server 进程**,唯一的旁路写入者只剩服务器本机进程——这
 (Ops_v3 §0.4),VirtualPlane 提供同构的 Container 原语:
 resolve_locator / stat_node / list_entries / create_binding / unlink_entry /
 replace_target(CAS) / lease 表操作。
-这样 handler 层沉淀的全部工作——错误码、掩码、游标、watch 管道、上传编排、
-cap 校验——原样平移到阶段二。
+错误码、掩码、分页、上传编排、能力协商和权限校验可沿用到第二阶段。
 
 `list_entries` 必须对 Dir / View / Collection / Group 返回同一信封。NativeTree 与
 VirtualPlane 只在 NamespacePlane 内部按 Node kind 路由,WebUI 不得感知实现分层。
@@ -114,7 +114,7 @@ VirtualPlane 只在 NamespacePlane 内部按 Node kind 路由,WebUI 不得感知
 | 虚拟 Node / Binding(View、Collection、Group、DFS reference Entry) | **filedb** | 与 native Entry 在服务端 list 时合并 |
 | 锚点及其派生物(meta/grant) | **filedb** | 见 §3.2 |
 | chunk 内容 | 本地文件(link 模式)/ NamedStore(Store 模式) | 见 §5 |
-| Dir revision / lease / seq 重放窗口 | **内存** | 重启即失效,靠协议的 resync/STALE 语义恢复 |
+| Dir revision / lease / seq 重放窗口 | **内存** | 重启后重新握手、解析并核对目录，按需重新取得租约 |
 | View/Collection revision | **filedb** | 持久 generation,对外编码为 opaque revision |
 
 可见命名空间不是把 View/Collection 伪装成本地目录,而是:
@@ -182,7 +182,7 @@ View/Collection/Group 继续由 VirtualPlane 管理,namespace_bindings/meta/gran
 - View/Collection/Group 使用 filedb generation。handler 对外统一编码为 opaque `revision`。
 - **偏离:Dir revision 不跨进程生命周期单调。** 客户端必须把所有 revision 当**相等性令牌**使用
   (CAS 与缓存失效判断),不得跨 kind 或按数值比大小。此约定写入客户端开发文档。
-- 重启后所有 watch 连接收到 `resync`,客户端全量重拉——协议 D11 已定义此路径。
+- 服务重启后丢弃旧的目录版本和缓存，重新解析并列举。`revision` 相等不能证明没有旁路写入或下层变化。
 
 ### 3.5 Entry / Binding 与 sidecar merge
 
@@ -192,8 +192,7 @@ View/Collection/Group 继续由 VirtualPlane 管理,namespace_bindings/meta/gran
 - `entry_ref` 与 `target.ref` 必须分离。同一 target 可在 Collection 中出现多次;
   unlink reference 只删 Entry,不删 target。
 - `list(DirRef)` 合并 native Entry 与 `namespace_bindings`;绑定创建时拒绝同名。服务器本机旁路
-  产生同名 native 项时,native 可见项保持不变,virtual binding 标 conflict 并通过 `conflicts[]`
-  + `container_changed/resync` 暴露,绝不静默覆盖或改绑。
+  产生同名 native 项时，保留可见的 native 项，在 `list.conflicts[]` 中报告 virtual binding 冲突，禁止静默覆盖或改绑。
 - reference 图允许成环。递归操作默认不跟随;显式跟随必须有 `max_hops` 并按 Ref 去重。
 - 权限 = 可见 Binding 与可访问 target 的交集。无 target 权限时只返回不可用占位,
   不返回名称以外的目标信息、canonical_path、attrs 或成员数量。
@@ -211,9 +210,7 @@ qcid 变 → 重算完整 hash,产生新 obj_id;旧 obj 上的 meta 走谱系迁
 
 两个破坏源及对策:
 
-1. **rename/move**(原生ID不变、路径变):watcher 事件驱动更新 anchors.path。
-   平台机制:NTFS 用 USN Journal(可补读离线期间变更);Linux 用 inotify,
-   有条件时用 fanotify `FAN_REPORT_FID`(5.17+);macOS 用 FSEvents + 文件ID反查。
+1. **rename/move**（原生 ID 不变、路径变）。协议内移动直接更新锚点。旁路移动由扫描对账，在原生 ID 唯一匹配时更新 `anchors.path`。平台文件系统通知可用于加快内部对账，和对外的 NFSP Watch 分开。
 2. **编辑器覆盖保存**(路径不变、原生ID变):启发式重绑——同目录同名出现新原生ID,
    anchor 换绑到新ID(该场景的语义本意就是"同一文件被编辑")。
 
@@ -241,7 +238,7 @@ View/Collection/namespace binding 成员显示"失联"并提供重新定位或 u
 | 分享 | `grant` / `revoke` | 签发完整(活子树 bearer cap),数据面不放行 |
 | 分享(实现扩展) | `share.capabilities/plan/create/operation/get/list/update/stop/hide`、`share.app.handoff/report`、`share.public.list`、`share.stats` | 完整(§12,`hello` 广告 `share`) |
 | 派生 | `repr`(thumb256/thumb1024) | 完整(产物进 NamedStore) |
-| 通知 | `watch`(SSE) | 完整;统一 `container_changed(ref,revision)` + 有损 `resync` |
+| 通知 | `watch`（SSE） | OS FS 后端关闭，现有实现与切换顺序见 §6 |
 
 **首版不实现且不在 hello 广告:** `get_tree`、`reference-binding` 写操作、`publish_dir` / Frozen、
 `referral`、`get_policy` 多维策略、跨 Zone、`search.semantic`。即使首版不允许用户创建 DFS Binding,
@@ -257,7 +254,7 @@ Node/Entry/list 报文也不得退回 Folder-only 形态。
 | 租约(对服务器本机进程) | **劝告性** | 旁路编辑在 `commit_file` 时显式冲突(比较下面的文件版本),不静默覆盖 |
 | 文件内容版本(`etag`、HTTP `ETag`、提交冲突、目录指纹) | 忠实,有两处边界 | 同一种不透明版本:大小、纳秒修改时间、inode、ctime(Windows 是文件 ID,没有 ctime)。数据面先打开文件再取版本,正文和 `ETag` 来自同一份文件。边界见下 |
 | `obj_id` / `probe` / 按 hash `commit_file` | 忠实 | 只认这个版本的内容哈希(`preview_inputs`,按路径、大小、纳秒修改时间缓存;提交时写入,移动时跟随)。列目录、`stat` 和“最近使用”只查缓存,对不上就不返回 `obj_id`;`probe` 和秒传对不上就重算,仍不一致按缺失处理。挂载里的文件不返回 `obj_id`,参与秒传时每次重算 |
-| Dir revision 跨重启单调(I3) | **降级** | opaque 相等性令牌;重启 resync;View/Collection generation 持久化 |
+| Dir revision 跨重启单调(I3) | **降级** | 只做相等比较，重启后重新列举。View/Collection generation 持久化 |
 | `NEED_PULL`(I6) | 服务端不产生 | v1 全部内容在本地;客户端仍须实现三态处理 |
 | Frozen 承诺 | **不提供** | 不广告 `frozen-subtree`;绝不返回背后是可变本地文件的 Frozen |
 | meta 锚定 | 忠实(按协议) | 可变 Node 锚 `live:`;committed 内容锚 `obj:` |
@@ -332,13 +329,30 @@ Node/Entry/list 报文也不得退回 Folder-only 形态。
 
 ## 6. Watch 通知面
 
-- `GET /nfs/v1/watch` SSE,事件集按 NFSP §5.6:`container_changed` / `meta_changed` /
-  `lease_recall` / `policy_changed` / `resync`。
-- 事件来源:协议写入(同步发)+ Reconciler(去抖后发,建议 200–500ms 窗口)。
-- `container_changed` 携带 Node Ref、kind、opaque revision、reason;Dir/View/Collection/Group 同形。
-- `hint` 尽力而为;**正确性来源永远是 revision**(客户端收到事件后按 Ref 重拉 list)。
-- 大批量旁路变更(如服务器上跑构建)→ 直接发 `resync`,不逐条发事件。
-- 断线重连:v1 不做事件缓冲补发,重连一律先收 `resync`(D11 允许)。
+**已定，待切换。** `watch` 是 NFSP 的可选能力。OS FS 后端关闭对外 Watch。完整的 CYFS 后端在目录树发布成功后，可用 Watch 提醒客户端同步。这个决策只涉及 NFSP，桶对象的 KEvent 保持独立。
+
+**实现现状（2026-12-25）。** [服务端](../../src/frame/nfs_server/src/server.rs)仍提供 `GET /nfs/v1/watch`，声明 `watch.sse`，在 `list` 中返回 `watch_token`。订阅者能收到 `container_changed`、`meta_changed` 和 `resync`。通知有损，`hint` 不足以还原操作。重连和积压时要求回读，不补发历史。
+
+### 6.1 第一阶段，OS FS 后端关闭 Watch
+
+先升级客户端，再关闭服务端能力。
+
+1. 每次 `hello` 后重新判断 `features`。没有 `watch.sse` 时，不建立连接，取消已有重试。指定目录缺少 `watch_token` 时不能扩大为无过滤订阅。
+2. OS FS 后端停止声明该能力，`list` 省略 `watch_token`。对直接请求 Watch 的旧客户端返回 `UNSUPPORTED`，不打开事件流。新版客户端把该错误视为能力不可用，停止重试。
+
+| 消费方 | 未协商到 Watch 时的行为 |
+| --- | --- |
+| Files 和系统文件选择框 | 本端写入后立即刷新受影响的目录。打开、回到前台和手动刷新时重新核对可见列表，必要时仅在前台轮询 |
+| Text Editor | 保留可见时每 15 秒和重新获焦时的检查。保存前独立核对版本，外部修改仍按冲突处理 |
+| AIWorkspace 控件开发 | “保存即构建”和 CLI `aiws build --watch` 明示当前目录不支持自动构建，引导用户手动构建。工作区内部的数据订阅不受影响 |
+
+**验收。** 在服务模式和独立模式下分别验证以上行为。覆盖首次连接、会话重建后能力消失、旧请求直达接口。关闭 Watch 后仍须验证 Reconciler 的锚点维护、目录版本更新和访问时校验。
+
+### 6.2 第二阶段，CYFS 发布目录版本后提醒同步
+
+订阅方跟踪目录的 `LiveRef`，同步基线是上次成功处理的完整 `DirObjId`。新根要包含所有已纳入本轮的下层变更。尚有未发布的子目录时，旧 `base_obj_id` 只能表示旧快照。可合并多次写入，在新根提交后发一次通知。仅有 `watch.sse` 不能证明指定目录已有可同步的完整快照，外部挂载仍按其实际能力处理。
+
+首次订阅、收到提示、重连或定期核对时，按当前权限读取最新发布的根。对比新旧目录树，相同的子树可整棵跳过。省略中间通知、乱序或重复投递都不影响最终结果。具体流程与验收见[整体设计中的 Luz 相册](../../design/nfs_server/nfs-bucket-design.md#83-luz-相册怎样快速建库和同步)。
 
 ---
 
@@ -347,8 +361,8 @@ Node/Entry/list 报文也不得退回 Folder-only 形态。
 | 阶段 | 内容 | 验收 |
 |---|---|---|
 | M1 | 只读:hello/resolve/stat/通用 list/batch + 数据面 GET(Range)+ 无状态游标 | Dir 返回 Node/Entry 信封;WebUI 能浏览、下载,首屏 1 次 batch |
-| M2 | 写入:mkdir/move/delete/open_write/commit_file + Container revision/lease + watch | 多标签页写入互斥;统一 `container_changed` 变更互见 |
-| M3 | filedb:entities/anchors + 惰性锚定 + Reconciler(watcher+扫描+重绑启发式) | 旁路 rename/编辑后 LiveRef 与 meta 不丢;失联标 stale |
+| M2 | 写入、Container revision、lease 与 Watch 能力协商 | 多标签页写入互斥。无 Watch 时本端写后能刷新，其他端重新核对后可见 |
+| M3 | filedb 实体与惰性锚定、Reconciler 扫描与重绑 | 旁路改名或编辑后核对 LiveRef 和 meta，失联标 stale |
 | M4 | NamedStore:probe/秒传/link 模式 commit/repr 缩略图 | 重复上传秒传;缩略图可被浏览器缓存 |
 | M5 | View/Collection Node + 通用 list + collection_patch + meta/search(name)/grant | Topic 只读、Collection 引用管理/Shares、搜索分享闭环 |
 | M6 | namespace_bindings sidecar merge + bind_ref/unlink + conflict/cycle/权限约束 | 实体 Dir 可引用 View/Collection;解除引用不删除目标;无 N+1 |
@@ -360,9 +374,8 @@ Node/Entry/list 报文也不得退回 Folder-only 形态。
 2. 实体 file/dir anchors 灌入 fs_meta,保留对外 LiveRef node_id(可直接保留为 inode_id,
    或持久化一一映射);未 hash 文件补算,字节按需 Link→Store;
 3. View/Collection/Group/entities/namespace_bindings/meta/grants 留在 VirtualPlane,无需迁移协议身份;
-4. NativeTree 从 PassthroughFs 切换为 fs_meta,`hello` feature 集合扩大;
-5. 内存态(未锚定 handle/Dir revision/lease/seq)全部作废:客户端经 `STALE`/`resync` 重新 resolve
-   ——这正是它们 v1 起就必须实现的路径,切换日无新代码。
+4. NativeTree 从 PassthroughFs 切换为 `fs_meta`，完整目录发布和恢复经过验证后再启用 Watch。
+5. 内存态（未锚定 handle、Dir revision、lease、seq）作废。客户端重新 `hello` 协商能力，遇到 `STALE` 重新解析，订阅后立即回读。
 
 ## 9. 待决策清单
 
@@ -484,7 +497,7 @@ UTF-8 边界截断到 255 字节。目标目录是自身或源的后代时拒绝
   披露部分目录结果，不将其读为普通字节流。
 - 实体目录中的 filedb binding 逐项 skipped，不递归跟随。集合成员可通过实体 copy_ref
   复制本地目标；Collection/View/Group 及 named object 不支持内容复制。
-- 成功创建触发目录 revision/watch 及前端 reader 失效，可立即查看或定位副本。
+- 成功创建后更新目录 `revision`。发起端在任务回报成功后刷新目标列表，可查看或定位副本。
 
 复现命令、实际验证数量、128 MiB 内容/身份及恢复证据见
 [FB-04-COPY 验收记录](./filebrowser_copy_TODO.md)。完整网关 SSO、非 Unix 平台、整仓部署、
@@ -506,8 +519,7 @@ UTF-8 边界截断到 255 字节。目标目录是自身或源的后代时拒绝
   （Zone 服务、节点上的 CLI）视同 owner；App/Agent 主体只能调用 `share.*`（以其用户身份读源文件，审计记
   app），其余方法与数据面一律拒绝（`reason: "delegated_session"`）。
 - hello 会话绑定发起它的身份，hello 结果带 `identity {user_id, role: admin|user|delegated|anonymous}`；
-  之后身份不同的请求返回 `reason: "session_principal_changed"`，客户端重新 hello。watch、
-  上传分片同样核对身份。Desktop 的列表缓存在身份变化时整体清空。
+  之后身份不同的请求返回 `reason: "session_principal_changed"`，客户端重新 hello。上传分片和启用时的 Watch 同样核对身份。Desktop 的列表缓存在身份变化时整体清空。
 - 会话只在内存里。服务重启后，旧会话的请求返回 `reason: "session_expired"`，此时请求还没有执行。websdk 的
   `NfspClient` 自动重新 hello 并重放一次，并发请求共用一次 hello；新会话的身份和原来不同时不重放，报
   `session_principal_changed`。写操作如果先遇到过网络错误，之前那次可能已经执行，也不重放，由调用方回读确认。
@@ -543,8 +555,7 @@ UTF-8 边界截断到 255 字节。目标目录是自身或源的后代时拒绝
 - 引用不提权：DFS binding、Collection 成员、View 成员的目标须对调用者可见，否则只返回
   `target_state: "denied"` 占位（View 直接省略）；`bind_ref`/`add_ref` 要求能读目标。
   Collection 归创建者所有（owner 外仅 Zone owner 可访问）。View 对已登录用户只读。
-- 侧信道：`probe` 与按 hash `commit_file` 只命中调用者可读的内容；watch 事件只投递给能读该
-  容器的订阅者，只有 `traverse` 的订阅者只收到不含名字提示的刷新。
+- 侧信道控制要求 `probe` 与按 hash `commit_file` 只命中调用者可读的内容。启用 Watch 时，逐事件复核容器权限，只有 `traverse` 的订阅者只收到不含名字提示的刷新。
 - 节点、列表项、搜索命中带 `access_level`；容器 `capabilities` 的可写位随之收紧。
 - 服务模式首次启动时写入两条默认记录（之后与普通记录无异，owner 可改）：
   `srv/library` → `zone_users: write`，`srv/publish` → `public: read`（与 doc/path_usage.md 和
@@ -561,8 +572,7 @@ UTF-8 边界截断到 255 字节。目标目录是自身或源的后代时拒绝
 ### 11.4 已知边界
 
 - 列表中的文件链接节点本身可见（名字与链接所在目录的权限一致），不暴露目标内容。
-- watch 连接建立后不随 token 过期而断开；`obj:sha256:` 锚点上的 meta 按内容共享（v1 用户 meta 只写
-  `live:` 锚点）。
+- 现有 Watch 实现在连接建立后不会随 token 过期而断开（迁移见 §6）。`obj:sha256:` 锚点上的 meta 按内容共享（v1 用户 meta 只写 `live:` 锚点）。
 - App/Agent 主体的文件平面访问、`grant` 活子树 cap 的数据面放行、`library` 中“只能删除自己的文件”尚未实现。
 - ACL 路径按字节精确匹配。大小写不敏感或做 Unicode 归一化的文件系统（macOS APFS、Windows NTFS）上，
   换大小写/归一化形式可以绕开 `inherit=false` 的保护记录；当前只在 Linux 上提供该保证。
@@ -775,7 +785,7 @@ Zone owner 用 BuckyOS sudo 解锁后可以浏览、读写运行该节点的这�
   旧挂载）。恢复到另一处安装时，链接会被改指向当前的 `<mount_dir>`。
 - `smb://` 挂载连没连上只读探测记下的结果，请求路径不去碰一个已经标成没连上的共享（对失效 CIFS 挂载的一次
   `stat` 会被内核阻塞约 10 秒）。共享刚掉线、还标着连上的那一小段时间里，第一个请求会等这一次超时，随即把它标成
-  没连上，后面的请求立即返回。状态变化时，挂载所在的文件夹发一次 `container_changed`，打开着的列表自己刷新。
+  没连上，后面的请求立即返回。当前实现会在挂载状态变化时通知父目录。按 §6 关闭 Watch 后，客户端在刷新或恢复前台时重新核对挂载状态。
   `file://` 挂载每次直接看目标目录在不在。
 - `delete` 作用在挂载上等同于 `mount.remove`（即使带 `recursive`），结果里多一个 `unmounted`；删除包含挂载的
   文件夹不会进入挂载的目标，挂载随文件夹一起移除。挂载里面的删除是真删除。

@@ -835,7 +835,7 @@ Ceph RGW 与 OpenStack Swift 都同时提供**用户级**与**桶级**配额，�
 | `delete`、`set_metadata`、`list`、`read`、`revoke` | 永不因配额拒绝（Linux quota、Swift 同；超限时必须能删） |
 | 版本化桶 PUT 覆盖 | 旧版本仍计入，直到生命周期清理 |
 | `cache` 桶超软限 | 不拒绝；按 `last_access_at` 解绑本桶最旧的 key 直到回到限额以下 |
-| 跨越 `warn_percent` 阈值 | kmsg 事件 `bucket.quota_warning {bucket_id 或 pool, percent, usage, limit}`，同时经 System Notify 通知用户（用户池）或写 App 日志（App 池） |
+| 跨越 `warn_percent` 阈值 | 当前记录日志并经 KEvent 发配额告警。System Notify 尚未接通。首期应用的精确键订阅不接收告警（§11） |
 | named store 返回 `ENOSPC` | 发生在上传 ①，与配额无关；用户看到的是"设备空间不足"，绑定 ② 不会遇到它 |
 
 ### 8.5 记账与修复
@@ -921,9 +921,11 @@ S3 面没有标准配额 API（AWS 自己也没有），不映射；`HeadBucket`
 
 ## 11. 事件通知
 
-按 §20 的实际落点，NFS 在绑定事务提交后通过 KEvent 发送 `/bucket/<bucket_id>` 变化提示，内容包括事件类型、键、可选对象 ID、版本、ETag、大小和操作者。事件仅尽力投递，应用应通过已授权的桶接口回读。当前权限边界见[访问控制](../../doc/zh_CN/flow-kevent-kmsg.md#访问控制)。
+**【现状】** NFS 在绑定事务提交后通过 KEvent 发送 `/bucket/<bucket_id>` 变化提示，内容包括事件类型、键、可选对象 ID、版本、ETag、大小和操作者。单桶配额告警也发往该主题。当前权限边界见[访问控制](../../doc/zh_CN/flow-kevent-kmsg.md#访问控制)。
 
-发布与订阅分别授权、离线删除保护、跨桶文档版本、固定分享和临时任务回收的后续提案见 [NFS 与应用对象桶的整体设计](../nfs_server/nfs-bucket-design.md)。
+**【已定，待实施】** 应用首期只能订阅当前用户在本应用 `user` 桶中的精确键。例如笔记应用订阅 `heads/library`，收到提醒后通过 `bucket.head` 核对版本。服务端同时检查该键的 `subscribe` 和 `read`。§4.4 的前缀授权和分享凭证不扩展为订阅权。整桶、前缀、通配、跨应用及配额告警均不在首期键订阅范围内。
+
+通知最多包含桶、键和变化类型。应用在启动、重连和定期核对时主动回读。通知不补发，也不参与写入事务。迁移和验收见[整体设计 §4](../nfs_server/nfs-bucket-design.md#4-事件的发布订阅和撤权)和[工作包 A](../nfs_server/nfs-bucket-design.md#11-实施顺序与验收)。
 
 ## 12. 接口
 
@@ -1154,7 +1156,7 @@ CREATE TABLE s3_multipart_parts (
 | `bucket_pins` 状态机、reconcile、与 `NamedDataMgr` 的 pin / unpin 对接 | RBAC 第一层（默认 policy 写在 `buckyos-api` 的 `rbac_config.rs`），放行后再调 lib 的第二层 |
 | 数据策略语义、配额记账与超限判定、生命周期评估、`last_access` LRU 淘汰 | spec 消费：从 system_config 读 `install_config.buckets` / `storage_quota_mib` 懒建桶；admin 覆盖写回 |
 | grant 与能力令牌的**数据模型与判定**（主体是不透明字符串） | S3 密钥管理与控制面板 UI；令牌格式与摘要校验用 buckyos-base `name_lib::bearer_token`（与 `gt_`、群 48h 链接共用，D18） |
-| 快照 / 恢复 / 导出（复用 ShareMgr 已有的 DirObject 构造，该代码随之下沉到 cyfs-ndn） | `res_pool` 用户池、kmsg 事件、System Notify 告警 |
+| 快照 / 恢复 / 导出（复用 ShareMgr 已有的 DirObject 构造，该代码随之下沉到 cyfs-ndn） | `res_pool` 用户池、KEvent 提醒（§11），System Notify 告警待接入 |
 | HTTP 数据面处理器（`GET/HEAD/PUT /bucket/v1/...`，`buckyos-http-server` 的 `HttpServer` 实现，无鉴权，同 `NamedDataMgrZoneGateway` 的形态） | 鉴权后把请求转交数据面处理器；`boot_gateway.yaml` 路由；Files 只读投影（filedb namespace binding） |
 | S3 协议编解码（SigV4 校验给定 secret、XML 请求响应、分段会话表），M3 时作为同仓第二个 crate `s3_gateway` | S3 密钥查找回调、`s3.$zone` 主机名路由 |
 | §14.4 的 GC 宿主能力本身（outbox sender、后台 GC、`list_pins_by_owner`）在 `named_store` 补 | nfs-server 作为 Zone 内唯一 GC 宿主，启动这些后台任务 |
@@ -1257,7 +1259,7 @@ Bucket 把保留表达成 pin，但 pin 要有效果，依赖 named store 侧几
 | **M1 接入 nfs-server** | kRPC `bucket.*`（含 quota / grant / check_access）、RBAC 资源 `obj://bucket/*` 默认策略、HTTP `GET/HEAD/PUT /bucket/v1/...`、`install_config.buckets` + `storage_quota_mib` 的 spec 合成与懒建桶、`import/finalize` 的 `auto_bind`、能力令牌签发校验模块（并入 `gt_` 与群链接）、documents 的 Files 只读投影 | DV：浏览器上传直达桶，`<img src>` 按 key 读取；admin 看到每应用保留量 |
 | **M2 SDK 与首批调用方** | Rust / websdk `BucketClient`、`uploadFile({bucket,key})`、Agent CLI；AIWorkspace 资产或 Agent 产物作为第一个调用方迁入 | 一个真实应用零自写保留代码 |
 | **M3 S3 兼容面** | SigV4、密钥管理 UI、第一期操作集、multipart、兼容差异文档 | rclone sync / restic backup / aws-cli 冒烟；Litestream 把 SQLite 复制进桶 |
-| **M4 生命周期、版本、快照、事件** | lifecycle 任务、versioning、对象 TTL、snapshot / restore / export、kmsg 事件 | 备份集 = RDB dump + snapshot roots，在另一台 DV 上恢复出可用业务状态 |
+| **M4 生命周期、版本、快照、事件** | lifecycle 任务、versioning、对象 TTL、snapshot / restore / export、KEvent 提醒（§11） | 备份集 = RDB dump + snapshot roots，在另一台 DV 上恢复出可用业务状态 |
 | **cyfs-ndn 并行项** | §14.4：GC 宿主唯一化并真正运行、chunk 回收、`touch`、`list_pins_by_owner`、结构化对象子项遍历 | 隔离 store 下解绑 → 收敛 → `gc_round` 后 `owned_bytes` 下降 |
 | **P2** | prefetch、`ambient` 的按 `origin` 自动拉取（v1 的 ambient 只锁描述，内容有则用、无则 404）、evicted 感知、Postgres 后端验证、大容器快照 | — |
 
