@@ -250,7 +250,9 @@ SN 不是信任根。客户端把 SN 的解析接口当作普通来源：它返�
 
 rtcp 是 cyfs-gateway 实现的隧道协议，作用相当于“以设备 DID 代替证书的 TLS”。发起方先解析对端设备的 DID 文档并验证，得到对端公钥；握手时双方用设备私钥签名，并交换一次性密钥、派生会话密钥，之后的每条数据流都单独加密。握手成功就证明对端持有该设备的私钥，不依赖 CA。每个节点的 rtcp 端口写在设备文档的 `rtcp_port` 里，默认是 2980。
 
-rtcp 已经用在两个地方：Zone 内节点之间的路由（调度器生成形如 `rtcp://ood2.<Zone 主机名>/` 的路由，NAT 后的节点经 SN 中继）；以及 Zone 之间的系统服务调用。后者目前有 msg-center、HomeStation，以及以另一个 Zone 的 AICC 为模型提供方的 AICC：它们经本机网关的 SOCKS 入口 `127.0.0.1:3186` 用 rtcp 连到对方的网关；对方网关此前没有验证过这台设备时会拒绝连接，连不通时退回 HTTPS，并每 5 分钟重试一次 rtcp。经 rtcp 到达的 HTTP 请求会被网关标上对端设备的身份，verify-hub 处理跨 Zone 登录时会用到它，详见 [权限与隐私](permission-and-privacy.md)。
+Zone 内节点之间的路由使用 rtcp。调度器生成形如 `rtcp://ood2.<Zone 主机名>/` 的路由，NAT 后的节点经 SN 中继。
+
+Zone 之间的系统服务调用也使用 rtcp。msg-center 和 HomeStation 经本机网关的 SOCKS 入口 `127.0.0.1:3186` 连接对方网关。AICC 使用另一个 Zone 的模型服务时，也通过这个入口登录。对方网关无法验证发起设备时会拒绝连接。直连失败后，客户端退回 HTTPS。退避期满后的下一次请求触发[后台 rtcp 探测](rtcp.md#跨-zone-直连)，业务请求无需等待。经 rtcp 到达的 HTTP 请求会被网关标上对端设备的身份，verify-hub 处理跨 Zone 登录时会用到它，详见[权限与隐私](permission-and-privacy.md)。
 
 协议细节、密钥派生和安全模型见 [rtcp：基于 DID 的 TLS](rtcp.md)。
 

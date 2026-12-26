@@ -65,7 +65,7 @@ sequenceDiagram
 
 ### 3.1 从 Zone DID 到服务入口
 
-`CrossZoneClient::request` 通过 `zone_hostname` 解析目标 `ZoneDocument`，获得服务主机名；结果在客户端内缓存 10 分钟。只有主机名时，可用 `request_host`，其登录断言的 `aud` 为 `did:web:<host>`。Target 接受与自身 Zone 身份对应的主机名，以及自身 ZoneDocument 声明的主机名。
+`CrossZoneClient::request` 通过 `zone_host` 解析目标 `ZoneDocument`，在客户端内缓存服务主机名和网关端点信息 10 分钟。只有主机名时，可用 `request_host`，其登录断言的 `aud` 为 `did:web:<host>`。Target 接受与自身 Zone 身份对应的主机名，以及自身 ZoneDocument 声明的主机名。
 
 RTCP 目标最终由网关解析为 Zone 的默认网关设备。ZoneDocument 内嵌设备资料时直接使用；没有内嵌时，网关继续解析被点名的网关设备文档，检查设备 ID 和 owner，再取得交换密钥及 `rtcp_port`。因此不能把一个 Zone DID 当成设备 DID 直接取交换密钥，也不应由业务代码猜 OOD 的 IP 或固定 RTCP 端口。
 
@@ -103,7 +103,15 @@ RTCP 目标最终由网关解析为 Zone 的默认网关设备。ZoneDocument �
 
 ### 3.4 降级和重探的准确语义
 
-客户端按远端主机名记录 `Probing`、`RtcpOk`、`HttpsFallback`、`Unreachable`。RTCP 失败后，在 `HttpsFallback` 状态的 5 分钟窗口内使用 HTTPS；窗口过后，**下次请求**重新尝试 RTCP，没有独立后台探测任务。本 Zone 没有 RTCP 状态记录，`transport_state` 对它返回缺省值 `Probing`。
+同一个 `CrossZoneClient` 按远端主机名（转小写、去尾点）共享传输状态。配置了 SOCKS 入口时，首个请求在 `Probing` 状态下优先走 RTCP。此时尚无已验证的路径，同主机的并发请求等首个 RTCP 尝试结束再选路。本 Zone 没有 RTCP 状态记录，`transport_state` 对它返回缺省值 `Probing`。
+
+RTCP 失败后进入 `HttpsFallback`。连续失败时，客户端依次在 5–6、10–12、20–24 分钟内随机选取退避时间，从第四次失败起每次在 25–30 分钟内选取。退避期满后，**下次请求仍走 HTTPS**，同时触发后台 RTCP 探测。没有新请求就不探测。同一主机同时最多有一次探测，其间其他请求直接走 HTTPS。
+
+探测只经现有 SOCKS 入口发送 `HEAD /`，超时为 10 秒，不带业务 Token、请求体或原请求路径，不跟随重定向。收到任意 HTTP 响应即恢复 `RtcpOk`，清零连续失败次数，后续请求优先走 RTCP。两条路径都失败时进入 `Unreachable`，下一次请求可立即重试 RTCP。
+
+按 DID 调用时，刷新 ZoneDocument 后若发现主机名、默认网关、公布的地址或接入信息变化，客户端会重置退避。通过 `with_origins` 更换目标的 HTTPS 入口也会重置。按主机名调用时，网关自行解析的 IP 变化对客户端不可见。调用方确认端点变化后可用 `reset_transport(host)` 清除该主机的传输状态，也可等待下一次重探。重置传输状态不会清除登录会话。
+
+#### 业务请求的重试边界
 
 - **收到任意 HTTP 响应就结束本次传输选择**。HTTP 401、403、404、503 都不会直接触发换协议。
 - RTCP/SOCKS 建连阶段的拒绝目前也可能表现为连接失败，因而触发 HTTPS 降级；客户端尚未把所有隧道准入拒绝单独分类为终止性认证错误。
@@ -286,10 +294,14 @@ let token = runtime
 | `target_not_allowed` | 是否只请求已开放的三个服务及其允许 scope |
 | `account_not_bound` / `account_state` | `aicc`：Target 管理员是否已把这个 DID 绑定到账号（`user.did_binding.list`），账号是否 Active；登录主体是否就是被绑定的 DID（下游用的是 Zone owner DID） |
 | 新 Token 仍 401 / 业务 403 | 是否使用对应 Target Token、服务是否开放该 scope，以及主体是否满足业务权限 |
-| 登录成功但 `503 service_not_ready` | scheduler 路由和服务实例是否就绪；收到 HTTP 响应说明已到达网关，认证成功不等于服务已可用 |
+| 登录成功但 `503 service_not_ready` | 检查 scheduler 路由和服务实例是否就绪，必要时核对目标网关的入口日志 |
 | 群刚建立就出现 `remote-group-not-found` | 检查群文档是否已发布可解析；用户再次接受邀请会绕过消息目录的错误缓存，并强制重查 name-client 权威来源，成功缓存仍可复用；邀请卡片的普通查询不触发强制刷新 |
 
-日志可从 Source 的 `logged in at` / `cross-zone ... failed`，Target verify-hub 的 `cross-zone login of` / `cross-zone login refused`，以及网关 RTCP 准入与转发日志串起来。`transport_state(host)` 也可观察客户端最近记录的传输状态。
+`transport_state(host)` 返回当前传输状态。`transport_diagnostics(host)` 分别保留最近一次请求、回退和后台探测的记录，以及连续失败次数和探测状态。`next_probe_at` 是进程内单调时钟的时间点，可用 `at.saturating_duration_since(Instant::now())` 计算剩余时间。没有安排冷却时该字段为空。
+
+并发时要核对某一次请求，可从它的响应读取 `response.extensions().get::<CrossZoneTrace>()`。`reason` 表示初始选路的原因，`rtcp` 和 `https` 分别记录两次传输尝试，未尝试的路径为空。每段耗时从发送开始，计至收到响应头或报错。`result` 记录 HTTP 状态码或失败阶段。诊断记录不含 URL、令牌或请求体。
+
+客户端记录是否收到 HTTP 响应。要确认请求是否到达目标网关或握手是否收到 `HelloAck`，需核对网关的入口和 RTCP 日志。跨 Zone 登录还可以对照 Source 的 `logged in at` 和 Target verify-hub 的 `cross-zone login of` / `cross-zone login refused`。判断业务是否成功，要检查服务响应或业务回执。
 
 部署时应配套更新网关二进制、`boot_gateway.yaml` 和节点生成配置。新配置依赖来源 Zone 关系及身份元数据；只更新业务服务或只替换旧网关中的 YAML，不能代表整条链路已经升级。cyfs-gateway 需要独立构建、安装，见仓库 [AGENTS.md](../../AGENTS.md)。
 

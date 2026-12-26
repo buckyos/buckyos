@@ -135,7 +135,8 @@ target 白名单与可请求 scope：
 - RTCP：经本机网关 SOCKS5 入口 `127.0.0.1:3186`（用户名密码由 node_daemon 生成在 `$BUCKYOS_ROOT/etc/cross_zone_socks.json`，`{"username","password"}`，Unix 权限 0600），请求 `http://<zone hostname>/...` 并显式带 `Host`；网关把 CONNECT `<zone hostname>:80` 转成到 Target Zone 默认网关设备的 RTCP 流（读其 `rtcp_port`）；非网关节点经本 Zone 网关 TCP 中转（`NODE_INFO.cross_zone_relay`，嵌套 bootstrap URL），握手端到端。Target 网关的外 Zone 通用转发仅开放 80（带受保护头进 node_gateway）与 443；3184 由优先执行的 Node Executor 设备 ACL 单独判定。
 - SOCKS 层的拒绝（RTCP 不通、准入拒绝）可表现为连接失败，触发 HTTPS 降级；入站 `known_owner` 验证不向普通 provider / method authority 发起网络查询，仍可使用 Zone locker 和本地缓存。从这些来源取不到 Source 的可信设备/owner 资料时，首次登录可能走 HTTPS，解析填充缓存后由后续重探尝试 RTCP。
 - HTTPS 降级：`https://<zone hostname>/...`。
-- 传输状态按 Target 主机名维护：初始 `Probing`，随后为 `RtcpOk`、`HttpsFallback` 或 `Unreachable`。RTCP 失败进入 `HttpsFallback`，5 min 窗口内使用 HTTPS，之后由下次请求重探 RTCP；没有独立后台探测。两条都失败返回可重试错误。任意 HTTP 响应都结束传输选择，不因 401/403/5xx 换协议。
+- 同一客户端按规范化的 Target 主机名维护传输状态。初始 `Probing` 时请求优先走 RTCP。进入 `HttpsFallback` 后，客户端按连续失败次数退避，最长 30 分钟。期满后的下一次请求触发一次后台 RTCP `HEAD /`，不带断言、Token 或业务内容。对同一目标同时最多有一次探测，业务请求照常走 HTTPS。探测收到任意 HTTP 响应后恢复 `RtcpOk`，清除退避。
+- 两条路径都失败时进入 `Unreachable`，返回可重试错误，下一次请求可立即再试 RTCP。业务请求收到任意 HTTP 响应就结束传输选择，不因 401/403/5xx 换协议。
 - Token 缓存键 `(target_host, service, principal_did, app_id)`，进程内存；同一键登录/续期串行，access 进入过期前 60 s 时优先 refresh。refresh 传输失败返回可重试错误，其他刷新拒绝再登录。HTTP `request*` 遇 401 清除缓存、重新登录并重发一次，仍 401 返回认证错误；403 原样返回。
 - 自己发请求的调用方（下游 AICC 的 dynamic login，请求走普通 HTTPS）用 `session_token_host(host, service, principal)` 取同一缓存里的 session token（断言 `aud` 为 `did:web:<host>`，同 `request_host`），对方拒绝该 token 时先 `forget_session_token_host` 再取。
 - 网络超时的写请求不自动重放，调用方按消息 id 幂等重试。

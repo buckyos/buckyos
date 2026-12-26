@@ -356,13 +356,20 @@ async fn canonical_zone_from_doc(
 
 /// Hostname a Zone serves under: its ZoneDocument's `hostname`.
 pub async fn zone_hostname(resolver: &dyn CustodyResolver, zone: &DID) -> Result<String, ResolveFailure> {
+    zone_host_document(resolver, zone).await.map(|(host, _)| host)
+}
+
+pub(crate) async fn zone_host_document(
+    resolver: &dyn CustodyResolver,
+    zone: &DID,
+) -> Result<(String, ZoneDocument), ResolveFailure> {
     let encoded = resolver.resolve(zone, Some(DidDocType::Zone), Revision::Current).await?;
     let doc = ZoneDocument::decode(&encoded, None).map_err(|error| ResolveFailure::NotFound(error.to_string()))?;
     let host = crate::zone_document_hostname(&doc).to_ascii_lowercase();
     if host.is_empty() || host.chars().any(|c| !(c.is_ascii_alphanumeric() || c == '-' || c == '.')) {
         return Err(ResolveFailure::NotFound(format!("ZoneDocument of {} has no usable hostname", zone.to_string())));
     }
-    Ok(host)
+    Ok((host, doc))
 }
 
 // ─── custody ────────────────────────────────────────────────────────────────
