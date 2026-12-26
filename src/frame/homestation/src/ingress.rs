@@ -252,6 +252,9 @@ impl Station {
                 _ => rejected(503, Some(obj_id), &target, "storage-unavailable", true),
             };
         }
+        if let Err(e) = self.retry_resources_from(&sender).await {
+            log::warn!("resources of {sender} not retried: {e}");
+        }
         let id_s = obj_id.to_string();
         let admission_s = admission.clone();
         let now = now_ms();

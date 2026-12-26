@@ -167,7 +167,7 @@ async fn zone_picture(node: &Node, name: &str) -> String {
     body["mime"] = json!("image/jpeg");
     let (id, jcs) = obj_id_of(OBJ_TYPE_FILE, &body).unwrap();
     let bucket = node.station.bucket(buckyos_api::HOMESTATION_BUCKET_SCRATCH).unwrap();
-    node.station.store.put_bound_file(&bucket, name, &chunk, &data, &id, &jcs, Some("image/jpeg".into()), None).await.unwrap();
+    node.station.store.put_bound_file(&bucket, name, &chunk, &data, &id, &jcs, Some("image/jpeg".into())).await.unwrap();
     id
 }
 

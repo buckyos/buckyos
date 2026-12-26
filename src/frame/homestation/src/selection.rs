@@ -355,6 +355,7 @@ impl Station {
         let window = self.cfg.reading_window;
         let batch = self.cfg.admission_batch;
         let affinity = self.publisher_affinity().await.unwrap_or_default();
+        let retry_later = self.retries.waiting(std::time::Instant::now());
         // Score everything still waiting; filtered and withdrawn ones are set aside.
         let chosen: (Vec<(String, Value)>, usize) = self
             .db
@@ -451,6 +452,8 @@ impl Station {
                             "UPDATE candidates SET selection='not_selected', reason=?2, updated_at=?3 WHERE obj_id=?1 AND owner=?4 AND selection!='preparing'",
                             params![obj_id, OLDER_THAN_WINDOW, now, tx.owner],
                         )?;
+                    } else if score >= 1.0 && retry_later.contains(&obj_id) {
+                        // Keeps `resources_unavailable` and leaves the batch to the others until it is due.
                     } else if chosen.len() < batch && score >= 1.0 {
                         tx.execute("UPDATE candidates SET selection='preparing', reason=?2, updated_at=?3 WHERE obj_id=?1 AND owner=?4", params![obj_id, reason.to_string(), now, tx.owner])?;
                         chosen.push((obj_id, reason));
@@ -516,6 +519,7 @@ impl Station {
         let state = self.prepare_resources(obj_id).await.unwrap_or(ResourceState::Unavailable);
         let id = obj_id.to_string();
         if state == ResourceState::Unavailable {
+            self.retries.failed(obj_id, self.cfg.resource_retry, std::time::Instant::now());
             let now = now_ms();
             self.db
                 .call(move |c| {
@@ -616,6 +620,7 @@ impl Station {
                 Ok(ids)
             })
             .await?;
+        self.retries.forget(&expired);
         self.release_following(expired).await;
         Ok(())
     }

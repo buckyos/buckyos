@@ -55,7 +55,7 @@ HomeStation 一个服务进程服务 Zone 的全部用户。它持久化三类�
 | `spider` | data | app_data，`versioning: false`，`quota_mib: 8192` | Personal Site Protocol §2：`_data/spider.json`（`buckyos.spider/1`，含 `gardens`）、`_data/feed/<source>.json`、`_data/a/<article>.json`、`_data/md/`、`_data/img/`、`_data/reading.json`、`_src/<source>/`、`_read/<yyyymmdd>/<ulid>.json` | 用户的 Agent（`site sync`，nfs-server `AgentPolicy`：主人的按用户桶可读、可建、可写，不能删）；主人（Desktop，RBAC `users` 规则）；HomeStation 服务（花园读取接口读 `_data/`，`POST _read` 写 `_read/`，协议与实现 §3.6） | Spider 每天的清理（跳过 `capture.held` 的文章）；`_read/` 按 key 的 `expires_at`（90 天）过期。app_data 允许按 key 过期，配额是桶自己的硬限 |
 | `cache` | data | cache，`quota_mib: 1024`（软） | — | 当前没有写入方（为封面 / 缩略图等派生物预留） | 软配额 LRU |
 
-- `origin`：`author` = 动态的发表者 DID，`source` = 动态的入口 `https://<zone>/home/<user>/<ns>/@/<key>`（没有入口时用发表者 DID），`collected_at` = 预取时刻。
+- `origin`：`author` = 动态的发表者 DID，`source` = 动态的入口 `https://<zone>/home/<user>/<ns>/@/<key>`（没有入口时用发表者 DID），`collected_at` = 首次预取的时刻。两个预取桶的 key 都含所绑对象的 ObjId，绑定用 `if_none_match: "*"`：key 已存在即是同一对象，不重写，版本与 `collected_at` 保持不变（#948）。
 - ambient 通过与绑定同寿命的 Lease pin 保留描述对象。发布者或其他持有者的递归引用会继续保护同一文件的内容块，仅作为预取缓存的 chunk 可被回收。内容被逐出后，所有者读取走按需再取（`fetch_content_on_demand`），其他读者得到 404（D20 “有则用、无则 404”）。
 - 发表时附件一律按 ObjId `bucket.put` 进 `published`（frame 持有证明），不从 `scratch` copy：附件也可能来自 Agent 的 `artifacts` 桶（OpenDAN 自动分享，`object.register` 不带 key），两种来源走同一条路；用户对附件的持有在 `object.register` 时已验证（带 key：上传在用户自己的 `scratch` 中绑定的就是这个 ObjId；不带 key：调用者自己的会话能经 NDM 读到它）。
 - named store 写入点与对应绑定：`Storage::put_bound_file`（chunk + FileObject → 绑定）、`Storage::put_bound_object`（对象 → 绑定）、`prepare_file` / `fetch_content_on_demand`（`put_fetched_chunk` / `put_fetched_object` → `following` 绑定）。接收与拉取到的对象（含 FileObject 描述）只进 RDB `objects`，不写 named store。

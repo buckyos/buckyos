@@ -98,6 +98,8 @@ pub struct StationConfig {
     pub pull_interval: Duration,
     pub delivery_interval: Duration,
     pub select_interval: Duration,
+    /// Wait before a candidate whose resources could not be fetched is tried again; doubles up to an hour.
+    pub resource_retry: Duration,
     pub comment_sync_interval: Duration,
     /// Directly reachable web for the Spider (off in tests that must stay offline).
     pub spider_enabled: bool,
@@ -123,6 +125,7 @@ impl StationConfig {
             pull_interval: Duration::from_secs(300),
             delivery_interval: Duration::from_secs(30),
             select_interval: Duration::from_secs(60),
+            resource_retry: Duration::from_secs(60),
             comment_sync_interval: Duration::from_secs(600),
             spider_enabled: true,
             agent: None,
@@ -150,6 +153,7 @@ pub struct Station {
     pub http: reqwest::Client,
     pub model: Option<Arc<dyn ModelClient>>,
     pub wake: Wakers,
+    pub(crate) retries: resources::Retries,
     versions: Mutex<BTreeMap<&'static str, u64>>,
     /// The zone-level service holding this station (zone feed, the other users).
     host: OnceLock<Weak<crate::host::Host>>,
@@ -189,6 +193,7 @@ impl Station {
             http,
             model,
             wake: Wakers::default(),
+            retries: Default::default(),
             versions: Mutex::new(DOMAINS.iter().map(|d| (*d, 0)).collect()),
             host: OnceLock::new(),
             notifier: OnceLock::new(),

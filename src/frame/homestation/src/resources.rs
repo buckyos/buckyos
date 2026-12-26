@@ -12,6 +12,9 @@ use buckyos_api::{HOMESTATION_BUCKET_FOLLOWING, HOMESTATION_BUCKET_FOLLOWING_ENT
 use rusqlite::params;
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -61,7 +64,75 @@ pub(crate) struct Following {
     origin: Origin,
 }
 
+/// The longest wait before resources that could not be fetched are tried again.
+const MAX_RETRY_WAIT: Duration = Duration::from_secs(3600);
+
+/// Candidates whose resources could not be fetched and when selection tries each again. Only in
+/// memory: after a restart each is tried once more.
+#[derive(Default)]
+pub(crate) struct Retries(Mutex<HashMap<String, Retry>>);
+
+struct Retry {
+    failures: u32,
+    due: Instant,
+}
+
+impl Retries {
+    /// The wait starts at `first` and doubles. A failure while still waiting (the owner opened
+    /// the candidate, a reading rule matched it) does not lengthen it.
+    pub(crate) fn failed(&self, obj_id: &str, first: Duration, now: Instant) {
+        let mut retries = self.0.lock().unwrap();
+        let retry = retries.entry(obj_id.to_string()).or_insert(Retry { failures: 0, due: now });
+        if retry.due <= now {
+            retry.due = now + first.saturating_mul(1 << retry.failures.min(16)).min(MAX_RETRY_WAIT);
+            retry.failures += 1;
+        }
+    }
+
+    pub(crate) fn waiting(&self, now: Instant) -> HashSet<String> {
+        self.0.lock().unwrap().iter().filter(|(_, r)| r.due > now).map(|(id, _)| id.clone()).collect()
+    }
+
+    /// Due at once; one that fails again waits longer than before.
+    fn hurry(&self, obj_ids: &[String], now: Instant) {
+        let mut retries = self.0.lock().unwrap();
+        for id in obj_ids {
+            if let Some(retry) = retries.get_mut(id) {
+                retry.due = retry.due.min(now);
+            }
+        }
+    }
+
+    pub(crate) fn forget(&self, obj_ids: &[String]) {
+        self.0.lock().unwrap().retain(|id, _| !obj_ids.contains(id));
+    }
+}
+
 impl Station {
+    /// `did` is reachable again or sent something new: candidates that wait for its resources
+    /// are due in the next selection pass.
+    pub(crate) async fn retry_resources_from(&self, did: &str) -> HsResult<()> {
+        if self.retries.waiting(Instant::now()).is_empty() {
+            return Ok(());
+        }
+        let did = did.to_string();
+        let ids = self
+            .db
+            .call(move |c| {
+                let mut stmt = c.prepare(
+                    "SELECT c.obj_id FROM candidates c
+                     LEFT JOIN feed_index f ON f.owner=c.owner AND f.obj_id=c.obj_id
+                     LEFT JOIN feed_index w ON w.owner=c.owner AND w.obj_id=f.wraps
+                     WHERE c.owner=?2 AND (c.publisher=?1 OR w.publisher=?1)",
+                )?;
+                let ids = stmt.query_map(params![did, c.owner], |r| r.get(0))?.collect::<Result<Vec<String>, _>>()?;
+                Ok(ids)
+            })
+            .await?;
+        self.retries.hurry(&ids, Instant::now());
+        Ok(())
+    }
+
     /// Holders worth asking for objects referenced by `obj_id`: its publisher, then whoever
     /// pushed it or whose stream carried it.
     async fn holders_of(&self, obj_id: &str) -> HsResult<Vec<String>> {
@@ -116,7 +187,7 @@ impl Station {
     /// what is not local stays reachable by ObjId.
     async fn prepare_file(&self, file_id: &str, holders: &[String], following: Option<&Following>) -> HsResult<ResourceState> {
         let mut pending = vec![file_id.to_string()];
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         let mut state = ResourceState::Local;
         let mut fetched_bytes = 0u64;
         while let Some(id) = pending.pop() {
@@ -153,7 +224,7 @@ impl Station {
         if let Some(following) = following {
             let key = format!("{}/{file_id}", following.key);
             let bucket = self.bucket(HOMESTATION_BUCKET_FOLLOWING)?;
-            if let Err(e) = self.store.bind(&bucket, &key, file_id, None, Some(following.origin.clone())).await {
+            if let Err(e) = self.store.bind_prepared(&bucket, &key, file_id, following.origin.clone()).await {
                 log::warn!("prepared {file_id} not bound in {bucket}: {e}");
             }
         }
@@ -186,11 +257,11 @@ impl Station {
             Ok(None) => return,
             Err(e) => return log::warn!("{obj_id} not bound in following: {e}"),
         };
-        let bound = match self.bucket(HOMESTATION_BUCKET_FOLLOWING_ENTRIES) {
-            Ok(bucket) => self.store.put_bound_object(&bucket, &following.key, obj_id, &body, Some(following.origin.clone())).await,
-            Err(e) => Err(e),
+        let bound = async {
+            self.store.put_fetched_object(obj_id, &body).await?;
+            self.store.bind_prepared(&self.bucket(HOMESTATION_BUCKET_FOLLOWING_ENTRIES)?, &following.key, obj_id, following.origin.clone()).await
         };
-        if let Err(e) = bound {
+        if let Err(e) = bound.await {
             log::warn!("{obj_id} not bound in following: {e}");
         }
     }
@@ -385,6 +456,9 @@ impl Station {
                 }
             }
         }
+        if state != ResourceState::Unavailable {
+            self.retries.forget(&[normalize_obj_id(obj_id)]);
+        }
         Ok(state)
     }
 
@@ -517,7 +591,7 @@ impl Station {
                 self.store.put_fetched_chunk(&content, &data).await?;
                 self.store.put_fetched_object(&id, &canonical(&file.body)).await?;
                 let bucket = self.bucket(HOMESTATION_BUCKET_FOLLOWING)?;
-                if let Err(e) = self.store.bind(&bucket, &format!("{}/{id}", following.key), &id, None, Some(following.origin.clone())).await {
+                if let Err(e) = self.store.bind_prepared(&bucket, &format!("{}/{id}", following.key), &id, following.origin.clone()).await {
                     log::warn!("fetched {id} not bound in {bucket}: {e}");
                 }
                 return Ok(Some(data));
@@ -629,5 +703,50 @@ impl Station {
             (None, Some(_)) => Ok(serde_json::json!({ "state": "unavailable", "reason": "not_text" })),
             _ => Ok(serde_json::json!({ "state": "unavailable", "reason": "no_known_source" })),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FIRST: Duration = Duration::from_secs(60);
+
+    /// Seconds until `id` is due after failing at `now`.
+    fn fail(retries: &Retries, id: &str, now: Instant) -> u64 {
+        retries.failed(id, FIRST, now);
+        retries.0.lock().unwrap()[id].due.duration_since(now).as_secs()
+    }
+
+    #[test]
+    fn waits_double_up_to_an_hour() {
+        let retries = Retries::default();
+        let mut now = Instant::now();
+        let mut waits = Vec::new();
+        for _ in 0..40 {
+            let wait = fail(&retries, "a", now);
+            assert!(retries.waiting(now).contains("a"));
+            now += Duration::from_secs(wait);
+            assert!(retries.waiting(now).is_empty());
+            waits.push(wait);
+        }
+        assert_eq!(waits[..8], [60, 120, 240, 480, 960, 1920, 3600, 3600]);
+        assert_eq!(waits[39], 3600);
+        retries.forget(&["a".into()]);
+        assert_eq!(fail(&retries, "a", now), 60, "a success starts over");
+    }
+
+    #[test]
+    fn only_due_failures_lengthen_the_wait() {
+        let retries = Retries::default();
+        let start = Instant::now();
+        fail(&retries, "a", start);
+        fail(&retries, "b", start);
+        let later = start + Duration::from_secs(10);
+        assert_eq!(fail(&retries, "a", later), 50);
+        // Heard of the source: due now, and the next failure counts as the second.
+        retries.hurry(&["a".into(), "unknown".into()], later);
+        assert_eq!(retries.waiting(later), HashSet::from(["b".to_string()]));
+        assert_eq!(fail(&retries, "a", later), 120);
     }
 }

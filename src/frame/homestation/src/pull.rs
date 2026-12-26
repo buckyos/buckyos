@@ -192,6 +192,7 @@ impl Station {
             })
             .await?;
         if report.heads + report.objects > 0 || recovered {
+            self.retry_resources_from(&did).await?;
             self.bump(&["sources", "candidates", "reading", "comments"]);
             self.wake.select.notify_one();
         }

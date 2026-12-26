@@ -6,7 +6,7 @@ use crate::directory::{DirError, Directory};
 use crate::error::{bad, HsError, HsResult};
 use crate::protocol::*;
 use crate::sign::{decode_unverified, kid_did, verify_signature};
-use buckyos_api::bucket_client::{BucketClient, BucketId, Origin, PutRequest};
+use buckyos_api::bucket_client::{BucketClient, BucketId, Conditions, Origin, PutRequest};
 use named_store::NamedDataMgr;
 use ndn_lib::{ChunkHasher, ChunkId, NdnError, ObjId};
 use ndn_toolkit::{NamedObjectStore, NdmClient, NdmClientConfig};
@@ -369,18 +369,30 @@ impl Storage {
         }
     }
 
-    /// Binds a stored data object (FileObject / DirObject) under `key`; `origin` for ambient buckets.
-    pub async fn bind(&self, bucket: &BucketId, key: &str, obj_id: &str, content_type: Option<String>, origin: Option<Origin>) -> HsResult<()> {
-        let req = PutRequest { key: key.to_string(), obj_id: obj_id.to_string(), content_type, origin, ..Default::default() };
+    /// Binds a stored data object (FileObject / DirObject) under `key`.
+    pub async fn bind(&self, bucket: &BucketId, key: &str, obj_id: &str, content_type: Option<String>) -> HsResult<()> {
+        let req = PutRequest { key: key.to_string(), obj_id: obj_id.to_string(), content_type, ..Default::default() };
         self.buckets().await?.put(bucket, &req).await.map_err(bucket_err)?;
         Ok(())
     }
 
+    /// Binds a prepared copy (ambient buckets) under a key that contains `obj_id`. A key already
+    /// bound therefore holds the same object: its binding stays as it is, with the time it was
+    /// first collected.
+    pub(crate) async fn bind_prepared(&self, bucket: &BucketId, key: &str, obj_id: &str, origin: Origin) -> HsResult<()> {
+        let req = PutRequest { key: key.to_string(), obj_id: obj_id.to_string(), origin: Some(origin), conditions: Conditions::create_only(), ..Default::default() };
+        match self.buckets().await?.put(bucket, &req).await {
+            Ok(_) => Ok(()),
+            Err(e) if buckyos_api::is_precondition_failed(&e) => Ok(()),
+            Err(e) => Err(bucket_err(e)),
+        }
+    }
+
     /// Stores a JSON object (an `object` bucket's value) and binds it under `key`.
-    pub async fn put_bound_object(&self, bucket: &BucketId, key: &str, obj_id: &str, body: &str, origin: Option<Origin>) -> HsResult<()> {
+    pub async fn put_bound_object(&self, bucket: &BucketId, key: &str, obj_id: &str, body: &str) -> HsResult<()> {
         let id = ObjId::new(obj_id).map_err(|e| bad(format!("invalid id: {e}")))?;
         self.named().put_object(&id, body).await.map_err(named_err)?;
-        let req = PutRequest { key: key.to_string(), obj_id: obj_id.to_string(), origin, ..Default::default() };
+        let req = PutRequest { key: key.to_string(), obj_id: obj_id.to_string(), ..Default::default() };
         self.buckets().await?.put(bucket, &req).await.map_err(bucket_err)?;
         Ok(())
     }
@@ -396,13 +408,12 @@ impl Storage {
         obj_id: &str,
         body: &str,
         content_type: Option<String>,
-        origin: Option<Origin>,
     ) -> HsResult<()> {
         let chunk = ChunkId::new(chunk_id).map_err(|e| bad(format!("invalid chunk id: {e}")))?;
         self.named().put_chunk(&chunk, data).await.map_err(named_err)?;
         let id = ObjId::new(obj_id).map_err(|e| bad(format!("invalid id: {e}")))?;
         self.named().put_object(&id, body).await.map_err(named_err)?;
-        self.bind(bucket, key, obj_id, content_type, origin).await
+        self.bind(bucket, key, obj_id, content_type).await
     }
 
     /// Puts a fetched chunk or descriptor object; the caller binds the root right after.

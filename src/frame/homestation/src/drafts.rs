@@ -267,7 +267,7 @@ impl Station {
             }
         }
         for (key, obj) in &wanted {
-            self.store.bind(&bucket, key, obj, None, None).await?;
+            self.store.bind(&bucket, key, obj, None).await?;
         }
         Ok(())
     }

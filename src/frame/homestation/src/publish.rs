@@ -1392,7 +1392,7 @@ impl Station {
                 .map_err(|e| HsError::Internal(e.to_string()))?;
         }
         let dir_id = self.put_dir(&root).await?;
-        self.store.bind(&self.bucket(HOMESTATION_BUCKET_SCRATCH)?, &format!("articles/{id}/article"), &dir_id, None, None).await?;
+        self.store.bind(&self.bucket(HOMESTATION_BUCKET_SCRATCH)?, &format!("articles/{id}/article"), &dir_id, None).await?;
         Ok(dir_id)
     }
 
@@ -1735,7 +1735,7 @@ impl Station {
         let body = serde_json::to_value(&file)?;
         let (obj_id, jcs) = obj_id_of(OBJ_TYPE_FILE, &body).map_err(bad)?;
         let scratch = self.bucket(HOMESTATION_BUCKET_SCRATCH)?;
-        self.store.put_bound_file(&scratch, scratch_key, &chunk_id, &data, &obj_id, &jcs, Some(mime.to_string()), None).await?;
+        self.store.put_bound_file(&scratch, scratch_key, &chunk_id, &data, &obj_id, &jcs, Some(mime.to_string())).await?;
         let stored = StoredObject {
             obj_id: obj_id.clone(),
             obj_type: OBJ_TYPE_FILE.into(),
@@ -1800,10 +1800,10 @@ impl Station {
         let mimes = self.db.call(move |c| lookup.iter().map(|f| part_mime(c, f)).collect::<HsResult<Vec<_>>>()).await?;
         let published = self.bucket(HOMESTATION_BUCKET_PUBLISHED)?;
         for (n, (part, mime)) in files.iter().zip(mimes).enumerate() {
-            self.store.bind(&published, &format!("{prefix}/{}/{n}", obj.obj_id), part, mime, None).await?;
+            self.store.bind(&published, &format!("{prefix}/{}/{n}", obj.obj_id), part, mime).await?;
         }
         let entries = self.bucket(HOMESTATION_BUCKET_ENTRIES)?;
-        self.store.put_bound_object(&entries, &format!("{prefix}/{}", obj.obj_id), &obj.obj_id, &canonical(&obj.body), None).await
+        self.store.put_bound_object(&entries, &format!("{prefix}/{}", obj.obj_id), &obj.obj_id, &canonical(&obj.body)).await
     }
 
     pub(crate) async fn bound_keys(&self, bucket: &BucketId, prefix: &str) -> HsResult<Vec<String>> {
