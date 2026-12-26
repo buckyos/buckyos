@@ -1,6 +1,6 @@
 # NFS 与应用对象桶的整体设计
 
-**首期范围已定 · 2026-12-25 更新**　首版写于 2026-12-20，基线为 BuckyOS [119185180](https://github.com/buckyos/buckyos/tree/119185180f7c653c85c3fdf5839181dca34c9d1e)、cyfs-ndn [00817b5](https://github.com/buckyos/cyfs-ndn/tree/00817b5e1992bccbabff75a4eb84d1f79d2e319e) 和 WebSDK [0.7.234](https://github.com/buckyos/buckyos-websdk/tree/8377571c47506939911ab8cff254dcd25445d406)。本文补充[应用对象桶设计](../arch/应用对象桶%20Bucket%20设计.md)，不改变其已定的桶类型、数据策略和存储分工。“现状”按各节注明的基线记录，“已定”表示设计决策，实施进度另列。§12 汇总已定范围和时限，尚未交付的接口与表结构仍为设计。落盘与升级见[数据设计](nfs-bucket-schema.md)。
+**首期范围已定 · 2026-12-25 更新**　首版写于 2026-12-20，基线为 BuckyOS [119185180](https://github.com/buckyos/buckyos/tree/119185180f7c653c85c3fdf5839181dca34c9d1e)、cyfs-ndn [00817b5](https://github.com/buckyos/cyfs-ndn/tree/00817b5e1992bccbabff75a4eb84d1f79d2e319e) 和 WebSDK [0.7.234](https://github.com/buckyos/buckyos-websdk/tree/8377571c47506939911ab8cff254dcd25445d406)。本文补充[应用对象桶设计](../arch/应用对象桶%20Bucket%20设计.md)，不改变其已定的桶类型、数据策略和存储分工。“现状”按各节注明的基线记录，是实施前的情况。“已定”表示设计决策。首期已于 2026-12-25 在代码中实现，做了什么、与设计不同的地方和没做的部分见 [§13](#13-首期实施状态)。标为“后续”的接口与表结构仍为设计。落盘与升级见[数据设计](nfs-bucket-schema.md)。
 
 **这次更新了什么。** 新增内容对照 BuckyOS [92ca04e90](https://github.com/buckyos/buckyos/tree/92ca04e90c2dc3633d17a35fe6fd929f0c6a4491)、cyfs-ndn [5464ded](https://github.com/buckyos/cyfs-ndn/tree/5464deda5c7345cc79b2a131913ba2cd889e7dbf) 和 WebSDK [6b4ac7a](https://github.com/buckyos/buckyos-websdk/tree/6b4ac7aeb1df1968ec0c9eb2f0f7b6d64e8527b7)。两个基线之间，`bucket_store`、KEvent 和 RBAC 默认策略没有改动，原稿对它们的“现状”描述仍然成立。
 
@@ -8,12 +8,12 @@
 - 新增 §8 普通文件的版本与变更追踪、§9 应用以自己的身份读用户目录、§10 错误要能区分。原稿没有覆盖这三块。
 - [§8.2](#82-目录变化怎样追踪) 已定 Watch 的后端边界。[§8.3](#83-luz-相册怎样快速建库和同步) 以 Luz 相册说明完整 NFS 如何支持快速建库与增量同步。
 - [§4](#4-事件的发布订阅和撤权) 已定 Bucket KEvent 首期只支持同一应用、同一用户的精确键提醒。§5 补了 5.3。
-- [§12](#12-首期设计决议) 的八项产品选择均已确定。实施顺序和验收条件见 [§11](#11-实施顺序与验收)。
+- [§12](#12-首期设计决议) 的八项产品选择均已确定。实施顺序和验收条件见 [§11](#11-实施顺序与验收)，结果见 [§13](#13-首期实施状态)。
 - 容易修的 bug 另列在 [TODO](../../notepads/nfs-bucket-simple-bugs-todo.md)。
 
 **优先交付的三项。** 普通文件的版本判断已修正（§8.1）。另外两项可以独立发布，一项是让应用订阅当前用户在本应用里的存档或笔记库入口键（§4），另一项是为离线存档提供原子条件写入（§3）。文档保存和分享复用标准目录，任务完成后由应用显式解绑，遗漏的临时绑定按 `temp` 桶策略到期清理。
 
-[存档同步](#3-多设备存档与并发写入) · [事件权限](#4-事件的发布订阅和撤权) · [文档与分享](#5-文档版本与固定分享) · [临时任务](#6-临时任务一次写入与回收) · [Files](#7-files挂载与存储管理) · [文件版本与追踪](#8-普通文件的版本与变更追踪) · [应用读目录](#9-应用以自己的身份读用户目录) · [错误区分](#10-错误要能区分) · [实施与验收](#11-实施顺序与验收) · [首期决议](#12-首期设计决议)
+[存档同步](#3-多设备存档与并发写入) · [事件权限](#4-事件的发布订阅和撤权) · [文档与分享](#5-文档版本与固定分享) · [临时任务](#6-临时任务一次写入与回收) · [Files](#7-files挂载与存储管理) · [文件版本与追踪](#8-普通文件的版本与变更追踪) · [应用读目录](#9-应用以自己的身份读用户目录) · [错误区分](#10-错误要能区分) · [实施与验收](#11-实施顺序与验收) · [首期决议](#12-首期设计决议) · [实施状态](#13-首期实施状态)
 
 ## 1. 希望用户能依赖的结果
 
@@ -69,7 +69,7 @@ flowchart LR
 
 | 应用意图 | 已有入口与约束 | 本轮补齐 |
 | --- | --- | --- |
-| 选目录、导出到用户文件夹 | 用户本人通过系统界面访问。挂载后使用 `cyfs:///` 和路径 ACL。现有代码仍提供有损 Watch | 统一来源类型与错误处理（§7），OS FS 后端关闭 Watch（§8.2） |
+| 选目录、导出到用户文件夹 | 用户本人通过系统界面访问。挂载后使用 `cyfs:///` 和路径 ACL | 统一来源类型与错误处理（§7），OS FS 后端关闭 Watch（§8.2） |
 | 上传文件或保存业务对象 | 浏览器 NDM 上传或登记，临时持有 24 小时。`data` 桶绑定 `cyfile/cydir`，`object` 桶绑定 `jobj` 等自定义对象 | 以标准目录保存版本，先登记成员再条件绑定根 |
 | 更新当前版本 | `bucket.batch` 同桶 1–100 项，先 pin，索引事务提交，再处理 unpin 和事件 | 在同一事务检查键状态、更新绑定和删除记录，保留旧接口 |
 | 分享固定内容 | 普通分享从 Zone 原生文件或目录生成快照，`zone/nfs-server/_/shares` 以 `share_id` 单独保留。现有目录读取器处理 File 和 Dir | 扩充来源，允许受控读取页面对象，保留现有链接与交接生命周期 |
@@ -87,7 +87,7 @@ flowchart LR
 
 **现状。** `if_none_match: "*"` 和 `if_version: 0` 只判断当前无可见绑定。未开历史时普通删除可移除整行。开历史时删除标记可以被清掉，显式删除当前版本还可能使旧版本重新成为当前。ETag 可以重复，绑定版本来自桶级序列，删除事件可携带被删项的旧版本。三者都不能证明某个键从未被创建。
 
-**首期已定，待实施。** 在用户范围的 `documents`、`app_data`、`collected` 桶支持 `bucket.key_state(bucket_id, key)`。先校验该键读权限，再在同一索引读事务取得状态、当前绑定摘要、可比较的桶代次 `epoch` 和不透明的 `checkpoint`。检查点绑定桶代次、完整键和该键的修订号。每次改变当前绑定身份或可见性都更新该键的修订号。保留历史版本的开关不改变这套规则。
+**首期已实现。** 在用户范围的 `documents`、`app_data`、`collected` 桶支持 `bucket.key_state(bucket_id, key)`。先校验该键读权限，再在同一索引读事务取得状态、当前绑定摘要、可比较的桶代次 `epoch` 和不透明的 `checkpoint`。检查点绑定桶代次、完整键和该键的修订号。每次改变当前绑定身份或可见性都更新该键的修订号。保留历史版本的开关不改变这套规则。
 
 | 读到的状态 | 可做的动作 | 服务端提交前提 |
 | --- | --- | --- |
@@ -131,7 +131,7 @@ flowchart LR
 
 ## 4. 事件的发布、订阅和撤权
 
-**首期已定，待实施。** 用户在一台设备上保存进度或笔记后，另一台设备上的同一应用可以尽快发现变化。应用只订阅当前用户在本应用桶中的精确键。通知可能丢失、重复、乱序或合并，应用按 §3.2 核对当前绑定。
+**首期已实现。** 用户在一台设备上保存进度或笔记后，另一台设备上的同一应用可以尽快发现变化。应用只订阅当前用户在本应用桶中的精确键。通知可能丢失、重复、乱序或合并，应用按 §3.2 核对当前绑定。
 
 | 现有应用的实测场景 | 应用关心的键 | 收到提醒后 |
 | --- | --- | --- |
@@ -298,9 +298,9 @@ data/documents  versions/B  → cydir B ─┬─ page       → jobj B
 
 **已定。** Watch 是 NFSP 的可选能力。第一阶段的 `nfs-server` 以本机文件系统（OS FS）为后端，优先实现文件访问协议，关闭对外 Watch。第二阶段接入基于 NamedObject 的 CYFS 分布式文件系统后，在能够发布完整快照的目录上启用 Watch，提醒客户端同步。桶键的 KEvent 和 §3 的检查点独立演进。
 
-**第一阶段的实现差距。** 现有代码仍声明 `watch.sse`，通过 SSE 发送目录失效提示，断线后不补发。目录的 `revision` 是进程内计数，只能比较同一目录的令牌是否相等。其他程序可绕过 NFS 写入，扫描会延迟、跳过外部挂载，也看不到两轮之间已消失的文件。即使全程通过 NFSP 写入，[列目录](../../src/frame/nfs_server/src/namespace.rs)也可能在枚举之后才读到并发写入产生的新版本，导致两份不同的列表带着同一个 `revision`。
+**第一阶段的边界。** 目录的 `revision` 是进程内计数，只能比较同一目录的令牌是否相等。其他程序可绕过 NFS 写入，扫描会延迟、跳过外部挂载，也看不到两轮之间已消失的文件。即使全程通过 NFSP 写入，[列目录](../../src/frame/nfs_server/src/namespace.rs)也可能在枚举之后才读到并发写入产生的新版本，导致两份不同的列表带着同一个 `revision`。
 
-按[服务端契约 §6](../../product/bucky_file/nfs_server.md#6-watch-通知面)先让客户端适配未提供 Watch 的服务。切换后，OS FS 后端不声明 `watch.sse`，不签发 `watch_token`，也不提供事件流。保留锚点对账和访问时校验。这个阶段不增加递归监听、持久变更游标或逐操作日志。
+按[服务端契约 §6](../../product/bucky_file/nfs_server.md#6-watch-通知面)客户端先适配未提供 Watch 的服务。OS FS 后端不声明 `watch.sse`，不签发 `watch_token`，也不提供事件流。保留锚点对账和访问时校验。这个阶段不增加递归监听、持久变更游标或逐操作日志。
 
 应用按需或定期重列。批量 `stat` 已知目录可以帮助安排扫描顺序。[#917 的隔离实测](https://github.com/buckyos/buckyos/issues/917)中，根加 40 个子目录一次批量 `stat` 约 3.86 ms，完整枚举约 1.2 到 3.2 秒。这项优化不能替代完整核对，尤其不能由根目录的 `revision` 推断子树没变。挂载目录由应用按需重列，离线时保留原索引，恢复后再核对。
 
@@ -330,15 +330,16 @@ OS FS 阶段，Luz 可以逐目录扫描建库。要省去每个应用重复识�
 
 **现状。** 安装时就能确定的目录，应用通过挂载读取（见 §7，[#788](https://github.com/buckyos/buckyos/issues/788)、[#768](https://github.com/buckyos/buckyos/issues/768) 已定）。没有覆盖的场景是，用户在 Files 里临时选了一个已有目录，希望应用在自己离线时继续索引。`grant` 和 `revoke` 已经能对一个子树签发和撤销凭证，但文件接口不认它，应用身份的请求一律返回 403 `delegated_session`。签发记录里没有签发人，`audience` 是不校验的文本，`ops` 也不校验，委托身份里只有应用 ID，分不出是哪个实例。
 
-**首期已定，待实施。** 用户临时选择目录时，复用 `grant` 给指定应用实例签发默认有时限的只读授权。用户离线后，应用仍可在有效期内用自己的身份索引该目录。长期固定目录沿用挂载。
+**首期已实现。** 用户临时选择目录时，复用 `grant` 给指定应用实例签发默认有时限的只读授权。用户离线后，应用仍可在有效期内用自己的身份索引该目录。长期固定目录沿用挂载。
 
 1. **授权内容。** 绑定目录、签发用户、应用实例、动作和到期时间。首期只开放 `list`、`read`，预览归入 `read`。将来在支持目录同步的 CYFS 根上单独授予 `watch`。不支持的动作在签发时就拒绝。
 2. **校验。** 应用带自己的会话令牌和授权编号，服务端在 `require_file_actor` 这一个入口核对，凭证被别的应用拿到也用不了。有效权限是签发人此刻对该目录的权限与授权范围的交集，签发人失去权限，授权随之失效。
 3. **失效。** 到期立即失效。服务端一旦获知撤销、卸载或签发人失权，就拒绝新请求。在线撤权含缓存传播最长 60 秒，无法核验时停止访问。未来启用 Watch 时还须逐次检查投递权限，见 §4.2。
 4. **管理。** 用户能看到哪些应用在读哪些目录，并可单独撤销。应用收到的错误要分清未授权、已到期和已撤销（§10）。
-5. **落盘。** `grants` 增加签发人和应用实例两列，`nfs-metadata` 升版本，由 Node Updater 转换。缺少这两项信息的旧目录凭证不能用于应用访问。保留[同表存放的分享凭证](../../src/frame/nfs_server/src/share/db.rs)和既有链接。
+5. **分享。** 应用的后台服务只能按路径分享授权目录里的内容，要有 `read`，签发人此刻也要仍有读权。没有授权时改用系统分享对话框，由用户确认。应用自己的桶和对象不受影响。Agent 替主人分享，能分享什么由它的读写模式决定，不用逐个目录授权。用户在应用页面里的操作仍以用户本人的权限为准。
+6. **落盘。** `grants` 增加签发人和应用实例两列，`nfs-metadata` 升版本，由 Node Updater 转换。缺少这两项信息的旧目录凭证不能用于应用访问。保留[同表存放的分享凭证](../../src/frame/nfs_server/src/share/db.rs)和既有链接。
 
-**首期不做。** 不开放写入、移动、删除或 Watch，不允许应用代用户分享。本机磁盘目录仍不能授权。CYFS 接入后，可用 `DirObjId` 指定获准读取的快照。读取某个快照的权限不自动覆盖未来发布的版本。
+**首期不做。** 不开放写入、移动、删除或 Watch。本机磁盘目录仍不能授权。CYFS 接入后，可用 `DirObjId` 指定获准读取的快照。读取某个快照的权限不自动覆盖未来发布的版本。
 
 ## 10. 错误要能区分
 
@@ -372,7 +373,7 @@ G 和 H 优先，不动落盘格式。G 的修复见 §8.1。桶键提醒（A）
 | G · 文件版本 #915 | `nfs_server` 内部，不改协议和落盘格式，不依赖其他项 | §8.1 表里的四个场景改成回归测试，同一秒内改写也全部正确。列表不返回过时的 `obj_id`。提交后立刻 `probe` 仍能命中，不重算 |
 | H · 错误区分 #937、#898、#916 | NFS、cyfs-ndn、WebSDK 和 Desktop，可分别提交 | 会话过期后，预览、搜索和评分不报错。并发请求只握手一次。`HEAD` 能区分四种 404。拔掉挂载盘再列目录，得到 `mount_offline` |
 | I · 目录追踪 #916、#917 | 第一阶段先升级消费者，再关闭 OS FS 后端的 Watch。第二阶段依赖 CYFS 完整目录发布 | 无 `watch.sse` 时客户端不连接、不重试，挂载离线不清库。CYFS 用 Luz 验证首次建库、无变化跳过、深层增删改和跨目录移动。断线期间连续发布多版，恢复后索引与同一授权范围内最新完整快照一致 |
-| J · 应用读目录 #918 | 复用 `grant`，绑定签发人、应用实例和到期时间，转换旧凭证 | 用户离线后仍能在有效期内列举和读取。验证越界、换实例、到期、撤销、签发人失权和卸载。写入及 Watch 被拒绝，旧分享链接保持可用 |
+| J · 应用读目录 #918 | 复用 `grant`，绑定签发人、应用实例和到期时间，转换旧凭证 | 用户离线后仍能在有效期内列举和读取。验证越界、换实例、到期、撤销、签发人失权和卸载。写入及 Watch 被拒绝，旧分享链接保持可用。应用在后台只能分享授权目录里的文件，Agent 不受影响 |
 | K · 派生内容 #933 | Spider 和 HomeStation，先复现 | 原文过期清理后，仍在展示的图片卡能正常显示图片。卡片移除后图片可以清理 |
 
 **贯穿验收。** 先用一个普通用户和一个独立对照账号，按 §1 从任务生成图片跑到存入笔记、用标准目录创建两个分享、清理临时产物、撤销其中一份。逐步核对读权和保留。最后删除原稿与历史、停止另一份分享，确认本次持有已解除。物理回收仅在隔离实例观察。另用两个独立应用会话跑一次断线删除与旧设备恢复，禁用轮询验证在线提示，再关闭事件服务验证授权轮询仍可工作。
@@ -400,11 +401,49 @@ G 和 H 优先，不动落盘格式。G 的修复见 §8.1。桶键提醒（A）
 
 ### 对应实现与测试入口
 
-- BuckyOS [桶 RPC](../../src/frame/nfs_server/src/bucket/rpc.rs)、[会话与事件](../../src/frame/nfs_server/src/bucket/mod.rs)、[后台任务](../../src/frame/nfs_server/src/bucket/tasks.rs)、[Files 投影](../../src/frame/nfs_server/src/bucket/projection.rs)、[文件认证](../../src/frame/nfs_server/src/auth.rs)、[目录 watch](../../src/frame/nfs_server/src/server.rs)。
-- 文件版本与追踪：[ETag 与会话](../../src/frame/nfs_server/src/server.rs)、[提交、秒传、`probe` 和 `grant`](../../src/frame/nfs_server/src/mutate.rs)、[列目录与锚点](../../src/frame/nfs_server/src/namespace.rs)、[最近使用](../../src/frame/nfs_server/src/recent.rs)、[哈希缓存](../../src/frame/nfs_server/src/preview/mod.rs)、[扫描](../../src/frame/nfs_server/src/reconciler.rs)、[watch 过滤](../../src/frame/nfs_server/src/watch.rs)、[挂载](../../src/frame/nfs_server/src/mount/mod.rs)、[表结构](../../src/frame/nfs_server/src/filedb.sql)。
+- BuckyOS [桶 RPC](../../src/frame/nfs_server/src/bucket/rpc.rs)、[会话与事件](../../src/frame/nfs_server/src/bucket/mod.rs)、[后台任务](../../src/frame/nfs_server/src/bucket/tasks.rs)、[Files 投影](../../src/frame/nfs_server/src/bucket/projection.rs)、[文件认证](../../src/frame/nfs_server/src/auth.rs)、[桶键提醒](../../src/frame/nfs_server/src/bucket/key_events.rs)。
+- 文件版本与追踪：[ETag 与会话](../../src/frame/nfs_server/src/server.rs)、[提交、秒传、`probe` 和 `grant`](../../src/frame/nfs_server/src/mutate.rs)、[列目录与锚点](../../src/frame/nfs_server/src/namespace.rs)、[最近使用](../../src/frame/nfs_server/src/recent.rs)、[哈希缓存](../../src/frame/nfs_server/src/preview/mod.rs)、[扫描](../../src/frame/nfs_server/src/reconciler.rs)、[目录版本](../../src/frame/nfs_server/src/revision.rs)、[应用读目录](../../src/frame/nfs_server/src/app_grant.rs)、[挂载](../../src/frame/nfs_server/src/mount/mod.rs)、[表结构](../../src/frame/nfs_server/src/filedb.sql)。
 - 错误区分：[NFS 桶 HTTP](../../src/frame/nfs_server/src/bucket/http.rs)、[cyfs-ndn 错误响应](https://github.com/buckyos/cyfs-ndn/blob/5464deda5c7345cc79b2a131913ba2cd889e7dbf/src/bucket_store/src/http.rs)、[WebSDK 文件客户端](https://github.com/buckyos/buckyos-websdk/blob/6b4ac7aeb1df1968ec0c9eb2f0f7b6d64e8527b7/src/nfsp.ts)、[Desktop 文件客户端](../../src/frame/desktop/src/api/nfs_browser_client.ts)。
 - 派生内容：[Spider 清理](../../src/tools/buckyos-agent/lib/site/pipeline.ts)、[HomeStation 采集](../../src/frame/homestation/src/spider.rs)。
-- [NDM 导入](../../src/frame/nfs_server/src/ndm/import.rs)、[分享来源与读取](../../src/frame/nfs_server/src/share/snapshot.rs)、[访客读取](../../src/frame/nfs_server/src/share/serving.rs)、[分享保留与对账](../../src/frame/nfs_server/src/share/mod.rs)、[服务桶声明](../../src/kernel/buckyos-api/src/nfs_share.rs)。
-- [KEvent HTTP](../../src/kernel/kevent/src/http.rs)、[服务分发](../../src/kernel/kevent/src/service.rs)、[Desktop 重试](../../src/frame/desktop/src/api/zone_link.ts)、[WebSDK 订阅](https://github.com/buckyos/buckyos-websdk/blob/8377571c47506939911ab8cff254dcd25445d406/src/kevent_client.ts)、[WebSDK 桶客户端](https://github.com/buckyos/buckyos-websdk/blob/8377571c47506939911ab8cff254dcd25445d406/src/bucket_client.ts)。
+- [NDM 导入](../../src/frame/nfs_server/src/ndm/import.rs)、[分享来源](../../src/frame/nfs_server/src/share/source.rs)与[快照](../../src/frame/nfs_server/src/share/snapshot.rs)、[访客读取](../../src/frame/nfs_server/src/share/serving.rs)、[分享保留与对账](../../src/frame/nfs_server/src/share/mod.rs)、[服务桶声明](../../src/kernel/buckyos-api/src/nfs_share.rs)。
+- [桶键提醒的订阅与鉴权](../../src/kernel/kevent/src/bucket_keys.rs)、[KEvent HTTP](../../src/kernel/kevent/src/http.rs)、[服务分发](../../src/kernel/kevent/src/service.rs)、[Desktop 重试](../../src/frame/desktop/src/api/zone_link.ts)、[WebSDK 订阅](https://github.com/buckyos/buckyos-websdk/blob/8377571c47506939911ab8cff254dcd25445d406/src/kevent_client.ts)、[WebSDK 桶客户端](https://github.com/buckyos/buckyos-websdk/blob/8377571c47506939911ab8cff254dcd25445d406/src/bucket_client.ts)。
 - cyfs-ndn [桶实现](https://github.com/buckyos/cyfs-ndn/tree/00817b5e1992bccbabff75a4eb84d1f79d2e319e/src/bucket_store/src)中的 `store.rs`、`access.rs`、`snapshot.rs`、`lifecycle.rs`、`events.rs` 和 `db.rs`。
 - [NFS 集成测试](../../src/frame/nfs_server/tests/)、[NFS DV](../../test/nfs_server_test/)、[KEvent DV](../../test/kevent_kmsg/dv/kevent_kmsg_dv.ts)、[升级测试](../../src/kernel/node_updater/src/readers/tests.rs)。以上是拟增补的位置，验收表不代表测试已通过。
+
+## 13. 首期实施状态
+
+2026-12-25 在 BuckyOS、cyfs-ndn 和 WebSDK 三个仓库实现，自动测试在隔离实例上通过。2026-12-26 用已有数据的本机 Zone 升级到新版本，跑完 §11 的贯穿验收，结果见[本节末尾](#贯穿验收结果)。
+
+| 工作包 | 结果 | 与设计不同或没做的部分 |
+| --- | --- | --- |
+| A · 桶键提醒 | 已实现。KEvent 单独的登录通道 `/kapi/kevent/bucket_keys`，WebSDK 用 `BucketClient.watchKeys()`，订阅不了时每 60 秒核对一次 | 原有的 `/bucket/<bucket_id>` 主题取消，配额告警改走 `/bucket-quota/bucket/<bucket_id>`。提醒只到同一节点上的订阅者 |
+| B · 严格提交 | 已实现。`bucket.key_state`、`bucket.commit`，由 `bucket.capabilities` 声明 | 一个桶最多记录 400 万个不同的键。桶键增量查询接口后发 |
+| C · 固定版本 | 用现有的标准目录、条件绑定和 `head` 验收，没有新增接口 | — |
+| D · 系统分享 | 已实现。`share.plan`、`share.create`、`share.app.handoff` 接受桶键的指定版本和本应用持有的对象，应用经系统分享对话框发起 | 应用会话只看得到自己发起的分享，看不到发布结果。Agent 仍能看到主人的全部分享。应用经系统对话框分享时由用户确认，在后台按路径分享时只限用户授权过的目录（§9）。授权结束后不能再新建分享，已有的链接不变，由用户在“我的内容”里停止。“导出权限”没有单独的定义，以读权加归属判断 |
+| E · 任务清理 | 用显式解绑和 `temp` 到期清理验收 | 修正了一处竞态：到期清理只删除扫描时看到的版本，之后写入的内容保留。cache 淘汰和按天数过期同样处理 |
+| F · Files | 安装确认分开列出访问入口、可读目录和应用自己的桶（#806）。原生对象按 `schema` 选阅读器，没有合适阅读器时可看、可下载 JSON 原文（#841）。删除应用文档时说明后果，删除期间的新写入保留并报冲突 | 文件夹下载（#824）留给原生 App，Web 在菜单里直接说明原因。显式解压（#732）没做。删除前不预先统计数量。#819、#820、#821 等待复测 |
+| G · 文件版本 | 已实现（§8.1） | — |
+| H · 错误区分 | 已实现（§10）。HomeStation 的图片区分“作者没有分享给你”和“暂时拿不到，点一下重试” | 要来源 Zone 也升级才能区分。对旧版来源仍显示为暂时拿不到 |
+| I · 目录追踪 | 第一阶段已实现，OS FS 后端不再提供 Watch | Files 对屏幕上的目录在前台每 15 秒核对一次。第二阶段依赖 CYFS 后端，未开始 |
+| J · 应用读目录 | 已实现。用户在系统文件选择框里授权，在“设置 › 文件权限”撤销。默认 30 天，最长 365 天 | 旧的目录凭证（`audience` 形式）不再能签发，数据保留。应用桶在 Files 里的投影不能授权。绕过 NFS 改名或替换目录后，授权仍指向原路径 |
+| K · 派生内容 | 已实现（#933） | — |
+
+**恢复备份时怎样处理授权。** [数据设计 §6](nfs-bucket-schema.md#6-升级恢复与失败处理) 原先要求回滚前可能已撤销的分享也先暂停。这与备份功能的验收标准冲突，恢复后这个 Zone 之前分享的地址都应当可用。实现按后者处理：分享链接照备份时的状态继续有效，导入时提示用户检查；给应用的目录授权全部撤销，由用户重新选择。
+
+### 贯穿验收结果
+
+2026-12-26 在单节点的本机 Zone（`test.buckyos.io`）上用普通用户 bob、对照账号 alice 和专门安装的测试应用完成。桶、分享和事件的请求都经网关，使用真实的登录会话。
+
+| 场景 | 结果 |
+| --- | --- |
+| 覆盖升级 | `nfs-metadata` 1→2、`bucket-index` 0→1，转换前后各表行数一致。升级前的分享链接打开原内容，已停止的仍关闭，旧目录凭证没有变成应用授权 |
+| 从任务到笔记 | 图片先作为任务 A、B 的临时结果，再存进两页笔记。任务 A 按版本解绑，任务 B 到期后由扫描清理，两页笔记和分享都完整 |
+| 两份分享 | 访客读到的页面和图片与原件逐字节一致，不能越出页面。原稿改写后分享仍是原版。停止其中一份后返回 404，另一份不受影响。删除原稿和全部历史、再重启 Zone，另一份仍能打开。停止它以后，`zone/nfs-server/_/shares` 里的绑定随即解除 |
+| 离线删除与旧设备恢复 | 旧设备用旧的核对点不能覆盖或重建已删除的存档，用户确认后可以恢复，更早的删除核对点不能再用 |
+| 在线提示 | 关闭轮询时，另一台设备在写入开始后 7 到 98 毫秒收到提醒，相邻的键没有提醒。事件通道不可用时，轮询仍能发现改动。退出登录后 19 秒内停止投递。其他用户、其他应用、未登录和整桶订阅都被拒绝 |
+| 跨重启恢复 | 文件会话在 Zone 重启后自动重新握手一次，调用方不用处理。订阅自动重连，重启后的写入照常收到 |
+| 应用读目录 | 应用用自己的后台身份，在用户退出后列出和读取授权的目录。目录之外、写入、其他用户的实例、其他应用和未登录都被拒绝。到期、撤销和卸载各自生效，重装后不恢复 |
+| 应用在后台分享 | 没有授权、只有 `list` 授权、授权已到期或已撤销时，应用不能按路径查看或分享文件。有 `read` 授权时能分享目录里的文件和子目录，也能交接到 HomeStation；70 MiB 的文件在后台准备完成。目录之外的路径无论存在与否都是同一个错误。撤销授权后，已有链接仍能打开，由用户停止。应用页面和系统分享对话框不受影响，Jarvis 仍能直接分享主人的文件 |
+| 界面 | 分享和选目录在桌面窗口、独立标签页和手机尺寸下完成，交接到 HomeStation 时图片和配文都在。“设置 › 文件权限”能列出和收回授权。Files 没有 Watch 时 15 秒内显示别处的新文件 |
+
+**没有覆盖的部分。** 本机没有启用能出图的模型，任务里的图片是文字模型生成的 SVG。事件服务与 `node_daemon` 在同一进程，没有真的关掉它，而是让客户端连不上。签发人失权和物理回收只在隔离实例上测过。跨 Zone、手机真机、Windows 和外部挂载盘没有测。

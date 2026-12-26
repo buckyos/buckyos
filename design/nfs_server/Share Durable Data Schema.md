@@ -4,8 +4,9 @@
 
 Service: `nfs-server`, module `src/frame/nfs_server/src/share/` (ShareContentMgr).
 
-A share is a snapshot of a file or folder (an immutable FileObject / DirObject
-in the node named store) plus its link policy, app delivery, audit and access
+A share is a snapshot of a file or folder, one version of a bucket key, or an
+object an App holds (always an immutable FileObject / DirObject in the node
+named store) plus its link policy, app delivery, audit and access
 statistics. The records live in nfs-server's filedb (`filedb.sqlite`, opened by
 path; design `design/arch/应用对象桶 Bucket 设计.md` §14.1 keeps it there). The
 snapshot is retained by nfs-server's own zone bucket while the share is active.
@@ -58,17 +59,30 @@ pin and unpin (including a failed unpin) are the bucket's state machine
 
 ## 4. Schema Definitions
 
-See `share::db::SCHEMA`. Removed in this version: `share_retentions`.
+See `share/share.sql` and `filedb.sql` (`grants`).
+
+`share_operations.input_json` (`input_version` 2, `share::rpc::OperationInput`) names what the
+operation runs: `source_kind` is `path`, `bucket` (`{bucket_id, key, version}`) or `object`
+(`{obj_id}`); the last two also carry `root_id`, the object the source stood for when it was
+checked. A path an App shared by itself carries `cap_id`, the folder grant that is checked again when
+the operation runs in the background. A handoff carries `target_instance`, `caption` and `handoff_deadline` (milliseconds, 24 hours
+after it began). For bucket and object sources `shares.source_path` is `object:<root_id>`; it is
+never read as a path. `share_deliveries.delivery_state` is `unknown` once the deadline passed
+without a report.
+
+`grants` also holds the folders users opened to their Apps (`issuer` and `app_instance` set, no
+token). Share links have neither.
 
 ## 5. Schema Version
 
-filedb tables are created with `CREATE TABLE IF NOT EXISTS` at open; no version
-row. Removing `share_retentions` is a no-compat change.
+filedb is reader `nfs-metadata`, version 2 (`PRAGMA user_version`). The server only opens the
+current version; see `src/kernel/node_updater/readers.toml`.
 
 ## 6. Upgrade Compatibility Strategy
 
-No-compat (pre-release): old `share:<share_id>` pins and `share_retentions` rows
-are not migrated; DV reinstalls (`start.py --all`).
+Node Updater converts version 1 (0.7.0): shares, links and operations stay as they are; earlier
+inputs get `input_version` and `source_kind: "path"`. After a restore from a backup share links
+work as they did when the backup was made, and grants to Apps are revoked.
 
 ## 7. Extensibility Rules
 
@@ -81,4 +95,5 @@ The bucket key is the share id and is frozen; any further per-share object
 |---|---|
 | Expired active links (sweeper, every minute) | join `shares` / `grants` |
 | Active shares (startup reconciliation) | `idx_shares_owner` (status) scan |
+| Overdue handoffs (sweeper, every minute) | `share_deliveries` joined with `idx_share_ops_share` |
 | Binding of a share (`share.get`) | bucket index primary key |

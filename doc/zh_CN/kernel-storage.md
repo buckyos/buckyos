@@ -126,19 +126,19 @@ nfs-server 是 Zone 里唯一负责 NamedStore 后台维护的进程，它的维
 
 DFS 这个名字取自分布式文件系统（Distributed File System），在本文里指 BuckyOS 给需要文件夹语义的数据提供的那棵文件树。它由框架服务 nfs-server 提供。
 
-nfs-server 把 `$BUCKYOS_ROOT/data/` 下每个可见的一级目录作为一个导出根，对外提供 `cyfs:///<root>/...` 这棵文件树。Zone 内的协议路径是 `/nfs/v1`，按路径访问的对象 URL 是 `obj://dfs/<path>`（经 `/kapi/dfs`）。每个请求都用调用方的会话令牌认证，再按路径上的访问控制列表（ACL）授权。文件系统本身就是本机目录；nfs-server 另在 `data/.fsdb/` 里维护 `filedb.sqlite`（虚拟节点、绑定、分享、预览、评分等本机文件系统表达不了的信息）和上传暂存区。
+nfs-server 把 `$BUCKYOS_ROOT/data/` 下每个可见的一级目录作为一个导出根，对外提供 `cyfs:///<root>/...` 这棵文件树。Zone 内的协议路径是 `/nfs/v1`，按路径访问的对象 URL 是 `obj://dfs/<path>`（经 `/kapi/dfs`）。每个请求都用调用方的会话令牌认证，再按路径上的访问控制列表（ACL）授权。应用默认不能用自己的身份读这棵树，除非用户在系统文件选择框里让它限时读某个目录，见[产品契约 §11.4](../../product/bucky_file/nfs_server.md#114-应用以自己的身份读目录)。文件系统本身就是本机目录；nfs-server 另在 `data/.fsdb/` 里维护 `filedb.sqlite`（虚拟节点、绑定、分享、预览、评分等本机文件系统表达不了的信息）和上传暂存区。
 
 主要的目录：
 
 - `home/<user>/`：用户的文件。应用的兼容数据目录是 `home/<user>/.local/share/<appid>/`，Agent 的根目录是 `home/<user>/agents/<agent_id>/`。
-- `home/<user>/Apps/<App>/<bucket>/`、`home/<user>/Collected/<App>/<bucket>/`：nfs-server 把 `documents`、`collected` 档的 `data` 桶只读投影成文件夹。这不是真实目录，在这里删除文件等于在桶里解绑。
+- `home/<user>/Apps/<App>/<bucket>/`、`home/<user>/Collected/<App>/<bucket>/`：nfs-server 把 `documents`、`collected` 档的 `data` 桶只读投影成文件夹。这不是真实目录，在这里删除文件等于在桶里解绑，只解绑确认删除时看到的版本，期间新写入的内容保留。
 - `srv/`：Zone 级的共享数据。
 
 已安装产品的版本（edition）是 `lite` 时，nfs-server 还把这台电脑自己的文件作为一个单独的区域显示，这部分不在 Zone 数据区里。
 
-目前 nfs-server 直接访问本机文件系统。文件协议 NFSP 的 `watch.sse` 是可选能力，当前实现仍会发送目录刷新提示。其他程序可以绕过服务端改写文件，应用不能靠这些提示或父目录的版本号判断整棵树是否变化。
+目前 nfs-server 直接访问本机文件系统。文件协议 NFSP 的变化推送（`watch.sse`）是可选能力，这个后端不提供：客户端靠重新列目录发现变化。其他程序可以绕过服务端改写文件，应用也不能靠父目录的版本号判断整棵树是否变化。
 
-> **规划：** 现有本机文件系统后端将关闭 Watch。完整的分布式文件系统（DCFS）将接入 CYFS 的 NamedFileSystem，由 `fs_meta` 管理可变的文件树，NamedStore 保存不可变的文件和目录对象。
+> **规划：** 完整的分布式文件系统（DCFS）将接入 CYFS 的 NamedFileSystem，由 `fs_meta` 管理可变的文件树，NamedStore 保存不可变的文件和目录对象。
 >
 > 让应用在用户已有的文件上快速建立内容库，是自研 CYFS 的核心目标之一。以 Luz 相册为例，首次建库可以遍历已发布的目录对象，直接取得照片的文件对象 ID，复用已处理过的结果。新照片加入后，Watch 提醒相册核对最新快照。相册比较新旧根目录的对象 ID，只展开变化的子树。即使离线期间错过多次通知，恢复后也能直接核对最新版本。
 
@@ -182,11 +182,11 @@ nfs-server 把 `$BUCKYOS_ROOT/data/` 下每个可见的一级目录作为一个�
 - `src/kernel/buckyos-api/src/app_doc.rs`：应用清单里的 `service_config_tips`（`rdb_instances`、`buckets`、`storage_quota_mib`）
 - `src/kernel/buckyos-api/src/runtime.rs`：`get_named_store`、`get_local_named_store`、`get_remote_named_store`
 - `src/kernel/buckyos-api/src/named_store_client.rs`：`RuntimeNamedStore`，本地与代理两种后端
-- `src/kernel/buckyos-api/src/bucket_client.rs`：`BucketClient`、桶 URL、`bucket-index` 实例、`bucket_event_id`
+- `src/kernel/buckyos-api/src/bucket_client.rs`：`BucketClient`、桶 URL、`bucket-index` 实例、桶键提醒的报文
 - `src/kernel/buckyos-api/src/nfs_server_client.rs`：nfs-server 设置（含 `named_store_gc_evict`）
 - `src/frame/nfs_server/src/main.rs`、`config.rs`：服务模式下以 `data/` 为根、导出根的发现
 - `src/frame/nfs_server/src/server.rs`：`/nfs/v1`、`/ndn`、`/ndm/*`、`/bucket/v1`、`/s3`、`/kapi/nfs-server`、`/kapi/dfs` 路由
-- `src/frame/nfs_server/src/watch.rs` 和 `src/frame/nfs_server/src/reconciler.rs` 负责目录版本、变更提示和后台扫描。
+- `src/frame/nfs_server/src/revision.rs` 和 `src/frame/nfs_server/src/reconciler.rs`：目录版本和后台扫描
 - `src/frame/nfs_server/src/filedb.rs`、`filedb.sql`：filedb
 - `src/frame/nfs_server/src/bucket/`：桶的 kRPC、HTTP 数据面、S3、Files 投影、维护循环
 - `src/frame/nfs_server/src/ndm/`：上传、代理与持有

@@ -153,22 +153,38 @@ type AppInstallerResult =
 
 ## sysdlg/share
 
-能被任何 App 使用的系统分享窗口（类似文件选择窗口），以弹出窗口实现。首期输入是 Zone 内的文件或文件夹，
-后台是 nfs-server 的分享模块（`share.*`，技术设计见 `notepads/done/share-content-mgr-tech-design-todo.md`）。
+能被任何 App 使用的系统分享窗口（类似文件选择窗口），以弹出窗口实现。输入是 Zone 内的文件、文件夹、不可变对象，
+或者对象桶里一个 key 的确定版本。后台是 nfs-server 的分享模块（`share.*`，技术设计见
+`notepads/done/share-content-mgr-tech-design-todo.md`）。
+
+### 拉起方式
+
+| 调用方 | 调用 |
+|---|---|
+| Desktop 内置应用 | `useSystemDialog().open('sysdlg/share', params)`（`src/frame/desktop/src/sysdlg/`） |
+| 桌面窗口里的 App、独立标签页里的 App | SDK 的 `AppFrameClient.shareContent(params)`。在桌面窗口里由 Shell 在该窗口上画对话框；在独立标签页里，SDK 在 App 页面上盖一层系统页 `/embed/sysdlg/share` |
+
+没有独立 URL。外站不能拉起它。
 
 ### 拉起参数
 
+App 传的参数（SDK `buckyos/content` 的 `ShareDialogParams`）：
+
 ```ts
 interface ShareDialogParams {
-  /** DFS 路径（File Browser 显示的形式），如 `/home/alice/report.pdf`。 */
-  source: string
-  title?: string
+  source:
+    | { kind: 'cyfs-path'; path: string }                                   // cyfs:///home/alice/report.pdf
+    | { kind: 'object-id'; objectId: string }
+    | { kind: 'bucket'; bucketId: string; key: string; version: number }    // 必须指明版本
+  title?: string      // 最多 200 字符
+  caption?: string    // 最多 5000 字符，交给消息或动态作为正文，用户可以改
   preferred?: 'link' | 'messagehub' | 'homestation'
 }
 ```
 
-Desktop 内调用：`useSystemDialog().open('sysdlg/share', params)`（`src/frame/desktop/src/sysdlg/`）。只做 SPA
-内调用，没有独立 URL。
+App 只能分享它和当前用户都读得到的内容，由服务端检查；标题下显示该 App 的名称（取自系统的应用清单）。App 的后台服务不经
+过这个窗口时，按路径只能分享用户授权给它的目录里的文件（`selectContent` 的 `grant`，要有 `read`）。Desktop 内置应用的
+`source` 直接写 DFS 路径或 `{ obj_id }`、`{ bucket_id, key, version }`。
 
 ### 流程
 
@@ -186,6 +202,8 @@ Desktop 内调用：`useSystemDialog().open('sysdlg/share', params)`（`src/fram
 
 ### Dialog 返回值
 
+Desktop 内置应用收到的结果：
+
 ```ts
 type ShareDialogResult =
   | { action: 'created'; shareId: string; url: string }
@@ -194,11 +212,21 @@ type ShareDialogResult =
   | { action: 'close' }
 ```
 
+App 收到的只有下面三种，里面没有链接地址、收件人和所选应用。它可以用自己的会话按 `shareId` 查询自己发起的分享（`share.get`），
+能看到自己生成的链接地址，也能停止这个链接（`share.stop`）。已经交接出去的只能查到“已交接”，查不到交给了哪个应用、后来有没有发布，也不能停止：
+
+```ts
+type ShareDialogResult =
+  | { action: 'link'; shareId: string }
+  | { action: 'handed_off'; shareId: string }
+  | { action: 'cancelled' }
+```
+
 ## sysdlg/select
 
 系统唯一的文件选择器：应用需要用户挑文件、挑文件夹，或者决定把文件存到哪里时，都拉起它。内容主要来自 Zone；
 调用方允许时也可以来自本机。它不离开当前页面，选完后原界面的草稿、滚动位置和焦点都还在。实现见
-[BuckyOS 系统对话框实现方案](../doc/desktop/BuckyOS%20系统对话框实现方案.md)。
+[BuckyOS 系统对话框实现方案](../design/desktop/BuckyOS%20系统对话框实现方案.md)。
 
 ### 拉起方式
 
@@ -226,6 +254,8 @@ interface SelectDialogParams {
   exclude?: TransferableContentRef[]
   suggestedName?: string
   allowLocal?: boolean
+  /** 只用于 folder：选中后，允许发起的 App 以自己的身份读这个文件夹。 */
+  grant?: { ops?: Array<'list' | 'read'>; ttl?: number }
 }
 ```
 
@@ -239,6 +269,7 @@ interface SelectDialogParams {
 | exclude | 用于 folder、save，最多 1000 条：这些文件夹及其下面的位置不能作为目标（移动文件夹时排除它自身） |
 | suggestedName | 只用于 save：建议的文件名，不合法时忽略 |
 | allowLocal | 用于 open、folder：是否也允许选本机的文件或文件夹。缺省 false。save 和带 `writable` 的 folder 忽略它 |
+| grant | 只用于 folder，不能和 `allowLocal` 一起用，只有 App 能传。`ops` 缺省 `['list', 'read']`，`ttl` 是秒数，60 到 365 天，缺省 30 天。对话框说明授权的内容和到期时间，确认按钮改为“允许访问” |
 
 模式之外的字段被忽略，未知字段被拒绝。
 
@@ -258,7 +289,7 @@ interface SelectDialogParams {
 
 ```ts
 type SelectDialogResult =
-  | { action: 'selected'; items: SelectedContent[] }
+  | { action: 'selected'; items: SelectedContent[]; grant?: FolderGrant }
   | { action: 'save'; parent: TransferableContentRef; name: string; overwrite: boolean }
   | { action: 'cancelled' }
 
@@ -266,13 +297,17 @@ type SelectedContent =
   | { origin: 'zone'; kind: 'file' | 'folder'; source: TransferableContentRef; objId?: string; hints: ContentHints }
   | { origin: 'local'; kind: 'file'; file: File; hints: ContentHints }
   | { origin: 'local'; kind: 'folder'; name: string; files: Array<{ file: File; relativePath: string }> }
+
+interface FolderGrant { capId: string; ops: Array<'list' | 'read'>; expiresAt: number }
 ```
 
 - 一次结果里的条目要么全部来自 Zone，要么全部来自本机。没有设 `allowLocal` 的调用方只会收到 Zone 条目。
 - `source` 是用户选中的位置，以后内容变了它跟着变；`objId` 是确认那一刻的内容，拿得到才有。目前只有本身就是对象
   的条目带 `objId`；需要对象 ID 的调用方用 SDK 的 `ensureObjId`。
 - `save` 的 `overwrite: true` 表示该名字已存在并且用户同意替换。写入由调用方完成。
-- 返回值不包含 token 和下载地址。选择器不发放访问授权：调用方用自己的会话读写选中的内容。
+- 返回值不包含 token 和下载地址。除了带 `grant` 的 folder，选择器不发放访问授权：调用方用自己的会话读写选中的内容。
+- 带 `grant` 时结果多一个 `grant`。`capId` 只对这个用户的这个 App 有效，App 的服务在用户离开后凭它读这个文件夹（SDK 的
+  `NfspClient({ grant: capId })`）。用户在“设置 › 文件权限”里查看和收回，收回后一分钟内生效。文件夹改名、移动后授权跟着它走。
 
 ### 已知缺口
 

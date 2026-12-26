@@ -99,8 +99,8 @@ VirtualPlane 只在 NamespacePlane 内部按 Node kind 路由,WebUI 不得感知
 - 导出根目录(export roots)由服务配置声明:哪些本地目录以哪个逻辑路径暴露。
   v1 至少支持多个 root 映射到当前 Zone 的 `cyfs:///` 命名空间一级子目录。
 - 鉴权:每个请求带 Verify Hub session token(NFSP §7.1 第一行),无凭证即匿名;授权按路径 ACL,
-  见 §11。分享(§12):`share.*` 的快照分享经 `share.<zone>/s/{token}` 放行;`grant` 签发的活子树
-  bearer cap 数据面仍不放行。`uid/gid` 不进协议。
+  见 §11。分享(§12):`share.*` 的快照分享经 `share.<zone>/s/{token}` 放行。应用凭用户签发的
+  `grant` 以自己的身份读目录,见 §11.4。`uid/gid` 不进协议。
 
 ---
 
@@ -144,7 +144,7 @@ native 父子边继续满足严格树;reference 边形成可成环导航图。�
 | `collections` | Collection Node、title/description/generation/owner |
 | `collection_nodes` | `entry_id`、parent Group、node_type(ref/group)、target Ref/name、manual_order |
 | `meta_records` | MetaRecord,anchor 列为 `live:<node_id>` 或 `obj:<obj_id>` |
-| `grants` | cap 签发记录(id、subtree、ops、expiry、revoked) |
+| `grants` | 分享链接的凭证,以及应用读目录的授权(后者带签发人和应用实例,没有 token,见 §11.4) |
 
 **缓存表(可全量重建,允许丢):** hash 缓存、搜索索引(名字索引起步)、缩略图映射。
 
@@ -235,10 +235,10 @@ View/Collection/namespace binding 成员显示"失联"并提供重新定位或 u
 | 视图 | `open_view` + 通用 `list(view_ref)` | 只读;`view_patch` 延后。内置 `view://recent`(启动时建行,成员不落库):每次 list 现场遍历调用者自己的 `home/<user>`,跳过以 `.` 开头的项和顶层 `agents/`(AgentRootFS),按 max(mtime, 创建时间) 取最新 50 个文件;revision 是成员与 mtime/size 的摘要,内容变了缓存会重验;单次最多看 10 万个条目,超过就从已看到的里取 |
 | 集合 | `create_collection` / `open_collection` / `collection_patch` + 通用 `list` | 完整;只管理引用/Group,不是上传目标 |
 | 搜索 | `search` | v1 只做 `name` mode,但**响应结构完整**(带 `match_source`/`sources[]`),后续加 mode 不改结构 |
-| 分享 | `grant` / `revoke` | 签发完整(活子树 bearer cap),数据面不放行 |
+| 应用读目录(`hello` 广告 `grant.app`) | `grant` / `revoke` / `list_grants` | 完整,只开放 `list`、`read`,见 §11.4 |
 | 分享(实现扩展) | `share.capabilities/plan/create/operation/get/list/update/stop/hide`、`share.app.handoff/report`、`share.public.list`、`share.stats` | 完整(§12,`hello` 广告 `share`) |
 | 派生 | `repr`(thumb256/thumb1024) | 完整(产物进 NamedStore) |
-| 通知 | `watch`（SSE） | OS FS 后端关闭，现有实现与切换顺序见 §6 |
+| 通知 | `watch`（SSE） | OS FS 后端不提供，见 §6 |
 
 **首版不实现且不在 hello 广告:** `get_tree`、`reference-binding` 写操作、`publish_dir` / Frozen、
 `referral`、`get_policy` 多维策略、跨 Zone、`search.semantic`。即使首版不允许用户创建 DFS Binding,
@@ -289,8 +289,8 @@ Node/Entry/list 报文也不得退回 Folder-only 形态。
   每次打开 reader 前 `verify_local_link` 重校 qcid,失配响亮失败(检测而非防护,
   失败模式正确)。
 - **Link → Store 单向提升**,触发时刻 = **对外承诺的生命周期超过本地文件时**:
-  - `grant` 分享一个文件/子树(首期以 `share.*` 的分享快照实现:Store 模式写入 named store 并 pin,
-    §12;`grant` 本身与 commit 路径的 link 模式仍未接 NamedStore);
+  - 分享一个文件/子树(`share.*` 的分享快照:Store 模式写入 named store 并 pin,§12;commit 路径的 link 模式仍未接
+    NamedStore);
   - 生成 pinned URL;
   - (未来)`publish_dir` / 广告 Frozen。
   本地自用的 commit 保持 link;坏了会 `VerifyError`,由 Reconciler 重绑重算。
@@ -329,20 +329,18 @@ Node/Entry/list 报文也不得退回 Folder-only 形态。
 
 ## 6. Watch 通知面
 
-**已定，待切换。** `watch` 是 NFSP 的可选能力。OS FS 后端关闭对外 Watch。完整的 CYFS 后端在目录树发布成功后，可用 Watch 提醒客户端同步。这个决策只涉及 NFSP，桶对象的 KEvent 保持独立。
+`watch` 是 NFSP 的可选能力。OS FS 后端不提供对外 Watch。完整的 CYFS 后端在目录树发布成功后，可用 Watch 提醒客户端同步。这个决策只涉及 NFSP，桶对象的 KEvent 保持独立。
 
-**实现现状（2026-12-25）。** [服务端](../../src/frame/nfs_server/src/server.rs)仍提供 `GET /nfs/v1/watch`，声明 `watch.sse`，在 `list` 中返回 `watch_token`。订阅者能收到 `container_changed`、`meta_changed` 和 `resync`。通知有损，`hint` 不足以还原操作。重连和积压时要求回读，不补发历史。
+**实现现状（2026-12-25）。** 第一阶段已完成：客户端按 `features` 决定是否连接，OS FS 后端不再提供 Watch。第二阶段依赖 CYFS 后端，未开始。
 
 ### 6.1 第一阶段，OS FS 后端关闭 Watch
 
-先升级客户端，再关闭服务端能力。
-
-1. 每次 `hello` 后重新判断 `features`。没有 `watch.sse` 时，不建立连接，取消已有重试。指定目录缺少 `watch_token` 时不能扩大为无过滤订阅。
-2. OS FS 后端停止声明该能力，`list` 省略 `watch_token`。对直接请求 Watch 的旧客户端返回 `UNSUPPORTED`，不打开事件流。新版客户端把该错误视为能力不可用，停止重试。
+1. 每次 `hello` 后重新判断 `features`。没有 `watch.sse` 时，不建立连接，取消已有重试。WebSDK 的 `NfspClient.watch()` 在这种情况下直接抛出 `UNSUPPORTED`，不发请求。指定目录缺少 `watch_token` 时不能扩大为无过滤订阅。
+2. OS FS 后端不声明该能力，`list` 省略 `watch_token`。对直接请求 Watch 的旧客户端返回 `UNSUPPORTED`，不打开事件流。新版客户端把该错误视为能力不可用，停止重试。
 
 | 消费方 | 未协商到 Watch 时的行为 |
 | --- | --- |
-| Files 和系统文件选择框 | 本端写入后立即刷新受影响的目录。打开、回到前台和手动刷新时重新核对可见列表，必要时仅在前台轮询 |
+| Files 和系统文件选择框 | 本端写入后立即刷新受影响的目录。打开、回到前台和手动刷新时重新核对可见列表，在前台时每 15 秒核对一次。只在内容、版本或可读状态有变化时重新加载 |
 | Text Editor | 保留可见时每 15 秒和重新获焦时的检查。保存前独立核对版本，外部修改仍按冲突处理 |
 | AIWorkspace 控件开发 | “保存即构建”和 CLI `aiws build --watch` 明示当前目录不支持自动构建，引导用户手动构建。工作区内部的数据订阅不受影响 |
 
@@ -516,8 +514,9 @@ UTF-8 边界截断到 255 字节。目标目录是自身或源的后代时拒绝
 - 无凭证 = 匿名，只能到达授予 `public` 的路径。显式 Bearer 无效时报错（`PERMISSION_DENIED`，
   `reason: "unauthenticated"`）；失效 cookie 降级为匿名，保证公开内容可读。
 - User 主体按 `system/zone_owner_user_id` 区分 Zone owner 与普通用户；System/Device 主体
-  （Zone 服务、节点上的 CLI）视同 owner；App/Agent 主体只能调用 `share.*`（以其用户身份读源文件，审计记
-  app），其余方法与数据面一律拒绝（`reason: "delegated_session"`）。
+  （Zone 服务、节点上的 CLI）视同 owner；App/Agent 主体能调用 `share.*`（审计记 app）。Agent 分享时以主人的身份读源文件，
+  App 按路径分享时只读用户授权过的目录（§11.4）。App 不带授权访问其余方法与数据面，以及 Agent 访问它们，都会被拒绝
+  （`reason: "delegated_session"`）。
 - hello 会话绑定发起它的身份，hello 结果带 `identity {user_id, role: admin|user|delegated|anonymous}`；
   之后身份不同的请求返回 `reason: "session_principal_changed"`，客户端重新 hello。上传分片和启用时的 Watch 同样核对身份。Desktop 的列表缓存在身份变化时整体清空。
 - 会话只在内存里。服务重启后，旧会话的请求返回 `reason: "session_expired"`，此时请求还没有执行。websdk 的
@@ -569,11 +568,32 @@ UTF-8 边界截断到 255 字节。目标目录是自身或源的后代时拒绝
 | `set_acl`（写，需 seq） | `at`/`ref` + `{inherit, entries, expected_revision?}` | 需 `manage`；整体替换本节点记录，`inherit=true` 且无条目即删除；路径已不存在的孤儿记录也可如此清除 |
 | `list_acls` | `{}` | `{records[{path, inherit, entries, home_owner, updated_by, updated_at, revision, missing}], zone_owner, is_admin}`：调用者可管理的全部记录，Zone owner 得到所有用户的配置 |
 
-### 11.4 已知边界
+### 11.4 应用以自己的身份读目录
+
+用户可以让自己的一个应用在一段时间内读某个目录，应用在用户离线时也能继续建索引。代码在 `src/frame/nfs_server/src/app_grant.rs`。
+
+| 方法 | 参数 | 说明 |
+|---|---|---|
+| `grant` | `{subtree 或 ref, app_instance, ops?, ttl?}` | 只能由系统页面（例如系统文件选择框）替用户调用，应用自己的页面不行。`ops` 为 `["list"]` 或默认的 `["list","read"]`，其余动作拒绝。`ttl` 以秒计，默认 30 天，最长 365 天。对同一应用、同一目录再次签发是续期，编号不变 |
+| `revoke` | `{cap_id}` | 签发人，或对该目录有 `manage` 的人 |
+| `list_grants` | `{}` | 调用者可以撤销的有效授权：目录、应用实例、签发人、动作、签发和到期时间 |
+
+- **使用。** 应用用自己的会话令牌，在每个文件请求的信封里以 `grant` 字段带上 `cap_id`（`hello` 不需要），下载地址带 `?grant=`。WebSDK 用 `new NfspClient({grant})`。编号不是凭证，别的应用拿到也用不了。
+- **范围。** 有效权限是签发人此刻对该目录的权限与授权范围的交集。`list` 授权能看名字、大小和时间，`read` 才能读内容、预览和分享。写入、移动、删除都拒绝。目录里指向外面的链接不跟随。
+- **按路径分享。** App 的后台服务调用 `share.plan`、`share.create`、`share.app.handoff` 时，同样要带 `grant`，而且授权里要有 `read`。没带授权返回 `not_granted`，路径在授权目录之外返回 `source_not_readable`，两种情况都不透露文件是否存在。要分享其他文件，就在应用页面里打开系统分享对话框，由用户确认。后台准备的大文件，真正读取前会再核对一次授权。授权结束后不能再新建分享，已有的链接继续有效，由用户停止。App 自己桶里的内容和对象不需要授权。绑定 Agent 的 App 按 Agent 处理。
+- **改名和删除。** 通过 NFS 改名或移动目录，授权跟着走；删除目录，授权结束。
+- **失效。** 到期、撤销、应用卸载、账号停用、签发人失去读权之后，新请求都被拒绝。账号和安装状态最多缓存 30 秒，查不到状态时返回 `UNAVAILABLE`（`grant_check_unavailable`），不放行。
+- **错误。** `PERMISSION_DENIED` 的 `reason` 分为 `not_granted`、`grant_expired`、`grant_revoked`。
+- **不能授权的目录。** 本机磁盘目录（§14）、应用桶在 Files 里的投影、单个文件，以及别的用户的应用。
+
+用户在“设置 › 文件的权限”查看和撤销。从备份恢复后，这些授权全部失效，需要重新选择目录。
+
+### 11.5 已知边界
 
 - 列表中的文件链接节点本身可见（名字与链接所在目录的权限一致），不暴露目标内容。
-- 现有 Watch 实现在连接建立后不会随 token 过期而断开（迁移见 §6）。`obj:sha256:` 锚点上的 meta 按内容共享（v1 用户 meta 只写 `live:` 锚点）。
-- App/Agent 主体的文件平面访问、`grant` 活子树 cap 的数据面放行、`library` 中“只能删除自己的文件”尚未实现。
+- `obj:sha256:` 锚点上的 meta 按内容共享（v1 用户 meta 只写 `live:` 锚点）。
+- Agent 的文件平面访问、`library` 中“只能删除自己的文件”尚未实现。
+- §11.4 的授权记的是路径。绕过 NFS 改名或替换目录之后，授权仍指向原来的路径。
 - ACL 路径按字节精确匹配。大小写不敏感或做 Unicode 归一化的文件系统（macOS APFS、Windows NTFS）上，
   换大小写/归一化形式可以绕开 `inherit=false` 的保护记录；当前只在 Linux 上提供该保证。
 - 独立模式未给 `--auth-test-config` 时不鉴权，非 loopback 监听会在启动时告警；debug API 只允许 owner 级主体。
@@ -586,7 +606,7 @@ UTF-8 边界截断到 255 字节。目标目录是自身或源的后代时拒绝
 代码在 `src/frame/nfs_server/src/share/`，客户端见 websdk `nfsp.ts` 的 `share*` 方法、CLI `buckyos share`、
 Desktop `sysdlg/share` 与“我的内容”。
 
-- **快照**：源需 `read` 权限（同进程 `resolve_for`），文件/目录写成 FileObject / DirObject，字节以 32 MiB
+- **快照**：源需 `read` 权限（同进程 `resolve_for`；App 的后台服务还需要目录授权，见 §11.4），文件/目录写成 FileObject / DirObject，字节以 32 MiB
   分段读入、哈希并以 Store 模式写入本节点 named store（单 chunk ≤ 32 MiB，更大用 chunk list），pin owner
   `share:<share_id>`。目录默认排除 `.git/`、`node_modules/`、`.env*`、`*.key`、`*.pem`、`.DS_Store`、符号链接与无读
   权限项。≤ 64 MiB 请求内完成，更大的后台执行并（可用时）镜像为 `nfs.share_snapshot/v1` 任务。

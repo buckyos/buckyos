@@ -154,20 +154,29 @@ buckyos-api 的 `wait_for_task_end_kevent` 等待 task-manager 里的一个任�
 | --- | --- |
 | task-manager | 任务变化 `/obj/taskmgr/<task_id>/changed`；任务树 `/obj/taskmgr/<root_id>/tree` |
 | msg-center | 邮箱变化，形如 `/obj/msg-center/owners/<owner>/sessions/<sid>/<event>` |
-| nfs-server | 桶内对象变化和单桶配额告警共用 `/bucket/<bucket_id>`，资源池告警走 `/bucket-quota/<kind>/<pool>` |
+| nfs-server | 单桶和资源池的配额告警 `/bucket-quota/...`。桶里的键变化不走这些公开主题，见下一节 |
 | aiworkspace、OpenDAN 的对象提供者 | 各自对象的变化，统一用 `/obj/<host>/...` 的形式 |
 
-订阅方有 HomeStation、OpenDAN、Desktop 等。`/obj/…` 形式的对象事件名由 `obj_event_key` 统一构造，订阅一个对象及其子对象用 `obj_event_pattern` 得到的 `.../**` 模式。当前桶主题按桶区分，尚不支持服务端按键过滤。
+订阅方有 HomeStation、OpenDAN、Desktop 等。`/obj/…` 形式的对象事件名由 `obj_event_key` 统一构造，订阅一个对象及其子对象用 `obj_event_pattern` 得到的 `.../**` 模式。
 
-> **规划：** 应用首期只能按完整键名订阅当前用户在本应用 `user` 桶里的对象变化。例如笔记应用订阅 `heads/library`，收到提醒后通过 `bucket.head` 核对入口版本。通知最多包含桶、键和变化类型，不含配额告警。整桶、前缀、通配和跨应用订阅暂不开放。应用在重连后主动回读，平时低频轮询，无法订阅时也能同步。
+### 桶键提醒：单独的、要登录的通道
+
+键名可能透露用户在做什么，所以桶键的变化不进入上面的公开主题，走 kevent 里单独的一条通道 `/kapi/kevent/bucket_keys`：
+
+- **订阅。** 应用带会话令牌 POST 一组完整的键名（最多 100 个），得到 NDJSON 流。只能订阅当前用户在本应用 `user` 桶里的键，不支持整桶、前缀、通配和跨应用。
+- **鉴权。** kevent 先核对会话仍有效，再问 nfs-server 这个会话对每个键是否同时有 `subscribe` 和 `read`。开始前、投递前和空闲时都会核对，登出或失去权限后最迟 60 秒停止，并丢弃还没投递的提醒。查不到结果时先不投递。
+- **内容。** 提醒只有桶、键和 `written` 或 `removed`，不含内容、对象 ID 和版本。只有 nfs-server 能发布，应用不能代发。
+- **不保证送达。** 与 kevent 其它事件一样会丢，也不补发。
+
+例如笔记应用跟踪 `heads/library`，收到提醒后用 `bucket.head` 核对入口版本。浏览器应用用 WebSDK 的 `BucketClient.watchKeys()`，它在连接、重连时和每 60 秒各核对一次，订阅不了时也能靠定期核对同步。
 
 kmsg 在系统里的主要使用者是 OpenDAN 的会话输入。
 
 ## 访问控制
 
-两者目前都不做调用方鉴权，和其它系统服务不同：
+除桶键提醒以外，两者目前都不做调用方鉴权，和其它系统服务不同：
 
-- kevent：HTTP 入口 `/kapi/kevent/*` 不要求会话令牌，网关在任何检查之前就把它转给 kevent；`3181`、`3183` 两个端口监听在所有地址上。
+- kevent：除 `/kapi/kevent/bucket_keys*` 外，HTTP 入口 `/kapi/kevent/*` 不要求会话令牌，网关在任何检查之前就把它转给 kevent；`3181`、`3183` 两个端口监听在所有地址上。
 - kmsg：不验证令牌，也不检查调用方权限；`QueueConfig` 里的四个 `other_*_can_*` 字段目前没有被执行。知道队列 URN 的调用方都能读写这个队列。
 
 网关对 `/kapi/kevent/*` 和 `/kapi/kmsg` 的转发不区分请求从哪里来，所以经 Zone 的对外入口（`https://<zone>/kapi/...`）也能访问它们。使用时要按这个现状设计：事件和队列消息里不放敏感数据，不把收到的事件或消息当作“某个服务确实做了某件事”的证明，需要可信时回到有鉴权的服务接口去读。主机防火墙的建议见[路径与端口](../../sdk/zh_CN/enterprise/paths-and-ports.md)，各服务的权限边界见[权限与隐私](permission-and-privacy.md)。
@@ -189,11 +198,12 @@ kmsg 不存在这个问题：它只有一个实例，其它节点上的进程经
 - `src/kernel/buckyos-api/src/object_url.rs`：`obj_event_key`、`obj_event_pattern`
 - `src/kernel/buckyos-api/src/task_mgr.rs`：任务事件名
 - `src/kernel/buckyos-api/src/msg_center_client.rs`：邮箱事件名
-- `src/kernel/buckyos-api/src/bucket_client.rs`：`bucket_event_id`
+- `src/kernel/buckyos-api/src/bucket_client.rs`：桶键提醒的路径和报文、`bucket_quota_event_id`
 - `src/kernel/kevent/src/service.rs`：读者、分发、对端转发接口与防环规则
 - `src/kernel/kevent/src/http.rs`：`/kapi/kevent`、`/stream`、`/publish`
+- `src/kernel/kevent/src/bucket_keys.rs`：桶键提醒的订阅、鉴权时机与投递
 - `src/kernel/kevent/src/native.rs`、`native_server.rs`：原生协议与 TCP 服务端
-- `src/kernel/node_daemon/src/kevent_server.rs`：在 node-daemon 里启动 kevent，环形缓冲区导入线程
+- `src/kernel/node_daemon/src/kevent_server.rs`：在 node-daemon 里启动 kevent，环形缓冲区导入线程，桶键提醒的会话和权限核对
 - `src/rootfs/etc/boot_gateway.yaml`：`/kapi/kevent/*` 的转发规则
 - `src/kernel/buckyos-api/src/msg_queue.rs`：kmsg 的数据结构、客户端与 RPC 分发
 - `src/kernel/kmsg/src/main.rs`、`sled_msg_queue.rs`：kmsg 服务与 sled 存储
@@ -202,8 +212,8 @@ kmsg 不存在这个问题：它只有一个实例，其它节点上的进程经
 - `src/frame/lib_opendan/src/ids.rs`：会话队列名与唤醒事件名
 - `src/frame/lib_opendan/src/state/registry.rs`：投递输入并发布唤醒事件
 - `src/frame/opendan/src/main.rs`：组装 kmsg 通道与 kevent 唤醒器
-- `src/kernel/task_manager/src/server.rs`、`src/frame/msg_center/src/msg_center.rs`、`src/frame/aiworkspace/server/src/main.rs`、`src/frame/nfs_server/src/bucket/mod.rs`：事件发布方
-- buckyos-websdk `src/kevent_client.ts`：浏览器侧的流式订阅
+- `src/kernel/task_manager/src/server.rs`、`src/frame/msg_center/src/msg_center.rs`、`src/frame/aiworkspace/server/src/main.rs`、`src/frame/nfs_server/src/bucket/key_events.rs`：事件发布方
+- buckyos-websdk `src/kevent_client.ts`、`src/bucket_key_watch.ts`：浏览器侧的流式订阅与桶键提醒
 
 ## 深入阅读
 

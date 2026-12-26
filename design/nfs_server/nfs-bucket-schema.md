@@ -2,7 +2,7 @@
 
 ## 1. 概述
 
-本文配套[整体设计 §12 的八项决议](nfs-bucket-design.md#12-首期设计决议)，描述 `nfs-server` 与 cyfs-ndn `bucket_store` 的目标格式，尚未修改现行数据或版本。
+本文配套[整体设计 §12 的八项决议](nfs-bucket-design.md#12-首期设计决议)，描述 `nfs-server` 与 cyfs-ndn `bucket_store` 的数据格式。标为“首期”的部分已于 2026-12-25 实现，`bucket-index` 升到版本 1，`nfs-metadata` 升到版本 2。
 
 **首期。** 桶索引增加桶实例和键状态，随删除记录确定修订号及索引。filedb 补齐应用目录授权和标准目录分享所需的信息。标准文档根仍使用已有绑定和递归 pin，临时产物沿用显式解绑和到期清理。
 
@@ -91,11 +91,11 @@
 
 ### 4.4 分享来源的兼容变化
 
-复用 `share_operations`、`shares`、`share_versions`、`share_deliveries`、链接策略及原有审计表。对原有应用交接和普通链接的创建输入增加版本分支，保留原路径读取器与独立的 `repo:` 分享。首期新增的文档分享只接受标准目录根，沿用现有 File/Dir 读取器。以下为相应的内嵌格式方案。
+复用 `share_operations`、`shares`、`share_versions`、`share_deliveries`、链接策略及原有审计表。对原有应用交接和普通链接的创建输入增加版本分支，保留原路径读取器与独立的 `repo:` 分享。首期新增的文档分享只接受标准目录根，沿用现有 File/Dir 读取器。以下为相应的内嵌格式。
 
 | 位置 | 版本 2 的新写法 | 约束 |
 | --- | --- | --- |
-| `share_operations.input_json` | 保留既有操作字段，增加 `input_version n`、`source_kind text`、`root_id id`、`caption text?`。对象来源的 `source` 为 `{bucket_id,key,version}` 或 `{obj_id}` | 只接受核对过来源和权限的本地标准根。新增 `target_instance id?` 和 `handoff_deadline time?`，新交接必填，其他方式均为空。幂等比较覆盖目标、授权范围、分享策略和内容。恢复准备中的操作若无法重新核验，要求用户重新授权 |
+| `share_operations.input_json` | 保留既有操作字段，增加 `input_version n`、`source_kind text`、`root_id id`、`cap_id text?`、`caption text?`。应用在后台按路径分享时，`cap_id` 记下所用的目录授权，恢复执行前再核对。对象来源的 `source` 为 `{bucket_id,key,version}` 或 `{obj_id}` | 只接受核对过来源和权限的本地标准根。新增 `target_instance id?` 和 `handoff_deadline time?`，新交接必填，其他方式均为空。幂等比较覆盖目标、授权范围、分享策略和内容。恢复准备中的操作若无法重新核验，要求用户重新授权 |
 | `shares.source_path` 和新建的 `share_versions.source_path` | 对对象来源记录逻辑标识 `object:<root_id>` | 不参与路径 ACL 或文件路径解析。相同根可对应多条分享。身份、受众、过期时间与访问权始终按单份分享判定 |
 
 交接同时核验 `shares.owner_user_id`、`share_deliveries.target_app` 与新输入中的目标实例。新交接从发起时起最长等待 **24 小时**，`handoff_deadline` 以毫秒表示，沿用旧表的秒级字段时显式换算。超时未回报记为 `unknown`，拒绝迟到回报。交接超时不改变独立分享链接的有效期。
@@ -104,7 +104,7 @@
 
 ### 4.5 应用目录授权
 
-首期在 filedb 的 `grants` 表增加签发用户和目标应用实例两列。新签发的应用目录凭证必须能确定这两项，沿用 `subtree`、`ops_json`、`expires_at` 和 `revoked`。默认限时，动作只允许 `list` 和 `read`。沿用[现有签发逻辑](../../src/frame/nfs_server/src/mutate.rs)的秒级 `ttl` 和 Unix 秒时间戳 `expires_at`。应用用自己的会话访问，服务端复核实例、签发人的当前权限和授权范围。到期立即失效，在线撤权最迟 **60 秒** 生效。
+filedb 的 `grants` 表增加签发用户 `issuer` 和目标应用实例 `app_instance` 两列。新签发的应用目录凭证必须能确定这两项，沿用 `subtree`、`ops_json`、`expires_at` 和 `revoked`。默认限时，动作只允许 `list` 和 `read`。`ttl` 以秒计，`expires_at` 是 Unix 秒时间戳，见[签发与复核](../../src/frame/nfs_server/src/app_grant.rs)。应用用自己的会话访问，服务端复核实例、签发人的当前权限和授权范围。到期立即失效，在线撤权最迟 **60 秒** 生效。
 
 [分享链接也使用这张表](../../src/frame/nfs_server/src/share/db.rs)。转换时保留既有分享凭证和 `shares.cap_id` 关联。缺少签发人或实例信息的旧目录凭证不能用于应用访问，不能从旧 `audience` 文本推断身份。
 
@@ -112,13 +112,13 @@
 
 以当前主干及 `beta2.2-ver0` 的 [readers.toml](../../src/kernel/node_updater/readers.toml) 为基线，下表只列首期涉及的格式。若分不同版本交付，每次实际格式变更单独递增。
 
-| reader | 现行标记 | 首期转换计划 |
+| reader | 原标记 | 首期转换 |
 | --- | --- | --- |
-| `nfs-server` / `bucket-index` | 原生布局，`user_version=0` | 首次显式版本 1，加入 §4.1 的实例、键状态和修订号索引。RDB 适配器负责读写标记 |
-| `nfs-metadata` / filedb | 版本 1 | 首次变更升至 2。按实际交付范围转换 §4.4 的分享输入和 §4.5 的授权记录，拆分发布则后一次继续升版 |
+| `nfs-server` / `bucket-index` | 原生布局，`user_version=0` | 显式版本 1，加入 §4.1 的实例、键状态和修订号索引。版本写在 SQLite 的 `user_version` |
+| `nfs-metadata` / filedb | 版本 1 | 升至 2，转换 §4.4 的分享输入和 §4.5 的授权记录，并为 `share_operations` 按 `share_id` 建索引 |
 | `named-store` | 原生布局，`user_version=0` | 沿用标准对象与现有引用规则，无格式变化 |
 
-[早期分享设计](Share%20Durable%20Data%20Schema.md)中关于无版本和重装的记载早于正式版。升级依据为当前 reader 和上一个正式版数据。实施 PR 同步修改清单、[转换代码](../../src/kernel/node_updater/src/readers/sql.rs)、[迁移测试](../../src/kernel/node_updater/src/readers/tests.rs)及服务打开时的版本检查。
+[早期分享设计](Share%20Durable%20Data%20Schema.md)中关于无版本和重装的记载早于正式版。升级依据为当前 reader 和上一个正式版数据。清单、[转换代码](../../src/kernel/node_updater/src/readers/sql.rs)、[迁移测试](../../src/kernel/node_updater/src/readers/tests.rs)和服务打开时的版本检查一并修改。
 
 ## 6. 升级、恢复与失败处理
 
@@ -126,7 +126,7 @@
 2. **分享与授权。** 已有路径、货架操作和有效链接原样迁移。按 §4.5 区分旧目录授权与分享凭证。不得自动授予旧目录新增的页面读取能力。校验活动分享与其绑定，保留不一致项供修复。
 3. **切换。** 在同一升级计划中验证行数、当前键唯一性、悬空归属、实例与索引一致性、旧链接回读及版本，全部通过才切换。失败保留原副本和错误信息。服务只接受当前格式，不在打开时自行升级。新版本写入后回滚必须恢复一致的整组备份，不能只降二进制。
 4. **正常重启。** 代次不变。保留桶级序列与各键修订号，继续到期清理、分享对账和桶的 pin 修复。应用按[整体设计 §3.2](nfs-bucket-design.md#32-应用同步顺序)重新订阅精确键并回读。不能订阅时，有读权的应用直接回读并低频轮询。无需持久化事件或订阅游标。
-5. **快照导入和整区旧备份恢复。** 恢复的桶更换实例代次，按实际恢复结果重建键状态和修订号。旧检查点失效，客户端重新核对。历史证据不完整时一律使用 `partial`。旧授权缓存不得复用，对回滚前可能已撤销的分享和授权，重新核验前暂停。
+5. **快照导入和整区旧备份恢复。** 恢复的桶更换实例代次，按实际恢复结果重建键状态和修订号。旧检查点失效，客户端重新核对。历史证据不完整时一律使用 `partial`。给应用的目录授权全部撤销，由用户重新选择。分享链接照备份时的状态继续有效，导入时提示用户检查，因为备份之后撤销的分享会随之恢复。这样处理是因为备份的验收标准是恢复后之前分享的地址都可用。
 
 ## 7. 扩展规则
 

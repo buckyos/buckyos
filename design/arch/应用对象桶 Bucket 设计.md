@@ -220,7 +220,7 @@ obj://bucket/<scope>/<appid>/<owner>/<name>/avatar.png   单 key
 Casbin policy 片段示例（占位符语义同 `design/key url.md`）：
 
 ```text
-p, users, obj://bucket/user/*/{users}/*,           list|read|write|delete|manage, allow
+p, users, obj://bucket/user/*/{users}/*,           list|read|write|delete|manage|subscribe, allow
 p, app,   obj://bucket/*/{app}/*,                  list|read|write|delete,        allow
 p, admin, obj://bucket/*,                          list|read|manage,              allow
 ```
@@ -921,11 +921,9 @@ S3 面没有标准配额 API（AWS 自己也没有），不映射；`HeadBucket`
 
 ## 11. 事件通知
 
-**【现状】** NFS 在绑定事务提交后通过 KEvent 发送 `/bucket/<bucket_id>` 变化提示，内容包括事件类型、键、可选对象 ID、版本、ETag、大小和操作者。单桶配额告警也发往该主题。当前权限边界见[访问控制](../../doc/zh_CN/flow-kevent-kmsg.md#访问控制)。
+应用可以订阅当前用户在本应用 `user` 桶中的精确键。例如笔记应用订阅 `heads/library`，收到提醒后通过 `bucket.head` 核对版本。服务端同时检查该键的 `subscribe` 和 `read`，走 KEvent 里单独的、要登录的通道，见[桶键提醒](../../doc/zh_CN/flow-kevent-kmsg.md#桶键提醒单独的要登录的通道)。§4.4 的前缀授权和分享凭证不扩展为订阅权。整桶、前缀、通配、跨应用均不支持。配额告警另走 `/bucket-quota/...`，不混入键提醒。
 
-**【已定，待实施】** 应用首期只能订阅当前用户在本应用 `user` 桶中的精确键。例如笔记应用订阅 `heads/library`，收到提醒后通过 `bucket.head` 核对版本。服务端同时检查该键的 `subscribe` 和 `read`。§4.4 的前缀授权和分享凭证不扩展为订阅权。整桶、前缀、通配、跨应用及配额告警均不在首期键订阅范围内。
-
-通知最多包含桶、键和变化类型。应用在启动、重连和定期核对时主动回读。通知不补发，也不参与写入事务。迁移和验收见[整体设计 §4](../nfs_server/nfs-bucket-design.md#4-事件的发布订阅和撤权)和[工作包 A](../nfs_server/nfs-bucket-design.md#11-实施顺序与验收)。
+通知只包含桶、键和变化类型。应用在启动、重连和定期核对时主动回读。通知不补发，也不参与写入事务。设计和验收见[整体设计 §4](../nfs_server/nfs-bucket-design.md#4-事件的发布订阅和撤权)和[工作包 A](../nfs_server/nfs-bucket-design.md#11-实施顺序与验收)。
 
 ## 12. 接口
 
@@ -944,6 +942,9 @@ S3 面没有标准配额 API（AWS 自己也没有），不映射；`HeadBucket`
 | `bucket.list_versions` | `{bucket_id, key}` | versioning 桶 |
 | `bucket.copy` | `{src_bucket_id, src_key, src_version?, dst_bucket_id, dst_key, metadata_directive}` | 元数据复制 |
 | `bucket.batch` | `{bucket_id, ops}`（≤100 个 put 或 delete） | 单桶内原子批量（§15.2） |
+| `bucket.key_state` | `{bucket_id, key}` | 区分键从未写过、现有、已删除和说不清，并给出检查点（[整体设计 §3.1](../nfs_server/nfs-bucket-design.md)） |
+| `bucket.commit` | `{bucket_id, ops}`（≤100 个不同的键） | 严格提交：键与检查点一致才写入，全成或全败 |
+| `bucket.capabilities` | `{}` | 服务端支持哪些新接口 |
 | `bucket.set_metadata` | `{bucket_id, key, metadata, tags}` | 不产生新版本 |
 | `bucket.grant / revoke / list_grants` | §4.4.4 | 显式授权：按主体、前缀、动作、期限 |
 | `bucket.create_access_token / revoke_access_token / list_access_tokens` | §4.4.5 | 能力令牌（presigned / SAS 等价物） |
@@ -1322,10 +1323,10 @@ Bucket 把保留表达成 pin，但 pin 要有效果，依赖 named store 侧几
 
 与本文的差异和未完成项：
 
-1. 事件走 kevent（全局事件 `/bucket/<bucket_id>`，池告警 `/bucket-quota/<kind>/<appid>/<owner>`），不是 kmsg：事件是尽力投递的通知，没有消费确认语义。
+1. 事件走 kevent（键提醒见 §11，配额告警 `/bucket-quota/...`），不是 kmsg：事件是尽力投递的通知，没有消费确认语义。
 2. `ambient` 档的描述字节不计入任何资源池（只受桶级软配额约束）。内容不在本地时按 §4.5.2 返回 `202 + Retry-After` 并按 `origin` 拉取（v0.9，§21 N19）；只有 `origin.source` 是 `cyfs://<objid>.<zone>` 或 `https://<zone>/ndn/<objid>` 才能拉，其他来源（如 HomeStation 自己管理的 `following`）和拉取失败都是 `404 origin_unavailable`，失败后 60 秒内不再尝试。`bucket.copy` 到 `collected` 还不会自动先拉，要先 `bucket.prefetch`。
 3. `s3_access_keys` 存密钥本身（SigV4 校验需要原密钥），不是 hash。S3 面：桶名 `<appid>-<name>`（小写、非字母数字转 `-`），只列出密钥 (user, app) 的 user 桶里 `kind=data` 的；region 固定 `us-east-1`、只支持路径风格；没有存过 MD5 的绑定（原生接口写入的）给出 `<hash 前 32 位>-1` 形式的 ETag，让客户端不把它当 MD5；分段上传的段用 `s3-upload:<upload_id>` 的 7 天 Lease 保留、完成后不立即解除（级联异步收敛）；`UploadPartCopy` 与第二期操作（版本列举、生命周期配置、通知）未做；控制面板的密钥管理 UI 未做（用 kRPC / CLI）。
-4. Files 投影只做了列举、stat、读 URL 和删除（= 解绑）；投影内复制到可写目录（需要放宽 NDM 按 ObjId 的读权）和 watch 推送未做。D18 按 v0.7 改判：令牌各自存表，共用 `name_lib::bearer_token` 的格式（`<prefix>_<base64url 32 字节>`）与摘要比较。
+4. Files 投影只做了列举、stat、读 URL 和删除（= 解绑）；投影内复制到可写目录（需要放宽 NDM 按 ObjId 的读权）未做。D18 按 v0.7 改判：令牌各自存表，共用 `name_lib::bearer_token` 的格式（`<prefix>_<base64url 32 字节>`）与摘要比较。
 5. 迁移中有三处有意偏离本文的默认做法：
    - AIWorkspace 的 `objects` 桶是 `data` 类型。快照和版本是 `jobj`，级联不跟 `jobj` 的引用，所以每个保留根绑一个列出全部被引用对象的 `cydir`（保留集），释放即删 key。
    - AIWorkspace 资产和 msg-center 附件保留服务代读端点（Q5）：协作者、访客、External DID 对 owner 的桶没有权限。
