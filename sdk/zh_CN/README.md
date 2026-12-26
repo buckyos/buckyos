@@ -12,6 +12,7 @@ BuckyOS 本身是怎么设计的，见[架构设计](../../doc/zh_CN/README.md)�
 | --- | --- |
 | [快速了解 BuckyOS](buckyos-in-brief.md) | 对开发者来说，BuckyOS 和“部署到云上”有什么不同 |
 | [搭建开发环境](dev-environment.md) | 准备一个能装应用的 Zone、CLI 和 SDK；从源码构建 BuckyOS |
+| [在 Linux 上交叉编译 Windows 开发包](dev-windows-cross-build.md) | 用 Linux 构建 Windows x64 Lite，在 Windows 测试机上验证 |
 | [BuckyOS Runtime](runtime.md) | 应用怎么拿到身份、登录、找到并调用系统服务 |
 | [优先使用 TypeScript 进行开发](typescript-first.md) | 为什么推荐 TypeScript，怎么开始 |
 

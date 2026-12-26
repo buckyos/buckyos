@@ -39,6 +39,8 @@ Beta2.2 is still being refined. The presence of a service or UI does not mean ev
 
 ## Getting Started
 
+We recommend developing the Windows version on Windows. If you work on Linux x64, you can also cross-compile a Windows x64 Lite development ZIP and use a Windows VM for testing. From the repository root, run `uv run src/tools/windows_dev/build.py --help` for build options.
+
 The shortest path to a local development Zone on macOS or Linux. Requirements, Windows, other configurations and what each step does are in [Setting up a development environment](sdk/dev-environment.md).
 
 ```bash

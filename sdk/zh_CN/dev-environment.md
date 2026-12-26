@@ -167,6 +167,8 @@ npx buckyos --profile dv --session-token-file ./.dv-session-token auth whoami
 
 这一节写给要修改 BuckyOS 本身的贡献者，也适合想在 Linux 上搭一个完整开发 Zone 的应用开发者。
 
+开发 Windows 版时，官方推荐在 Windows 上完成构建、调试和测试，尤其是涉及安装器、桌面集成或 WSL 容器的改动。日常使用 Linux 的开发者也可以[在 Linux 上交叉编译 Windows x64 Lite 开发包](dev-windows-cross-build.md)，把 ZIP 交给 Windows 真机或虚拟机验证。选这条路径时，请按该文的步骤准备源码和工具链。
+
 ### 获取源码
 
 把下面两个仓库克隆到同一个父目录：
@@ -371,6 +373,7 @@ uv run src/start.py --skip-update
 - `build.py`：一条命令完成依赖检查、构建、全新安装和检查
 - `pyproject.toml`：Python 版本要求与 `buckyos-devkit` 依赖
 - `src/buckyos-build.py`：构建入口，先准备 SDK/CLI 分发包
+- `src/tools/windows_dev/build.py`：在 Linux 上交叉编译 Windows x64 Lite 开发包
 - `src/tools/prepare_sdk_tool_distribution.py`：SDK/CLI 分发包，没有本地 SDK 源码时用 `buckyos@latest`
 - `.github/workflows/build-linux.yml`：CI 使用的 Node.js、pnpm、Deno 版本
 - `src/buckyos-install.py`：调用 devkit 的安装命令

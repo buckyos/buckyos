@@ -39,6 +39,8 @@ Beta2.2 est encore en cours de finition. La présence d’un service ou d’une 
 
 ## Démarrage rapide
 
+Nous recommandons de développer la version Windows sous Windows. Si vous travaillez sous Linux x64, vous pouvez aussi compiler la version Lite pour Windows x64 et tester l’archive ZIP dans une machine virtuelle Windows. Depuis la racine du dépôt, lancez `uv run src/tools/windows_dev/build.py --help` pour voir les options.
+
 Le chemin le plus court vers une Zone de développement locale sous macOS ou Linux. Les prérequis, Windows, les autres configurations et le détail de chaque étape se trouvent dans [Mettre en place l’environnement de développement](sdk/fr/dev-environment.md).
 
 ```bash
