@@ -102,6 +102,7 @@ const MOUNT_ERRORS: Record<string, { code: string; fallback: string }> = {
   mount_nested: { code: 'UNSUPPORTED', fallback: 'A mount cannot be placed inside another mount' },
   mount_parent: { code: 'UNSUPPORTED', fallback: 'A mount can only be added to a folder of your Zone' },
   mount_owner_only: { code: 'PERMISSION_DENIED', fallback: 'Only the Zone owner can mount a folder of this device' },
+  mount_offline: { code: 'UNAVAILABLE', fallback: 'The mounted folder is not connected' },
   mount_scheme: { code: 'UNSUPPORTED', fallback: 'Only smb:// and file:// addresses can be mounted' },
   link_privilege: { code: 'UNSUPPORTED', fallback: 'Windows needs administrator rights or Developer Mode to link a network share' },
 }

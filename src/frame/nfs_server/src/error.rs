@@ -32,6 +32,7 @@ pub enum ErrorCode {
     PasswordRequired,
     PasswordInvalid,
     ArchiveCorrupt,
+    Unavailable,
 }
 
 impl ErrorCode {
@@ -60,6 +61,7 @@ impl ErrorCode {
             ErrorCode::PasswordRequired => "PASSWORD_REQUIRED",
             ErrorCode::PasswordInvalid => "PASSWORD_INVALID",
             ErrorCode::ArchiveCorrupt => "ARCHIVE_CORRUPT",
+            ErrorCode::Unavailable => "UNAVAILABLE",
         }
     }
 
@@ -88,6 +90,7 @@ impl ErrorCode {
             ErrorCode::PasswordRequired => 403,
             ErrorCode::PasswordInvalid => 403,
             ErrorCode::ArchiveCorrupt => 422,
+            ErrorCode::Unavailable => 503,
         }
     }
 }

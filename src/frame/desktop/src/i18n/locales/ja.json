@@ -2586,6 +2586,8 @@
   "filebrowser.host.sudoRequired": "このコンピュータをロック解除してフォルダを確認する。",
   "filebrowser.host.unavailable": "このコンピュータのフォルダーはここでは開けられません。",
   "filebrowser.path.unsupported": "「ファイル」ではこのアドレスを開けません。フォルダーのパスを入力してください。",
+  "filebrowser.mount.error.mount_offline": "マウントしたフォルダーに接続できません",
+  "filebrowser.mount.offlineBody": "これらのファイルは別の場所に保管されていますが、現在そこに接続できません。接続が戻ると、ここに再び表示されます。",
   "filebrowser.host.unlock": "ロック解除",
   "filebrowser.host.unlockHint": "このコンピュータ上のすべてのフォルダを確認するには、パスワードを確認してください。",
   "filebrowser.host.unlockReason": "このコンピュータのすべてのフォルダを表示します。",

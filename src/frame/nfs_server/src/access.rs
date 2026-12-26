@@ -449,7 +449,7 @@ impl AppState {
         let (root, rel) = match self.acl_target(actor, at, a.r#ref.as_ref()) {
             Ok(t) => t,
             // Orphaned records (target removed outside the protocol) can still be cleared.
-            Err(e) if e.code == ErrorCode::NotFound && clearing => {
+            Err(e) if matches!(e.code, ErrorCode::NotFound | ErrorCode::Unavailable) && clearing => {
                 let path = at.and_then(|l| Self::locator_dfs_path(l).ok().flatten()).ok_or(e.clone())?;
                 let rel_all = normalize_rel(&path)?;
                 let (root, rel) = rel_all.split_once('/').unwrap_or((&rel_all, ""));

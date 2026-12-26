@@ -2611,6 +2611,8 @@
   "filebrowser.host.sudoRequired": "이 컴퓨터의 폴더를 확인하려면 잠금을 해제하세요.",
   "filebrowser.host.unavailable": "이 컴퓨터의 폴더를 여기서 열 수 없습니다",
   "filebrowser.path.unsupported": "파일 앱에서는 이 주소를 열 수 없습니다. 폴더 경로를 입력하세요.",
+  "filebrowser.mount.error.mount_offline": "마운트한 폴더가 연결되어 있지 않습니다",
+  "filebrowser.mount.offlineBody": "이 파일은 다른 곳에 저장되어 있으며, 지금은 그곳에 연결할 수 없습니다. 연결이 복구되면 여기에 다시 표시됩니다.",
   "filebrowser.host.unlock": "잠금 해제",
   "filebrowser.host.unlockHint": "이 컴퓨터의 모든 폴더를 확인하기 위해 비밀번호를 입력하세요.",
   "filebrowser.host.unlockReason": "이 컴퓨터의 모든 폴더 보기",

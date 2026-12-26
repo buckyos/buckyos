@@ -709,6 +709,9 @@ Zone owner 用 BuckyOS sudo 解锁后可以浏览、读写运行该节点的这�
   `{id, path, target, scheme, state: "online", username?, created_by, created_at}`；没连上（共享不可达、目标目录不在）
   是 `kind: "symlink"`，`flags` 为 `["mount", "offline"]`，`attrs.mount.state` 为 `"offline"`，可带最近一次失败的
   `error`。密码从不返回。挂载里面的文件和文件夹是普通节点。
+- 没连上时，`stat` 挂载本身仍然成功（见上一条）；列它、往里写，以及访问它里面的任何路径或 ref，都返回 `UNAVAILABLE`
+  （503，`reason: "mount_offline"`），不说“不存在”，也不把里面的锚点标成失效。引用了里面文件的条目带
+  `target_state: "offline"`。恢复后原来的路径和 ref 照常可用，不用重新挂载。
 
 ### 15.2 谁能做什么
 

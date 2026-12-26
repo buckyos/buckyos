@@ -225,16 +225,9 @@ impl AppState {
                     canonical,
                 ))
             }
-            Err(e) if e.code == ErrorCode::Stale => Ok((
-                json!({
-                    "ref": WireRef::live(format!("n_{}", id), 0),
-                    "kind": Value::Null,
-                    "attrs": {},
-                    "target_state": "stale",
-                }),
-                format!("n_{}", id),
-                None,
-            )),
+            Err(e) if matches!(e.code, ErrorCode::Stale | ErrorCode::Unavailable) => {
+                Ok((Self::broken_target(id, &e), format!("n_{}", id), None))
+            }
             Err(e) => Err(e),
         }
     }

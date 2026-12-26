@@ -101,6 +101,7 @@ class MockDfsFolderReader implements FolderReader {
 
   async list(query: ListQuery): Promise<FileItemPage> {
     await mockDelay()
+    if (mockEntryByPath(this.path)?.mount?.state === 'offline') throw Object.assign(new Error('the mounted folder is not connected'), { details: { reason: 'mount_offline' } })
     const entries = mockEntriesAtPath(this.path)
     if (!entries) throw new Error('This folder no longer exists')
     const sorted = sortEntriesForQuery(entries, query.sortKey, query.sortDir, query.foldersFirst)

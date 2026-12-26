@@ -2611,6 +2611,8 @@
   "filebrowser.host.sudoRequired": "Entsperren dieses Computergerät, um seine Ordner anzusehen",
   "filebrowser.host.unavailable": "Die Ordner dieses Computers können hier nicht geöffnet werden",
   "filebrowser.path.unsupported": "Dateien kann diese Adresse nicht öffnen. Geben Sie den Pfad eines Ordners ein.",
+  "filebrowser.mount.error.mount_offline": "Der eingebundene Ordner ist nicht verbunden",
+  "filebrowser.mount.offlineBody": "Diese Dateien liegen an einem anderen Ort, der gerade nicht erreichbar ist. Sobald die Verbindung zurück ist, erscheinen sie wieder hier.",
   "filebrowser.host.unlock": "Entsperren",
   "filebrowser.host.unlockHint": "Bestätigen Sie Ihr Passwort, um alle Ordner auf diesem Computer zu sehen",
   "filebrowser.host.unlockReason": "Alle Ordner auf diesem Computer anzeigen.",

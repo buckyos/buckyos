@@ -105,7 +105,7 @@ impl Client {
 
     async fn call(&self, method: &str, mut body: Value) -> Value {
         body["session"] = json!(self.session);
-        if matches!(method, "mkdir" | "move" | "delete" | "open_write" | "commit_file" | "set_acl") {
+        if matches!(method, "mkdir" | "move" | "delete" | "open_write" | "commit_file" | "set_acl" | "bind_ref") {
             body["seq"] = json!(self.seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
         }
         self.post(method, body).await
@@ -375,18 +375,48 @@ async fn a_target_that_went_away_shows_as_offline() {
     let s = start().await;
     let owner = s.client("owner", true).await;
     assert_eq!(owner.add("/home/owner", "photo", &s.photos()).await["ok"], true);
+    let root_ref = owner.ok("stat", json!({"at": {"path": "/home/owner/photo"}})).await["ref"].clone();
+    let dir_ref = owner.ok("stat", json!({"at": {"path": "/home/owner/photo/2024"}})).await["ref"].clone();
+    // A reference elsewhere to a file inside the mount.
+    let file_ref = owner.ok("stat", json!({"at": {"path": "/home/owner/photo/readme.txt"}})).await["ref"].clone();
+    let home_ref = owner.ok("stat", json!({"at": {"path": "/home/owner"}})).await["ref"].clone();
+    owner.ok("bind_ref", json!({"args": {"parent_ref": home_ref, "name": "readme", "target_ref": file_ref}})).await;
+    let anchored = entry(&owner.list("/home/owner").await, "readme")["target"]["ref"].clone();
     std::fs::rename(s.disk.join("photos"), s.disk.join("elsewhere")).unwrap();
 
     let photo = entry(&owner.list("/home/owner").await, "photo").clone();
     assert_eq!(photo["target"]["kind"], "symlink");
     assert_eq!(flags(&photo["target"]), vec!["mount", "offline"]);
     assert_eq!(owner.mounts().await[0]["state"], "offline");
-    assert_eq!(owner.err("list", json!({"at": {"path": "/home/owner/photo"}})).await["code"], "NOT_A_CONTAINER");
+    let info = owner.ok("stat", json!({"at": {"path": "/home/owner/photo"}, "want": ["base"]})).await;
+    assert_eq!((&info["flags"], &info["attrs"]["mount"]["state"]), (&json!(["mount", "offline"]), &json!("offline")));
+    let offline = owner.err("list", json!({"at": {"path": "/home/owner/photo"}})).await;
+    assert_eq!((offline["code"].as_str(), offline["reason"].as_str()), (Some("UNAVAILABLE"), Some("mount_offline")));
+    // The same for what is inside, however it is named: out of reach is not deleted.
+    for (method, at) in [
+        ("stat", json!({"path": "/home/owner/photo/readme.txt"})),
+        ("list", json!({"path": "/home/owner/photo/2024"})),
+        ("list", json!({"ref": root_ref})),
+        ("list", json!({"ref": dir_ref})),
+        ("stat", json!({"ref": anchored})),
+    ] {
+        assert_eq!(owner.err(method, json!({"at": at})).await["reason"], "mount_offline", "{method} {at}");
+    }
+    assert_eq!(owner.err("mkdir", json!({"at": {"path": "/home/owner/photo"}, "args": {"name": "new"}})).await["reason"], "mount_offline");
+    assert_eq!(owner.err("mkdir", json!({"at": {"path": "/home/owner/photo/new"}})).await["reason"], "mount_offline");
+    let members = owner.list("/home/owner").await;
+    assert_eq!(entry(&members, "readme")["target"]["target_state"], "offline");
 
-    // Back again: nothing to repair.
+    // Back again: nothing to repair, and the refs handed out before still lead there.
     std::fs::rename(s.disk.join("elsewhere"), s.disk.join("photos")).unwrap();
     assert_eq!(owner.mounts().await[0]["state"], "online");
     assert_eq!(names(&owner.list("/home/owner/photo").await), vec!["2024", "readme.txt"]);
+    assert_eq!(names(&owner.ok("list", json!({"at": {"ref": root_ref}})).await), vec!["2024", "readme.txt"]);
+    assert_eq!(names(&owner.ok("list", json!({"at": {"ref": dir_ref}})).await), vec!["a.jpg"]);
+    assert_eq!(owner.ok("stat", json!({"at": {"ref": anchored}, "want": ["base"]})).await["size"], 13);
+    assert_eq!(entry(&owner.list("/home/owner").await, "readme")["target"]["kind"], "file");
+    // A file that is really missing from a connected mount still is.
+    assert_eq!(owner.err("stat", json!({"at": {"path": "/home/owner/photo/nope"}})).await["code"], "NOT_FOUND");
 
     // A link removed behind the service's back: the next maintenance pass forgets the mount.
     std::fs::remove_file(s.home.join("owner/photo")).unwrap();

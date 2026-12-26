@@ -471,7 +471,7 @@ impl AppState {
                 }
                 None => {
                     let cfg = self.config.root(&h.r).ok_or_else(|| stale(format!("export root '{}' no longer exists", h.r)))?;
-                    let meta = lstat(&join_root(&cfg.path, &h.p)).map_err(|e| if e.code == ErrorCode::NotFound { stale("the archive is gone") } else { e })?;
+                    let meta = self.dfs_meta(&h.r, &h.p, &join_root(&cfg.path, &h.p)).map_err(|e| if e.code == ErrorCode::NotFound { stale("the archive is gone") } else { e })?;
                     if meta.kind != "file" || meta.id.ino != h.i || meta.id.dev != h.d || h.b.is_some_and(|b| Some(b) != meta.birth) || meta.size != h.s || meta.mtime_ns != h.m {
                         return Err(stale("the archive changed; open it again"));
                     }

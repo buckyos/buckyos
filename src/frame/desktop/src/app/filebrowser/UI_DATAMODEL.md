@@ -1204,7 +1204,7 @@ backend registry (`MountSource`: `list / add / remove / reconnect / discover / b
 | Wire field / source | UI projection | Rule |
 |---|---|---|
 | `list.target.attrs.mount` (`{id, target, state, error?}`) | `FileEntry.mount: FileMount` | Present on the mount's own folder only; never carries a password |
-| `list.target.kind = "symlink"` with `attrs.mount` | `FileEntry.kind = 'folder'`, `mount.state = 'offline'` | An unconnected mount stays the folder the user made; opening it reports the listing error |
+| `list.target.kind = "symlink"` with `attrs.mount` | `FileEntry.kind = 'folder'`, `mount.state = 'offline'` | An unconnected mount stays the folder the user made; opening it, or a folder inside it, shows "not connected" with a retry (error `reason: "mount_offline"`), never an empty folder |
 | `list.target.attrs.flags` contains `mount` (tree listing) | `TreeFolder.mount` | Unconnected mounts are not folders of the tree |
 | `mount.list.schemes` | `MountSchemes` | `file.sudo` = the owner still has to confirm the BuckyOS sudo password; `smb.listShares = false` = the share name is typed |
 | Error `reason` (`smb_auth`, `smb_host`, `smb_share`, `smb_unavailable`, `mount_*`, `link_privilege`) | `UiError` with `messageKey = filebrowser.mount.error.<reason>` and `details.reason` | The wizard branches on `details.reason`: `smb_auth` opens the account fields, `mount_name` marks the name field |

@@ -2586,6 +2586,8 @@
   "filebrowser.host.sudoRequired": "解鎖這臺電腦後才能檢視它的目錄",
   "filebrowser.host.unavailable": "這裡無法開啟電腦上的目錄",
   "filebrowser.path.unsupported": "「檔案」無法開啟這個位址，請輸入目錄的路徑。",
+  "filebrowser.mount.error.mount_offline": "外部目錄未連線",
+  "filebrowser.mount.offlineBody": "這些檔案存放在別處，現在無法連線到那裡。恢復連線後就能在這裡看到。",
   "filebrowser.host.unlock": "解鎖",
   "filebrowser.host.unlockHint": "確認密碼後可檢視這臺電腦上的全部目錄",
   "filebrowser.host.unlockReason": "檢視這臺電腦上的全部目錄。",

@@ -2611,6 +2611,8 @@
   "filebrowser.host.sudoRequired": "Déverrouiller cet ordinateur pour voir ses dossiers",
   "filebrowser.host.unavailable": "Les dossiers de cet ordinateur ne peuvent être ouverts ici",
   "filebrowser.path.unsupported": "Fichiers ne peut pas ouvrir cette adresse. Saisissez le chemin d'un dossier.",
+  "filebrowser.mount.error.mount_offline": "Le dossier monté n'est pas connecté",
+  "filebrowser.mount.offlineBody": "Ces fichiers sont stockés à un autre endroit, injoignable pour le moment. Ils réapparaîtront ici dès le retour de la connexion.",
   "filebrowser.host.unlock": "Déverrouiller",
   "filebrowser.host.unlockHint": "Confirmez votre mot de passe pour voir tous les dossiers sur cet ordinateur",
   "filebrowser.host.unlockReason": "Voir toutes les dossiers de cet ordinateur.",

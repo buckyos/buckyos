@@ -687,9 +687,9 @@ export class NfsBrowserClient {
       } catch (e) {
         if (
           e instanceof NfspError &&
-          (e.code === 'NOT_FOUND' || e.code === 'STALE' || e.code === 'NOT_A_CONTAINER')
+          (e.code === 'NOT_FOUND' || e.code === 'STALE' || e.code === 'NOT_A_CONTAINER' || e.details.reason === 'mount_offline')
         ) {
-          // 目标已消失:删掉陈旧条目并通知(下一次读会把错误交给调用方)。
+          // 目标已消失,或所在的挂载断开:删掉陈旧条目并通知(下一次读会把错误交给调用方)。
           await this.safe(() => this.store.delete(key))
           this.fire(null)
         }

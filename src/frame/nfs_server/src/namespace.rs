@@ -266,9 +266,10 @@ impl AppState {
     }
 
     /// lstat of a DFS path. A mount's link reads as the folder it leads to while
-    /// that folder can be entered; an unconnected mount stays a link.
+    /// that folder can be entered; an unconnected mount stays a link, and what is
+    /// inside it reads as `mount_offline`, not as missing.
     pub fn dfs_meta(&self, root_id: &str, rel: &str, full: &std::path::Path) -> NfsResult<NodeMeta> {
-        let own = lstat(full)?;
+        let own = lstat(full).map_err(|e| self.mount_offline(root_id, rel).unwrap_or(e))?;
         if own.kind == "symlink" {
             if let Some(record) = self.mounts.get(root_id, rel) {
                 if self.mount_online(&record) {
@@ -354,6 +355,12 @@ impl AppState {
         })?;
         let id = if cfg!(windows) && h.i != 0 { self.handle_id(&h.r, &h.p) } else { Some(meta.id) };
         if id.is_none_or(|id| h.i != id.ino || h.d != id.dev) || h.b.is_some_and(|birth| Some(birth) != meta.birth) {
+            // The handle of a connected mount is the folder it leads to, which is back once the mount is.
+            if meta.kind == "symlink" {
+                if let Some(e) = self.mount_offline(&h.r, &h.p) {
+                    return Err(e);
+                }
+            }
             return Err(stale(format!(
                 "native id changed at '{}'; re-resolve from a trusted locator",
                 h.p
@@ -446,7 +453,9 @@ impl AppState {
             }
             Err(e) => return Err(e),
         };
-        if meta.id.ino != a.ino {
+        if meta.kind == "symlink" && self.mounts.contains(&a.root_id, &a.path) {
+            // An unconnected mount reads as its link; the anchor keeps the folder it leads to.
+        } else if meta.id.ino != a.ino {
             // Same path, new native id: the file was overwritten in place.
             self.db.anchor_rebind(
                 ent.node_id,
@@ -806,14 +815,19 @@ impl AppState {
         self.db.content_hash_get(&format!("{root}/{rel}"), meta.size, meta.mtime_ns)
     }
 
+    fn not_a_container(&self, node: &Node, message: String) -> NfsError {
+        match node {
+            Node::Native { root, rel, meta, .. } if meta.kind == "symlink" => self.mount_offline(root, rel),
+            _ => None,
+        }
+        .unwrap_or_else(|| NfsError::new(ErrorCode::NotAContainer, message))
+    }
+
     // ---------- unified list ----------
 
     pub fn list_node(&self, actor: &Actor, node: &Node, args: &ListArgs, want: &WantMask) -> NfsResult<Value> {
         if !node.is_container() {
-            return Err(NfsError::new(
-                ErrorCode::NotAContainer,
-                format!("{} nodes cannot be listed", node.kind()),
-            ));
+            return Err(self.not_a_container(node, format!("{} nodes cannot be listed", node.kind())));
         }
         let limit = args.limit.unwrap_or(200).clamp(1, self.config.max_list);
         let container_key = node.container_key().unwrap();
@@ -1176,6 +1190,16 @@ impl AppState {
         })
     }
 
+    /// A reference target that cannot be read: gone (`stale`), or inside a mount that is not connected (`offline`).
+    pub fn broken_target(id: i64, error: &NfsError) -> Value {
+        json!({
+            "ref": WireRef::live(format!("n_{}", id), 0),
+            "kind": Value::Null,
+            "attrs": {},
+            "target_state": if error.code == ErrorCode::Unavailable { "offline" } else { "stale" },
+        })
+    }
+
     /// target JSON for a virtual binding row (live target may be stale).
     pub fn binding_target_json(&self, actor: &Actor, b: &BindingRow, want: &WantMask) -> NfsResult<Value> {
         if b.target_type == "object" {
@@ -1203,12 +1227,7 @@ impl AppState {
                 }
                 Ok(v)
             }
-            Err(e) if e.code == ErrorCode::Stale => Ok(json!({
-                "ref": WireRef::live(format!("n_{}", id), 0),
-                "kind": Value::Null,
-                "attrs": {},
-                "target_state": "stale",
-            })),
+            Err(e) if matches!(e.code, ErrorCode::Stale | ErrorCode::Unavailable) => Ok(Self::broken_target(id, &e)),
             Err(e) => Err(e),
         }
     }
@@ -1285,10 +1304,7 @@ impl AppState {
             }
             Node::Projection(p) => Ok(Node::Projection(Box::new(self.projection_child(p, name)?))),
             Node::Archive(a) => self.archive_walk(a, name),
-            _ => Err(NfsError::new(
-                ErrorCode::NotAContainer,
-                format!("cannot walk into {}", node.kind()),
-            )),
+            _ => Err(self.not_a_container(node, format!("cannot walk into {}", node.kind()))),
         }
     }
 

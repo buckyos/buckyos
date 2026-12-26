@@ -138,6 +138,7 @@ v1 用**扫描循环 + 访问时校验**替代平台 watcher(inotify/USN/FSEvent
 | `SUDO_REQUIRED` | 403 | Zone owner 访问 host realm（本机目录）或挂载 / 浏览本设备的 `file://` 目录，但请求不在有效的 BuckyOS sudo 会话里 |
 | `PASSWORD_REQUIRED` | 403 | 压缩包成员已加密，当前用户还没有对这个包验证过的密码 |
 | `PASSWORD_INVALID` | 403 | `archive.unlock` 提交的密码没通过校验 |
+| `UNAVAILABLE` | 503 | 内容暂时够不着，不是被删除：路径是没连上的挂载，或在它里面，带 `reason: "mount_offline"`；客户端稍后重试同一个定位符 |
 | `ARCHIVE_CORRUPT` | 422 | 中央目录解析失败、成员数据损坏，或解压结果与声明不符；分不清密码错还是数据坏时带 `reason: "decrypt_or_integrity"` |
 
 ## 已知边界(接受并记录)

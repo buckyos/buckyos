@@ -373,6 +373,25 @@ impl AppState {
         self.mount_link(record).is_some_and(|link| self.mounts.online(record, &link))
     }
 
+    /// The error for a path that is, or lies inside, a mount that is not connected: its content is out of
+    /// reach, not deleted. The message names no path, a ref can be tried by someone who may not see it.
+    pub(crate) fn mount_offline(&self, root: &str, rel: &str) -> Option<NfsError> {
+        let record = self.mounts.covering(root, rel)?;
+        let link = self.mount_link(&record)?;
+        // A link removed behind the service's back is a mount that is gone, not one that is offline.
+        if !std::fs::symlink_metadata(&link).is_ok_and(|m| m.file_type().is_symlink()) {
+            return None;
+        }
+        if self.mounts.online(&record, &link) {
+            // For a share this is the last probe's answer; it may have gone away since.
+            if std::fs::metadata(&link).is_ok_and(|m| m.is_dir()) {
+                return None;
+            }
+            self.mounts.set_online(&record.id, false);
+        }
+        Some(NfsError::new(ErrorCode::Unavailable, "the mounted folder is not connected").with("reason", json!("mount_offline")))
+    }
+
     pub(crate) fn mount_json(&self, record: &MountRecord) -> Value {
         let online = self.mount_online(record);
         let mut out = json!({

@@ -47,7 +47,7 @@ impl AppState {
                 self.require(actor, &node, min, "write")?;
                 Ok(node)
             }
-            Node::Native { .. } => Err(invalid("parent is not a directory")),
+            Node::Native { root, rel, .. } => Err(self.mount_offline(root, rel).unwrap_or_else(|| invalid("parent is not a directory"))),
             _ => Err(invalid("parent must be a native directory")),
         }
     }
@@ -255,10 +255,9 @@ impl AppState {
                 match self.dir_at(&root_id, &next, &p) {
                     Some(true) => {}
                     Some(false) => {
-                        return Err(NfsError::new(
-                            ErrorCode::NamespaceConflict,
-                            format!("a non-directory exists at '{}'", next),
-                        ))
+                        return Err(self.mount_offline(&root_id, &next).unwrap_or_else(|| {
+                            NfsError::new(ErrorCode::NamespaceConflict, format!("a non-directory exists at '{}'", next))
+                        }))
                     }
                     None => {
                         if self.acls.level(actor, &root_id, &cur) < Level::Write {

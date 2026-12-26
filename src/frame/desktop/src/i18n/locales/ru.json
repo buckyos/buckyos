@@ -2611,6 +2611,8 @@
   "filebrowser.host.sudoRequired": "Разблокировать компьютер для просмотра его папок",
   "filebrowser.host.unavailable": "Папки этого компьютера не могут быть открыты здесь.",
   "filebrowser.path.unsupported": "Приложение «Файлы» не может открыть этот адрес. Введите путь к папке.",
+  "filebrowser.mount.error.mount_offline": "Подключённая папка недоступна",
+  "filebrowser.mount.offlineBody": "Эти файлы хранятся в другом месте, и сейчас оно недоступно. Когда связь восстановится, они снова появятся здесь.",
   "filebrowser.host.unlock": "Разблокировать",
   "filebrowser.host.unlockHint": "Подтвердите пароль, чтобы увидеть все папки на этом компьютере",
   "filebrowser.host.unlockReason": "Просмотр всех папок на этом компьютере.",

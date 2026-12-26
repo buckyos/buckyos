@@ -12,6 +12,7 @@ import {
   Lock,
   LockOpen,
   MoreVertical,
+  Unplug,
   Upload,
 } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -25,6 +26,7 @@ import { FileThumb } from '../../components/preview/FileThumb'
 import type { ContentRef } from '../../components/preview/types'
 import { ICON_GRID, useIconSize } from './data/iconSize'
 import { isSudoRequired } from './data/hostRealm'
+import { mountErrorReason } from './data/mounts'
 import type { ViewMode, SortKey, SortDir } from './types'
 import '../../components/preview/files.css'
 import './filebrowser.css'
@@ -335,6 +337,17 @@ export function MainContent({
           className="files-btn files-btn-primary files-btn-lg mt-2"
         >
           <LockOpen size={16} /> {t('archive.password.enter', 'Enter password')}
+        </button>
+      </div>
+    )
+  } else if (list.status === 'error' && mountErrorReason(list.error) === 'mount_offline') {
+    body = (
+      <div className="flex h-full w-full flex-col items-center justify-center gap-2 p-10 text-center text-[color:var(--cp-muted)]" data-testid="filebrowser-mount-offline">
+        <Unplug size={32} strokeWidth={1.5} />
+        <p className="mt-2 text-[16px] font-medium text-[color:var(--cp-text)]">{t('filebrowser.mount.error.mount_offline', 'The mounted folder is not connected')}</p>
+        <p className="max-w-sm text-[14px] leading-6">{t('filebrowser.mount.offlineBody', 'These files are stored somewhere else, and that place cannot be reached right now. They are here again once it is connected.')}</p>
+        <button type="button" onClick={() => list.reload()} className="files-btn mt-2">
+          {t('filebrowser.retry', 'Retry')}
         </button>
       </div>
     )
