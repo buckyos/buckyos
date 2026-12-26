@@ -54,6 +54,9 @@ const PACKAGE_ROOT_ENVS: [&str; 2] = ["BUCKYOS_PKG_DIR", "BUCKYOS_PKG_SOURCE_DIR
 const SKILLS_PACKAGE_ENV: &str = "BUCKYOS_AGENT_SKILLS_PKG_DIR";
 const AGENT_BINDING_POLL: Duration = Duration::from_secs(5);
 const AGENT_BINDING_LOG_EVERY: u32 = 12;
+const AUTHORIZATION_POLL: Duration = Duration::from_secs(5);
+/// No one ends a process that leaves on its own but hangs on the way out.
+const AUTHORIZATION_LOST_SHUTDOWN: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Default)]
 struct Args {
@@ -436,17 +439,55 @@ async fn dev_env(args: &Args) -> Result<LoaderEnv> {
 
 async fn run() -> Result<()> {
     let args = parse_args(std::env::args().skip(1))?;
-    let env = if args.dev {
-        dev_env(&args).await?
-    } else {
-        zone_env(&args).await?
+    let start = async {
+        let env = if args.dev {
+            dev_env(&args).await?
+        } else {
+            zone_env(&args).await?
+        };
+        anyhow::Ok(Loader::start(env).await?)
     };
-    let loader = Loader::start(env).await?;
-    wait_exit_signal().await?;
+    let loader = tokio::select! {
+        loader = start => loader?,
+        lost = authorization_lost() => return Err(lost),
+    };
+    let lost = tokio::select! {
+        signal = wait_exit_signal() => {
+            signal?;
+            None
+        }
+        lost = authorization_lost() => Some(lost),
+    };
     // Leaving ends the hosting only; no session is stopped.
     log::info!("opendan: leaving, waiting for the serving loops");
-    loader.shutdown().await;
-    Ok(())
+    let Some(lost) = lost else {
+        loader.shutdown().await;
+        return Ok(());
+    };
+    if tokio::time::timeout(AUTHORIZATION_LOST_SHUTDOWN, loader.shutdown()).await.is_err() {
+        log::warn!("opendan: the serving loops did not end in time");
+    }
+    Err(lost)
+}
+
+/// Resolves once Verify Hub has refused this process's session for good. Only a new
+/// LoginAssertion helps then, and node-daemon signs one, after checking the
+/// authorization again, when it starts the app: so the process ends instead of
+/// staying up unable to read or answer a message.
+async fn authorization_lost() -> anyhow::Error {
+    loop {
+        // None yet while logging in, never one in `--dev`.
+        if let Ok(runtime) = get_buckyos_api_runtime() {
+            let status = runtime.get_authentication_status().await;
+            if status.is_terminal() {
+                return anyhow!(
+                    "the session of this app ended, node-daemon has to start it again: {}",
+                    status.last_error.unwrap_or_default()
+                );
+            }
+        }
+        tokio::time::sleep(AUTHORIZATION_POLL).await;
+    }
 }
 
 #[cfg(unix)]
@@ -600,5 +641,29 @@ mod tests {
         // The command line node-daemon and service_debug use.
         let a = parse(&["--app-id", "jarvis", "--agent-bin", "/pkg", "--service-port", "10016"]).unwrap();
         assert_eq!((a.appid.as_deref(), a.port), (Some("jarvis"), Some(10016)));
+    }
+
+    #[tokio::test]
+    async fn the_process_ends_when_its_authorization_is_lost_and_not_before() {
+        let waits = |ms| tokio::time::timeout(Duration::from_millis(ms), authorization_lost());
+        assert!(waits(50).await.is_err(), "no runtime, as in --dev");
+
+        let runtime = buckyos_api::BuckyOSRuntime::new(
+            "jarvis",
+            Some("alice".into()),
+            BuckyOSRuntimeType::AppService,
+        );
+        runtime.set_all_background_tasks_enabled(false).await;
+        // Ran out, and there is no refresh token to renew it with.
+        *runtime.session_token.write().await =
+            serde_json::json!({ "iss": "verify-hub", "sub": "alice", "appid": "jarvis", "exp": 1 })
+                .to_string();
+        set_buckyos_api_runtime(runtime).unwrap();
+        assert!(waits(50).await.is_err(), "not refused yet");
+
+        let runtime = get_buckyos_api_runtime().unwrap();
+        assert!(runtime.renew_token_from_verify_hub().await.is_err());
+        let lost = waits(1000).await.unwrap().to_string();
+        assert!(lost.contains("refresh token is missing"), "{lost}");
     }
 }

@@ -84,7 +84,9 @@ Verify Hub 的 `login_by_jwt` 会验证断言的签名、过期时间、`sub`、
 
 同一个 `BuckyOSRuntime` 的后台 keep-alive、Session bind 和工具执行共用一个续期互斥。等待者拿到锁后重新读取凭据并检查过期时间；其他调用已完成续期时直接复用结果。锁覆盖刷新 RPC 和 token pair 提交，写入顺序固定为 session、refresh，两把写锁都取得后才更新任一值。直接登录提交也走同一个入口；初始化只在 runtime 发布前写入。
 
-刷新请求超时后可能已经在服务端完成轮换。runtime 在有界时间内用原 refresh 重试，利用服务端 35 秒宽限期取回同一对凭据；不会因此生成新的 LoginAssertion。取消或失败不会留下半对凭据或永久占锁。无法确认轮换结果时保存单调时钟的恢复窗口（30 秒），窗口结束后停止重放旧 refresh，并要求宿主处理，避免超出宽限期触发重用撤销。终止认证错误会被缓存，后续调用返回同一诊断，不再反复提交已失效的 refresh。
+刷新请求超时后可能已经在服务端完成轮换。runtime 用原 refresh 重试，利用服务端 35 秒宽限期取回同一对凭据；不会因此生成新的 LoginAssertion。取消或失败不会留下半对凭据或永久占锁。无法确认轮换结果时保存单调时钟的恢复窗口（30 秒）。窗口结束后，本节点自己的服务停止出示旧 refresh，改用设备私钥登录（见下）；App 没有私钥，继续按退避（5 秒到 60 秒）出示旧 refresh，直到换到新凭据或被明确拒绝：服务端没有轮换过就能续上；轮换过则会以 `refresh_token_reused` 撤销这条 family，而接替的那对凭据 App 本来就没收到，不会因此多丢什么。终止认证错误会被缓存，后续调用返回同一诊断，不再反复提交已失效的 refresh。
+
+续期因超时或连不上而失败、手里的 session 还剩 30 秒以上时，状态仍是 `ready`，只推迟下一次尝试。`renew_token_ahead`（把 token 借给子进程前要求至少剩多少秒）同样如此：退避期内直接借出当前 token，不让每条命令都再等一轮超时。
 
 连接没有建立（`is_connect`）说明请求没有到达服务端，不算“结果未知”；网关代答的 502 / 503 / 504 按暂时错误退避重试。
 
@@ -99,7 +101,7 @@ Verify Hub 的 `login_by_jwt` 会验证断言的签名、过期时间、`sub`、
 | `reauthorization_required` | 凭据或授权明确失效；停止自动刷新，由用户/宿主处理当前授权 |
 | `unavailable` | 无法自动恢复的认证错误；保留原因并由宿主诊断 |
 
-verify-hub 沿用 `access_denied` / `AccessDenial`：`credential_state` 的 detail 为 `refresh_token_invalid`、`refresh_token_expired`、`refresh_token_reused` 或 `refresh_session_invalidated`；账号停用、实例不存在/禁用分别保留 `account_state`、`entry_unavailable` 的拒绝语义。启动断言的重放、过期或非法签名分别使用 `login_assertion_used`、`login_assertion_expired`、`login_assertion_invalid`，也停止自动重试。system-config 读取故障保持暂时错误，不能误判成账号拒绝。客户端按结构化字段判断，不匹配日志文本。缺失的 family 无法区分过期、删除和显式撤销，因此 App 都要求宿主确认，不自动重登；本节点的服务改为重新登录，由 verify-hub 按设备重新核验。
+verify-hub 沿用 `access_denied` / `AccessDenial`：`credential_state` 的 detail 为 `refresh_token_invalid`、`refresh_token_expired`、`refresh_token_reused` 或 `refresh_session_invalidated`；账号停用、实例不存在/禁用分别保留 `account_state`、`entry_unavailable` 的拒绝语义。启动断言的重放、过期或非法签名分别使用 `login_assertion_used`、`login_assertion_expired`、`login_assertion_invalid`，也停止自动重试。system-config 读取故障保持暂时错误，不能误判成账号拒绝。客户端按结构化字段判断，不匹配日志文本。缺失的 family 无法区分过期、删除和显式撤销，因此 App 自己不重登，都由宿主（node-daemon）重新核验授权后再启动；本节点的服务改为重新登录，由 verify-hub 按设备重新核验。
 
 消息桥接每次业务调用与新工具启动都从共享 runtime 获取当前 token；缓存的 system-config client 在取用时更新凭据。调用方自行保存的 session token 字符串仍是快照，长时间运行的外部工具需重新建立调用。`RenewToken recovered` 只表示实际凭据交换恢复，未到续期时间的空操作不算恢复。
 
@@ -275,9 +277,11 @@ refresh token 的 `aud` 是 `verify-hub`，只能发给 verify-hub。业务请�
 
 AppService 容器不持有设备私钥；旧 `BUCKYOS_APP_TOKEN` 是短期且一次性的 LoginAssertion。终止认证错误应通过 OpenDAN 的 `loader.status.authentication` 诊断，并结合 `errors` 中的运行错误，结合 `session.read` 的 `last_error`、输入 ACK 游标及 outbox 检查消息状态。认证失败时业务调用和 Session bind 返回错误，输入保持待处理；恢复后复用持久化输入与 outbox 的幂等标识。容器 `Up`、宿主报告 `Healthy` 或进程存活都不足以证明认证或消息处理正常，远端服务状态还可能因无权上报而停留在旧值。
 
-由获授权用户通过现有控制面板 App 重启操作，或 `buckyos app restart <完整 AppInstanceId> --strategy recreate` 发起恢复。先用 `buckyos command describe app restart` 核对已安装 CLI。node-daemon 在签发前重新读取 owner、当前 AppServiceSpec 和 Agent binding，检查账号、实例、部署及节点身份；verify-hub 在交换和续期时也检查当前账号和实例授权。通过检查后沿现有实例重建路径签发新 LoginAssertion，owner、AppId、AppInstanceId 和 AuthTarget 保持不变，复用 AgentRootFS 和消息数据。账号停用、实例删除、Agent 禁用或授权拒绝必须先通过对应管理入口处理，不能靠后台重登绕过。
+OpenDAN 发现自己的认证已终止（`reauthorization_required` / `unavailable`）时，结束托管并以错误码退出。node-daemon 在下一轮把它当作退出的 App 重新启动：容器形态直接重建，原生形态按 5 秒到 300 秒退避。启动前的授权核验和签发与下面的手动重启相同，核验不通过就不会启动，原因记在实例的 `deployment_error` 里。
 
-有一种情况 node-daemon 会自己重建：节点休眠或与 Zone 断开约一周（refresh token 有效期减去一小时的余量）以后再次读到 node config，这时各 App 的 refresh token 都已过期。node-daemon 把目标状态为 Started 的 App 逐个停止再启动一次，签发前同样重新核验授权。上一次读到的时间记在 `run.plist` 的 `updated_at`，node-daemon 重启后仍然有效。
+其他 App 仍由获授权用户通过现有控制面板 App 重启操作，或 `buckyos app restart <完整 AppInstanceId> --strategy recreate` 发起恢复。先用 `buckyos command describe app restart` 核对已安装 CLI。node-daemon 在签发前重新读取 owner、当前 AppServiceSpec 和 Agent binding，检查账号、实例、部署及节点身份；verify-hub 在交换和续期时也检查当前账号和实例授权。通过检查后沿现有实例重建路径签发新 LoginAssertion，owner、AppId、AppInstanceId 和 AuthTarget 保持不变，复用 AgentRootFS 和消息数据。账号停用、实例删除、Agent 禁用或授权拒绝必须先通过对应管理入口处理，不能靠后台重登绕过。
+
+还有一种情况 node-daemon 会自己重建所有 App：节点休眠或与 Zone 断开约一周（refresh token 有效期减去一小时的余量）以后再次读到 node config，这时各 App 的 refresh token 都已过期。node-daemon 把目标状态为 Started 的 App 逐个停止再启动一次，签发前同样重新核验授权。上一次读到的时间记在 `run.plist` 的 `updated_at`，node-daemon 重启后仍然有效。
 
 `docker restart` 复用旧环境，不会产生新的 LoginAssertion；卸载、删除 AgentRootFS、手工推进 ACK 或把消息改为已读也不是恢复方式。重建后应按原消息 ID 验证消费、模型运行、回复投递，并观察后续两轮续期；真实 Zone 的验收与发布是独立部署步骤。
 

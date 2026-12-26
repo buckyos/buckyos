@@ -378,26 +378,125 @@ async fn cancelled_refresh_releases_lock_and_preserves_pair() {
     server.abort();
 }
 
-#[tokio::test]
-async fn cancelled_refresh_outside_grace_never_replays_old_credential() {
-    let _env = RefreshTestEnv::new();
-    let (runtime, mut requests, server) = refresh_test_runtime().await;
-    let runtime = Arc::new(runtime);
-    let first_runtime = runtime.clone();
-    let first = tokio::spawn(async move { first_runtime.renew_token_from_verify_hub().await });
-    let (_, stalled) = next_refresh(&mut requests).await;
-    first.abort();
-    assert!(first.await.unwrap_err().is_cancelled());
+/// The outcome of the last refresh has been unknown for longer than the recovery window.
+fn outlast_recovery_window(runtime: &BuckyOSRuntime) {
     *runtime.pending_refresh.lock().unwrap() =
         Some(Instant::now() - Duration::from_secs(REFRESH_RECOVERY_SECONDS + 1));
-    assert!(runtime.renew_token_from_verify_hub().await.is_err());
+}
+
+#[tokio::test]
+async fn an_app_keeps_asking_after_the_recovery_window_until_it_is_refused() {
+    let _env = RefreshTestEnv::new();
+    let (runtime, mut requests, server) = refresh_test_runtime().await;
+    let old_refresh = runtime.refresh_token.read().await.clone();
+    let runtime = Arc::new(runtime);
+    outlast_recovery_window(&runtime);
+
+    // Verify Hub still does not answer: backed off, not over.
+    let operation = renew(&runtime);
+    for _ in 0..3 {
+        let (request, response) = next_refresh(&mut requests).await;
+        assert_eq!(request["params"]["refresh_token"], old_refresh);
+        response.send(None).unwrap();
+    }
+    assert!(operation.await.unwrap().is_err());
+    let status = runtime.get_authentication_status().await;
+    assert_eq!(status.state, RuntimeAuthState::RetryPending);
+    assert!(status.next_retry_time.is_some());
+
+    // It never rotated the token: the App is back.
+    elapse_backoff(&runtime).await;
+    let operation = renew(&runtime);
+    let (request, response) = next_refresh(&mut requests).await;
+    assert_eq!(request["params"]["refresh_token"], old_refresh);
+    let pair = refresh_test_pair("back", buckyos_get_unix_timestamp() + 20);
+    response
+        .send(Some(serde_json::json!({ "result": pair })))
+        .unwrap();
+    operation.await.unwrap().unwrap();
+    assert_eq!(runtime.get_session_token().await, pair.session_token);
     assert_eq!(
         runtime.get_authentication_status().await.state,
-        RuntimeAuthState::Unavailable
+        RuntimeAuthState::Ready
     );
-    assert!(requests.try_recv().is_err());
+
+    // It did rotate the token and the answer was lost: only a new login helps.
+    outlast_recovery_window(&runtime);
+    let operation = renew(&runtime);
+    let (_, response) = next_refresh(&mut requests).await;
+    response
+        .send(rejected(DenyReason::CredentialState, "refresh_token_reused"))
+        .unwrap();
+    assert!(operation.await.unwrap().is_err());
+    let status = runtime.get_authentication_status().await;
+    assert_eq!(status.state, RuntimeAuthState::ReauthorizationRequired);
+    assert!(status.is_terminal());
     assert!(runtime.renew_token_from_verify_hub().await.is_err());
-    drop(stalled);
+    assert!(requests.try_recv().is_err());
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_service_of_this_node_logs_in_again_after_the_recovery_window() {
+    let _env = RefreshTestEnv::new();
+    let (runtime, _, mut requests, server) =
+        expired_device_runtime(BuckyOSRuntimeType::KernelService).await;
+    let runtime = Arc::new(runtime);
+    outlast_recovery_window(&runtime);
+    let operation = renew(&runtime);
+    let (request, response) = next_login(&mut requests).await;
+    assert_eq!(request["method"], "login_by_jwt", "the old refresh token is not shown again");
+    let pair = token_pair_for(
+        &runtime.get_auth_target().unwrap(),
+        "ood1",
+        "new",
+        buckyos_get_unix_timestamp() + 900,
+    );
+    response
+        .send(Some(serde_json::json!({ "result": pair })))
+        .unwrap();
+    operation.await.unwrap().unwrap();
+    assert_eq!(runtime.get_session_token().await, pair.session_token);
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_token_is_lent_with_what_it_has_left_while_verify_hub_does_not_answer() {
+    let _env = RefreshTestEnv::new();
+    let (mut runtime, mut requests, server) = refresh_test_runtime().await;
+    let now = buckyos_get_unix_timestamp();
+    let current = full_session_pair("current", now + 590);
+    runtime.replace_token_pair(current.clone()).await.unwrap();
+    let runtime = Arc::new(runtime);
+    let lend = || {
+        let runtime = runtime.clone();
+        tokio::spawn(async move { runtime.renew_token_ahead(600).await })
+    };
+
+    let lent = lend();
+    for _ in 0..3 {
+        let (_, response) = next_refresh(&mut requests).await;
+        response.send(None).unwrap();
+    }
+    lent.await.unwrap().unwrap();
+    assert_eq!(
+        runtime.get_authentication_status().await.state,
+        RuntimeAuthState::Ready
+    );
+    assert_eq!(runtime.get_session_token().await, current.session_token);
+    lend().await.unwrap().unwrap();
+    assert!(requests.try_recv().is_err(), "the next command does not wait again");
+
+    elapse_backoff(&runtime).await;
+    let lent = lend();
+    let (request, response) = next_refresh(&mut requests).await;
+    assert_eq!(request["params"]["refresh_token"], current.refresh_token);
+    let renewed = full_session_pair("renewed", now + SESSION_TOKEN_EXPIRE_SECONDS);
+    response
+        .send(Some(serde_json::json!({ "result": renewed })))
+        .unwrap();
+    lent.await.unwrap().unwrap();
+    assert_eq!(runtime.get_session_token().await, renewed.session_token);
     server.abort();
 }
 
@@ -487,6 +586,22 @@ async fn refresh_timeout_has_bounded_retries_and_shared_backoff() {
         1
     );
     drop(pending);
+
+    // The timeouts took longer than the recovery window; Verify Hub answers again.
+    *runtime.session_token.write().await = original;
+    elapse_backoff(&runtime).await;
+    let operation = renew(&runtime);
+    let (_, response) = next_refresh(&mut requests).await;
+    let pair = refresh_test_pair("recovered", buckyos_get_unix_timestamp() + 600);
+    response
+        .send(Some(serde_json::json!({ "result": pair })))
+        .unwrap();
+    operation.await.unwrap().unwrap();
+    assert_eq!(runtime.get_session_token().await, pair.session_token);
+    assert_eq!(
+        runtime.get_authentication_status().await.state,
+        RuntimeAuthState::Ready
+    );
     server.abort();
 }
 
@@ -604,6 +719,9 @@ fn renew(
 
 async fn elapse_backoff(runtime: &BuckyOSRuntime) {
     runtime.authentication.write().await.next_retry_time = None;
+    for status in runtime.background_task_status.write().await.values_mut() {
+        status.next_retry_time = None;
+    }
 }
 
 #[tokio::test]
@@ -852,6 +970,7 @@ async fn a_failed_early_renewal_keeps_the_session_and_only_defers_the_next_try()
     assert_eq!(runtime.get_session_token().await, current.session_token);
     assert!(requests.try_recv().is_err());
 
+    elapse_backoff(&runtime).await;
     let early_runtime = runtime.clone();
     let early = tokio::spawn(async move { early_runtime.renew_token_early().await });
     let (request, response) = next_refresh(&mut requests).await;

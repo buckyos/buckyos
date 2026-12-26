@@ -170,7 +170,9 @@ impl RuntimeAuthStatus {
         ))
     }
 
-    fn is_terminal(&self) -> bool {
+    /// Nothing this process holds renews its session any more: an App has to be started
+    /// again with a new LoginAssertion. A node's own service logs in anew instead.
+    pub fn is_terminal(&self) -> bool {
         matches!(
             self.state,
             RuntimeAuthState::Unavailable | RuntimeAuthState::ReauthorizationRequired
@@ -1175,24 +1177,22 @@ impl BuckyOSRuntime {
     }
 
     /// [`Self::renew_token_from_verify_hub`], also renewing a Verify Hub session
-    /// token with less than `margin_secs` left: a token lent to a child process
+    /// token with less than `ahead_secs` left: a token lent to a child process
     /// has to last for the child's work, which the lender cannot renew for it.
-    pub async fn renew_token_ahead(&self, margin_secs: u64) -> Result<()> {
-        if self.session_lasts(margin_secs).await {
+    /// While Verify Hub does not answer, the session is lent with what it has left.
+    pub async fn renew_token_ahead(&self, ahead_secs: u64) -> Result<()> {
+        if self.session_lasts(ahead_secs).await {
             return Ok(());
         }
-        Box::pin(self.renew_token(margin_secs, margin_secs)).await
+        Box::pin(self.renew_token(ahead_secs)).await
     }
 
     /// The keep-alive renewal, [`early_renewal_margin`] ahead of expiry.
     async fn renew_token_early(&self) -> Result<()> {
         let session_token = self.session_token.read().await.clone();
         let refresh_token = self.refresh_token.read().await.clone();
-        self.renew_token(
-            RENEW_MARGIN_SECS,
-            early_renewal_margin(&session_token, &refresh_token),
-        )
-        .await
+        self.renew_token(early_renewal_margin(&session_token, &refresh_token))
+            .await
     }
 
     /// Whether the current Verify Hub session serves `margin_secs` more as it is.
@@ -1206,17 +1206,18 @@ impl BuckyOSRuntime {
     }
 
     /// Renews when less than `ahead_secs` of the session is left. A retryable failure while
-    /// the session still serves `margin_secs` only defers the next background try.
-    async fn renew_token(&self, margin_secs: u64, ahead_secs: u64) -> Result<()> {
-        RENEWING
-            .scope((), self.renew_token_locked(margin_secs, ahead_secs))
-            .await
+    /// the session still serves [`RENEW_MARGIN_SECS`] only defers the next try.
+    async fn renew_token(&self, ahead_secs: u64) -> Result<()> {
+        RENEWING.scope((), self.renew_token_locked(ahead_secs)).await
     }
 
-    async fn renew_token_locked(&self, margin_secs: u64, ahead_secs: u64) -> Result<()> {
+    async fn renew_token_locked(&self, ahead_secs: u64) -> Result<()> {
         let _renewal = self.token_renewal.lock().await;
         let status = self.get_authentication_status().await;
         let now = buckyos_get_unix_timestamp();
+        if self.renewal_deferred(now).await && self.session_lasts(RENEW_MARGIN_SECS).await {
+            return Ok(());
+        }
         if (status.is_terminal() && !self.logs_in_with_device_key())
             || status
                 .next_retry_time
@@ -1238,7 +1239,7 @@ impl BuckyOSRuntime {
                 let now = buckyos_get_unix_timestamp();
                 let retryable = !matches!(error, RPCErrors::TokenExpired(_))
                     && Self::is_retryable_error(&error);
-                if retryable && self.session_lasts(margin_secs).await {
+                if retryable && self.session_lasts(RENEW_MARGIN_SECS).await {
                     self.record_background_task_failure(
                         RuntimeBackgroundTaskKind::RenewToken,
                         now,
@@ -1292,6 +1293,16 @@ impl BuckyOSRuntime {
                 Err(error)
             }
         }
+    }
+
+    /// Whether the last renewal failed and the next one is not due yet.
+    async fn renewal_deferred(&self, now: u64) -> bool {
+        self.background_task_status
+            .read()
+            .await
+            .get(&RuntimeBackgroundTaskKind::RenewToken)
+            .and_then(|status| status.next_retry_time)
+            .is_some_and(|retry| now < retry)
     }
 
     async fn renew_token_from_verify_hub_once(&self, margin_secs: u64) -> Result<bool> {
@@ -1351,22 +1362,28 @@ impl BuckyOSRuntime {
                 "refresh token is missing; a new authorized login is required".into(),
             ));
         }
-        let recovery = Duration::from_secs(REFRESH_RECOVERY_SECONDS);
         let (was_pending, started) = {
             let mut pending = self.pending_refresh.lock().unwrap();
-            if pending
-                .map(|started| started.elapsed() >= recovery)
-                .unwrap_or(false)
-            {
-                return Err(RPCErrors::InvalidToken("refresh outcome is unknown and the recovery window elapsed; host authorization is required".into()));
-            }
             let was_pending = pending.is_some();
             (was_pending, *pending.get_or_insert_with(Instant::now))
         };
-        // Past the recovery window Verify Hub may take the old refresh token as reused.
+        let mut timeout = Duration::from_secs(REFRESH_TIMEOUT_SECS);
+        // Past the recovery window Verify Hub takes a refresh token it did rotate as reused and
+        // ends the session. A service of this node logs in anew instead of asking. An App
+        // cannot: if the token was rotated its successor is lost either way, and if it was not,
+        // asking again is what brings the App back.
+        if self.logs_in_with_device_key() {
+            let left =
+                Duration::from_secs(REFRESH_RECOVERY_SECONDS).saturating_sub(started.elapsed());
+            if left.is_zero() {
+                return Err(RPCErrors::InvalidToken(
+                    "refresh outcome is unknown and the recovery window elapsed".into(),
+                ));
+            }
+            timeout = timeout.min(left);
+        }
         let response = tokio::time::timeout(
-            Duration::from_secs(REFRESH_TIMEOUT_SECS)
-                .min(recovery.saturating_sub(started.elapsed())),
+            timeout,
             verify_hub_client.refresh_token(&refresh_token),
         )
         .await
