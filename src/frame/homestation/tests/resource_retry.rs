@@ -257,6 +257,44 @@ async fn a_returning_publisher_ends_the_wait_of_reposts() {
     assert_eq!(candidate(&bob.station, &repost).await.0, "admitted");
 }
 
+/// Carol keeps posting while the picture in her repost is out of reach: each post has it tried
+/// again, and the tries that fail do not push back the next regular one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_posting_source_does_not_lengthen_the_wait() {
+    let net = Net::new(&["alice", "bob", "carol"], &[]).await;
+    let (alice, bob, carol) = (net.n("alice"), net.n("bob"), net.n("carol"));
+    friends(&net, "alice", "carol").await;
+    friends(&net, "carol", "bob").await;
+    let (post, ..) = photo_post(&net, "alice", 1).await;
+    net.deliver_all().await;
+    alice.stop();
+    // Carol has the post, not its picture.
+    net.rpc("carol", "interact.repost", json!({ "objId": post, "on": true })).await;
+    net.deliver_all().await;
+    run(&net, "bob", "pull").await;
+    let repost = only_candidate_of(&bob.station, carol).await;
+
+    let station = restarted(bob, Duration::from_secs(1));
+    station.run_selection().await.unwrap();
+    assert_unavailable(&station, &repost).await;
+    for n in 0..7 {
+        publish(&net, "carol", &format!("more{n}"), text_input(&format!("more {n}"), public())).await;
+        station.pull_all().await.unwrap();
+        station.run_selection().await.unwrap();
+        assert_unavailable(&station, &repost).await;
+    }
+
+    // Counted as failures, those tries would have made the wait two minutes.
+    alice.start().await;
+    let admitted = async {
+        while candidate(&station, &repost).await.0 != "admitted" {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            station.run_selection().await.unwrap();
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), admitted).await.expect("tried again when it was due");
+}
+
 /// Candidates that cannot be prepared take the batch once, not in every pass.
 #[tokio::test(flavor = "multi_thread")]
 async fn failing_candidates_leave_the_batch_to_others() {

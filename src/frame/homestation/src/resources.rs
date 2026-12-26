@@ -73,16 +73,20 @@ const MAX_RETRY_WAIT: Duration = Duration::from_secs(3600);
 pub(crate) struct Retries(Mutex<HashMap<String, Retry>>);
 
 struct Retry {
+    /// Failed tries that were due; each doubles the wait.
     failures: u32,
     due: Instant,
+    /// Try once more before `due`: the source was heard of.
+    early: bool,
 }
 
 impl Retries {
-    /// The wait starts at `first` and doubles. A failure while still waiting (the owner opened
-    /// the candidate, a reading rule matched it) does not lengthen it.
+    /// The wait starts at `first` and doubles. A failure before it is over (the source was heard
+    /// of, the owner opened the candidate, a reading rule matched it) leaves it as it was.
     pub(crate) fn failed(&self, obj_id: &str, first: Duration, now: Instant) {
         let mut retries = self.0.lock().unwrap();
-        let retry = retries.entry(obj_id.to_string()).or_insert(Retry { failures: 0, due: now });
+        let retry = retries.entry(obj_id.to_string()).or_insert(Retry { failures: 0, due: now, early: false });
+        retry.early = false;
         if retry.due <= now {
             retry.due = now + first.saturating_mul(1 << retry.failures.min(16)).min(MAX_RETRY_WAIT);
             retry.failures += 1;
@@ -90,15 +94,16 @@ impl Retries {
     }
 
     pub(crate) fn waiting(&self, now: Instant) -> HashSet<String> {
-        self.0.lock().unwrap().iter().filter(|(_, r)| r.due > now).map(|(id, _)| id.clone()).collect()
+        self.0.lock().unwrap().iter().filter(|(_, r)| r.due > now && !r.early).map(|(id, _)| id.clone()).collect()
     }
 
-    /// Due at once; one that fails again waits longer than before.
-    fn hurry(&self, obj_ids: &[String], now: Instant) {
+    /// One more try at once. If it fails too, the next is when it was due anyway: a source that
+    /// keeps posting does not push it back.
+    fn hurry(&self, obj_ids: &[String]) {
         let mut retries = self.0.lock().unwrap();
         for id in obj_ids {
             if let Some(retry) = retries.get_mut(id) {
-                retry.due = retry.due.min(now);
+                retry.early = true;
             }
         }
     }
@@ -110,7 +115,7 @@ impl Retries {
 
 impl Station {
     /// `did` is reachable again or sent something new: candidates that wait for its resources
-    /// are due in the next selection pass.
+    /// are tried in the next selection pass.
     pub(crate) async fn retry_resources_from(&self, did: &str) -> HsResult<()> {
         if self.retries.waiting(Instant::now()).is_empty() {
             return Ok(());
@@ -129,7 +134,7 @@ impl Station {
                 Ok(ids)
             })
             .await?;
-        self.retries.hurry(&ids, Instant::now());
+        self.retries.hurry(&ids);
         Ok(())
     }
 
@@ -738,9 +743,17 @@ mod tests {
         fail(&retries, "b", start);
         let later = start + Duration::from_secs(10);
         assert_eq!(fail(&retries, "a", later), 50);
-        // Heard of the source: due now, and the next failure counts as the second.
-        retries.hurry(&["a".into(), "unknown".into()], later);
-        assert_eq!(retries.waiting(later), HashSet::from(["b".to_string()]));
-        assert_eq!(fail(&retries, "a", later), 120);
+        // Heard of the source, again and again: tried each time, still due when it was.
+        for _ in 0..10 {
+            retries.hurry(&["a".into(), "unknown".into()]);
+            assert_eq!(retries.waiting(later), HashSet::from(["b".to_string()]));
+            assert_eq!(fail(&retries, "a", later), 50);
+            assert!(retries.waiting(later).contains("a"), "one early try each time");
+        }
+        // Due by itself: the second failure that counts, also when the source is heard of then.
+        let due = start + FIRST;
+        retries.hurry(&["a".into()]);
+        assert_eq!(fail(&retries, "a", due), 120);
+        assert_eq!(fail(&retries, "b", due), 120);
     }
 }
