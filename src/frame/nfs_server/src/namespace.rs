@@ -598,15 +598,13 @@ impl AppState {
                 out["node_id"] = json!(node_id);
                 out["gen"] = json!(gen);
             }
-            if let Node::Native { meta, anchored, .. } = node {
+            if let Node::Native { root, rel, meta, anchored } = node {
                 if meta.kind == "file" {
-                    out["etag"] = json!(format!("{}-{}", meta.size, meta.mtime));
+                    out["etag"] = json!(meta.version());
                 }
-                if let Some(e) = anchored {
-                    if let Some(a) = self.db.anchor_get(e.node_id)? {
-                        if let Some(h) = a.full_hash {
-                            out["obj_id"] = json!(format!("sha256:{}", h));
-                        }
+                if anchored.is_some() {
+                    if let Some(id) = self.known_obj_id(root, rel, meta)? {
+                        out["obj_id"] = json!(id);
                     }
                 }
             }
@@ -779,16 +777,14 @@ impl AppState {
     }
 
     /// Meta anchor strings for a node: `live:n_<id>` plus `obj:sha256:<hash>`
-    /// when committed content is known.
+    /// when the content is known (`known_obj_id`).
     pub fn meta_anchors(&self, node: &Node) -> NfsResult<Vec<String>> {
         let mut out = Vec::new();
         match node {
-            Node::Native { anchored: Some(e), .. } => {
+            Node::Native { root, rel, meta, anchored: Some(e) } => {
                 out.push(format!("live:n_{}", e.node_id));
-                if let Some(a) = self.db.anchor_get(e.node_id)? {
-                    if let Some(h) = a.full_hash {
-                        out.push(format!("obj:sha256:{}", h));
-                    }
+                if let Some(id) = self.known_obj_id(root, rel, meta)? {
+                    out.push(format!("obj:{}", id));
                 }
             }
             Node::View(v) => out.push(format!("live:n_{}", v.node_id)),
@@ -798,6 +794,16 @@ impl AppState {
             _ => {}
         }
         Ok(out)
+    }
+
+    /// `sha256:<hex>` of a file that was hashed before (preview, commit, rating) and has not
+    /// changed since; never hashes. None under a mount, where the clock and the precision of
+    /// the times belong to another system.
+    pub(crate) fn known_obj_id(&self, root: &str, rel: &str, meta: &NodeMeta) -> NfsResult<Option<String>> {
+        if meta.kind != "file" || self.mounts.covering(root, rel).is_some() {
+            return Ok(None);
+        }
+        self.db.content_hash_get(&format!("{root}/{rel}"), meta.size, meta.mtime_ns)
     }
 
     // ---------- unified list ----------
@@ -995,7 +1001,7 @@ impl AppState {
         };
         let dir_level = self.acls.level(actor, &root, &rel);
         let mut rows = Vec::new();
-        let mut native_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut natives: std::collections::HashMap<String, NodeMeta> = std::collections::HashMap::new();
         let children: Vec<(String, std::path::PathBuf)> = if host && full.as_os_str().is_empty() {
             windows_drives().into_iter().map(|d| (d.clone(), std::path::PathBuf::from(format!("{}\\", d)))).collect()
         } else {
@@ -1015,7 +1021,7 @@ impl AppState {
                 Ok(m) => m,
                 Err(_) => continue,
             };
-            native_names.insert(name.clone());
+            natives.insert(name.clone(), meta.clone());
             let child = Node::Native {
                 root: root.clone(),
                 rel: child_rel,
@@ -1042,7 +1048,7 @@ impl AppState {
         }
         if root == HOME_ROOT && !rel.is_empty() && !rel.contains('/') && dir_level >= Level::Read {
             for section in self.projection_sections(&rel) {
-                if native_names.contains(section.dir()) {
+                if natives.contains_key(section.dir()) {
                     continue;
                 }
                 if let Some(p) = self.projection_at(&root, &rel_join(&rel, section.dir()))? {
@@ -1054,7 +1060,7 @@ impl AppState {
         let mut conflicts = Vec::new();
         if let Some(ent) = anchored.as_ref().filter(|_| dir_level >= Level::Read) {
             for b in self.db.bindings_by_parent(ent.node_id)? {
-                if native_names.contains(&b.name) {
+                if natives.contains_key(&b.name) {
                     // Native item stays visible unchanged; binding surfaces as conflict.
                     conflicts.push(json!({
                         "name": b.name,
@@ -1109,9 +1115,8 @@ impl AppState {
                             if let Some(e) = self.db.entity_get(a.node_id)? {
                                 row.json["target"]["ref"] =
                                     json!(WireRef::live(format!("n_{}", e.node_id), e.gen));
-                                if let Some(h) = &a.full_hash {
-                                    row.json["target"]["attrs"]["obj_id"] =
-                                        json!(format!("sha256:{}", h));
+                                if let Some(id) = self.known_obj_id(&root, &a.path, &natives[&name])? {
+                                    row.json["target"]["attrs"]["obj_id"] = json!(id);
                                 }
                             }
                         }
@@ -1142,7 +1147,7 @@ impl AppState {
             }
             if want.has("ident") {
                 if meta.kind == "file" {
-                    attrs.insert("etag".into(), json!(format!("{}-{}", meta.size, meta.mtime)));
+                    attrs.insert("etag".into(), json!(meta.version()));
                 }
                 // Internal marker for the batch anchor attach (removed before output).
                 attrs.insert("_ino".into(), json!(meta.id.ino));

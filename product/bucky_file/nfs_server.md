@@ -136,7 +136,7 @@ native 父子边继续满足严格树;reference 边形成可成环导航图。�
 | 表 | 内容 |
 |---|---|
 | `entities` | 全局 `node_id`、gen、kind、owner、created_at;虚拟 Node 必有行,实体文件惰性建行 |
-| `anchors` | `node_id` ↔ 原生文件ID(ino/FileID) ↔ 最后已知路径 ↔ size/mtime ↔ qcid ↔ full_hash(可空) |
+| `anchors` | `node_id` ↔ 原生文件ID(ino/FileID) ↔ 最后已知路径 ↔ size/mtime(`qcid`、`full_hash` 列不再使用) |
 | `namespace_bindings` | `entry_id`、parent Node、name、target Ref、binding_type、state;表示 DFS 目录中的 virtual reference |
 | `views` | View Node、title/origin/generation/stale/query 等 |
 | `view_base` | View 自动发现成员(target Ref + provenance),对应 NFSP §3.5 Base Layer |
@@ -254,7 +254,9 @@ Node/Entry/list 报文也不得退回 Folder-only 形态。
 | 信封 / seq exactly-once | 忠实 | 重放窗口在内存;重启后 `SEQ_OUT_OF_WINDOW`,客户端重新 resolve |
 | revision CAS(协议客户端之间) | 忠实 | Container 写入全部串行经过 nfs_server |
 | 租约 I4(协议客户端之间) | 忠实 | 多标签页/多设备单写保护是真的 |
-| 租约(对服务器本机进程) | **劝告性** | 旁路编辑在 `commit_file` 时显式冲突(size/mtime/qcid 复检),不静默覆盖 |
+| 租约(对服务器本机进程) | **劝告性** | 旁路编辑在 `commit_file` 时显式冲突(比较下面的文件版本),不静默覆盖 |
+| 文件内容版本(`etag`、HTTP `ETag`、提交冲突、目录指纹) | 忠实,有两处边界 | 同一种不透明版本:大小、纳秒修改时间、inode、ctime(Windows 是文件 ID,没有 ctime)。数据面先打开文件再取版本,正文和 `ETag` 来自同一份文件。边界见下 |
+| `obj_id` / `probe` / 按 hash `commit_file` | 忠实 | 只认这个版本的内容哈希(`preview_inputs`,按路径、大小、纳秒修改时间缓存;提交时写入,移动时跟随)。列目录、`stat` 和“最近使用”只查缓存,对不上就不返回 `obj_id`;`probe` 和秒传对不上就重算,仍不一致按缺失处理。挂载里的文件不返回 `obj_id`,参与秒传时每次重算 |
 | Dir revision 跨重启单调(I3) | **降级** | opaque 相等性令牌;重启 resync;View/Collection generation 持久化 |
 | `NEED_PULL`(I6) | 服务端不产生 | v1 全部内容在本地;客户端仍须实现三态处理 |
 | Frozen 承诺 | **不提供** | 不广告 `frozen-subtree`;绝不返回背后是可变本地文件的 Frozen |
@@ -262,6 +264,9 @@ Node/Entry/list 报文也不得退回 Folder-only 形态。
 | reference 删除语义 | 忠实 | `unlink(entry_ref)` 只解除 Binding;`delete` 才销毁 native target |
 | reference 权限 | 忠实 | Binding 可见性与 target 权限取交集,不得借引用提权 |
 | Cache-Control immutable | 仅对 Store 模式对象 | link 模式内容不发 immutable 头 |
+
+文件内容版本的两处边界:两次修改落在文件系统时钟的同一个刻度内(通常几毫秒)、大小又相同时,分辨不出来;
+`commit_file` 从核对版本到替换文件之间有一个极短的窗口,这期间的旁路修改会被覆盖。两处都不另加机制。
 
 ### 4.3 错误模型
 
@@ -305,7 +310,7 @@ Node/Entry/list 报文也不得退回 Folder-only 形态。
 
 ### 5.3 上传路径
 
-按 NFSP §5.3:客户端算 hash → `probe`(批量查缺,命中即秒传)→ tus 续传 →
+按 NFSP §5.3:客户端算 hash → `probe`(批量查缺,命中即秒传,命中前核对内容,见 §4.2)→ tus 续传 →
 `commit_file`(parent Container revision CAS 原子绑定)。上传中的文件不进命名空间(D4),
 占位条目由 WebUI 本地渲染。上传落盘后即为普通本地文件,立即可被 link 模式登记。
 

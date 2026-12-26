@@ -389,11 +389,54 @@ pub struct NodeMeta {
     pub kind: &'static str, // "file" | "dir" | "symlink"
     pub size: u64,
     pub mtime: i64,
+    pub mtime_ns: i64,
+    /// When the inode last changed; the mtime where the system keeps no such time (Windows).
     pub ctime: i64,
+    pub ctime_ns: i64,
     pub id: FileId,
     pub birth: Option<std::time::SystemTime>,
     pub link: bool,
     pub special: bool,
+}
+
+impl NodeMeta {
+    /// Opaque token of the content and identity seen here: equal only while the file was not
+    /// changed or replaced. Two changes within one tick of the file system clock look the same.
+    pub fn version(&self) -> String {
+        format!("{:x}-{:x}-{:x}-{:x}", self.size, self.mtime_ns, self.id.ino, self.ctime_ns)
+    }
+}
+
+/// lstat with the real file id on Windows too, for a version that has to tell a replaced file.
+pub fn native_meta(path: &Path) -> std::io::Result<NodeMeta> {
+    let (meta, id) = native_stat(path, false)?;
+    Ok(NodeMeta { id, ..node_meta(&meta) })
+}
+
+/// `native_meta` of a file that is open.
+pub fn native_meta_of(file: &std::fs::File) -> std::io::Result<NodeMeta> {
+    let (meta, id) = native_stat_of(file)?;
+    Ok(NodeMeta { id, ..node_meta(&meta) })
+}
+
+/// The modification time in nanoseconds since 1970.
+pub fn mtime_ns(meta: &Metadata) -> i64 {
+    match meta.modified().map(|t| t.duration_since(UNIX_EPOCH)) {
+        Ok(Ok(d)) => d.as_nanos() as i64,
+        Ok(Err(e)) => -(e.duration().as_nanos() as i64),
+        Err(_) => 0,
+    }
+}
+
+#[cfg(unix)]
+fn ctime_ns(meta: &Metadata) -> i64 {
+    use std::os::unix::fs::MetadataExt;
+    meta.ctime().saturating_mul(1_000_000_000).saturating_add(meta.ctime_nsec())
+}
+
+#[cfg(not(unix))]
+fn ctime_ns(meta: &Metadata) -> i64 {
+    mtime_ns(meta)
 }
 
 pub fn node_meta(meta: &Metadata) -> NodeMeta {
@@ -404,21 +447,22 @@ pub fn node_meta(meta: &Metadata) -> NodeMeta {
     } else {
         "file"
     };
-    let mtime = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    let ctime = meta
-        .created()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(mtime);
+    let (mtime_ns, ctime_ns) = (mtime_ns(meta), ctime_ns(meta));
+    let secs = |ns: i64| ns.max(0) / 1_000_000_000;
     let ft = meta.file_type();
     let special = !ft.is_dir() && !ft.is_file() && !ft.is_symlink();
-    NodeMeta { kind, size: meta.len(), mtime, ctime, id: file_id(meta), birth: meta.created().ok(), link: false, special }
+    NodeMeta {
+        kind,
+        size: meta.len(),
+        mtime: secs(mtime_ns),
+        mtime_ns,
+        ctime: secs(ctime_ns),
+        ctime_ns,
+        id: file_id(meta),
+        birth: meta.created().ok(),
+        link: false,
+        special,
+    }
 }
 
 /// lstat: does not follow a final symlink (list semantics).
@@ -428,7 +472,7 @@ pub fn lstat(path: &Path) -> NfsResult<NodeMeta> {
 
 pub fn host_meta(path: &Path) -> NfsResult<NodeMeta> {
     if path.as_os_str().is_empty() {
-        return Ok(NodeMeta { kind: "dir", size: 0, mtime: 0, ctime: 0, id: FileId { ino: 0, dev: 0 }, birth: None, link: false, special: false });
+        return Ok(NodeMeta { kind: "dir", size: 0, mtime: 0, mtime_ns: 0, ctime: 0, ctime_ns: 0, id: FileId { ino: 0, dev: 0 }, birth: None, link: false, special: false });
     }
     let own = std::fs::symlink_metadata(path)?;
     if !own.file_type().is_symlink() {

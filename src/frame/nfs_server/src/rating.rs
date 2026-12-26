@@ -3,9 +3,8 @@
 //!
 //! - Anchor: the content ID, the `content` of a cyfile (not the cyfile ID,
 //!   which includes the name). A local file up to 32 MiB gets the same
-//!   `mix256:` chunk ID from its size and whole-file SHA-256 (the anchor's
-//!   `full_hash` while its size and mtime still match, otherwise hashed once
-//!   and cached like a preview input); a larger one stays on
+//!   `mix256:` chunk ID from its size and whole-file SHA-256 (hashed once per
+//!   version of the file, `preview::native_obj_id`); a larger one stays on
 //!   `obj:sha256:<hash>` until local files have object IDs.
 //! - `rating.set { at | args.obj, args.value: 0–5 | null, args.rater? }`:
 //!   a user writes only their own (`rater` is themselves); a service writes
@@ -115,29 +114,15 @@ async fn anchor_of_at(state: &SharedState, actor: &Actor, at: &Locator) -> NfsRe
     match &node {
         Node::Native { root, .. } if root == HOST_ROOT => Err(crate::access::host_unsupported("Rating")),
         Node::Native { meta, .. } if meta.special => Err(invalid("device files, FIFOs and sockets cannot be rated")),
-        Node::Native { root, rel, meta, anchored } if meta.kind == "file" || meta.kind == "symlink" => {
+        Node::Native { root, rel, meta, .. } if meta.kind == "file" || meta.kind == "symlink" => {
             let cfg = state.config.root(root).ok_or_else(|| stale("root gone"))?;
             let full = join_root(&cfg.path, rel);
             if meta.kind == "symlink" {
                 state.require_symlink_target(actor, &full)?;
             }
             let size = tokio::fs::metadata(&full).await?.len();
-            let committed = match anchored {
-                Some(e) if meta.kind == "file" => state
-                    .db
-                    .anchor_get(e.node_id)?
-                    .filter(|a| a.size == Some(meta.size as i64) && a.mtime == Some(meta.mtime))
-                    .and_then(|a| a.full_hash),
-                _ => None,
-            };
-            let hash = match committed {
-                Some(h) => h,
-                None => {
-                    let id = crate::preview::native_obj_id(&state.db, &format!("{root}/{rel}"), &full).await?;
-                    id.strip_prefix("sha256:").map(str::to_string).ok_or_else(|| internal("unexpected content digest"))?
-                }
-            };
-            local_anchor(size, &hash)
+            let id = crate::preview::native_obj_id(&state.db, &format!("{root}/{rel}"), &full).await?;
+            local_anchor(size, id.strip_prefix("sha256:").ok_or_else(|| internal("unexpected content digest"))?)
         }
         Node::Projection(p) => match &p.at {
             crate::bucket::projection::ProjAt::File { binding, .. } => {

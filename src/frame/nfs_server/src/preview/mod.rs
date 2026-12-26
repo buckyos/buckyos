@@ -809,41 +809,20 @@ pub async fn maintenance_loop(state: SharedState) {
 /// `sha256:<hex>` of a local file, cached per (path, size, mtime) in `preview_inputs`.
 pub async fn native_obj_id(db: &FileDb, source: &str, path: &Path) -> NfsResult<String> {
     let meta = tokio::fs::metadata(path).await?;
-    let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos() as i64).unwrap_or(0);
-    let size = meta.len() as i64;
-    {
-        let conn = db.lock();
-        let hit: Option<String> = conn
-            .query_row("SELECT obj_id FROM preview_inputs WHERE source=?1 AND size=?2 AND mtime=?3", params![source, size, mtime], |r| r.get(0))
-            .optional()?;
-        if let Some(id) = hit {
-            return Ok(id);
-        }
+    let (size, mtime) = (meta.len(), crate::fsutil::mtime_ns(&meta));
+    if let Some(id) = db.content_hash_get(source, size, mtime)? {
+        return Ok(id);
     }
-    let p = path.to_path_buf();
-    let hash = tokio::task::spawn_blocking(move || -> std::io::Result<String> {
-        use std::io::Read;
-        let mut f = std::fs::File::open(p)?;
-        let mut h = Sha256::new();
-        let mut buf = vec![0u8; 1024 * 1024];
-        loop {
-            let n = f.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            h.update(&buf[..n]);
-        }
-        Ok(hex::encode(h.finalize()))
-    })
-    .await
-    .map_err(|e| internal(format!("hash task: {e}")))??;
-    let id = format!("sha256:{hash}");
-    db.lock().execute(
-        "INSERT INTO preview_inputs(source, size, mtime, obj_id, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT(source) DO UPDATE SET size=excluded.size, mtime=excluded.mtime, obj_id=excluded.obj_id, updated_at=excluded.updated_at",
-        params![source, size, mtime, id, now_ms()],
-    )?;
+    let id = hash_obj_id(path).await?;
+    db.content_hash_put(source, size, mtime, &id)?;
     Ok(id)
+}
+
+/// `sha256:<hex>` of a local file, always read in full.
+pub async fn hash_obj_id(path: &Path) -> NfsResult<String> {
+    let path = path.to_path_buf();
+    let hash = tokio::task::spawn_blocking(move || crate::mutate::sha256_file(&path)).await.map_err(|e| internal(format!("hash task: {e}")))??;
+    Ok(format!("sha256:{hash}"))
 }
 
 #[cfg(test)]

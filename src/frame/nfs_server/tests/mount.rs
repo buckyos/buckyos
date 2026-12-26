@@ -236,6 +236,30 @@ async fn a_mount_is_a_folder_of_the_zone() {
 }
 
 #[tokio::test]
+async fn content_under_a_mount_is_read_again_before_it_is_reused() {
+    let s = start().await;
+    let owner = s.client("owner", true).await;
+    assert_eq!(owner.add("/home/owner", "photo", &s.photos()).await["ok"], true);
+    let at = json!({"path": "/home/owner/photo"});
+    let parent = owner.ok("resolve", json!({"at": at})).await["ref"].clone();
+    let ow = owner.ok("open_write", json!({"args": {"parent_ref": parent, "name": "b.txt", "size": 3}})).await;
+    let url = format!("{}{}", s.base, ow["upload_url"].as_str().unwrap());
+    owner.http.patch(url).bearer_auth(&owner.token).header("Upload-Offset", 0).body("one").send().await.unwrap();
+    let committed = owner.ok("commit_file", json!({"at": at, "args": {"name": "b.txt", "fb_handle": ow["fb_handle"], "lease_id": ow["lease"]["lease_id"]}})).await;
+    let hash = committed["obj"]["sha256"].clone();
+    let probe = json!({"args": {"digests": [{"hash": hash, "size": 3}]}});
+    assert_eq!(owner.ok("probe", probe.clone()).await["missing"], json!([]));
+
+    // Another system wrote other bytes and the time it reports did not move.
+    let path = s.disk.join("photos/b.txt");
+    let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+    std::fs::write(&path, "two").unwrap();
+    std::fs::File::options().write(true).open(&path).unwrap().set_times(std::fs::FileTimes::new().set_modified(modified)).unwrap();
+    assert_eq!(owner.err("commit_file", json!({"at": {"path": "/home/owner"}, "args": {"name": "copy.txt", "hash": hash}})).await["code"], "NEED_PULL");
+    assert_eq!(owner.ok("probe", probe).await["missing"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn targets_and_names_are_checked() {
     let s = start().await;
     let owner = s.client("owner", true).await;

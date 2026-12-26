@@ -18,14 +18,13 @@ pub struct Stamp {
     pub ino: u64,
     pub dev: u64,
     pub size: u64,
-    pub mtime: i64,
+    pub mtime_ns: i64,
 }
 
 impl Stamp {
     pub fn of(meta: &std::fs::Metadata) -> Stamp {
         let id = crate::fsutil::file_id(meta);
-        let n = crate::fsutil::node_meta(meta);
-        Stamp { ino: id.ino, dev: id.dev, size: meta.len(), mtime: n.mtime }
+        Stamp { ino: id.ino, dev: id.dev, size: meta.len(), mtime_ns: crate::fsutil::mtime_ns(meta) }
     }
 }
 

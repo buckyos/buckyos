@@ -78,7 +78,10 @@ impl AppState {
                 }
                 match meta.kind {
                     "dir" => dirs.push(child_rel),
-                    "file" => files.push((meta.mtime.max(meta.ctime), child_rel, meta)),
+                    "file" => {
+                        let born = meta.birth.and_then(|b| b.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
+                        files.push((meta.mtime.max(born), child_rel, meta))
+                    }
                     _ => {}
                 }
             }
@@ -122,8 +125,8 @@ impl AppState {
                 if let Some(e) = self.db.entity_get(a.node_id)? {
                     let target: &mut Value = &mut rows[i].json["target"];
                     target["ref"] = json!(WireRef::live(format!("n_{}", e.node_id), e.gen));
-                    if let Some(h) = &a.full_hash {
-                        target["attrs"]["obj_id"] = json!(format!("sha256:{}", h));
+                    if let Some(id) = self.known_obj_id(HOME_ROOT, &a.path, &picked[i].2)? {
+                        target["attrs"]["obj_id"] = json!(id);
                     }
                 }
             }

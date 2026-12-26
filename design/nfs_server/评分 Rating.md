@@ -30,7 +30,7 @@
 
 - `obj`：cyfile ID → 从 named store 读出 FileObject，取 `content`；chunk / chunklist ID 直接用；其它对象 `INVALID_ARGUMENT`（“the object holds no file content”）。
 - `at`（路径）：
-  - 本地文件（符号链接按目标）：有锚定记录、且 size 和 mtime 还对得上的，用它的 `full_hash`；否则用预览管线的 `native_obj_id`：流式算一次整文件 SHA-256，按源路径 + size + mtime 缓存在 `preview_inputs`，和缩略图共用。所以同一张照片按对象和按 Files 路径打的分是同一份，没有 `full_hash` 的文件也一样。文件内容变了，锚点跟着变，原来的评分不再显示在这个文件上。
+  - 本地文件（符号链接按目标）：用预览管线的 `native_obj_id`：流式算一次整文件 SHA-256，按源路径 + size + 纳秒 mtime 缓存在 `preview_inputs`，和缩略图、上传提交共用。所以同一张照片按对象和按 Files 路径打的分是同一份。文件内容变了，锚点跟着变，原来的评分不再显示在这个文件上。
   - 投影的文件（`Apps/`、`Collected/` 下桶里的对象）：绑定的对象 ID → `content`。
   - 目录、压缩包里的成员、本机目录（host realm）：不能评分，`INVALID_ARGUMENT` / `UNSUPPORTED`。
 

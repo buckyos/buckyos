@@ -281,7 +281,7 @@ async fn the_same_photo_has_one_set_of_ratings_by_object_and_by_path() {
     }
     assert_eq!(items[1]["at"], json!({"path": "/home/alice/trip/IMG_0001.jpg"}));
     assert_eq!(srv.hashed("IMG_0001.jpg"), 1, "a file without a committed hash is hashed once and kept");
-    assert_eq!(srv.hashed("committed.jpg"), 0, "a committed hash is used as it is");
+    assert_eq!(srv.hashed("committed.jpg"), 1, "the commit recorded the hash it had");
 
     std::fs::write(srv.home.join("alice/trip/IMG_0001.jpg"), b"edited elsewhere").unwrap();
     let edited = alice.ok("rating.get", json!({"args": {"ats": [{"path": "/home/alice/trip/IMG_0001.jpg"}]}})).await;

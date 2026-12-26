@@ -411,6 +411,105 @@ async fn upload_commit_read_roundtrip() {
     assert!(v["error"]["obj_id"].as_str().unwrap().starts_with("sha256:"));
 }
 
+/// Rewrites a file in place, `ms` into the second it was last changed in.
+fn write_at(path: &std::path::Path, bytes: &[u8], ms: u64) {
+    let last = std::fs::metadata(path).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap();
+    std::fs::write(path, bytes).unwrap();
+    let at = std::time::UNIX_EPOCH + std::time::Duration::from_millis(last.as_secs() * 1000 + ms);
+    let file = std::fs::File::options().write(true).open(path).unwrap();
+    file.set_times(std::fs::FileTimes::new().set_modified(at)).unwrap();
+}
+
+#[tokio::test]
+async fn a_rewrite_of_the_same_length_within_a_second_is_a_new_version() {
+    let s = start_server().await;
+    let (a, b) = (b"content A".to_vec(), b"content B".to_vec());
+    let hash = s.upload("/home", "doc.txt", &a).await["obj"]["sha256"].as_str().unwrap().to_string();
+    let path = s.home.join("doc.txt");
+    write_at(&path, &a, 100);
+
+    let info = json!({"at": {"realm": "dfs", "path": "/home/doc.txt"}, "want": ["base", "ident"]});
+    let before = s.ok("stat", info.clone()).await;
+    let url = format!("{}/nfs/v1/read/{}", s.base, before["ref"]["node_id"].as_str().unwrap());
+    let get = |tag: Option<String>| {
+        let mut req = s.client.get(&url);
+        if let Some(tag) = tag {
+            req = req.header("If-None-Match", tag);
+        }
+        async move { req.send().await.unwrap() }
+    };
+    let first = get(None).await;
+    let tag = first.headers()["etag"].to_str().unwrap().to_string();
+    assert_eq!(first.bytes().await.unwrap().to_vec(), a);
+    assert_eq!(get(Some(tag.clone())).await.status().as_u16(), 304);
+    let probe = json!({"args": {"digests": [{"hash": hash, "size": a.len()}]}});
+    assert_eq!(s.ok("probe", probe.clone()).await["missing"], json!([]));
+
+    let ow = s.ok_write("open_write", json!({"args": {"parent_ref": s.path_ref("/home").await, "name": "doc.txt", "size": 4}})).await;
+    let (fb, lease) = (ow["fb_handle"].as_str().unwrap(), ow["lease"]["lease_id"].as_str().unwrap());
+    write_at(&path, &b, 900);
+
+    let after = s.ok("stat", info).await;
+    assert_eq!(after["mtime"], before["mtime"]);
+    assert_eq!(after["ref"]["node_id"], before["ref"]["node_id"]);
+    assert_ne!(after["etag"], before["etag"]);
+    let changed = get(Some(tag)).await;
+    assert_eq!(changed.status().as_u16(), 200);
+    assert_eq!(changed.bytes().await.unwrap().to_vec(), b);
+
+    // The bytes behind the old digest are gone: nothing is copied under it.
+    let copy = json!({"at": {"realm": "dfs", "path": "/home"}, "args": {"name": "copy.txt", "hash": hash}});
+    s.expect_err("commit_file", copy.clone(), "NEED_PULL").await;
+    assert!(!s.home.join("copy.txt").exists());
+    assert_eq!(s.ok("probe", probe).await["missing"][0]["hash"], json!(hash));
+
+    s.client.patch(format!("{}/nfs/v1/uploads/{}", s.base, fb)).header("Upload-Offset", 0).body("mine").send().await.unwrap();
+    let commit = |overwrite: bool| json!({
+        "at": {"realm": "dfs", "path": "/home"},
+        "args": {"name": "doc.txt", "fb_handle": fb, "lease_id": lease, "overwrite": overwrite}
+    });
+    let (_, v) = s.expect_err("commit_file", commit(false), "TARGET_MISMATCH").await;
+    assert_eq!(v["error"]["reason"], "bypass_modified");
+    assert_eq!(std::fs::read(&path).unwrap(), b);
+    s.ok_write("commit_file", commit(true)).await;
+    assert_eq!(std::fs::read(&path).unwrap(), b"mine");
+}
+
+#[tokio::test]
+async fn probe_finds_committed_content_after_moves() {
+    let s = start_server().await;
+    let content = b"moves with its folder".to_vec();
+    s.ok_write("mkdir", json!({"at": {"realm": "dfs", "path": "/home/in/deep"}})).await;
+    let hash = s.upload("/home/in/deep", "a.txt", &content).await["obj"]["sha256"].as_str().unwrap().to_string();
+    let probe = json!({"args": {"digests": [{"hash": hash, "size": content.len()}]}});
+    let home = s.path_ref("/home").await;
+    s.ok_write("move", json!({"args": {"from": {"parent_ref": home, "name": "in"}, "to": {"parent_ref": home, "name": "out"}}})).await;
+    assert_eq!(s.ok("probe", probe.clone()).await["missing"], json!([]));
+    let deep = s.path_ref("/home/out/deep").await;
+    s.ok_write("move", json!({"args": {"from": {"parent_ref": deep, "name": "a.txt"}, "to": {"parent_ref": home, "name": "b.txt"}}})).await;
+    assert_eq!(s.ok("probe", probe).await["missing"], json!([]));
+}
+
+#[tokio::test]
+async fn listings_name_only_the_content_a_file_still_has() {
+    let s = start_server().await;
+    let hash = s.upload("/home", "note.txt", b"version one").await["obj"]["sha256"].as_str().unwrap().to_string();
+    let at = json!({"realm": "dfs", "path": "/home/note.txt"});
+    s.ok_write("set_meta", json!({"at": at, "args": {"records": [{"ns": "user", "key": "k", "value": 1}]}})).await;
+    let ids = || async {
+        let stat = s.ok("stat", json!({"at": at, "want": ["ident"]})).await;
+        let list = s.ok("list", json!({"at": {"realm": "dfs", "path": "/home"}, "want": ["ident"]})).await;
+        (stat["obj_id"].clone(), list["entries"][0]["target"]["attrs"]["obj_id"].clone())
+    };
+    let id = json!(format!("sha256:{hash}"));
+    assert_eq!(ids().await, (id.clone(), id));
+    let modified = std::fs::metadata(s.home.join("note.txt")).unwrap().modified().unwrap();
+    std::fs::write(s.home.join("note.txt"), b"version two").unwrap();
+    let file = std::fs::File::options().write(true).open(s.home.join("note.txt")).unwrap();
+    file.set_times(std::fs::FileTimes::new().set_modified(modified + std::time::Duration::from_nanos(1000))).unwrap();
+    assert_eq!(ids().await, (Value::Null, Value::Null));
+}
+
 #[tokio::test]
 async fn revision_cas_and_seq_replay() {
     let s = start_server().await;

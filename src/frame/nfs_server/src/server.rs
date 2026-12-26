@@ -4,7 +4,7 @@
 use crate::acl::{with_host_grant, Actor, HostGrant, Level, HOST_ROOT};
 use crate::auth::{authenticate, Credentials};
 use crate::error::*;
-use crate::fsutil::{content_type_for, join_root};
+use crate::fsutil::{content_type_for, join_root, native_meta_of};
 use crate::namespace::{ListArgs, Node};
 use crate::state::SharedState;
 use crate::types::*;
@@ -375,9 +375,9 @@ async fn dispatch(
         "unlink" => state.op_unlink(actor, args),
         "abort_write" => state.op_abort_write(args, session),
         "open_write" => state.op_open_write(actor, args, session),
-        "commit_file" => state.op_commit_file(actor, at, args, session),
+        "commit_file" => state.op_commit_file(actor, at, args, session).await,
         "commit_object" => state.op_commit_object(actor, at, args, session, headers).await,
-        "probe" => state.op_probe(actor, args),
+        "probe" => state.op_probe(actor, args).await,
         "get_meta" => state.op_get_meta(actor, at, args),
         "set_meta" => state.op_set_meta(actor, at, args),
         "search" => state.op_search(actor, args, &want),
@@ -634,20 +634,22 @@ async fn read_node(state: SharedState, node_id: String, q: HashMap<String, Strin
             return envelope_error(&state, e);
         }
     }
-    // Follow the symlink at read time; take size from the followed target.
-    let meta = match tokio::fs::metadata(&full).await {
-        Ok(m) => m,
-        Err(e) => return envelope_error(&state, NfsError::from(e)),
+    // Follows a symlink. Length and version come from the opened file, so they belong to the
+    // bytes sent even when the path is replaced meanwhile.
+    let opened = tokio::task::spawn_blocking(move || {
+        let file = std::fs::File::open(&full)?;
+        let meta = native_meta_of(&file)?;
+        Ok::<_, std::io::Error>((file, meta))
+    })
+    .await;
+    let (file, meta) = match opened {
+        Ok(Ok(opened)) => opened,
+        Ok(Err(e)) => return envelope_error(&state, NfsError::from(e)),
+        Err(e) => return envelope_error(&state, internal(format!("open task: {}", e))),
     };
-    let len = meta.len();
-    let mtime = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let len = meta.size;
     // Mutable local content: weak validator, never immutable (nfs_server.md §4.2).
-    let etag = format!("W/\"{}-{}\"", len, mtime);
+    let etag = format!("W/\"{}\"", meta.version());
     if headers
         .get(header::IF_NONE_MATCH)
         .and_then(|v| v.to_str().ok())
@@ -666,11 +668,7 @@ async fn read_node(state: SharedState, node_id: String, q: HashMap<String, Strin
                 .into_response()
         }
     };
-    let file = match tokio::fs::File::open(&full).await {
-        Ok(f) => f,
-        Err(e) => return envelope_error(&state, NfsError::from(e)),
-    };
-    serve_file(file, 0, len, range, &etag, &name, &q, false).await
+    serve_file(tokio::fs::File::from_std(file), 0, len, range, &etag, &name, &q, false).await
 }
 
 /// Serves `len` bytes of `file` starting at `base` as a whole body or a

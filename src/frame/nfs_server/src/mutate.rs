@@ -363,6 +363,7 @@ impl AppState {
             // Anchors and the content cache follow the move (meta/LiveRefs survive).
             self.db.anchors_move_prefix(&from_root, &src_rel, &to_root, &dst_rel)?;
             self.db.content_index_move_prefix(&from_root, &src_rel, &to_root, &dst_rel)?;
+            self.db.content_hash_move_prefix(&format!("{from_root}/{src_rel}"), &format!("{to_root}/{dst_rel}"))?;
             self.acls.move_prefix(&self.db, &from_root, &src_rel, &to_root, &dst_rel)?;
             self.mounts.move_prefix(&self.db, &from_root, &src_rel, &to_root, &dst_rel)?;
         }
@@ -550,7 +551,9 @@ impl AppState {
                 .map_err(|_| invalid("bad ref"))?;
             match self.resolve_ref_for(actor, &r, Level::Write, "write")? {
                 Node::Native { root, rel, meta, .. } if meta.kind == "file" => {
-                    (root, rel, Some((meta.size, meta.mtime)))
+                    let cfg = self.config.root(&root).ok_or_else(|| stale("root gone"))?;
+                    let base = native_meta(&join_root(&cfg.path, &rel))?.version();
+                    (root, rel, Some(base))
                 }
                 _ => return Err(invalid("open_write ref must be a file")),
             }
@@ -564,11 +567,8 @@ impl AppState {
             self.check_no_binding(&parent, name)?;
             let target_rel = rel_join(&rel, name);
             self.require_file_write(actor, &root, &rel, &target_rel, std::fs::symlink_metadata(full.join(name)).is_ok())?;
-            let base = match std::fs::symlink_metadata(full.join(name)) {
-                Ok(m) if m.is_file() => {
-                    let nm = node_meta(&m);
-                    Some((nm.size, nm.mtime))
-                }
+            let base = match native_meta(&full.join(name)) {
+                Ok(m) if m.kind == "file" && !m.special => Some(m.version()),
                 Ok(_) => {
                     return Err(NfsError::new(
                         ErrorCode::NamespaceConflict,
@@ -579,6 +579,7 @@ impl AppState {
             };
             (root, target_rel, base)
         };
+        let exists = base.is_some();
         let expected_len = args["size"].as_u64();
         let fb = self.uploads.create(expected_len)?;
         let lease = match self.leases.acquire(&root, &rel, session, base, fb.clone()) {
@@ -599,7 +600,7 @@ impl AppState {
             "target": {
                 "path": canonical_path(&root, &rel),
                 "name": rel.rsplit('/').next().unwrap_or_default(),
-                "exists": base.is_some(),
+                "exists": exists,
             },
         }))
     }
@@ -612,11 +613,11 @@ impl AppState {
         Ok(json!({ "aborted": true }))
     }
 
-    pub fn op_commit_file(&self, actor: &Actor, at: Option<&Locator>, args: &Value, session: &str) -> NfsResult<Value> {
-        self.commit_file_content(actor, at, args, session, None)
+    pub async fn op_commit_file(&self, actor: &Actor, at: Option<&Locator>, args: &Value, session: &str) -> NfsResult<Value> {
+        self.commit_file_content(actor, at, args, session, None).await
     }
 
-    fn commit_file_content(&self, actor: &Actor, at: Option<&Locator>, args: &Value, session: &str, content: Option<(PathBuf, u64, String)>) -> NfsResult<Value> {
+    async fn commit_file_content(&self, actor: &Actor, at: Option<&Locator>, args: &Value, session: &str, content: Option<(PathBuf, u64, String)>) -> NfsResult<Value> {
         let parent = self.parent_dir_min(actor, at, args, Level::Traverse)?;
         let asked = args["name"].as_str().ok_or_else(|| invalid("commit_file requires name"))?;
         validate_name(asked)?;
@@ -645,7 +646,7 @@ impl AppState {
             }
             (None, _) => None,
         };
-        let current = std::fs::symlink_metadata(&target_path).ok().map(|m| node_meta(&m));
+        let current = native_meta(&target_path).ok();
         let identical = match (&content, &current) {
             (Some((_, size, hash)), Some(meta)) if meta.kind == "file" && meta.size == *size => sha256_file(&target_path)? == *hash,
             _ => false,
@@ -653,8 +654,8 @@ impl AppState {
         if let Some(h) = &held {
             // Re-check against the open_write snapshot (bypass edits conflict loudly).
             match (&h.base, &current) {
-                (Some((bs, bm)), Some(cur)) => {
-                    if cur.size != *bs || cur.mtime != *bm {
+                (Some(base), Some(cur)) => {
+                    if cur.version() != *base {
                         if !overwrite {
                             return Err(NfsError::new(
                                 ErrorCode::TargetMismatch,
@@ -699,48 +700,38 @@ impl AppState {
             (fin.path, fin.size, fin.sha256)
         } else if let Some(hash_arg) = args["hash"].as_str() {
             let hex_hash = normalize_hash(hash_arg)?;
-            // Dedup only draws from content the actor could read anyway.
-            let indexed = self
-                .db
-                .content_index_get(&hex_hash)?
-                .filter(|(r, p, _, _)| self.acls.level(actor, r, p) >= Level::Read);
-            let (src_root, src_rel) = match indexed {
-                Some((r, p, isize, imtime)) => {
-                    match self.verify_content_source(&r, &p, isize, imtime, &hex_hash)? {
-                        true => (r, p),
-                        false => {
-                            self.db.content_index_remove(&hex_hash)?;
-                            return Err(NfsError::new(
-                                ErrorCode::NeedPull,
-                                "content is not available locally; upload it",
-                            )
-                            .with("obj_id", json!(format!("sha256:{}", hex_hash))));
-                        }
-                    }
-                }
-                None => {
-                    return Err(NfsError::new(
-                        ErrorCode::NeedPull,
-                        "content is not available locally; upload it",
-                    )
-                    .with("obj_id", json!(format!("sha256:{}", hex_hash))))
-                }
+            let missing = || {
+                NfsError::new(ErrorCode::NeedPull, "content is not available locally; upload it")
+                    .with("obj_id", json!(format!("sha256:{}", hex_hash)))
             };
-            let src_cfg = self.config.root(&src_root).ok_or_else(|| stale("root gone"))?;
-            let src_path = join_root(&src_cfg.path, &src_rel);
+            let (src_path, checked) = self.content_source(actor, &hex_hash, None).await?.ok_or_else(missing)?;
             let tmp = self.config.staging_dir().join(format!("dedup_{}", uuid::Uuid::new_v4().simple()));
             std::fs::copy(&src_path, &tmp)?;
+            // The copy holds the checked content only when the source stayed as it was.
+            if native_meta(&src_path).ok().map(|m| m.version()) != Some(checked) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(missing());
+            }
             let size = std::fs::metadata(&tmp)?.len();
             (tmp, size, hex_hash)
         } else {
             return Err(invalid("commit_file requires fb_handle or hash"));
         };
 
+        // Getting the content may have taken a while: the target must still be what was checked.
+        if !overwrite && native_meta(&target_path).ok().map(|m| m.version()) != current.as_ref().map(NodeMeta::version) {
+            let _ = std::fs::remove_file(&staged_tmp);
+            return Err(NfsError::new(ErrorCode::TargetMismatch, "target was modified while it was being written").with("reason", json!("bypass_modified")));
+        }
+
         if current.is_none() {
             self.clear_stale_acls(&root, &target_rel)?;
         }
         // Atomic placement: rename into a temp in the target dir, then rename over.
-        if !identical { place_file(&staged_tmp, &target_path)?; }
+        let placed = match current.as_ref().filter(|_| identical) {
+            Some(meta) => meta.clone(),
+            None => place_file(&staged_tmp, &target_path)?,
+        };
         let final_meta = lstat(&target_path)?;
 
         if root == HOST_ROOT {
@@ -755,8 +746,9 @@ impl AppState {
                     final_meta.size as i64,
                     final_meta.mtime,
                 )?;
-                self.db.anchor_set_hash(a.node_id, final_meta.size as i64, final_meta.mtime, &hash)?;
             }
+            self.db
+                .content_hash_put(&format!("{root}/{target_rel}"), placed.size, placed.mtime_ns, &format!("sha256:{hash}"))?;
             self.db
                 .content_index_put(&hash, &root, &target_rel, size as i64, final_meta.mtime)?;
         }
@@ -820,7 +812,7 @@ impl AppState {
             if obj_id.is_file_object() {
                 let size = std::fs::metadata(&staged)?.len();
                 let hash = sha256_file(&staged)?;
-                let mut result = self.commit_file_content(actor, at, args, session, Some((staged.clone(), size, hash)))?;
+                let mut result = self.commit_file_content(actor, at, args, session, Some((staged.clone(), size, hash))).await?;
                 result["obj_id"] = json!(obj_id.to_string());
                 result["kind"] = json!("file");
                 return Ok(result);
@@ -895,43 +887,35 @@ impl AppState {
         result
     }
 
-    /// Verifies a content_index hit: sizes must match; a changed mtime triggers
-    /// a full hash recompute (the honest slow path — no qcid infra in v1).
-    fn verify_content_source(
-        &self,
-        root: &str,
-        rel: &str,
-        idx_size: i64,
-        idx_mtime: i64,
-        expect_hash: &str,
-    ) -> NfsResult<bool> {
-        let cfg = match self.config.root(root) {
-            Some(c) => c,
-            None => return Ok(false),
+    /// A file that holds content of this hash (hex) now and that `actor` could read anyway: its
+    /// path, and its version from before the check. The content is hashed again unless the hash of
+    /// this version is known; always under a mount, whose clock and time precision are not ours.
+    async fn content_source(&self, actor: &Actor, hash: &str, size: Option<i64>) -> NfsResult<Option<(PathBuf, String)>> {
+        let Some((root, rel, indexed)) = self.db.content_index_get(hash)?.filter(|(r, p, _)| self.acls.level(actor, r, p) >= Level::Read) else {
+            return Ok(None);
         };
-        let path = join_root(&cfg.path, rel);
-        let meta = match lstat(&path) {
-            Ok(m) if m.kind == "file" => m,
-            _ => return Ok(false),
-        };
-        if meta.size as i64 != idx_size {
-            return Ok(false);
+        if size.is_some_and(|s| s != indexed) {
+            return Ok(None);
         }
-        if meta.mtime == idx_mtime {
-            return Ok(true);
+        if let Some(path) = self.config.root(&root).map(|cfg| join_root(&cfg.path, &rel)) {
+            if let Some(meta) = native_meta(&path).ok().filter(|m| m.kind == "file" && m.size as i64 == indexed) {
+                let id = if self.mounts.covering(&root, &rel).is_some() {
+                    crate::preview::hash_obj_id(&path).await
+                } else {
+                    crate::preview::native_obj_id(&self.db, &format!("{root}/{rel}"), &path).await
+                };
+                if id.is_ok_and(|id| id == format!("sha256:{hash}")) {
+                    return Ok(Some((path, meta.version())));
+                }
+            }
         }
-        let actual = sha256_file(&path)?;
-        if actual == expect_hash {
-            self.db.content_index_put(expect_hash, root, rel, idx_size, meta.mtime)?;
-            Ok(true)
-        } else {
-            Ok(false)
-        }
+        self.db.content_index_remove(hash)?;
+        Ok(None)
     }
 
     // ---------- probe ----------
 
-    pub fn op_probe(&self, actor: &Actor, args: &Value) -> NfsResult<Value> {
+    pub async fn op_probe(&self, actor: &Actor, args: &Value) -> NfsResult<Value> {
         let digests = args["digests"]
             .as_array()
             .ok_or_else(|| invalid("probe requires digests[]"))?;
@@ -943,28 +927,7 @@ impl AppState {
             let hash = d["hash"].as_str().ok_or_else(|| invalid("digest requires hash"))?;
             let size = d["size"].as_i64();
             let hex_hash = normalize_hash(hash)?;
-            let indexed = self
-                .db
-                .content_index_get(&hex_hash)?
-                .filter(|(r, p, _, _)| self.acls.level(actor, r, p) >= Level::Read);
-            let present = match indexed {
-                Some((root, rel, isize, imtime)) => {
-                    if size.map(|s| s != isize).unwrap_or(false) {
-                        false
-                    } else {
-                        // Fast path only: (size, mtime) unchanged. A changed
-                        // mtime is honestly reported missing; commit-by-hash
-                        // still recovers via full re-verification.
-                        self.config
-                            .root(&root)
-                            .and_then(|cfg| lstat(&join_root(&cfg.path, &rel)).ok())
-                            .map(|m| m.kind == "file" && m.size as i64 == isize && m.mtime == imtime)
-                            .unwrap_or(false)
-                    }
-                }
-                None => false,
-            };
-            if !present {
+            if self.content_source(actor, &hex_hash, size).await?.is_none() {
                 missing.push(d.clone());
             }
         }
@@ -1180,9 +1143,12 @@ fn same_extracted_tree(source: &Path, destination: &Path) -> NfsResult<bool> {
     Ok(true)
 }
 
-fn place_file(staged: &Path, target: &Path) -> NfsResult<()> {
+/// Returns what the placed file was just before it took the target's name: its size and mtime
+/// describe these bytes even when another program writes to the target right after.
+fn place_file(staged: &Path, target: &Path) -> NfsResult<NodeMeta> {
+    let meta = lstat(staged)?;
     match std::fs::rename(staged, target) {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(meta),
         Err(_) => {
             let dir = target.parent().ok_or_else(|| internal("target has no parent"))?;
             let tmp = dir.join(format!(".nfs_tmp_{}", uuid::Uuid::new_v4().simple()));
@@ -1193,10 +1159,12 @@ fn place_file(staged: &Path, target: &Path) -> NfsResult<()> {
                     NfsError::from(e).ctx("stage copy")
                 })?;
             let _ = std::fs::remove_file(staged);
+            let meta = lstat(&tmp)?;
             std::fs::rename(&tmp, target).map_err(|e| {
                 let _ = std::fs::remove_file(&tmp);
                 NfsError::from(e).ctx("final rename")
-            })
+            })?;
+            Ok(meta)
         }
     }
 }

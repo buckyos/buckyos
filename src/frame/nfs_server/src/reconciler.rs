@@ -271,9 +271,7 @@ fn scan_root(
         let (parent, name) = crate::fsutil::rel_split(&rel).unwrap_or_default();
         if let Some(h) = dir_hashers.get_mut(&parent) {
             name.hash(h);
-            meta.id.ino.hash(h);
-            meta.size.hash(h);
-            meta.mtime.hash(h);
+            meta.version().hash(h);
             (meta.kind == "dir").hash(h);
         }
         if meta.kind == "dir" {

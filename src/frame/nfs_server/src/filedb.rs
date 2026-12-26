@@ -36,7 +36,6 @@ pub struct Anchor {
     pub path: String,
     pub size: Option<i64>,
     pub mtime: Option<i64>,
-    pub full_hash: Option<String>,
     pub state: String, // ok | stale | deleted
 }
 
@@ -231,13 +230,12 @@ impl FileDb {
             path: r.get(4)?,
             size: r.get(5)?,
             mtime: r.get(6)?,
-            full_hash: r.get(7)?,
-            state: r.get(8)?,
+            state: r.get(7)?,
         })
     }
 
     const ANCHOR_COLS: &'static str =
-        "node_id, root_id, ino, dev, path, size, mtime, full_hash, state";
+        "node_id, root_id, ino, dev, path, size, mtime, state";
 
     pub fn anchor_get(&self, node_id: i64) -> NfsResult<Option<Anchor>> {
         let conn = self.lock();
@@ -393,15 +391,6 @@ impl FileDb {
                 params![size, mtime, node_id],
             )?;
         }
-        Ok(())
-    }
-
-    pub fn anchor_set_hash(&self, node_id: i64, size: i64, mtime: i64, hash: &str) -> NfsResult<()> {
-        let conn = self.lock();
-        conn.execute(
-            "UPDATE anchors SET size=?1, mtime=?2, full_hash=?3, state='ok' WHERE node_id=?4",
-            params![size, mtime, hash, node_id],
-        )?;
         Ok(())
     }
 
@@ -1324,8 +1313,45 @@ impl FileDb {
             .optional()?)
     }
 
+    // ---------- content hashes (`preview_inputs`; cache, rebuildable) ----------
+
+    /// `sha256:<hex>` recorded for `source` ("<root>/<path>") at this size and nanosecond mtime.
+    pub fn content_hash_get(&self, source: &str, size: u64, mtime_ns: i64) -> NfsResult<Option<String>> {
+        Ok(self
+            .lock()
+            .query_row(
+                "SELECT obj_id FROM preview_inputs WHERE source=?1 AND size=?2 AND mtime=?3",
+                params![source, size as i64, mtime_ns],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn content_hash_put(&self, source: &str, size: u64, mtime_ns: i64, obj_id: &str) -> NfsResult<()> {
+        self.lock().execute(
+            "INSERT INTO preview_inputs(source, size, mtime, obj_id, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(source) DO UPDATE SET size=excluded.size, mtime=excluded.mtime, obj_id=excluded.obj_id, updated_at=excluded.updated_at",
+            params![source, size as i64, mtime_ns, obj_id, unix_now() * 1000],
+        )?;
+        Ok(())
+    }
+
+    /// The hashes of a moved file, or of everything in a moved folder, follow it.
+    pub fn content_hash_move_prefix(&self, old: &str, new: &str) -> NfsResult<()> {
+        let conn = self.lock();
+        conn.execute("UPDATE OR REPLACE preview_inputs SET source=?1 WHERE source=?2", params![new, old])?;
+        // '0' is the character after '/', so the range is every source inside `old`.
+        conn.execute(
+            "UPDATE OR REPLACE preview_inputs SET source = ?1 || substr(source, ?2) WHERE source > ?3 AND source < ?4",
+            params![new, old.chars().count() as i64 + 1, format!("{old}/"), format!("{old}0")],
+        )?;
+        Ok(())
+    }
+
     // ---------- content index (cache, rebuildable) ----------
 
+    /// Where content of this hash was last committed. Only a lead: the file may have changed
+    /// since, so it is checked (`AppState::content_source`) before it is used.
     pub fn content_index_put(
         &self,
         hash: &str,
@@ -1343,13 +1369,13 @@ impl FileDb {
         Ok(())
     }
 
-    pub fn content_index_get(&self, hash: &str) -> NfsResult<Option<(String, String, i64, i64)>> {
+    pub fn content_index_get(&self, hash: &str) -> NfsResult<Option<(String, String, i64)>> {
         let conn = self.lock();
         Ok(conn
             .query_row(
-                "SELECT root_id, path, size, mtime FROM content_index WHERE hash=?1",
+                "SELECT root_id, path, size FROM content_index WHERE hash=?1",
                 params![hash],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?)
     }
@@ -1484,7 +1510,25 @@ mod tests {
         assert_eq!(e3.node_id, e1.node_id);
         let a = d.anchor_get(e1.node_id).unwrap().unwrap();
         assert_eq!(a.ino, 200);
-        assert_eq!(a.full_hash, None);
+    }
+
+    #[test]
+    fn content_hashes_match_one_version_and_follow_moves() {
+        let d = db();
+        d.content_hash_put("home/a/x.txt", 3, 1_000_000_001, "sha256:x").unwrap();
+        d.content_hash_put("home/a/中/y.txt", 3, 5, "sha256:y").unwrap();
+        d.content_hash_put("home/a.txt", 3, 7, "sha256:other").unwrap();
+        d.content_hash_put("home/b/x.txt", 9, 9, "sha256:gone").unwrap();
+        assert_eq!(d.content_hash_get("home/a/x.txt", 3, 1_000_000_001).unwrap().as_deref(), Some("sha256:x"));
+        assert_eq!(d.content_hash_get("home/a/x.txt", 3, 1_000_000_002).unwrap(), None);
+        assert_eq!(d.content_hash_get("home/a/x.txt", 4, 1_000_000_001).unwrap(), None);
+        d.content_hash_move_prefix("home/a", "home/b").unwrap();
+        assert_eq!(d.content_hash_get("home/b/x.txt", 3, 1_000_000_001).unwrap().as_deref(), Some("sha256:x"));
+        assert_eq!(d.content_hash_get("home/b/中/y.txt", 3, 5).unwrap().as_deref(), Some("sha256:y"));
+        assert_eq!(d.content_hash_get("home/a/x.txt", 3, 1_000_000_001).unwrap(), None);
+        assert_eq!(d.content_hash_get("home/a.txt", 3, 7).unwrap().as_deref(), Some("sha256:other"));
+        d.content_hash_move_prefix("home/b/x.txt", "srv/z.txt").unwrap();
+        assert_eq!(d.content_hash_get("srv/z.txt", 3, 1_000_000_001).unwrap().as_deref(), Some("sha256:x"));
     }
 
     #[test]

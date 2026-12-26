@@ -206,7 +206,7 @@ impl AppState {
                     }
                     if want.has("ident") && meta.kind == "file" {
                         attrs
-                            .insert("etag".into(), json!(format!("{}-{}", meta.size, meta.mtime)));
+                            .insert("etag".into(), json!(meta.version()));
                     }
                 }
                 let canonical = match &node {

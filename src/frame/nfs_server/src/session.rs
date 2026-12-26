@@ -109,10 +109,10 @@ pub struct Lease {
     /// Fencing seq: strictly increasing across all leases ever granted.
     pub seq: u64,
     pub expires: Instant,
-    /// (size, mtime) of the pre-existing target at open_write time; None if the
+    /// Version (`NodeMeta::version`) of the pre-existing target at open_write time; None if the
     /// target did not exist. Used for the bypass-writer conflict re-check at
     /// commit (nfs_server.md §4.2: 旁路编辑在 commit_file 时显式冲突).
-    pub base: Option<(u64, i64)>,
+    pub base: Option<String>,
     /// Upload staging handle bound to this lease.
     pub fb_handle: String,
 }
@@ -139,7 +139,7 @@ impl LeaseMgr {
         root: &str,
         rel: &str,
         session: &str,
-        base: Option<(u64, i64)>,
+        base: Option<String>,
         fb_handle: String,
     ) -> NfsResult<Lease> {
         let key = lease_key(root, rel);

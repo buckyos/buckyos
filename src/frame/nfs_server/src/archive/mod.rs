@@ -175,7 +175,7 @@ impl ArchiveNode {
                 (v.clone(), format!("\"{v}\""))
             }
             Outer::Native { meta, .. } => {
-                let v = format!("{}-{}-{}", meta.size, meta.mtime, m.tag);
+                let v = format!("{}-{}", meta.version(), m.tag);
                 (v.clone(), format!("W/\"{v}\""))
             }
             Outer::Projection { etag, .. } => {
@@ -298,7 +298,7 @@ struct NoHandle {
 
 fn native_key(root: &str, rel: &str, meta: &NodeMeta) -> String {
     let birth = meta.birth.and_then(|b| b.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos().to_string()).unwrap_or_else(|| "-".into());
-    format!("n:{root}/{rel}:{}:{}:{birth}:{}:{}", meta.id.ino, meta.id.dev, meta.size, meta.mtime)
+    format!("n:{root}/{rel}:{}:{birth}:{}", meta.id.dev, meta.version())
 }
 
 fn native_prefix(root: &str, rel: &str) -> String {
@@ -310,7 +310,7 @@ fn object_key(obj_id: &str) -> String {
 }
 
 fn stamp_of(meta: &NodeMeta) -> Stamp {
-    Stamp { ino: meta.id.ino, dev: meta.id.dev, size: meta.size, mtime: meta.mtime }
+    Stamp { ino: meta.id.ino, dev: meta.id.dev, size: meta.size, mtime_ns: meta.mtime_ns }
 }
 
 fn user_key(actor: &Actor) -> String {
@@ -472,7 +472,7 @@ impl AppState {
                 None => {
                     let cfg = self.config.root(&h.r).ok_or_else(|| stale(format!("export root '{}' no longer exists", h.r)))?;
                     let meta = lstat(&join_root(&cfg.path, &h.p)).map_err(|e| if e.code == ErrorCode::NotFound { stale("the archive is gone") } else { e })?;
-                    if meta.kind != "file" || meta.id.ino != h.i || meta.id.dev != h.d || h.b.is_some_and(|b| Some(b) != meta.birth) || meta.size != h.s || meta.mtime != h.m {
+                    if meta.kind != "file" || meta.id.ino != h.i || meta.id.dev != h.d || h.b.is_some_and(|b| Some(b) != meta.birth) || meta.size != h.s || meta.mtime_ns != h.m {
                         return Err(stale("the archive changed; open it again"));
                     }
                     Outer::Native { root: h.r, rel: h.p, meta }
@@ -503,7 +503,7 @@ impl AppState {
             Outer::Object { obj_id } => self.handles.seal("no_", &serde_json::to_vec(&NoHandle { o: obj_id.clone(), e, k }).unwrap()),
             Outer::Native { root, rel, meta } => self.handles.seal(
                 "na_",
-                &serde_json::to_vec(&NaHandle { r: root.clone(), p: rel.clone(), i: meta.id.ino, d: meta.id.dev, b: meta.birth, s: meta.size, m: meta.mtime, t: None, o: None, e, k }).unwrap(),
+                &serde_json::to_vec(&NaHandle { r: root.clone(), p: rel.clone(), i: meta.id.ino, d: meta.id.dev, b: meta.birth, s: meta.size, m: meta.mtime_ns, t: None, o: None, e, k }).unwrap(),
             ),
             Outer::Projection { rel, obj_id, etag } => self.handles.seal(
                 "na_",
