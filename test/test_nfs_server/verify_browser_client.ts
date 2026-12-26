@@ -294,6 +294,17 @@ await test('watch: resync clears all, container_changed invalidates one dir', as
   bc.connectWatch()
   await waitFor(() => events.includes(null), 'resync on reconnect')
   assertEq(store.dataKeys().length, 0, 'reconnect wiped the cache')
+
+  // A change nobody announces (a mounted folder, a disk edit): the watch does not stretch the TTL.
+  await waitFor(() => bc.watchConnected, 'watch healthy again')
+  fs.mkdirSync(hp('gone'))
+  await bc.list('/home/gone')
+  fs.rmdirSync(hp('gone'))
+  events.length = 0
+  ageEntries(store, ATTR_TTL + 1)
+  await bc.list('/home/gone') // answered from the cache, checked behind it
+  await waitFor(() => events.length > 0, 'revalidation while watching')
+  await expectErr('NOT_FOUND', () => bc.list('/home/gone'))
   off()
   bc.disconnectWatch()
 })
@@ -327,7 +338,9 @@ await test('quota: failed write evicts oldest 25% then retries once', async () =
 
 await test('session self-heal: expired session re-hellos and replays once', async () => {
   fs.mkdirSync(hp('heal'))
-  await bc.raw.bye() // kill the session behind the wrapper's back
+  // Kill the session behind the client's back, as a restart of the server does.
+  const killed = await fetch(`${BASE}/nfs/v1/bye`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session: bc.raw.sessionId }) })
+  assertEq(killed.status, 200, 'session ended')
   const l = await bc.list('/home/heal', undefined, undefined, { cache: 'no-cache' })
   assertEq(l!.container.kind, 'dir', 'read replayed under a fresh session')
   const mk = await bc.mkdir(l!.container.ref as WireRef, 'sub')

@@ -17,9 +17,8 @@
  * 可选 `{ cache }`:`'no-cache'` 强制回源并刷新缓存;`'only-if-cached'`
  * 只查缓存,未命中返回 null。带 cursor 的 list 一律透传不缓存(D10)。
  *
- * TTL:条目年龄 > hello 的 `limits.attr_ttl_ms`(默认 5000ms)视为过期;
- * 携带 revision 的条目(容器)在 watch 健康时放宽为 10×(watch 会推失效);
- * 无 revision 的条目(文件属性)watch 无法定位,始终用基础 TTL。
+ * TTL:条目年龄 > hello 的 `limits.attr_ttl_ms`(默认 5000ms)视为过期。
+ * watch 健康时也不放宽:挂载目录里的变化和断开都没有推送,等不到失效。
  *
  * ## 写路径(mkdir / move / delete / bindRef / unlink / commitFile /
  * uploadFile / setMeta / collectionPatch)
@@ -132,8 +131,6 @@ const INDEX_PRUNE_AT = 64
 const INDEX_MAX = 512
 const MAX_ENTRY_CHARS = 256 * 1024
 const DEFAULT_ATTR_TTL_MS = 5000
-/** watch 健康时,携带 revision 的条目的 TTL 放宽倍数。 */
-const WATCHED_TTL_FACTOR = 10
 
 const fnv1a = (s: string): string => {
   let h = 0x811c9dc5
@@ -644,7 +641,7 @@ export class NfsBrowserClient {
     }
     if (entry) {
       this.stats.hits++
-      if (Date.now() - entry.at > this.ttlFor(entry)) {
+      if (Date.now() - entry.at > (this.raw.limits?.attr_ttl_ms ?? DEFAULT_ATTR_TTL_MS)) {
         this.stats.revalidations++
         this.revalidate(key, fetcher, scopesOf, revOf, refOf)
       }
@@ -654,12 +651,6 @@ export class NfsBrowserClient {
     const data = await this.withSession(fetcher)
     await this.putEntry(key, revOf(data), data, scopesOf(data))
     return data
-  }
-
-  private ttlFor(entry: CacheEntry): number {
-    const base = this.raw.limits?.attr_ttl_ms ?? DEFAULT_ATTR_TTL_MS
-    // 只有携带 revision 的条目(容器)能靠 watch 推失效,才允许放宽。
-    return entry.rev !== null && this.watchHealthy ? base * WATCHED_TTL_FACTOR : base
   }
 
   /** 后台重验证(按键去重);revision 变化时更新缓存并通知 UI。 */
