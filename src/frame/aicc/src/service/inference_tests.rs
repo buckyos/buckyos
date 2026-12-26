@@ -1,6 +1,42 @@
 use super::*;
 
 #[test]
+fn local_context_diagnostics_only_prepare_visible_priced_models() {
+    use crate::model::llm_tests::{builtin_catalog, inventory};
+    use crate::policy::{Access, RestrictedAccess};
+    use buckyos_api::ApiType;
+
+    let mut local = inventory("qwen", "qwen3.5-4b", "qwen3.5-4b", "local", &["thinking"]);
+    local.models[0]
+        .capabilities
+        .insert("max_context_tokens".into(), json!(16_384));
+    let models = crate::service::builtin_registry_for_test(&builtin_catalog(), &[local]);
+    let layers = UsecaseLayers::default();
+    let check = |access| {
+        models_for_route_checks(&models, &layers, "llm.vision", ApiType::Llm, access).unwrap()
+    };
+    assert!(check(None).is_empty());
+    let names: BTreeSet<_> = models
+        .model_views()
+        .into_iter()
+        .map(|m| m.exact_model)
+        .collect();
+    let visible = BTreeMap::from([("local".into(), names.clone())]);
+    let hidden = Access::Restricted(RestrictedAccess::default());
+    let unpriced = Access::Restricted(RestrictedAccess {
+        visible: visible.clone(),
+        unpriced: names,
+    });
+    let priced = Access::Restricted(RestrictedAccess {
+        visible,
+        unpriced: BTreeSet::new(),
+    });
+    assert!(check(Some(&hidden)).is_empty());
+    assert!(check(Some(&unpriced)).is_empty());
+    assert!(!check(Some(&priced)).is_empty());
+}
+
+#[test]
 fn context_errors_report_only_the_largest_usable_window() {
     use crate::policy::{Access, RestrictedAccess};
     use crate::routing::{

@@ -1057,6 +1057,95 @@ fn web_search_is_optional_and_respects_request_and_directory_disables() {
 }
 
 #[test]
+fn local_only_vision_uses_the_default_minimum_without_an_app_override() {
+    use crate::model::llm_tests::{builtin_catalog, inventory};
+
+    let catalog = builtin_catalog();
+    let path = "llm.vision";
+    let limits = RoutePolicy {
+        local_only: true,
+        no_fallback: true,
+        allowed_provider_instances: vec!["local".into()],
+        ..Default::default()
+    };
+    let req = RoutingRequest::new("trace", "request", path, ApiType::Llm, request(path).caller);
+    let layers = usecase::UsecaseLayers::default();
+    for window in [16_384_u64, 32_768] {
+        let mut local = inventory("qwen", "qwen3.5-4b", "qwen3.5-4b", "local", &["thinking"]);
+        local.models[0]
+            .capabilities
+            .insert("max_context_tokens".into(), json!(window));
+        let registry = crate::service::builtin_registry_for_test(&catalog, &[local]);
+        let runtime = registry
+            .model_views()
+            .into_iter()
+            .map(|model| (model.exact_model, state(true, 0.0, 1.0)))
+            .collect();
+        let policy =
+            policy_engine_for_route(&registry, path, None, Some(&limits), OpenQuota).unwrap();
+        let router = Router::new(&registry, &policy, &runtime);
+        let result = usecase::resolve(&router, &layers, &req, true);
+        if window == 16_384 {
+            let error = result.unwrap_err();
+            assert_eq!(
+                error.context_shortfall(|_| true),
+                Some(ContextShortfall {
+                    required_context_tokens: 32_768,
+                    available_context_tokens: Some(window),
+                }),
+                "{error}"
+            );
+        } else {
+            let decision = result.unwrap().decision;
+            assert_eq!(decision.selected.provider_instance_name, "local");
+            assert!(decision.trace.fallback.is_none());
+        }
+    }
+}
+
+#[test]
+fn local_context_diagnostics_require_an_otherwise_usable_instance() {
+    use crate::model::llm_tests::{builtin_catalog, inventory};
+
+    let catalog = builtin_catalog();
+    let stock = |name: &str, vision: bool| {
+        let mut stock = inventory("qwen", "qwen3.5-4b", "qwen3.5-4b", name, &["thinking"]);
+        let caps = &mut stock.models[0].capabilities;
+        caps.insert("max_context_tokens".into(), json!(16_384));
+        caps.insert("vision".into(), json!(vision));
+        stock
+    };
+    let stocks = [
+        stock("remote", true),
+        stock("blocked", true),
+        stock("offline", true),
+        stock("blind", false),
+    ];
+    let registry = crate::service::builtin_registry_for_test(&catalog, &stocks);
+    let runtime = registry
+        .model_views()
+        .into_iter()
+        .map(|model| {
+            let mut runtime = state(model.provider_instance_name != "remote", 0.0, 1.0);
+            runtime.enabled = model.provider_instance_name != "offline";
+            (model.exact_model, runtime)
+        })
+        .collect();
+    let path = "llm.vision";
+    let limits = RoutePolicy {
+        local_only: true,
+        no_fallback: true,
+        blocked_provider_instances: vec!["blocked".into()],
+        ..Default::default()
+    };
+    let policy = policy_engine_for_route(&registry, path, None, Some(&limits), OpenQuota).unwrap();
+    let router = Router::new(&registry, &policy, &runtime);
+    let req = RoutingRequest::new("trace", "request", path, ApiType::Llm, request(path).caller);
+    let error = usecase::resolve(&router, &Default::default(), &req, true).unwrap_err();
+    assert!(!error.is_context_length_insufficient(), "{error}");
+}
+
+#[test]
 fn qwen_context_limits_use_the_served_window_of_permitted_instances() {
     use crate::model::llm_tests::{builtin_catalog, inventory};
 

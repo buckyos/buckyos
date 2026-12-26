@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { ExternalLink } from 'lucide-react'
+import useSWR from 'swr'
 import { useI18n } from '../../i18n/provider'
 import { useMobileBackHandler } from '../../desktop/windows/MobileNavContext'
 import { FitLines, unavailableText } from '../../app/ai-center/components/models/local-format'
+import { LocalContext } from '../../app/ai-center/components/models/LocalContext'
+import { modelCard } from '../../app/ai-center/datamodel/model-catalog'
 import { BACKEND_LABELS } from '../../app/ai-center/datamodel/local-models'
 import { submit, toInstallerError, type InstallerCallError } from './rpc'
 import { isSatisfied, modelDiskShort, modelNoFit, modelOnAnotherNode, modelOwnIssue, newIdempotencyKey, packageBlockers, type InspectedPackage } from './session'
@@ -43,6 +46,13 @@ export function ModelFlow({ pkg, mayInstall, onSubmitted, onOpenModels }: {
   const size = model?.download_bytes ?? inspection.status.estimated_download_bytes
   const total = model?.size_bytes
   const engine = model?.engine
+  const { data: card, isLoading: checkingContext, error: catalogError } = useSWR(model?.defaults && !satisfied ? ['installer-model-context', model.catalog.driver, model.catalog.id] : null,
+    async ([, driver, id]) => {
+      const { createAICCMgr } = await import('../../api/aicc_mgr')
+      const catalog = await createAICCMgr().fetchModelCatalog()
+      const match = catalog.vendors.find((vendor) => vendor.id === driver)?.models.find((item) => item.id === id)
+      return match ? modelCard(match, driver, undefined, catalog.usecaseRequirements) : null
+    }, { shouldRetryOnError: false, revalidateOnFocus: false })
   const diskShort = modelDiskShort(inspection)
   const noEngine = model?.no_engine?.length ? model.no_engine : null
   const variantInstalled = model?.variant_installed ?? null
@@ -112,6 +122,8 @@ export function ModelFlow({ pkg, mayInstall, onSubmitted, onOpenModels }: {
             : model.license.name}
         </Row> : null}
       </dl>
+      {model?.defaults && !satisfied && !checkingContext && <LocalContext card={catalogError ? undefined : card ?? undefined} variant={{ ...model, mode: 'chat' }}
+        option={{ need_mb: model.need_mb, unsupported_features: engine?.unsupported_features }} />}
       {diskShort ? (
         <Notice tone="danger" testId="app-installer-model-disk-short">
           {t('appInstaller.model.diskShort', undefined, { size: formatBytes(size ?? null, locale), free: formatBytes(model?.disk_free_bytes ?? inspection.size?.limit_bytes ?? null, locale) })}

@@ -233,7 +233,10 @@ pub(crate) fn resolve<Q: QuotaSource>(
             route.decision.trace.user_summary.was_fallback = true;
             Ok(route)
         }
-        Err(error) => Err(error),
+        Err(mut error) => {
+            router.explain_local_context(request, &mut error);
+            Err(error)
+        }
     }
 }
 

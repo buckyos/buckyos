@@ -356,6 +356,7 @@ struct ExpandContext<'a> {
     resolved_path: &'a str,
     accept: &'a mut dyn FnMut(&str, &RegistryCandidate) -> bool,
     explore_all: bool,
+    diagnose_context: bool,
     admissions: Vec<AdmissionRecord>,
     expansions: Vec<ExpansionStep>,
 }
@@ -872,6 +873,7 @@ impl ModelRegistry {
             resolved_path: logical_path,
             accept: &mut accept,
             explore_all: true,
+            diagnose_context: false,
             admissions: Vec::new(),
             expansions: Vec::new(),
         };
@@ -900,6 +902,52 @@ impl ModelRegistry {
         api_type: ApiType,
         accept: &mut dyn FnMut(&str, &RegistryCandidate) -> bool,
     ) -> Result<CandidateSet, ModelRegistryError> {
+        self.expand_available(logical_path, api_type, false, accept)
+    }
+
+    /// Only for explaining a failed route. Walk the same weighted paths and
+    /// channel presets, omitting just the requested task's context minimum.
+    /// The callback rejects every leaf, so none can win an expansion.
+    pub(crate) fn context_limited_candidates(
+        &self,
+        path: &str,
+        api_type: ApiType,
+    ) -> Vec<RegistryCandidate> {
+        if api_type != ApiType::Llm || !self.is_usecase(path) {
+            return Vec::new();
+        }
+        let Some(minimum) = self.logical_requirement(path).min_context_tokens else {
+            return Vec::new();
+        };
+        let mut limited = BTreeMap::new();
+        let result = self.expand_available(path, api_type, true, &mut |_, candidate| {
+            let model = &candidate.model;
+            let window = model
+                .capabilities
+                .get("max_context_tokens")
+                .and_then(Value::as_u64);
+            if window.is_some_and(|tokens| tokens > 0 && tokens < minimum)
+                && self.admits(path, model)
+            {
+                limited
+                    .entry(model.exact_model.to_string())
+                    .or_insert_with(|| candidate.clone());
+            }
+            false
+        });
+        if result.is_err() {
+            return Vec::new();
+        }
+        limited.into_values().collect()
+    }
+
+    fn expand_available(
+        &self,
+        logical_path: &str,
+        api_type: ApiType,
+        diagnose_context: bool,
+        accept: &mut dyn FnMut(&str, &RegistryCandidate) -> bool,
+    ) -> Result<CandidateSet, ModelRegistryError> {
         validate_logical_path(logical_path)?;
         ensure_path_api_namespace(logical_path, api_type)?;
         let mut mode_accept = |path: &str, candidate: &RegistryCandidate| {
@@ -921,6 +969,7 @@ impl ModelRegistry {
             resolved_path: logical_path,
             accept: &mut mode_accept,
             explore_all: false,
+            diagnose_context,
             admissions: Vec::new(),
             expansions: Vec::new(),
         };
@@ -1668,7 +1717,11 @@ impl ModelRegistry {
                 stack.remove(logical_path);
                 return Ok(Vec::new());
             }
-            requirements.push(definition.min_line.clone());
+            let mut requirement = definition.min_line.clone();
+            if context.diagnose_context && logical_path == context.resolved_path {
+                requirement.min_context_tokens = None;
+            }
+            requirements.push(requirement);
         }
         let items = node
             .items

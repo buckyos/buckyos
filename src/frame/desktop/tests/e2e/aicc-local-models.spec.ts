@@ -1,5 +1,7 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page } from '@playwright/test'
 import { openFromAllApps } from './fixtures/desktop'
+import qwenCatalog from '../../../aicc/driver_metadata/models/qwen.model.json' with { type: 'json' }
+import tree from '../../../aicc/driver_metadata/logical-tree/default.logical-tree.json' with { type: 'json' }
 
 /** Local models on AI Center's Models page (§4.12, L9-1–L9-3) over the mock `local-models` service (`?lmScenario=`). */
 async function openModels(page: Page, lmScenario = 'gpu', chinese = false) {
@@ -17,6 +19,83 @@ const KEPT = 'qwen3-5-4b-q4-k-m.buckyos.bns.did'
 const FAILED = 'qwen3-embedding-4b-q8-0.buckyos.bns.did'
 const TTS = 'qwen3-tts-12hz-1-7b-base-bf16.buckyos.bns.did'
 const prepared = (page: Page) => page.evaluate(() => (window as unknown as { __mockLocalModels: { prepared: () => Record<string, string> } }).__mockLocalModels.prepared())
+
+async function openQwenModels(page: Page, scenario: 'gpu' | 'cpu', chinese = false) {
+  const metadata = qwenCatalog.models.find((item) => item.id === 'qwen3.5-4b')!
+  const models = [{ id: metadata.id, metadata, providers: [] }]
+  const vendors = [{ id: qwenCatalog.model_driver_id, revision: 1, specs: [], models }]
+  const requirements = Object.fromEntries(tree.tasks.filter((task) => task.usecase).map((task) => [task.path, task.min_line ?? {}]))
+  await page.route('**/src/app/ai-center/mock/model-catalog.ts*', (route) => route.fulfill({
+    contentType: 'application/javascript',
+    body: `export function mockModelCatalog() { return { revision: 1, vendors: ${JSON.stringify(vendors)} } }`,
+  }))
+  await page.route('**/src/app/ai-center/mock/usecases.ts*', async (route) => {
+    const response = await route.fetch()
+    await route.fulfill({ response, body: `${await response.text()}\nObject.assign(MOCK_USECASE_REQUIREMENTS, ${JSON.stringify(requirements)})` })
+  })
+  await openModels(page, scenario, chinese)
+}
+
+async function expectQwenContext(scope: Locator, window: number, memory: number) {
+  const context = scope.getByTestId('local-context')
+  await expect(context).toHaveAttribute('data-window', String(window))
+  await expect(context).toHaveAttribute('data-memory-mb', String(memory))
+  await expect(context).toContainText(`${window.toLocaleString('en-US')} tokens per request`)
+  const vision = context.locator('[data-usecase="llm.vision"]')
+  await expect(vision).toHaveAttribute('data-fit', window >= 32768 ? 'fits' : 'short')
+  await expect(vision).toContainText('llm.vision')
+  if (window < 32768) await expect(vision).toContainText('Needs 32,768 tokens per request, short by 16,384')
+}
+
+test('Qwen3.5 4B before deployment: the default per-slot window falls short of llm.vision', async ({ page }, testInfo) => {
+  await openQwenModels(page, 'cpu')
+  await page.locator('[data-model="qwen3.5-4b"]').click()
+  const variant = page.locator('[data-testid="local-variant"][data-variant="q4_k_m"]')
+  await expectQwenContext(variant, 16384, 4825)
+  await expect(variant).toContainText('4.7 GB')
+  await expect(variant.getByRole('button', { name: 'Deploy q4_k_m' })).toBeEnabled()
+  await expect(page.locator('.MuiDialog-container')).toHaveCSS('opacity', '1')
+  await variant.screenshot({ path: testInfo.outputPath('qwen-context-deploy.png'), animations: 'disabled' })
+  await variant.getByText('LLM usecase requirements').click()
+  await expect(variant.locator('[data-usecase="llm.summarize"]')).toHaveAttribute('data-fit', 'fits')
+})
+
+test('Qwen3.5 4B settings preview memory and per-slot limits, then show the saved values in details', async ({ page }, testInfo) => {
+  await openQwenModels(page, 'gpu')
+  const model = row(page, KEPT)
+  await expectQwenContext(model, 16384, 4825)
+  const toggle = model.getByRole('button', { name: 'Settings of Qwen3.5 4B · Q4_K_M' })
+  await toggle.click()
+  const settings = model.getByTestId('local-model-settings')
+  const size = settings.getByTestId('local-context-size')
+  const parallel = settings.getByTestId('local-parallel')
+  await expect(size).toHaveValue('16384')
+  await expect(parallel).toHaveValue('1')
+  await parallel.fill('0')
+  await expect(settings).toContainText('Each slot needs at least one token.')
+  await parallel.fill('1')
+  await size.fill('32768')
+  await expectQwenContext(settings, 32768, 5349)
+  await expect(settings).toContainText('Saving unloads a running model.')
+  await parallel.fill('2')
+  await expectQwenContext(settings, 16384, 5349)
+  await expect(settings).toContainText('Est. memory 5.2 GB')
+  await settings.screenshot({ path: testInfo.outputPath('qwen-context-settings.png') })
+  await settings.getByTestId('local-context-vision').click()
+  await expect(size).toHaveValue('65536')
+  await expect(parallel).toHaveValue('2')
+  await expectQwenContext(settings, 32768, 6398)
+  await toggle.click()
+  await expectQwenContext(model, 16384, 4825)
+  await toggle.click()
+  await size.fill('32768')
+  await settings.getByTestId('local-context-save').click()
+  await expect(settings).toContainText('Context settings saved.')
+  await toggle.click()
+  await expectQwenContext(model, 32768, 5349)
+  await page.locator('[data-model="qwen3.5-4b"]').click()
+  await expectQwenContext(page.locator('[data-testid="local-variant"][data-variant="q4_k_m"]'), 32768, 5349)
+})
 
 test('installed list: states with who a model waits for, failure reasons, load, unload and settings', async ({ page }, testInfo) => {
   const errors: string[] = []
@@ -446,6 +525,19 @@ test('a TTS model: the detail says it is for personal voices, recordings up to 3
 
 test.describe('phone', () => {
   test.use({ hasTouch: true })
+
+  test('Qwen3.5 4B: the context warning and adjustment fit a Chinese phone screen', async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 375, height: 812 })
+    await openQwenModels(page, 'gpu', true)
+    const model = row(page, KEPT)
+    await model.getByRole('button', { name: 'Qwen3.5 4B · Q4_K_M 的设置' }).tap()
+    const context = model.getByTestId('local-context')
+    await expect(context).toContainText('每次请求至少需要 32,768 token，还差 16,384')
+    expect(await context.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
+    await context.screenshot({ path: testInfo.outputPath('qwen-context-phone.png'), animations: 'disabled' })
+    await context.getByTestId('local-context-vision').tap()
+    await expect(context.locator('[data-usecase="llm.vision"]')).toContainText('符合要求')
+  })
 
   test('the engine row on a Mac fits 390px: MLX recommended, llama.cpp chosen, deploy opens the installer', async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 390, height: 844 })

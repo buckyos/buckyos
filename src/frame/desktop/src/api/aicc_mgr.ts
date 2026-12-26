@@ -917,7 +917,9 @@ class MockAiccProvider implements AiccDataProvider {
   }
 
   async fetchModelCatalog(): Promise<ModelCatalog> {
-    return mockModelCatalog(this.store.getSnapshot())
+    const snapshot = this.store.getSnapshot()
+    const catalog = await mockModelCatalog(snapshot)
+    return { ...catalog, usecaseRequirements: snapshot.usecaseRequirements }
   }
 
   async previewProviderRules(_provider: ProviderView, catalog: Record<string, unknown>, modelIds: string[]): Promise<Record<string, Record<string, unknown>>> {
@@ -1188,9 +1190,9 @@ class BuckyOSAiccProvider implements AiccDataProvider {
   }
 
   async fetchModelCatalog(): Promise<ModelCatalog> {
-    const response = await this.call<{ catalog: ModelCatalog }>('models.list', {})
+    const response = await this.call<RawModelDirectory & { catalog: ModelCatalog }>('models.list', {})
     if (!Array.isArray(response.catalog?.vendors)) throw new Error('aicc.model_catalog_missing')
-    return response.catalog
+    return { ...response.catalog, usecaseRequirements: usecaseRequirements(response) }
   }
 
   async previewProviderRules(provider: ProviderView, catalog: Record<string, unknown>, modelIds: string[]): Promise<Record<string, Record<string, unknown>>> {
@@ -2437,10 +2439,14 @@ function toStoreSnapshot(
     localModels,
     aiStatus: computeAIStatus(cloudProviders, localModels, routingView),
     settingsRevision: asNumber(providerList.settings_revision, 0),
-    usecaseRequirements: Object.fromEntries((directory.logical_definitions ?? [])
-      .filter((definition) => definition.kind === 'task' && typeof definition.path === 'string')
-      .map((definition) => [definition.path as string, toUsecaseRequirement(definition.min_line, definition.only_models)])),
+    usecaseRequirements: usecaseRequirements(directory),
   }
+}
+
+function usecaseRequirements(directory: RawModelDirectory) {
+  return Object.fromEntries((directory.logical_definitions ?? [])
+    .filter((definition) => definition.kind === 'task' && typeof definition.path === 'string')
+    .map((definition) => [definition.path as string, toUsecaseRequirement(definition.min_line, definition.only_models)]))
 }
 
 function toFilteredCapabilities(raw: unknown): FilteredProviderCapability[] {

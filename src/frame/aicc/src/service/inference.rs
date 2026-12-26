@@ -218,6 +218,12 @@ impl RuntimeInferencePort {
         let layers = self
             .usecase_layers(caller, snapshot.as_ref(), input.route_group.as_deref())
             .await?;
+        let effective_policy = crate::routing::policy::resolve_effective_routing_policy(
+            models,
+            &input.model,
+            snapshot.settings.routing.as_ref(),
+            input.policy.as_ref(),
+        );
         let provider_names = if input.model.contains('@') {
             if !access.allows_model(&input.model) {
                 return Err(not_permitted());
@@ -251,10 +257,18 @@ impl RuntimeInferencePort {
                 .provider_instance_name()
                 .to_owned()]
         } else {
-            let reachable = usecase_reachable_models(models, &layers, &input.model, input.api_type)
-                .map_err(|error| {
-                    inference_error(AiccErrorCode::NoCandidateModel, error.to_string())
-                })?;
+            let local_only = effective_policy.as_ref().is_ok_and(|policy| {
+                policy.locality_preference()
+                    == crate::routing::policy::LocalityPreference::RequireLocal
+            });
+            let reachable = models_for_route_checks(
+                models,
+                &layers,
+                &input.model,
+                input.api_type,
+                local_only.then_some(&access),
+            )
+            .map_err(|error| inference_error(AiccErrorCode::NoCandidateModel, error.to_string()))?;
             if reachable.is_empty() {
                 let feature = if input.requirements.vision {
                     " with vision"
@@ -298,14 +312,9 @@ impl RuntimeInferencePort {
             &access,
         )
         .await;
-        let policy = policy_engine_for_route(
-            models,
-            &input.model,
-            snapshot.settings.routing.as_ref(),
-            input.policy.as_ref(),
-            quota,
-        )
-        .map_err(|error| inference_error(AiccErrorCode::PolicyDenied, error.to_string()))?;
+        let policy = effective_policy
+            .and_then(|policy| crate::routing::PolicyEngine::new(policy, quota))
+            .map_err(|error| inference_error(AiccErrorCode::PolicyDenied, error.to_string()))?;
         let mut request = RoutingRequest::new(
             trace_id.clone(),
             request_id.clone(),
@@ -2136,15 +2145,27 @@ impl RuntimeInferencePort {
     }
 }
 
-/// Every model a usecase may route to: its default expansion, the models
-/// its layers chose and, for an LLM usecase, the fallback LLM's.
-fn usecase_reachable_models(
+/// Models to check for access and quota before routing. The router builds
+/// its own candidate set and never selects a model included for diagnosis.
+fn models_for_route_checks(
     models: &crate::model::ModelRegistry,
     layers: &UsecaseLayers,
     path: &str,
     api_type: buckyos_api::ApiType,
+    diagnostic_access: Option<&crate::policy::Access>,
 ) -> Result<Vec<crate::model::RegisteredModel>, crate::error::ModelRegistryError> {
     let mut reachable = models.reachable_models(path, api_type)?;
+    // An empty default expansion would otherwise bypass the capacity error.
+    // Hidden or unpriced models must not change the error the caller sees.
+    if let Some(access) = diagnostic_access {
+        reachable.extend(
+            models
+                .context_limited_candidates(path, api_type)
+                .into_iter()
+                .map(|candidate| candidate.model)
+                .filter(|model| access.usable_model(model.exact_model.as_str())),
+        );
+    }
     let mut rows = vec![path.to_owned()];
     if models.fallback_llm_serves(path) && layers.fallback_llm_enabled() {
         reachable.extend(models.reachable_models(AICC_FALLBACK_LLM, api_type)?);

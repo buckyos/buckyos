@@ -268,9 +268,11 @@ export function usecaseImpact(current: UsecaseRow[], without: UsecaseRow[]): Use
   })
 }
 
+type UsecaseModel = Pick<ModelMetadata, 'model_driver' | 'provider_model_id' | 'provider_actual_model_id' | 'capabilities'> & { api_types: readonly string[] }
+
 /** Whether a model can serve a usecase: its API type and the usecase's hard requirements. */
-export function modelFits(model: ModelMetadata, apiType: string, requirement: UsecaseRequirement = {}): boolean {
-  if (!(model.api_types as string[]).includes(apiType)) return false
+export function modelFits(model: UsecaseModel, apiType: string, requirement: UsecaseRequirement = {}): boolean {
+  if (!model.api_types.includes(apiType)) return false
   const capabilities = model.capabilities
   if (requirement.streaming && !capabilities.streaming) return false
   if (requirement.tool_call && !capabilities.tool_call) return false

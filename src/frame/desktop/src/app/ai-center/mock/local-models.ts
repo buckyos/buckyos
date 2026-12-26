@@ -42,7 +42,7 @@ import type {
   PoolKind,
   PoolReservation,
 } from '../datamodel/local-models'
-import { osVersionAtLeast, POOL_MEM } from '../datamodel/local-models'
+import { contextMemoryMb, osVersionAtLeast, POOL_MEM } from '../datamodel/local-models'
 
 export type LocalModelsScenario = 'gpu' | 'cpu' | 'mac' | 'mac-old' | 'deploy' | 'unavailable'
 const SCENARIOS: readonly LocalModelsScenario[] = ['gpu', 'cpu', 'mac', 'mac-old', 'deploy', 'unavailable']
@@ -84,7 +84,7 @@ function place(pools: ModelPool[], need: number): PoolReservation[] {
   return [{ pool: mem.name, mb: need }]
 }
 
-interface Variant { catalog: string; variant: string; show: string; size: number; need: number; format?: string; mode?: LmCatalogEntry['mode'] }
+interface Variant { catalog: string; variant: string; show: string; size: number; need: number; format?: string; mode?: LmCatalogEntry['mode']; mem?: LmModelEntry['mem_mb'] }
 
 const VARIANTS: Variant[] = [
   { catalog: 'qwen3.5-27b', variant: 'q4_k_m', show: 'Qwen3.5 27B · Q4_K_M', size: 16.7 * GB, need: 18200 },
@@ -92,7 +92,7 @@ const VARIANTS: Variant[] = [
   { catalog: 'qwen3.5-27b', variant: 'q8_0', show: 'Qwen3.5 27B · Q8_0', size: 28.7 * GB, need: 37500 },
   { catalog: 'qwen2.5-coder-32b', variant: 'q4_k_m', show: 'Qwen2.5 Coder 32B · Q4_K_M', size: 19.9 * GB, need: 21500 },
   { catalog: 'qwen2.5-coder-32b', variant: 'q8_0', show: 'Qwen2.5 Coder 32B · Q8_0', size: 34.8 * GB, need: 42000 },
-  { catalog: 'qwen3.5-4b', variant: 'q4_k_m', show: 'Qwen3.5 4B · Q4_K_M', size: 2.7 * GB, need: 3900 },
+  { catalog: 'qwen3.5-4b', variant: 'q4_k_m', show: 'Qwen3.5 4B · Q4_K_M', size: 2.7 * GB, need: 4825, mem: { base: 4300, per_1k_ctx: 32 } },
   { catalog: 'qwen3.5-4b', variant: 'q8_0', show: 'Qwen3.5 4B · Q8_0', size: 4.5 * GB, need: 6100 },
   { catalog: 'qwen3.5-4b', variant: 'test', show: 'Qwen3.5 4B · test format', size: 0.1 * GB, need: 600, format: 'test' },
   { catalog: 'qwen3.6-35b-a3b', variant: 'q4_k_m', show: 'Qwen3.6 35B-A3B · Q4_K_M', size: 21.4 * GB, need: 23000 },
@@ -122,6 +122,8 @@ const serves = (engine: MockEngine, v: Variant) => engine.view.formats.includes(
 
 interface Installed {
   variant: Variant
+  ctx_size?: number
+  parallel?: number
   state: LmModelEntry['state']
   reason?: string
   engine: string
@@ -304,6 +306,8 @@ export class MockLocalModelsWorld {
 
   private entryOf(item: Installed, nowMs = Date.now()): LmModelEntry {
     const v = item.variant
+    const ctx_size = item.ctx_size ?? 16384
+    const need = v.mem ? contextMemoryMb(v.mem, ctx_size) : v.need
     let state = item.state
     if (state === 'starting' && item.startedAt && nowMs - item.startedAt > 1500) {
       item.state = state = 'ready'
@@ -329,12 +333,14 @@ export class MockLocalModelsWorld {
       ...(item.reason && state === 'failed' ? { reason: item.reason } : {}),
       node_id: NODE,
       ...(loaded && item.backend ? { backend: item.backend } : {}),
-      reservations: loaded ? place(pools, v.need) : [],
-      need_mb: v.need,
-      ...(item.backend ? { measured_mb: v.need - 140 } : {}),
+      reservations: loaded ? place(pools, need) : [],
+      need_mb: need,
+      mem_mb: v.mem,
+      unsupported_features: ['web_search'],
+      ...(item.backend ? { measured_mb: need - 140 } : {}),
       ...(item.lastUsed ? { last_used_at: Math.round(item.lastUsed) } : {}),
       in_flight: state === 'busy' ? item.inFlight : 0,
-      settings: { engine: item.engine, device: 'auto', ctx_size: 16384, parallel: 1, idle_exit_secs: item.idle, load_policy: item.policy },
+      settings: { engine: item.engine, device: 'auto', ctx_size, parallel: item.parallel ?? 1, idle_exit_secs: item.idle, load_policy: item.policy },
       ...(state === 'waiting' && blocker ? { waiting: { blockers: [{ served_name: blocker.variant.catalog, app_id: appId(blocker.variant), ...(releaseAt ? { release_at: releaseAt } : {}) }], ...(releaseAt ? { eta_at: releaseAt } : {}) } } : {}),
       shadowed: false,
       ...(item.deploy ? {
@@ -459,6 +465,7 @@ export class MockLocalModelsWorld {
         variant: v.variant,
         format: v.format ?? 'gguf',
         mode: v.mode ?? 'chat',
+        defaults: { ctx_size: 16384, parallel: 1 },
         size_bytes: v.size,
         license: LICENSE,
         engines: ENGINE_TABLE.filter((engine) => serves(engine, v)).map((engine) => engine.view.id),
@@ -573,6 +580,8 @@ export class MockLocalModelsWorld {
       item.engine = engine.id
     }
     if (request.idle_exit_secs !== undefined) item.idle = request.idle_exit_secs
+    if (request.ctx_size !== undefined) item.ctx_size = request.ctx_size
+    if (request.parallel !== undefined) item.parallel = request.parallel
     if (request.load_policy !== undefined) {
       item.policy = request.load_policy
       if (item.policy === 'keep_loaded' && (item.state === 'stopped' || item.state === 'failed')) this.load(request)

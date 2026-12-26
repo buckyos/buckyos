@@ -1362,6 +1362,8 @@ pub struct LmCatalogEntry {
     pub variant: String,
     pub format: String,
     pub mode: ModelMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defaults: Option<ModelRunDefaults>,
     /// Total bytes of the weight directory.
     pub size_bytes: u64,
     pub license: ModelLicense,
@@ -1445,6 +1447,10 @@ pub struct LmModelEntry {
     pub variant: String,
     pub mode: ModelMode,
     pub size_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mem_mb: Option<ModelMemEstimate>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsupported_features: Vec<String>,
     pub state: LmModelState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
@@ -1547,6 +1553,8 @@ pub struct ModelInspectInfo {
     pub disk_free_bytes: Option<u64>,
     pub catalog: ModelCatalogRef,
     pub variant: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defaults: Option<ModelRunDefaults>,
     pub license: ModelLicense,
     pub need_mb: u64,
     /// Per node, by capacity. Empty when no node has reported model hardware yet.
@@ -1575,6 +1583,8 @@ pub struct LmEngineChoice {
     pub display_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsupported_features: Vec<String>,
     /// Chosen in the model page (`deploy.prepare`) rather than recommended.
     #[serde(default)]
     pub chosen: bool,

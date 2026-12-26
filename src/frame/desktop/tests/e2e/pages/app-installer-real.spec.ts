@@ -76,6 +76,18 @@ async function realInstaller(page: Page, handle: Handler, launch?: unknown) {
     contentType: 'text/javascript',
     body: `export async function fetchCurrentAccount() { return { user_id: 'alice', user_name: 'alice', user_type: 'admin' } }`,
   }))
+  await page.route('**/src/api/aicc_mgr.ts*', async route => {
+    const response = await route.fetch()
+    const body = (await response.text())
+      .replace(/buckyos\.getAccountInfo\(\)/, '({ session_token: "viewer-token" })')
+      .replace(/buckyos\.getServiceRpcClient\(["']aicc["']\)/, `({ async call(method, params, options) {
+        const { callRpc } = await import('/src/api/rpc.ts')
+        const { data, error } = await callRpc('aicc:' + method, params, options)
+        if (error) throw error
+        return data
+      } })`)
+    await route.fulfill({ response, body })
+  })
   await page.route('**/src/sysdlg/app_installer/rpc.ts*', async route => {
     const response = await route.fetch()
     const body = (await response.text()).replace(/buckyos\.getServiceRpcClient\(agentId\)\.call\(method, params\)/, `fetch('/__installer_rpc', { method: 'POST', body: JSON.stringify({ method: 'agent:' + agentId + ':' + method, params }) }).then(r => r.json()).then(b => { if (b.error) throw new Error(b.error); return b.result })`)
@@ -541,6 +553,16 @@ const modelInfo = (fit: string, extra: { need_mb?: number; disk_free_bytes?: num
   license: { name: 'Apache-2.0', url: 'https://www.apache.org/licenses/LICENSE-2.0' }, need_mb: 18200, ...extra,
   fits: [{ node_id: 'ood1', fit, need_mb: extra.need_mb ?? 18200 }],
 })
+const chatModel = {
+  ...modelInfo('partial', { engine: { ...LLAMA, unsupported_features: ['web_search'] } }),
+  mode: 'chat', defaults: { ctx_size: 16384, parallel: 1 },
+}
+const modelDirectory = {
+  catalog: { revision: 1, vendors: [{ id: chatModel.catalog.driver, revision: 1, specs: [], models: [{
+    id: chatModel.catalog.id, providers: [], metadata: { api_types: ['llm'], capabilities: { vision: true, max_context_tokens: 262144 } },
+  }] }] },
+  logical_definitions: [{ kind: 'task', path: 'llm.vision', api_type: 'llm', min_line: { vision: true, min_context_tokens: 32768 } }],
+}
 const feedTrust = (publisher: string) => ({
   security_level: 'trusted', signer: null, content_class: 'node_code', risk_level: 'medium', source: 'link', risk_items: ['executes_on_node'],
   trusted_by: { via: 'config_feed', publisher, domain: 'local-models' },
@@ -565,7 +587,8 @@ const modelTask = { task_id: 't-model', task_phase: 'Terminal', task_outcome: 'S
 test('a model App: size, free disk, engine, fit and license, no options; installed it opens AI Center, not an app', async ({ page }, testInfo) => {
   const calls = await realInstaller(page, call => {
     switch (call.method) {
-      case 'apps.inspect': return modelInspection(modelInfo('partial'), { sourceUrl: 'https://huggingface.co/unsloth/Qwen3.5-27B-GGUF' })
+      case 'apps.inspect': return modelInspection(chatModel, { sourceUrl: 'https://huggingface.co/unsloth/Qwen3.5-27B-GGUF' })
+      case 'aicc:models.list': return modelDirectory
       case 'apps.submit': return { action: 'fresh_install', task_id: 't-model', app_instance_id: 'qwen3-5-27b-q4-k-m.buckyos.bns.did@alice', plan_fingerprint: 'planfp:model', version_decision: 'install' }
       case 'apps.install.status': return modelTask
       default: throw new Error(`unexpected ${call.method}`)
@@ -576,6 +599,11 @@ test('a model App: size, free disk, engine, fit and license, no options; install
   await expect(page.getByTestId('app-installer-model-size')).toContainText('16.7 GB')
   await expect(page.getByTestId('app-installer-model-disk')).toContainText('120 GB')
   await expect(page.getByTestId('app-installer-model-fit')).toContainText('Runs, but slower')
+  const context = page.getByTestId('local-context')
+  await expect(context).toHaveAttribute('data-window', '16384')
+  const vision = context.locator('[data-usecase="llm.vision"][data-fit="short"]')
+  await expect(vision).toBeVisible()
+  await expect(vision).toContainText('Needs 32,768 tokens per request, short by 16,384')
   await expect(page.getByTestId('app-installer-model-license').getByRole('link')).toHaveAttribute('href', 'https://www.apache.org/licenses/LICENSE-2.0')
   // The engine chosen in the model page; not "code" from "a link", which is what the generic trust fields say.
   await expect(page.getByTestId('app-installer-model-engine').locator('[data-engine]')).toHaveText('llama.cpp · CUDA')
@@ -595,6 +623,26 @@ test('a model App: size, free disk, engine, fit and license, no options; install
   expect(submit.sessionToken).toBe('sudo-token')
   expect(submit.params.approved_plan_fingerprint).toBe('planfp:model')
   expect(submit.params.install_params).toBeUndefined()
+})
+
+test('a model App can still be installed when AICC cannot check usecase requirements', async ({ page }) => {
+  const calls = await realInstaller(page, call => {
+    switch (call.method) {
+      case 'apps.inspect': return modelInspection(chatModel)
+      case 'aicc:models.list': throw new Error('AICC unavailable')
+      case 'apps.submit': return { action: 'fresh_install', task_id: modelTask.task_id, app_instance_id: modelTask.app_instance_id, plan_fingerprint: 'planfp:model', version_decision: 'install' }
+      case 'apps.install.status': return modelTask
+      default: throw new Error(`unexpected ${call.method}`)
+    }
+  }, { identifier: MODEL_DID })
+  await page.goto('/sysdlg/app_installer?identifier=placeholder')
+  await expect.poll(() => methods(calls)).toContain('aicc:models.list')
+  await expect(page.getByTestId('app-installer-model')).toContainText('Usecase requirements could not be checked.')
+  await expect(page.locator('[data-usecase="llm.vision"]')).toHaveCount(0)
+  await page.getByTestId('app-installer-model-install').click()
+  await approve(page)
+  await expect(page.getByTestId('app-installer-open-models')).toBeVisible()
+  expect(methods(calls).filter(method => method === 'apps.submit')).toHaveLength(1)
 })
 
 // The backend's issue text ends with the code; what the page says comes from `model.no_engine` / `model.variant_installed`.

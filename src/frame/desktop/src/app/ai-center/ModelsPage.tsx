@@ -64,7 +64,7 @@ export function ModelsPage({ navigate, onUseModel }: { navigate?: (page: AICente
     return entry ? [[catalogKey(entry.catalog), task.percent] as const] : []
   })), [lm.tasks, lm.catalog])
   const vendors = useMemo(() => data ? filterModelCatalog(data, filters, presence) : [], [data, filters, presence])
-  const allModels = useMemo(() => data?.vendors.flatMap((vendor) => vendor.models.map((model) => modelCard(model, vendor.id, presence))) ?? [], [data, presence])
+  const allModels = useMemo(() => data?.vendors.flatMap((vendor) => vendor.models.map((model) => modelCard(model, vendor.id, presence, data.usecaseRequirements))) ?? [], [data, presence])
   const selectedModel = allModels.find((model) => model.vendorId === selected?.vendor && model.id === selected.model)
   const stats = [
     [t('aiCenter.models.known'), allModels.length],
@@ -81,6 +81,10 @@ export function ModelsPage({ navigate, onUseModel }: { navigate?: (page: AICente
   }
   const deploy = (entry: LmCatalogEntry) => void install({ identifier: entry.app_did })
   const viewTask = (taskId: string) => void install({ taskId })
+  const pickModel = onUseModel && ((exactModel: string) => {
+    void store.refresh().catch((error) => console.warn('AICC inventory refresh failed', error))
+    onUseModel(exactModel)
+  })
   const showLocal = lm.isAdmin === true || lm.unavailable || (lm.models?.models.length ?? 0) > 0
 
   return (
@@ -106,7 +110,7 @@ export function ModelsPage({ navigate, onUseModel }: { navigate?: (page: AICente
         ))}
       </div>
 
-      {showLocal && <LocalModelsSection lm={lm} onOpenHardware={() => setHardwareOpen(true)} onViewTask={viewTask} onUseModel={onUseModel} />}
+      {showLocal && <LocalModelsSection lm={lm} cards={allModels} onOpenHardware={() => setHardwareOpen(true)} onViewTask={viewTask} onUseModel={pickModel} />}
       {hardwareOpen && <HardwarePanel lm={lm} onClose={() => setHardwareOpen(false)} />}
 
       <form onSubmit={(event) => event.preventDefault()} className="flex flex-col gap-3" role="search">
@@ -301,7 +305,7 @@ function ModelDetails({ model, prices, lm, onDeploy, onViewTask, onClose }: {
         {prices.get(exact) && <CreditPriceBadge price={prices.get(exact)!.price} />}
       </div>)}
     </div>)}</div> : <p className="text-sm" style={muted}>{t('aiCenter.models.noProviders')}</p>}
-    <LocalDeployment catalog={{ driver: model.vendorId, id: model.id }} lm={lm} aiccDeployable={model.metadata.local_deployable === true} onDeploy={onDeploy} onViewTask={onViewTask} />
+    <LocalDeployment card={model} lm={lm} onDeploy={onDeploy} onViewTask={onViewTask} />
     <details className="mt-5 rounded-lg" style={surface}>
       <summary className="min-h-11 cursor-pointer px-3 py-3 text-sm">{t('aiCenter.models.allMetadata')}</summary>
       <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-all px-3 pb-3 text-xs leading-5" style={muted}>{JSON.stringify(model.metadata, null, 2)}</pre>

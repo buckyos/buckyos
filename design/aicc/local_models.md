@@ -241,16 +241,20 @@ node_daemon 的运行时 `Model`：
 | `hardware.get` | 管理员 | 每个 OOD / Server 节点的设备、显存、驱动版本、内存池容量，各后端能不能用及原因，`model_node` 是 `local-models` 所在、模型 App 运行的节点。只给这个节点建设置，别的节点只读 |
 | `engine.list` / `engine.select` | 管理员 | 节点上能用的引擎和各构建的下载状态；给某个引擎选后端（`auto` 或指定）；`detect: true` 让节点重新检测这个引擎（`detect_seq` 加一，`detect_engine` 记下引擎）。`engine.select` 只接受 `local-models` 所在的节点 |
 | `device.set` | 管理员 | 某个池给本地模型的上限；本节点是否启用本地模型。只接受 `local-models` 所在的节点 |
-| `catalog.list` | 管理员 | 可以安装的模型 App：标识、目录模型和量化档、格式、模式、大小、许可、引擎、每个节点的适配判断、装了没有 |
+| `catalog.list` | 管理员 | 可以安装的模型 App，含标识、目录模型和量化档、格式、模式、默认运行参数（`defaults.ctx_size` 和 `defaults.parallel`）、大小、许可、引擎、每个节点的适配判断与安装状态 |
 | `deploy.options` | 管理员 | `{catalog: {driver, id}}`：一个目录模型的每个“引擎 × 档 × 节点”一项（`LmDeployOption`）：后端、适配判断、需要的内存和大小、这个节点还没有这个引擎时要下载多少（`engine_download_bytes`）、不支持的特性、能不能用（不能用的带 `unavailable`：`platform`、`os_version`、`node_disabled`、`not_detected`、`engine_unusable`，和 `requires`，例如 `darwin-arm64`、`26.2`），每个目录模型只有一项 `recommended`，带理由（`only_choice`、`better_fit`、`faster_here`、`more_features`、`default`）。推荐按顺序比：能用；放得下的程度（整个进 GPU > 部分在 CPU > 纯 CPU > 放不下）；平台偏好（引擎表的 `preferred_on`，`mlx` 在 `darwin-arm64` 上）；不支持的特性少；打平时 llama.cpp；同一引擎取放得下的最大一档。纯函数，在 `local_models.rs`（`deploy_options`） |
 | `deploy.prepare` | 管理员 | `{app_did, engine}`：检查这个引擎读得了这一档、有它的模式，记进设置的 `models.<AppId>.engine`，返回 `{app_did, app_id, engine}`。`local-models` 给新装的模型填 `model` 段时，引擎先取这里记的，没有取推荐的，再没有取第一个读得了的 |
 | `model.list` | 登录用户 | 已安装的模型：状态、模式、节点和后端、预留、实测内存、最近使用、设置（引擎在 `settings.engine`）；等资源的带“在等谁、预计多久”；节点正在部署（`deploy.state: deploying`，带引擎构建的下载进度）或部署失败（`failed`，带原因）的带 `deploy`，模型停着时也带 |
 | `model.set` | 管理员 | `engine`（新引擎读不了已装的权重时什么都不改，返回 `needs_format`）、`idle_exit_secs`（≥ 60）、`load_policy`、`device`、`ctx_size`、`parallel` |
 | `model.load` / `model.unload` | 管理员 | 立即申请；立即退出 |
 
-安装和卸载不在这里，是 Control Panel 的 `apps.*`。
+安装和卸载由 Control Panel 的 `apps.*` 处理。只读的 `apps.inspect` 为对话模型提供 `status.model.defaults`，选定引擎时还提供 `status.model.engine.unsupported_features`。这两个预览字段不写入安装任务。
+
+在 `catalog.list` 和 `deploy.options` 里，`options[].unsupported_features` 按该档权重和引擎共同计算。已安装的模型通过 `model.list` 返回同口径的 `unsupported_features`，以及权重包提供的可选内存参数 `mem_mb`。例如没有 `mmproj` 的 GGUF 对话模型不支持图片输入，增加上下文也不能补齐这项能力。调整总上下文时按 `base + ceil(per_1k_ctx × ctx_size / 1000)` 估算 MiB，只调整并发数时总内存估算不变。保存引擎、上下文或并发数的变更后，服务立即检查清单变化并通知后台刷新 AICC。
 
 ## 10. 接入 AICC
+
+仅限本机的对话用途找不到可用模型时，AICC 会检查是否有本机实例仅因窗口小于用途要求而被排除。诊断沿用原有的用途、能力、实例范围、运行状态、权限、价格和配额检查。若容量是唯一障碍，错误详情会给出 `usecase`、`required_context_tokens` 和 `available_context_tokens`。例如内置 Qwen3.5-4B 单槽默认只有 16,384 个 token，`llm.vision` 要求 32,768 个。诊断不会将该实例加入候选，也不会改变回退策略。
 
 - Known Provider `buckyos-local`（`local_inference`，`driver_metadata/known-providers/buckyos-local.known-provider.json`），默认 `base_url` 是 `http://127.0.0.1:3180/kapi/local-models/v1`，默认客户端 `legacy-openai-chat-completions`（本地推理服务的口径：输出上限发 `max_tokens`，思考内容按 `reasoning_content` 来回传，多轮对话里带回上一轮的思考），另挂 `openai-embeddings`、`rerank` 和 `llama-server-tts`，按 `standard-models` 发现模型，Bearer key。配套的 Provider Rules（`providers/buckyos-local.provider.json`）管思考档位和 TTS：Qwen 对话模型（`qwen3.*`）不带档位时发 `enable_thinking: true`（目录里它们默认思考，mlx-serve 默认不思考，所以要明说），`reasoning-thinking` 也发 `enable_thinking: true`，`reasoning-none` 发 `reasoning_effort:"none"` 和 `enable_thinking: false`；两个字段都发给两个引擎，各读自己认的那个（llama-server 认 `reasoning_effort`，忽略顶层 `enable_thinking`）。引擎只有开和关两档，目录里别的档位记为不可用。两个 TTS Base 模型的 `audio.tts` 绑定 `llama-server-tts/audio.speech`。AI Center 添加 Provider 的向导不列它，`local` 实例显示为系统管理。
 - 从 `/models` 读的只有 `object`、`data[].id`、`data[].object`、`ETag`、上下文长度（`context_length`、`max_model_len`、`max_context_length` 取第一个正数）和 `buckyos.unsupported_features`。上下文长度同时封顶这个模型的 `max_context_tokens` 和 `max_output_tokens`（和目录取小），所以 `context_length` 必须是单个请求能用的窗口，即 `ctx_size / parallel`。`buckyos` 对象的其余字段只给我们自己的界面和排查用。

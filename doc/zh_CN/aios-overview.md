@@ -77,6 +77,8 @@ Provider 是提供模型调用的服务方。AICC 把一个 Provider 拆开描�
 
 本地模型也是 Provider。模型权重以标准应用的形式发布（应用类型 `model`），运行在 `local-models` 服务所在的节点上，由调度器按那里的内存和显存决定什么时候启动；`local-models` 服务按需启动推理引擎（llama.cpp，在 Apple Silicon 上还有 MLX），空闲时退出，并作为名为 `local` 的 Provider 实例出现在 AICC 里。对调用方来说，本地模型和云端模型没有区别。
 
+在 AI 中心的模型详情和安装确认页，可以查看本地对话模型的默认并发数、单次请求窗口和用途要求。内置 Qwen3.5-4B Q4_K_M 默认给一个槽分配 16,384 个 token，可以满足摘要的窗口要求。看图理解（`llm.vision`）默认要求每槽至少 32,768 个 token。管理员可以在已安装模型的设置中预览调整后的内存需求，保留两个并发槽时需要把总上下文调到 65,536 才能达到这个门槛。保存会卸载正在运行的模型，下次加载使用新参数。
+
 ### 路由
 
 调用方说的是用途，例如 `llm.chat`、`llm.code`、`llm.vision`、`image.txt2img`、`audio.asr`。每个用途在用途表里对应一个确定的模型。用途表分层配置：默认、Zone 管理员、用户、应用组、会话组，后面的层覆盖前面的层；管理员可以锁定某一项，也可以给某个用户单独绑定一组设置。没有任何一层设置时，按默认的逻辑树展开。
@@ -160,6 +162,7 @@ Agent 在自己的 Zone 里有两个入口：`https://<agent>.<zone>` 是它的 
 - `src/frame/aicc/src/catalog/`：读取模型、渠道与价格元数据
 - `src/kernel/config_feed/`：签名的配置订阅
 - `src/frame/local_models/`：本地模型服务
+- `src/frame/desktop/src/app/ai-center/components/models/LocalContext.tsx`、`src/frame/desktop/src/sysdlg/app_installer/ModelFlow.tsx`：本地模型的用途预览和安装确认
 - `src/kernel/buckyos-api/src/aicc_client.rs`、`aicc_routing.rs`、`aicc_quota.rs`、`local_models.rs`：AICC 与本地模型的接口定义
 - `src/frame/aiworkspace/`：AiWorkspace 服务
 - `src/frame/control_panel/src/agent_mgr.rs`：创建 Agent 与 Agent DID

@@ -1,5 +1,8 @@
-import { defaultModelFilters, filterModelCatalog, modelCard, type ModelCatalog } from '../../src/app/ai-center/datamodel/model-catalog.ts'
-import type { LocalPresence } from '../../src/app/ai-center/datamodel/local-models.ts'
+import { defaultModelFilters, filterModelCatalog, localContextPreview, modelCard, type ModelCatalog } from '../../src/app/ai-center/datamodel/model-catalog.ts'
+import { contextMemoryMb, type LocalPresence } from '../../src/app/ai-center/datamodel/local-models.ts'
+import qwenApp from '../../../local_models/model_apps/apps/qwen3-5-4b-q4-k-m.model_app.json' with { type: 'json' }
+import qwenCatalog from '../../../aicc/driver_metadata/models/qwen.model.json' with { type: 'json' }
+import tree from '../../../aicc/driver_metadata/logical-tree/default.logical-tree.json' with { type: 'json' }
 
 function assert(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message)
@@ -31,6 +34,43 @@ Deno.test('availability comes from providers, local and deployable from local-mo
   assert(!models[2].available && !models[2].local && models[2].deployable, 'deployable is independent of availability')
   const unread = catalog.vendors[0].models.map((model) => modelCard(model, 'future-vendor'))
   assert(unread.every((model) => !model.local && !model.deployable), 'without local-models nothing is local or deployable, whatever the metadata says')
+})
+
+Deno.test('the shipped Qwen3.5 4B variant and default usecases agree on memory and per-slot limits', () => {
+  const { catalog, defaults, mem_mb } = qwenApp.package_meta.model
+  const model = qwenCatalog.models.find((item) => item.id === catalog.id)
+  assert(catalog.driver === qwenCatalog.model_driver_id && model?.capabilities?.vision, 'the package matches a vision model')
+  const card = modelCard({ id: model.id, metadata: model, providers: [] }, catalog.driver)
+  const requirements = Object.fromEntries(tree.tasks.filter((task) => task.usecase).map((task) => [task.path, task.min_line ?? {}]))
+  for (const [settings, expected, memory, fit, target] of [
+    [defaults, 16384, 4825, 'short', 32768],
+    [{ ctx_size: 32768, parallel: 1 }, 32768, 5349, 'fits', null],
+    [{ ctx_size: 32768, parallel: 2 }, 16384, 5349, 'short', 65536],
+    [{ ctx_size: 65536, parallel: 2 }, 32768, 6398, 'fits', null],
+  ] as const) {
+    const { window, vision, visionTarget, uses } = localContextPreview(card, settings, ['web_search'], requirements)
+    assert(window === expected && vision?.fit === fit, 'use the per-slot window')
+    assert(vision.required === 32768 && vision.gap === 32768 - window, 'the gap is per slot')
+    assert(visionTarget === target, 'the suggested total preserves concurrency')
+    assert(uses.some((use) => use.path === 'llm.summarize' && use.fit === 'fits'), 'summarizing fits even at 16K')
+    assert(contextMemoryMb(mem_mb, settings.ctx_size) === memory, 'memory follows total context')
+  }
+})
+
+Deno.test('vision suggestions respect the active tree, catalog ceiling, engine features and API type', () => {
+  const config = { ctx_size: 32768, parallel: 2 }
+  const requirements = { 'llm.vision': { vision: true, min_context_tokens: 24576 } }
+  const card = modelCard({ id: 'm', metadata: { api_types: ['llm'], capabilities: { vision: true, max_context_tokens: 32768 } }, providers: [] }, 'vendor')
+  const preview = localContextPreview(card, config, [], requirements)
+  assert(preview.vision?.gap === 8192 && preview.visionTarget === 49152, 'use the custom minimum')
+  const blocked = localContextPreview(card, config, ['vision'], requirements)
+  assert(blocked.vision?.fit === 'unsupported' && blocked.visionTarget === null, 'no vision projection')
+  const capped = localContextPreview(card, { ctx_size: 131072, parallel: 1 }, [], { 'llm.vision': { vision: true, min_context_tokens: 65536 } })
+  assert(capped.window === 32768 && capped.vision?.fit === 'short' && capped.visionTarget === null, 'the catalog prevents a larger window')
+  assert(!localContextPreview(card, config, [], {}).vision, 'missing requirements')
+  assert(!localContextPreview(card, config, undefined, requirements).vision, 'missing engine capabilities')
+  const caption = { ...card, metadata: { ...card.metadata, api_types: ['vision.caption'] } }
+  assert(!localContextPreview(caption, config, [], requirements).vision, 'a caption API alone cannot serve llm.vision')
 })
 
 Deno.test('filters intersect, search is case insensitive and empty specs survive without status filters', () => {

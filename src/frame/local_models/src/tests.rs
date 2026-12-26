@@ -900,6 +900,81 @@ async fn a_tts_model_serves_speech_only_and_models_report_what_they_lack() {
     assert_eq!(features("blind"), json!(["vision", "web_search"]));
     assert_eq!(features("seeing"), json!(["web_search"]));
     assert_eq!(features("tts"), json!(["web_search"]));
+    for model in h.svc.model_list().await.unwrap().models {
+        assert_eq!(json!(model.unsupported_features), features(&model.served_name));
+    }
+}
+
+#[tokio::test]
+async fn builtin_qwen_vision_preview_matches_the_served_slot_and_memory_estimate() {
+    struct Catalog(Vec<crate::feed::ModelAppEntry>);
+    impl crate::service::Catalog for Catalog {
+        fn entries(&self) -> (u64, Vec<crate::feed::ModelAppEntry>) {
+            (1, self.0.clone())
+        }
+    }
+
+    let tree: Value = serde_json::from_str(include_str!("../../aicc/driver_metadata/logical-tree/default.logical-tree.json")).unwrap();
+    let vision = tree["tasks"].as_array().unwrap().iter().find(|t| t["path"] == "llm.vision").unwrap();
+    let required = vision["min_line"]["min_context_tokens"].as_u64().unwrap();
+    assert_eq!(vision["min_line"]["vision"], true);
+    assert_eq!(required, 32768);
+    let manifest = serde_json::from_str(include_str!("../model_apps/apps/qwen3-5-4b-q4-k-m.model_app.json")).unwrap();
+    let entry = crate::feed::parse_model_app(&manifest).unwrap();
+    let pkg = entry.package_meta_id.to_string();
+    let mut text_only = entry.clone();
+    text_only.app_did = name_lib::DID::from_str("did:bns:qwen-text-only.buckyos").unwrap();
+    text_only.model.files.retain(|f| f.role != buckyos_api::MODEL_FILE_ROLE_MMPROJ);
+    let cp = Arc::new(FakeCp::default());
+    let clock = Arc::new(FakeClock(AtomicU64::new(T0)));
+    let svc = LocalModels::new(cp.clone(), clock, Arc::new(Catalog(vec![entry, text_only])), test_config()).await.unwrap();
+    let admin = Caller { id: "alice".into(), admin: true };
+    let catalog = dispatch(&svc, "catalog.list", Value::Null, &admin).await.unwrap();
+    let item = &catalog["items"][0];
+    assert_eq!(item["defaults"], json!({"ctx_size": 16384, "parallel": 1}));
+    assert_eq!(item["options"][0]["unsupported_features"], json!(["web_search"]));
+    assert_eq!(item["options"][0]["need_mb"], 4825);
+    assert_eq!(catalog["items"][1]["options"][0]["unsupported_features"], json!(["vision", "web_search"]));
+    let options = dispatch(&svc, "deploy.options", json!({"catalog": item["catalog"]}), &admin).await.unwrap();
+    assert_eq!(options["options"][0], item["options"][0]);
+    assert_eq!(options["options"][1], catalog["items"][1]["options"][0]);
+
+    let app_id = item["app_id"].as_str().unwrap();
+    let key = spec_key("alice", app_id);
+    cp.w.lock().unwrap().specs.insert(key.clone(), SpecView {
+        key,
+        revision: 1,
+        app_id: app_id.into(),
+        owner_user_id: "alice".into(),
+        app_did: item["app_did"].as_str().unwrap().into(),
+        show_name: item["show_name"].as_str().unwrap().into(),
+        version: item["version"].as_str().unwrap().into(),
+        pkg_objid: Some(pkg),
+        app_index: 1,
+        installed_at: T0,
+        running: false,
+        model: None,
+    });
+    svc.scan().await;
+    for (ctx, parallel, fits, need_mb) in [(16384, 1, false, 4825), (32768, 1, true, 5349), (32768, 2, false, 5349)] {
+        if ctx != 16384 {
+            let params = json!({"app_id": app_id, "ctx_size": ctx, "parallel": parallel});
+            let set = dispatch(&svc, "model.set", params, &admin).await.unwrap();
+            assert_eq!(set["ok"], true);
+        }
+        tokio::time::timeout(Duration::from_secs(1), svc.inventory_changed.notified()).await.unwrap();
+        let list = dispatch(&svc, "model.list", Value::Null, &admin).await.unwrap();
+        let model = &list["models"][0];
+        assert_eq!(model["settings"]["ctx_size"], ctx);
+        assert_eq!(model["settings"]["parallel"], parallel);
+        assert_eq!(model["mem_mb"], json!({"base": 4300, "per_1k_ctx": 32}));
+        assert_eq!(model["need_mb"], need_mb);
+        assert_eq!(model["unsupported_features"], item["options"][0]["unsupported_features"]);
+        let served = call(&svc, "GET", "/models", &svc.settings().api_key, Value::Null).await;
+        let window = served.json["data"][0]["context_length"].as_u64().unwrap();
+        assert_eq!(window, ctx / parallel);
+        assert_eq!(window >= required, fits);
+    }
 }
 
 #[tokio::test]

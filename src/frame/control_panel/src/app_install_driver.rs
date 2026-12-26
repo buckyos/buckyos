@@ -42,6 +42,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+fn is_inspect_only(view: &InstallTaskView) -> bool {
+    view.id == "inspect-only"
+}
+
 /// 外部投放 pikg 的受控目录（D5，只用 `incoming/`）；staged pikg 本身在 named store。
 pub fn pikg_staging_root() -> PathBuf {
     buckyos_kit::get_buckyos_root_dir()
@@ -408,12 +412,11 @@ impl ProductionInstallDriver {
         let runtime = get_buckyos_api_runtime().map_err(|error| {
             Self::invalid_request(format!("get runtime for staging handle failed: {error}"))
         })?;
-        let purpose = if view.id == "inspect-only" {
-            PikgStagingPurpose::Inspect
+        let (purpose, lease) = if is_inspect_only(view) {
+            (PikgStagingPurpose::Inspect, None)
         } else {
-            PikgStagingPurpose::Install
+            (PikgStagingPurpose::Install, Some(view.id.as_str()))
         };
-        let lease = (view.id != "inspect-only").then_some(view.id.as_str());
         let (metadata, obj_id) = self
             .staging_store
             .resolve(
@@ -1018,7 +1021,7 @@ impl InstallStageDriver for ProductionInstallDriver {
                 &mut inspection,
             );
         }
-        crate::model_apps::complete_inspection(&mut inspection).await;
+        crate::model_apps::complete_inspection(&mut inspection, is_inspect_only(view)).await;
         Ok(Some(inspection))
     }
 

@@ -9,11 +9,11 @@ use crate::app_install_engine::{InstallTaskStatus, InstallTaskStore, InstallTask
 use buckyos_api::pikg_trust::{PikgTrustBasis, PikgTrustedBy};
 use buckyos_api::{
     default_engine_for, deploy_options, engine_desc, estimate_need_mb, fit_class, get_buckyos_api_runtime,
-    model_runtime_status_key, pool_caps, weights_dir_name, ActorRef, AppId, AppInstallTaskData, DeployVariant, ListTasksReq,
+    model_runtime_status_key, model_unsupported_features, pool_caps, weights_dir_name, ActorRef, AppId, AppInstallTaskData, DeployVariant, ListTasksReq,
     LmDeployOption, LmEngineChoice, LmInstalledVariant, LmUnavailable, APP_INSTALL_TASK_SCHEMA_ID, APP_UPDATE_TASK_SCHEMA_ID,
     LocalModelsSettings, LOCAL_MODELS_SETTINGS_KEY, AppDoc, AppServiceSpec, AppType, CreateDelegatedTaskReq, DownloadTaskData, DownloadTaskRequest,
     DownloadTaskResult, InstallError, InstallErrorCode, InstallInspection, InstallPlan, InstallPlanStatus,
-    InstallReadiness, InstallRecord, InstallStage, LmNodeFit, ModelInspectInfo, ModelPackageInfo,
+    InstallReadiness, InstallRecord, InstallStage, LmNodeFit, ModelInspectInfo, ModelMode, ModelPackageInfo,
     ModelRuntimeStatus, ReadinessState, StorageDomain, TaskDataProgress, CONTROL_PANEL_SERVICE_NAME, DEVICE_AUTO,
     DOWNLOAD_TASK_SCHEMA_ID, DOWNLOAD_TASK_SCHEMA_NOTIFY_VERSION, MODEL_APP_FEED_KIND, MODEL_SUB_PKG_KEY, MODEL_WEIGHTS_CACHE_DIR,
     OBJ_TYPE_APP_DOC,
@@ -314,6 +314,7 @@ pub(crate) fn inspect_info(
         disk_free_bytes,
         catalog: weights.model.catalog.clone(),
         variant: weights.model.variant.clone(),
+        defaults: None,
         license: weights.model.license.clone(),
         need_mb,
         fits: nodes
@@ -369,7 +370,25 @@ pub(crate) fn engine_choice(
     };
     let desc = engine_desc(&engine)?;
     let backend = options.iter().filter(|o| o.engine == engine).find(|o| o.available).and_then(|o| o.backend.clone());
-    Some(LmEngineChoice { engine, display_name: desc.display_name.to_string(), backend, chosen: was_chosen })
+    Some(LmEngineChoice {
+        engine,
+        display_name: desc.display_name.to_string(),
+        backend,
+        unsupported_features: Vec::new(),
+        chosen: was_chosen,
+    })
+}
+
+fn add_chat_preview(info: &mut ModelInspectInfo, model: &ModelPackageInfo, inspect_only: bool) {
+    if !inspect_only || model.mode != ModelMode::Chat {
+        return;
+    }
+    info.defaults = Some(model.defaults);
+    if let Some(choice) = &mut info.engine {
+        if let Some(engine) = engine_desc(&choice.engine) {
+            choice.unsupported_features = model_unsupported_features(engine, &model.format, model.mode, &model.files);
+        }
+    }
 }
 
 /// The options of a variant when no engine can run it on any node and that is certain: every option is unavailable for
@@ -520,7 +539,7 @@ async fn node_runtime_statuses() -> Vec<(String, ModelRuntimeStatus)> {
 }
 
 /// Adds the model information to an inspection of a model App.
-pub(crate) async fn complete_inspection(inspection: &mut InstallInspection) {
+pub(crate) async fn complete_inspection(inspection: &mut InstallInspection, inspect_only: bool) {
     if inspection.plan.app_doc.get_app_type() != AppType::Model {
         return;
     }
@@ -566,6 +585,7 @@ pub(crate) async fn complete_inspection(inspection: &mut InstallInspection) {
         }
         Err(error) => warn!("inspect {app_did}: can not list the installed model Apps: {error}"),
     }
+    add_chat_preview(&mut info, &weights.model, inspect_only);
     apply_inspect_info(&mut inspection.status, info, blockers);
 }
 
@@ -1312,6 +1332,34 @@ mod tests {
         let mut plain = weights(1024 * 1024 * 1000);
         plain.model = model(None);
         assert_eq!(inspect_info(&plain, None, &[], 0).need_mb, 1000 + 200 + 1024);
+    }
+
+    #[test]
+    fn chat_defaults_and_engine_limits_are_only_in_read_only_inspections() {
+        let mut w = weights(2_500_000_000);
+        w.model.defaults = buckyos_api::ModelRunDefaults { ctx_size: 32768, parallel: 2 };
+        let mut info = inspect_info(&w, None, &[], 0);
+        info.engine = engine_choice("did:bns:qwen", &w, Some("llama.cpp"), &[]);
+        add_chat_preview(&mut info, &w.model, false);
+        let saved = serde_json::to_value(&info).unwrap();
+        assert!(saved.get("defaults").is_none());
+        assert!(saved["engine"].get("unsupported_features").is_none());
+        assert_eq!(serde_json::from_value::<ModelInspectInfo>(saved.clone()).unwrap(), info);
+
+        let mut preview = info.clone();
+        add_chat_preview(&mut preview, &w.model, true);
+        let response = serde_json::to_value(preview).unwrap();
+        assert_eq!(response["defaults"], serde_json::json!({"ctx_size": 32768, "parallel": 2}));
+        assert_eq!(response["engine"]["unsupported_features"], serde_json::json!(["vision", "web_search"]));
+
+        w.model.files.push(buckyos_api::ModelFile { name: "mmproj.gguf".into(), role: buckyos_api::MODEL_FILE_ROLE_MMPROJ.into() });
+        let mut seeing = info.clone();
+        add_chat_preview(&mut seeing, &w.model, true);
+        assert_eq!(seeing.engine.unwrap().unsupported_features, ["web_search"]);
+
+        w.model.mode = ModelMode::Embedding;
+        add_chat_preview(&mut info, &w.model, true);
+        assert_eq!(serde_json::to_value(info).unwrap(), saved);
     }
 
     #[test]

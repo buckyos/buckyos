@@ -13,6 +13,8 @@ import {
   type LmDeployView, type LmHardwareResult, type LmModelEntry, type LocalInstallFailure, type LocalInstallTask, type LocalTaskResult,
 } from '../../datamodel/local-models'
 import { devicesText, reservedText } from './local-format'
+import type { ModelCardView } from '../../datamodel/model-catalog'
+import { LocalContext } from './LocalContext'
 
 const muted = { color: 'var(--cp-muted)' }
 
@@ -22,8 +24,9 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 const removals = new Map<string, string>()
 
 /** The model Apps installed on the Zone (`model.list`) and those downloading, above the catalog (§4.12 L9-2). */
-export function LocalModelsSection({ lm, onOpenHardware, onViewTask, onUseModel }: {
+export function LocalModelsSection({ lm, cards, onOpenHardware, onViewTask, onUseModel }: {
   lm: LocalModelsView
+  cards: ModelCardView[]
   onOpenHardware: () => void
   onViewTask: (taskId: string) => void
   /** Opens the routing page to choose the usecases this exact model serves. */
@@ -55,7 +58,8 @@ export function LocalModelsSection({ lm, onOpenHardware, onViewTask, onUseModel 
     {count > 0 && <ul className="aic-card flex flex-col divide-y" style={{ borderColor: 'var(--aic-line)' }}>
       {failures.map((failure) => <FailedInstallRow key={failure.task_id} failure={failure} lm={lm} />)}
       {downloads.map((task) => <DownloadRow key={task.task_id} task={task} onView={() => onViewTask(task.task_id)} />)}
-      {models.map((model) => <LocalModelRow key={model.app_id} entry={model} lm={lm} hardware={hardware.data} onUseModel={onUseModel} />)}
+      {models.map((model) => <LocalModelRow key={model.app_id} entry={model} lm={lm} hardware={hardware.data} onUseModel={onUseModel}
+        card={cards.find((card) => card.id === model.catalog.id && card.vendorId === model.catalog.driver)} />)}
     </ul>}
   </section>
 }
@@ -131,8 +135,9 @@ function FailedInstallRow({ failure, lm }: { failure: LocalInstallFailure; lm: L
   </li>
 }
 
-function LocalModelRow({ entry, lm, hardware, onUseModel }: {
+function LocalModelRow({ entry, card, lm, hardware, onUseModel }: {
   entry: LmModelEntry
+  card?: ModelCardView
   lm: LocalModelsView
   hardware: LmHardwareResult | undefined
   onUseModel?: (exactModel: string) => void
@@ -203,6 +208,7 @@ function LocalModelRow({ entry, lm, hardware, onUseModel }: {
     <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs sm:grid-cols-4">
       {meta.map(([label, value]) => <div key={label} className="min-w-0"><dt style={muted}>{label}</dt><dd className="mt-0.5 break-words">{value}</dd></div>)}
     </dl>
+    {!(canChange && open) && <LocalContext model={entry} card={card} />}
     {(canChange || (onUseModel && isRoutable(entry))) && <div className="flex flex-wrap items-center gap-2 pt-1">
       {canChange && (loaded
         ? <button type="button" className="aic-btn aic-q-touch" data-size="sm" disabled={busy !== null} onClick={() => void run('unload')}>
@@ -221,7 +227,7 @@ function LocalModelRow({ entry, lm, hardware, onUseModel }: {
       </button>}
     </div>}
     {error && <p role="alert" className="aic-ink-error break-words text-xs">{error}</p>}
-    {canChange && open && <ModelSettings id={settingsId} entry={entry} lm={lm} removal={removalTask ? removal.data ?? { state: 'running' } : null} onRemoveStarted={removeStarted} />}
+    {canChange && open && <ModelSettings id={settingsId} entry={entry} card={card} lm={lm} removal={removalTask ? removal.data ?? { state: 'running' } : null} onRemoveStarted={removeStarted} />}
   </li>
 }
 
@@ -282,9 +288,10 @@ function WaitingLine({ entry, lm }: { entry: LmModelEntry; lm: LocalModelsView }
   </div>
 }
 
-function ModelSettings({ id, entry, lm, removal, onRemoveStarted }: {
+function ModelSettings({ id, entry, card, lm, removal, onRemoveStarted }: {
   id: string
   entry: LmModelEntry
+  card?: ModelCardView
   lm: LocalModelsView
   /** The uninstall task this page started, followed until it ends. */
   removal: LocalTaskResult | null
@@ -358,6 +365,8 @@ function ModelSettings({ id, entry, lm, removal, onRemoveStarted }: {
         {choices.map((engine) => <option key={engine.id} value={engine.id}>{engine.display_name} {engine.version}</option>)}
       </select>
     </label>
+    <LocalContext key={`${entry.settings.ctx_size}-${entry.settings.parallel}`} model={entry} card={card} saving={saving}
+      onSave={(config) => void save({ app_id: entry.app_id, ...config }, t('aiCenter.local.context.saved'))} />
     <form className="flex flex-col gap-1.5 text-xs" onSubmit={saveIdle} noValidate>
       <label htmlFor={`${id}-idle`} style={muted}>{t('aiCenter.local.idle')}</label>
       <div className="flex flex-wrap items-center gap-2">

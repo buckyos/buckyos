@@ -136,6 +136,9 @@ export interface LmDeviceSetRequest { node_id: string; pool?: string; limit_mb?:
 
 export interface LmNodeFit { node_id: string; fit: FitClass; need_mb: number }
 
+export interface ModelRunDefaults { ctx_size: number; parallel: number }
+export interface ModelMemEstimate { base: number; per_1k_ctx: number }
+
 export interface LmCatalogEntry {
   app_did: string
   app_id: string
@@ -145,6 +148,7 @@ export interface LmCatalogEntry {
   variant: string
   format: string
   mode: ModelMode
+  defaults?: ModelRunDefaults
   size_bytes: number
   license: ModelLicense
   engines: string[]
@@ -191,11 +195,9 @@ export interface LmDeployPrepareResult { app_did: string; app_id: string; engine
 export interface LmBlocker { served_name: string; app_id: string; release_at?: number }
 export interface LmWaitInfo { blockers: LmBlocker[]; eta_at?: number }
 
-export interface LmModelSettingsView {
+export interface LmModelSettingsView extends ModelRunDefaults {
   engine: string
   device: string
-  ctx_size: number
-  parallel: number
   idle_exit_secs: number
   load_policy: LoadPolicy
 }
@@ -223,6 +225,8 @@ export interface LmModelEntry {
   variant: string
   mode: ModelMode
   size_bytes: number
+  mem_mb?: ModelMemEstimate
+  unsupported_features?: string[]
   state: LmModelState
   reason?: string
   node_id?: string
@@ -257,6 +261,7 @@ export interface LmModelRef { app_id: string }
 
 /** `apps.inspect` `status.model` of a model App (Control Panel). */
 export interface ModelInspectInfo {
+  defaults?: ModelRunDefaults
   size_bytes: number
   /** Bytes of the weights not on this Zone's disk yet: what the disk check compares. */
   download_bytes: number
@@ -283,6 +288,7 @@ export interface LmInstalledVariant {
 
 export interface LmEngineChoice {
   engine: string
+  unsupported_features?: string[]
   display_name: string
   backend?: string
   /** Chosen in the model page (`deploy.prepare`) rather than recommended. */
@@ -420,6 +426,22 @@ export function idleMinutesToSecs(input: string): number | null {
 }
 
 export const idleSecsToMinutes = (secs: number) => Math.max(1, Math.round(secs / 60))
+
+export function parseContext(ctx: string, slots: string): ModelRunDefaults | null {
+  const ctx_size = Number(ctx)
+  const parallel = Number(slots)
+  if (![ctx, slots].every((s) => /^\d+$/.test(s.trim())) || parallel < 1 || parallel > ctx_size || ctx_size > 0xffffffff) return null
+  return { ctx_size, parallel }
+}
+
+export function slotWindow(config: ModelRunDefaults, ceiling?: number): number {
+  const window = Math.floor(config.ctx_size / Math.max(1, config.parallel))
+  return ceiling && ceiling > 0 ? Math.min(window, ceiling) : window
+}
+
+export function contextMemoryMb(mem: ModelMemEstimate, ctxSize: number): number {
+  return mem.base + Math.ceil(mem.per_1k_ctx * ctxSize / 1000)
+}
 
 /** Memory the model holds now (its reservations), or null when it holds none. */
 export function reservedMb(entry: Pick<LmModelEntry, 'reservations'>): number | null {

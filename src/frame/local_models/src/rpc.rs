@@ -1,11 +1,12 @@
 //! The management methods of §4.10 (`POST /kapi/local-models`).
 
 use crate::control::SpecView;
+use crate::feed::ModelAppEntry;
 use crate::service::{derive_state, served_name_of, LmError, LocalModels, Snapshot};
 use buckyos_api::{
-    deploy_options, engine_desc, engines_for, estimate_need_mb, DeployVariant, LmDeployOption, LmDeployOptionsRequest,
-    LmDeployOptionsResult, LmDeployPrepareRequest, LmDeployPrepareResult, fit_class, Availability, AppId, LmCatalogEntry,
-    LmCatalogResult, LmDeviceSetRequest, LmEngineListResult, LmEngineProtocolView, LmEngineSelectRequest,
+    deploy_options, engine_desc, engines_for, estimate_need_mb, fit_class, model_unsupported_features, AppId, Availability,
+    DeployVariant, LmCatalogEntry, LmCatalogResult, LmDeployOption, LmDeployOptionsRequest, LmDeployOptionsResult,
+    LmDeployPrepareRequest, LmDeployPrepareResult, LmDeviceSetRequest, LmEngineListResult, LmEngineProtocolView, LmEngineSelectRequest,
     LmDeployState, LmDeployView, LmEngineView, LmHardwareResult, LmModelEntry, LmModelListResult, LmModelRef,
     LmModelSetRequest, LmModelSetResult, LmModelSettingsView, LmModelState, LmNodeEngines, LmNodeFit, LmNodeHardware,
     LmNodeQuery, LmWaitInfo, LoadPolicy, ModelCatalogRef, ModelEntrySettings, ModelFailure, ModelMode,
@@ -13,6 +14,7 @@ use buckyos_api::{
     BACKEND_METAL, BACKEND_ROCM, BACKEND_VULKAN, DEVICE_AUTO, ENGINES, LOCAL_MODELS_AICC_INSTANCE,
     MODEL_IDLE_EXIT_MIN_SECS, POOL_MEM,
 };
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -144,27 +146,35 @@ impl LocalModels {
     }
 
     /// Deploy options of every variant of `catalog` (§4.8).
-    fn options_for(&self, snap: &Snapshot, catalog: &ModelCatalogRef) -> Vec<LmDeployOption> {
-        let (_, entries) = self.catalog.entries();
-        let variants: Vec<DeployVariant> = entries
-            .iter()
-            .filter(|e| e.model.catalog == *catalog)
-            .map(|e| DeployVariant {
-                app_did: e.app_did.to_string(),
+    fn options_for(snap: &Snapshot, catalog: &ModelCatalogRef, entries: &[ModelAppEntry]) -> Vec<LmDeployOption> {
+        let mut models = BTreeMap::new();
+        let mut variants = Vec::new();
+        for e in entries.iter().filter(|e| e.model.catalog == *catalog) {
+            let app_did = e.app_did.to_string();
+            models.insert(app_did.clone(), &e.model);
+            variants.push(DeployVariant {
+                app_did,
                 app_id: AppId::from_app_did(&e.app_did).map(|a| a.as_str().to_string()).unwrap_or_default(),
                 variant: e.model.variant.clone(),
                 format: e.model.format.clone(),
                 mode: e.model.mode,
                 size_bytes: e.size_bytes,
                 need_mb: estimate_need_mb(e.model.mem_mb.as_ref(), e.size_bytes, e.model.defaults.ctx_size),
-            })
-            .collect();
-        deploy_options(&variants, &snap.deploy_nodes(), snap.reports_engine(buckyos_api::ENGINE_TEST))
+            });
+        }
+        let mut options = deploy_options(&variants, &snap.deploy_nodes(), snap.reports_engine(buckyos_api::ENGINE_TEST));
+        for option in &mut options {
+            if let (Some(m), Some(engine)) = (models.get(&option.app_did), engine_desc(&option.engine)) {
+                option.unsupported_features = model_unsupported_features(engine, &m.format, m.mode, &m.files);
+            }
+        }
+        options
     }
 
     pub async fn deploy_options(&self, req: LmDeployOptionsRequest) -> Result<LmDeployOptionsResult, LmError> {
         let snap = self.fresh().await?;
-        Ok(LmDeployOptionsResult { options: self.options_for(&snap, &req.catalog) })
+        let (_, entries) = self.catalog.entries();
+        Ok(LmDeployOptionsResult { options: Self::options_for(&snap, &req.catalog, &entries) })
     }
 
     /// Remembers the engine for a model App not installed yet; filling its spec uses it.
@@ -202,12 +212,14 @@ impl LocalModels {
         let snap = self.fresh().await?;
         let (feed_generation, entries) = self.catalog.entries();
         let served = snap.served();
-        let mut options: Vec<LmDeployOption> = Vec::new();
+        let mut options: BTreeMap<String, Vec<LmDeployOption>> = BTreeMap::new();
         let mut catalogs: Vec<&ModelCatalogRef> = Vec::new();
         for entry in &entries {
             if !catalogs.contains(&&entry.model.catalog) {
                 catalogs.push(&entry.model.catalog);
-                options.extend(self.options_for(&snap, &entry.model.catalog));
+                for option in Self::options_for(&snap, &entry.model.catalog, &entries) {
+                    options.entry(option.app_did.clone()).or_default().push(option);
+                }
             }
         }
         let mut items = Vec::new();
@@ -233,6 +245,7 @@ impl LocalModels {
                 .find(|s| s.app_did != app_did && s.model.as_ref().is_some_and(|m| m.catalog.id == info.catalog.id))
                 .map(|s| s.app_id.clone());
             items.push(LmCatalogEntry {
+                options: options.remove(&app_did).unwrap_or_default(),
                 app_did,
                 app_id,
                 show_name: entry.app_doc.show_name.clone(),
@@ -241,6 +254,7 @@ impl LocalModels {
                 variant: info.variant.clone(),
                 format: info.format.clone(),
                 mode: info.mode,
+                defaults: Some(info.defaults),
                 size_bytes: entry.size_bytes,
                 license: info.license.clone(),
                 engines: engines_for(&info.format, info.mode, true)
@@ -252,7 +266,6 @@ impl LocalModels {
                 installed_app_instances,
                 sibling_installed,
                 origin: entry.origin.clone(),
-                options: options.iter().filter(|o| o.app_did == entry.app_did.to_string()).cloned().collect(),
             });
         }
         Ok(LmCatalogResult { items, feed_generation })
@@ -323,6 +336,10 @@ impl LocalModels {
                 .unwrap_or_default(),
             mode: section.map(|m| m.mode).or_else(|| meta.as_ref().map(|m| m.info.mode)).unwrap_or(ModelMode::Chat),
             size_bytes: meta.as_ref().map(|m| m.size_bytes).unwrap_or(0),
+            mem_mb: meta.as_ref().and_then(|m| m.info.mem_mb),
+            unsupported_features: section
+                .and_then(|m| engine_desc(&m.engine).map(|e| model_unsupported_features(e, &m.format, m.mode, &m.files)))
+                .unwrap_or_default(),
             state,
             reason,
             node_id: inst.map(|i| i.node_id.clone()),
@@ -414,11 +431,9 @@ impl LocalModels {
         };
 
         let engine_changed = req.engine.as_ref().is_some_and(|e| *e != section.engine);
-        let resource_change = engine_changed
-            || req.device.as_ref().is_some_and(|d| *d != section.device)
-            || req.ctx_size.is_some_and(|c| c != section.ctx_size)
-            || req.parallel.is_some_and(|p| p != section.parallel);
-        if resource_change {
+        let context_changed = req.ctx_size.is_some_and(|c| c != section.ctx_size);
+        let inventory_changed = engine_changed || context_changed || req.parallel.is_some_and(|p| p != section.parallel);
+        if inventory_changed || req.device.as_ref().is_some_and(|d| *d != section.device) {
             let keep = self.load_policy(&spec.app_id) == LoadPolicy::KeepLoaded;
             let unloaded = std::sync::atomic::AtomicBool::new(false);
             self.edit_spec(&spec.key, |current, state, model| {
@@ -434,7 +449,7 @@ impl LocalModels {
                 if let Some(ctx) = req.ctx_size {
                     model.ctx_size = ctx;
                 }
-                if engine_changed || req.ctx_size.is_some_and(|c| c != section.ctx_size) {
+                if engine_changed || context_changed {
                     if let Some(meta) = &meta {
                         model.need_mb = meta.need_mb(model.ctx_size);
                         model.need_host_mb = 0;
@@ -492,7 +507,7 @@ impl LocalModels {
         }
 
         let snap = self.fresh().await?;
-        if engine_changed {
+        if inventory_changed {
             self.check_inventory(&snap);
         }
         let model = match snap.served_app(&req.app_id) {

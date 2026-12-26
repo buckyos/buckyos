@@ -589,6 +589,35 @@ impl<'a, Q: QuotaSource> Router<'a, Q> {
         )
     }
 
+    /// Static task admission can remove a small local model before the
+    /// router sees it. Explain only a context-only failure, after coverage
+    /// has been decided, and never promote a rejected model to a route.
+    fn explain_local_context(&self, request: &RoutingRequest, error: &mut RoutingError) {
+        let RoutingError::NoCandidate { filtered, .. } = error else {
+            return;
+        };
+        if self.policy.policy().locality_preference() != LocalityPreference::RequireLocal {
+            return;
+        }
+        let path = &request.model;
+        let effective =
+            with_task_requirements(self.registry, &normalized(self.registry, request), path);
+        let disable = self.registry.disable_line(path);
+        for candidate in self
+            .registry
+            .context_limited_candidates(path, request.api_type)
+        {
+            let reasons = self.filter_reasons(&effective, Some(path), &disable, &candidate);
+            if reasons.len() == 1 && reasons[0].context.is_some() {
+                filtered.push(FilteredCandidateTrace {
+                    exact_model: candidate.model.exact_model.to_string(),
+                    provider_instance_name: candidate.model.identity.provider_instance_name,
+                    reasons,
+                });
+            }
+        }
+    }
+
     fn filter_reasons(
         &self,
         request: &RoutingRequest,

@@ -5,8 +5,10 @@ import { useI18n } from '../../../../i18n/provider'
 import { formatBytes } from '../../../settings/components/shared/format'
 import {
   BACKEND_LABELS, displayState, engineViews, initialEngine, installTaskFor, siblingOf, STATE_TONE, variantsFor, variantsOnEngine,
-  type EngineChoiceView, type LmCatalogEntry, type LmDeployOption, type ModelCatalogRef,
+  type EngineChoiceView, type LmCatalogEntry, type LmDeployOption,
 } from '../../datamodel/local-models'
+import type { ModelCardView } from '../../datamodel/model-catalog'
+import { LocalContext } from './LocalContext'
 import { useDeployOptions, type LocalModelsView } from '../../hooks/use-local-models'
 import { FitLines, unavailableText } from './local-format'
 
@@ -19,15 +21,15 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
  * remembers the engine (`deploy.prepare`) and opens the system installer on the App's DID. One quantization per model:
  * with one installed, every other one, on any engine, says to uninstall it first.
  */
-export function LocalDeployment({ catalog, lm, aiccDeployable, onDeploy, onViewTask }: {
-  catalog: ModelCatalogRef
+export function LocalDeployment({ card, lm, onDeploy, onViewTask }: {
+  card: ModelCardView
   lm: LocalModelsView
-  /** AICC says a local provider could serve it: shown with the reason while the catalog can't be read. */
-  aiccDeployable: boolean
   onDeploy: (entry: LmCatalogEntry) => void
   onViewTask: (taskId: string) => void
 }) {
   const { t, locale } = useI18n()
+  const catalog = { driver: card.vendorId, id: card.id }
+  const aiccDeployable = card.metadata.local_deployable === true
   const groupName = useId()
   const [chosen, setChosen] = useState<string | null>(null)
   const [preparing, setPreparing] = useState<string | null>(null)
@@ -68,6 +70,8 @@ export function LocalDeployment({ catalog, lm, aiccDeployable, onDeploy, onViewT
   return <section className="aic-inset mt-5 p-4" aria-labelledby="local-deployment-title" data-testid="local-deployment">
     <h3 id="local-deployment-title" className="text-sm font-medium">{t('aiCenter.models.localDeployment')}</h3>
     {blocked && <p role="status" className="aic-notice mt-3 text-xs" data-tone={lm.unavailable ? 'warning' : undefined} data-testid="local-deploy-blocked">{blocked}</p>}
+    {installed.filter((model) => !variants.some(({ entry }) => entry.app_id === model.app_id)).map((model) =>
+      <LocalContext key={model.app_id} card={card} model={model} />)}
     {!blocked && !mine.length && installed.length === 0 && lm.catalog && <p className="mt-2 text-xs" style={muted}>{t('aiCenter.local.deploy.none')}</p>}
     {engines.length > 0 && <fieldset className="mt-3 min-w-0" data-testid="local-engines">
       <legend className="text-xs font-medium" style={muted}>{t('aiCenter.local.engine.title')}</legend>
@@ -95,7 +99,9 @@ export function LocalDeployment({ catalog, lm, aiccDeployable, onDeploy, onViewT
                 <span className="aic-id font-medium">{entry.variant}</span>
                 <span className="text-xs" style={muted}>{entry.format} · {t('aiCenter.local.deploy.size')} {formatBytes(entry.size_bytes, locale)}</span>
               </p>
-              <div className="mt-1.5"><FitLines fits={entry.fits} backend={option?.backend} /></div>
+              {(!model || model.mode !== 'chat' || model.settings.ctx_size === entry.defaults?.ctx_size) &&
+                <div className="mt-1.5"><FitLines fits={entry.fits} backend={option?.backend} /></div>}
+              <LocalContext card={card} model={model} variant={entry} option={option} />
               {option && option.available && option.engine_download_bytes > 0 && <p className="mt-1.5 text-xs" style={muted} data-testid="local-variant-engine-download">
                 {t('aiCenter.local.deploy.engineDownload', undefined, { size: formatBytes(option.engine_download_bytes, locale) })}
               </p>}

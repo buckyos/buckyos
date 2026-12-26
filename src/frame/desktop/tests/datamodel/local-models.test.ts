@@ -1,6 +1,6 @@
 import {
   appsInFormats, bestFit, catalogKey, deployPercent, displayState, engineChoices, engineViews, idleMinutesToSecs, idleSecsToMinutes, initialEngine, installTaskFor, isRoutable,
-  limitGbToMb, localPresence, localTtsModels, osVersionAtLeast, reservedMb, runsSomewhere, secondsUntil, siblingOf, variantsFor, variantsOnEngine,
+  limitGbToMb, localPresence, localTtsModels, osVersionAtLeast, parseContext, reservedMb, runsSomewhere, secondsUntil, siblingOf, slotWindow, variantsFor, variantsOnEngine,
   type LmCatalogEntry, type LmDeployOption, type LmModelState, type LmNodeFit, type ModelPool,
 } from '../../src/app/ai-center/datamodel/local-models.ts'
 import { MockLocalModelsError, MockLocalModelsWorld } from '../../src/app/ai-center/mock/local-models.ts'
@@ -75,6 +75,17 @@ Deno.test('idle exit is whole minutes, at least one; smaller values are refused,
   assertEquals(idleMinutesToSecs('-3'), null, 'negative')
   assertEquals(idleMinutesToSecs(''), null, 'empty')
   assertEquals(idleSecsToMinutes(90), 2, 'rounded for display')
+})
+
+Deno.test('context and concurrency must fit the model settings fields, and each slot is capped by the catalog', () => {
+  assertEquals(parseContext('32768', '2'), { ctx_size: 32768, parallel: 2 }, 'valid settings')
+  assertEquals(parseContext('1', '2'), null, 'each slot must have at least one token')
+  for (const invalid of ['', '0', '-1', '1.5', '4294967296']) {
+    assertEquals(parseContext(invalid, '1'), null, 'invalid context')
+    assertEquals(parseContext('32768', invalid), null, 'invalid concurrency')
+  }
+  assertEquals(slotWindow({ ctx_size: 32769, parallel: 2 }), 16384, 'discard remainder')
+  assertEquals(slotWindow({ ctx_size: 131072, parallel: 2 }, 32768), 32768, 'cap each slot after division')
 })
 
 Deno.test('pool limit field: GB to MiB, empty clears it, beyond the pool is refused', () => {
