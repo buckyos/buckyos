@@ -222,12 +222,20 @@ fn renderer_of(profile: Profile) -> &'static str {
     }
 }
 
+/// When to ask again. A picture is often ready in a tenth of a second, so the first question comes
+/// soon and each wait is as long as the work has taken so far, queueing included.
+fn retry_after_ms(rec: &Record, now: i64) -> i64 {
+    let picture = [Profile::Thumbnail, Profile::PreviewImage].iter().any(|p| rec.params["profile"] == p.as_str());
+    // `updated_at` of unfinished work is the start of its attempt.
+    if picture { (now - rec.updated_at).clamp(150, 1000) } else { 1000 }
+}
+
 /// The wire record; completed results carry a fresh read URL.
 pub async fn wire(state: &SharedState, rec: &Record) -> NfsResult<Value> {
     let mut out = json!({"work_key": rec.work_key, "state": rec.state, "attempt_id": rec.attempt_id});
     match rec.state.as_str() {
         "processing" => {
-            out["retry_after_ms"] = json!(1000);
+            out["retry_after_ms"] = json!(retry_after_ms(rec, super::now_ms()));
             if let Some(p) = state.preview.progress_of(&rec.work_key) {
                 out["progress"] = json!({"completed": (p * 100.0).round() as u64, "total": 100, "message": "converting"});
             }
@@ -333,4 +341,26 @@ pub async fn op_get_repr(state: &SharedState, actor: &Actor, args: &Value) -> Nf
     }
     let rec = super::get_record(&state.db, key)?.ok_or_else(|| not_found(format!("no preview work {key}")))?;
     wire(state, &rec).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_is_asked_for_soon_and_then_less_often() {
+        let waits = |profile: Profile, until: i64| {
+            let rec = Record { params: json!({"profile": profile.as_str()}), updated_at: 5_000, ..Default::default() };
+            let (mut at, mut waits) = (0, vec![]);
+            while at < until {
+                waits.push(retry_after_ms(&rec, 5_000 + at));
+                at += waits.last().unwrap();
+            }
+            waits
+        };
+        assert_eq!(waits(Profile::Thumbnail, 100), [150]);
+        assert_eq!(waits(Profile::PreviewImage, 3_000), [150, 150, 300, 600, 1000, 1000]);
+        assert_eq!(waits(Profile::PreviewVideo, 3_000), [1000; 3]);
+        assert_eq!(waits(Profile::PreviewDocument, 3_000), [1000; 3]);
+    }
 }

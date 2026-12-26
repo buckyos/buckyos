@@ -763,7 +763,7 @@ function ContentViewer(props: ContentPreviewProps) {
           if (Date.now() - startedAt > PIPELINE_TOTAL_TIMEOUT_MS) {
             throw new PreviewError('TIMEOUT', t('preview.error.timeoutBody', 'Preparing the preview took too long'), { retryable: true })
           }
-          await wait(clamp(state.retryAfterMs ?? 800, 300, 3000))
+          await wait(clamp(state.retryAfterMs ?? 800, 150, 3000))
           state = await provider.getPreviewWork(state.workKey, { signal })
           if (signal.aborted) return
         }

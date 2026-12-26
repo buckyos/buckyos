@@ -90,7 +90,7 @@ pub enum Input {
     Object(ObjId),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Record {
     pub work_key: String,
     pub state: String,

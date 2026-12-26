@@ -331,7 +331,7 @@ async function pipelineThumbnail(
   const startedAt = Date.now()
   while (state.state === 'processing') {
     if (Date.now() - startedAt > PIPELINE_TIMEOUT_MS) throw new PreviewError('TIMEOUT', 'Preparing the thumbnail took too long')
-    await wait(Math.min(Math.max(state.retryAfterMs ?? 800, 300), 3000), signal)
+    await wait(Math.min(Math.max(state.retryAfterMs ?? 800, 150), 3000), signal)
     state = await provider.getPreviewWork(state.workKey, { signal })
   }
   if (state.state === 'failed') {
