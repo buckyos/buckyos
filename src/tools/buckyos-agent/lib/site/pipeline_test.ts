@@ -798,6 +798,36 @@ Deno.test("clean-up: articles past their keep time go with their Markdown and th
   }
 });
 
+Deno.test("clean-up: an article nobody holds stays while a card shows one of its pictures (#933)", async () => {
+  const w = await world("news-example-com", { def: { keep_days: 30 } });
+  try {
+    const picture = (n: number) => {
+      const url = `${w.home}img/${n}.png`;
+      w.pages[url] = { body: tinyPng(n), headers: { "content-type": "image/png" } };
+      return raw(w.home, n, { blocks: [{ type: "img", url }, { type: "p", text: paragraph(n) }] });
+    };
+    w.articles([picture(1), picture(2)]);
+    await w.sync();
+    const [first, second] = [await w.article(`${w.home}a/1`), await w.article(`${w.home}a/2`)];
+    const [shown] = Object.keys(first.images);
+
+    // Day 31: a picture card made from the first is in a Thread; the article itself is in no list.
+    w.hs.state.held.add(shown);
+    w.clock.now = T0 + 31 * DAY;
+    assertEquals((await w.sync()).removed, 3);
+    assertEquals([w.memory.objects.has(first.images[shown].key), w.memory.keys("_data/a/"), w.memory.keys("_data/img/").length], [true, [articleKey(first.id)], 1]);
+    assertEquals(w.memory.keys(articleKey(second.id)), []);
+
+    // The card is gone: the next day everything of the article is.
+    w.hs.state.held.clear();
+    w.clock.now += DAY;
+    assertEquals((await w.sync()).removed, 3);
+    assertEquals([w.memory.keys("_data/a/"), w.memory.keys("_data/md/"), w.memory.keys("_data/img/")], [[], [], []]);
+  } finally {
+    await w.close();
+  }
+});
+
 Deno.test("clean-up removes at most 500 objects a day", async () => {
   const w = await world("news-example-com", { def: { max_new: 100 } });
   try {

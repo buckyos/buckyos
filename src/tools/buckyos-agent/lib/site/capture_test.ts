@@ -258,6 +258,22 @@ Deno.test("old articles of _found are cleaned up like a source's: what HomeStati
   assert(w.memory.keys("_data/img/").length > 0, "pictures still shown stay");
 });
 
+Deno.test("an old article of _found stays while a card shows its picture (#933)", async () => {
+  const w = world();
+  const url = "https://sports.example/old/1";
+  w.pages[url] = page("article.html").replace("Friday night", url);
+  await w.capture(url);
+  const old = await w.article(url);
+  w.hs.state.held.add(Object.keys(old.images)[0]);
+
+  w.clock.now += (FOUND_KEEP_DAYS + 1) * DAY;
+  assertEquals((await w.capture(SPORTS)).removed, 0);
+  assertEquals(w.memory.keys(articleKey(old.id)).length, 1);
+  w.hs.state.held.clear();
+  assertEquals((await w.capture(SPORTS)).removed, 2);
+  assertEquals([w.memory.keys(articleKey(old.id)), w.memory.keys(markdownKey(old.id))], [[], []]);
+});
+
 Deno.test("_found is the only source id that starts with an underscore, and only articles and feeds have it", async () => {
   const article = await fixture("site/article.json") as Article;
   assertEquals(articleProblems({ ...article, source: FOUND_SOURCE }), []);

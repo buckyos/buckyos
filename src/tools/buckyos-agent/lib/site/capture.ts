@@ -17,7 +17,7 @@ import type { ChainIndex } from "./records.ts";
 import { refusedObject } from "./homestation.ts";
 import type { CaptureResult, HomeStation } from "./homestation.ts";
 import type { Resize } from "./images.ts";
-import { KEEP_READ_DAYS, sameOriginal, storeImages, writeArticle } from "./pipeline.ts";
+import { KEEP_READ_DAYS, sameOriginal, shownImages, storeImages, writeArticle } from "./pipeline.ts";
 import type { Fetched } from "./pipeline.ts";
 import { articleAddress, feedProblems, invalid, MAX_FEED_ITEMS, SiteBucket } from "./store.ts";
 import { articleKey, FEED_SCHEMA, feedKey, FOUND_SOURCE, markdownKey, RECORD_OBJ_TYPES, SiteError } from "./types.ts";
@@ -283,7 +283,7 @@ async function updateFound(bucket: SiteBucket, change: (feed: Feed) => void, now
 
 /**
  * The articles of `_found` past their keeping time that HomeStation does not
- * hold, with the keys to remove: the article, its Markdown and the images no
+ * hold and whose images it does not show, with the keys to remove: the article, its Markdown and the images no
  * other article of `_found` shows.
  */
 async function expiredFound(
@@ -301,19 +301,22 @@ async function expiredFound(
   const held = new Set(await hs.held(expired.map((item) => item.object_id)));
   expired = expired.filter((item) => !held.has(item.object_id));
   if (!expired.length) return [];
-  const doomed = new Set(expired.map((item) => item.id));
   const imagesOf = async (id: string) => {
     const article = await bucket.article(id).catch(() => null);
     return article ? [...Object.values(article.images).map((image) => image.key), ...(article.thumb ? [article.thumb] : [])] : [];
   };
+  const images = new Map<string, string[]>();
+  for (const { id } of expired) images.set(id, [...new Set(await imagesOf(id))]);
+  const shown = await shownImages(bucket, hs, [...images.values()].flat());
+  expired = expired.filter(({ id }) => !images.get(id)!.some((key) => shown.has(key)));
+  const doomed = new Set(expired.map((item) => item.id));
   const inUse = new Set<string>();
   for (const id of new Set([current, ...items.map((item) => item.id)])) {
     if (!doomed.has(id)) for (const key of await imagesOf(id)) inUse.add(key);
   }
   const plan = [];
   for (const { id } of expired) {
-    const images = [...new Set(await imagesOf(id))].filter((key) => !inUse.has(key));
-    plan.push({ id, keys: [articleKey(id), markdownKey(id), ...images] });
+    plan.push({ id, keys: [articleKey(id), markdownKey(id), ...images.get(id)!.filter((key) => !inUse.has(key))] });
   }
   return plan;
 }

@@ -1754,7 +1754,23 @@ impl Station {
 
 /// FileObjects and DirObjects among a Feed Object's content parts, in binding order.
 pub fn file_parts(feed: &FeedObject) -> Vec<String> {
-    feed.content_parts().into_iter().filter(|p| matches!(obj_type_of(p).as_deref(), Some(OBJ_TYPE_FILE | OBJ_TYPE_DIR))).collect()
+    feed.content_parts().into_iter().filter(|p| is_file(p)).collect()
+}
+
+pub(crate) fn is_file(id: &str) -> bool {
+    matches!(obj_type_of(id).as_deref(), Some(OBJ_TYPE_FILE | OBJ_TYPE_DIR))
+}
+
+/// The objects a card of `feed` shows: its own parts, the item it wraps or comments on, and that item's parts.
+pub(crate) fn shown_parts(conn: &Conn, feed: &FeedObject) -> HsResult<Vec<String>> {
+    let mut parts = feed.content_parts();
+    for inner in [feed.wraps.as_deref().map(normalize_obj_id), feed.comment_target_key()].into_iter().flatten() {
+        if let Some(inner_feed) = crate::objects::get_feed(conn, &inner)? {
+            parts.push(inner);
+            parts.extend(inner_feed.content_parts());
+        }
+    }
+    Ok(parts)
 }
 
 fn version_files(obj: &StoredObject) -> Vec<String> {

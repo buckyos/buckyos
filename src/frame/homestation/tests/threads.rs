@@ -250,6 +250,49 @@ async fn a_thread_shows_media_the_feed_never_prepared() {
     assert!(ids(&list(&net, "alice", "feed").await).is_empty(), "the default Feed is left alone");
 }
 
+/// #933: the pictures and the article a listed card shows count as held as long as it is listed,
+/// also when the article they came from is in no list.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_listed_card_shows_is_held() {
+    let net = Net::new(&["alice"], &[]).await;
+    let alice = net.n("alice");
+    let (picture, unused) = (zone_picture(alice, "shared").await, zone_picture(alice, "unused").await);
+    let mut article = shell(&alice.did, "A long report", "article", None);
+    article["content"]["media"] = json!([{ "object": picture }, { "object": unused }]);
+    let article = net.rpc("alice", "capture.put", json!({ "object": article, "spider": spider("news-x", "00000000000000a1") })).await["obj_id"].as_str().unwrap().to_string();
+    let held = |ids: Vec<String>| {
+        let net = &net;
+        async move { net.rpc("alice", "capture.held", json!({ "obj_ids": ids })).await["held"].clone() }
+    };
+    let all = vec![article.clone(), picture.clone(), unused.clone()];
+    assert_eq!(held(all.clone()).await, json!([]), "an article in no list holds nothing");
+
+    // A picture card made from it, and one that wraps the whole article, each in a Thread.
+    let card = picture_capture(&net, "w1", &picture).await;
+    let mut quote = shell(&alice.did, "Worth reading", "quote", None);
+    quote["content"] = json!({ "type": "text", "text": "Worth reading" });
+    quote["wraps"] = json!(article);
+    let quote = net.rpc("alice", "capture.put", json!({ "object": quote, "spider": spider("news-x", "00000000000000a2") })).await["obj_id"].as_str().unwrap().to_string();
+    let thread = |words: &str| {
+        let (net, words) = (&net, words.to_string());
+        async move { net.rpc("alice", "threads.create", json!({ "query": words, "rule": { "when": { "keywords_any": [words] } } })).await["thread"]["id"].as_str().unwrap().to_string() }
+    };
+    let wallpapers = thread("wallpaper").await;
+    assert_eq!(ids(&list(&net, "alice", &wallpapers).await), vec![card.clone()]);
+    assert_eq!(held(all.clone()).await, json!([picture]));
+    let worth = thread("worth").await;
+    assert_eq!(ids(&list(&net, "alice", &worth).await), vec![quote.clone()]);
+    assert_eq!(held(all.clone()).await, json!([article, picture, unused]));
+
+    // Gone from the lists, nothing is held; a saved card holds its picture again.
+    net.rpc("alice", "threads.remove_item", json!({ "id": worth, "obj_id": quote })).await;
+    assert_eq!(held(all.clone()).await, json!([picture]));
+    net.rpc("alice", "threads.delete", json!({ "id": wallpapers })).await;
+    assert_eq!(held(all.clone()).await, json!([]));
+    net.rpc("alice", "interact.bookmark", json!({ "objId": card, "on": true })).await;
+    assert_eq!(held(all).await, json!([picture]));
+}
+
 /// SR8, K4: a correction takes the place of the earlier version in every list (no duplicate,
 /// marked corrected), and relations and event memberships move to the new version.
 #[tokio::test(flavor = "multi_thread")]

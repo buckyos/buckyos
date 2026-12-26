@@ -18,12 +18,15 @@ Deno.test("the calls to the owner's HomeStation name the owner as home", async (
   const spider = { source: article.source, source_title: "雅虎日本", needs: "http" as const, article: article.id, url: article.url };
   assertEquals(await hs.put({ object: article.object, spider }), answers["capture.put"]);
   const many = Array.from({ length: 600 }, (_, n) => `cyfeed:${n}`);
-  assertEquals(await hs.held(many), ["cyfeed:1"]);
+  assertEquals([await hs.held(many), await hs.held([])], [["cyfeed:1", "cyfeed:1"], []]);
   assertEquals((await hs.sources()).map((source) => source.id), ["src-1"]);
-  assertEquals(sent.map(([method]) => method), ["capture.put", "capture.held", "sources.list"]);
+  assertEquals(sent.map(([method]) => method), ["capture.put", "capture.held", "capture.held", "sources.list"]);
   assertEquals(sent[0][1], { home: "alice", object: article.object, spider });
-  assertEquals([(sent[1][1] as { home: string }).home, (sent[1][1] as { obj_ids: string[] }).obj_ids.length], ["alice", 500]);
-  assertEquals(sent[2][1], { home: "alice" });
+  assertEquals(
+    sent.slice(1, 3).map(([, params]) => params as { home: string; obj_ids: string[] }).map((ask) => [ask.home, ask.obj_ids.length]),
+    [["alice", 500], ["alice", 100]],
+  );
+  assertEquals(sent[3][1], { home: "alice" });
 
   // A HomeStation that does not answer fails the call in time.
   const silent = homestation({ call: () => new Promise(() => {}) }, "alice", 20);

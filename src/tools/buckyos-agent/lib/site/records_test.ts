@@ -410,6 +410,33 @@ Deno.test("records are kept for their time, and as long as HomeStation holds the
   }
 });
 
+Deno.test("a record stays while a card shows it or one of its pictures (#933)", async () => {
+  const lib = library();
+  const shop = await samplePackage(lib, "shop-example");
+  try {
+    await shop.sync();
+    const feed = lib.feed("shop-example");
+    const drone = await lib.record("product", byTitle(feed, "DJI Mini 4 Pro").record!);
+    const filters = byTitle(feed, "ND Filter Set for Mini 4 Pro");
+    const picture = Object.values(drone.files)[0];
+    lib.hs.state.held.add(picture.object);
+    lib.hs.state.held.add((await lib.record("product", filters.record!)).object_id);
+    shop.answers["fetch.mjs https://shop.example/cart"] = { status: 200, url: "https://shop.example/cart", html: '<html><body><ul class="cart"></ul></body></html>' };
+    lib.clock.now += DAY;
+    await shop.sync();
+    lib.clock.now += 181 * DAY;
+    await shop.sync();
+    assertEquals([lib.memory.objects.has(picture.key), lib.memory.keys("_data/r/product/").length], [true, 2]);
+
+    lib.hs.state.held.clear();
+    lib.clock.now += DAY;
+    await shop.sync();
+    assertEquals([lib.memory.keys("_data/r/product/"), lib.memory.keys("_data/rf/product/")], [[], []]);
+  } finally {
+    await shop.close();
+  }
+});
+
 // A source of raw records (the guard and the budget need records the samples do not have).
 const RAW_EXTRACT = `export default async function extract(ctx) {
   const page = await ctx.fetch(ctx.source.home_url + "records.json");

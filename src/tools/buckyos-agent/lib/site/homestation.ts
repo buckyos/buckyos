@@ -58,7 +58,10 @@ export interface RuleTest {
 
 export interface HomeStation {
   put(capture: Capture): Promise<CaptureResult>;
-  /** Of `objIds` (at most 500), those still in a reading list, saved or liked. */
+  /**
+   * Of `objIds`, those still held: FeedObjects in a reading list, saved, read later or liked, and what those
+   * show (a picture card made from an article shows the article's picture).
+   */
   held(objIds: string[]): Promise<string[]>;
   sources(): Promise<HsSource[]>;
   rules: {
@@ -69,6 +72,7 @@ export interface HomeStation {
   };
 }
 
+/** The most ids one `capture.held` takes. */
 export const MAX_HELD_ASK = 500;
 const CALL_TIMEOUT_MS = 30_000;
 
@@ -94,8 +98,14 @@ export function homestation(rpc: Rpc, home: string, timeoutMs = CALL_TIMEOUT_MS)
   };
   return {
     put: async (capture) => await call("capture.put", { ...capture }) as CaptureResult,
-    held: async (objIds) =>
-      ((await call("capture.held", { obj_ids: objIds.slice(0, MAX_HELD_ASK) })) as { held?: string[] }).held ?? [],
+    held: async (objIds) => {
+      const held: string[] = [];
+      for (let i = 0; i < objIds.length; i += MAX_HELD_ASK) {
+        const answer = await call("capture.held", { obj_ids: objIds.slice(i, i + MAX_HELD_ASK) }) as { held?: string[] };
+        held.push(...answer.held ?? []);
+      }
+      return held;
+    },
     sources: async () => ((await call("sources.list", {})) as { sources?: HsSource[] }).sources ?? [],
     rules: {
       list: async (list) => ((await call("rules.list", list ? { list } : {})) as { rules?: Rule[] }).rules ?? [],

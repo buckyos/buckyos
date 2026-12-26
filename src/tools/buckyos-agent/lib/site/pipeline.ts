@@ -380,6 +380,21 @@ export async function writeArticle(
   return article;
 }
 
+/**
+ * Of the images under `keys`, those HomeStation still shows. An article it no longer holds stays as long as one of
+ * its images is among them: a card made from the article is an object of its own with the same picture.
+ */
+export async function shownImages(bucket: SiteBucket, hs: HomeStation, keys: string[]): Promise<Set<string>> {
+  const objects = new Map<string, string>();
+  for (const key of new Set(keys)) {
+    const object = await bucket.objectOf(key);
+    if (object) objects.set(key, object);
+  }
+  if (!objects.size) return new Set();
+  const held = new Set(await hs.held([...new Set(objects.values())]));
+  return new Set([...objects].flatMap(([key, object]) => held.has(object) ? [key] : []));
+}
+
 export async function syncSource(env: SyncEnv): Promise<SyncReport> {
   const now = env.now ?? Date.now;
   const started = now();
@@ -832,6 +847,8 @@ export async function syncSource(env: SyncEnv): Promise<SyncReport> {
         expired = expired.slice(0, MAX_HELD_ASK);
         const held = new Set(await hs.held(expired.flatMap(([, entry]) => entry.obj ? [entry.obj] : [])));
         expired = expired.filter(([, entry]) => !entry.obj || !held.has(entry.obj));
+        const shown = await shownImages(bucket, hs, expired.flatMap(([, entry]) => entry.images));
+        expired = expired.filter(([, entry]) => !entry.images.some((key) => shown.has(key)));
       }
       const plan: typeof expired = [];
       let count = 0;

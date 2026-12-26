@@ -625,6 +625,16 @@ export class SiteBucket {
     if (found.obj_id) await this.store.put(this.bucketId, { key, obj_id: found.obj_id, expires_at: now });
   }
 
+  /** The object `key` binds; `null` when there is no such key. */
+  async objectOf(key: string): Promise<string | null> {
+    try {
+      return (await this.store.get(this.bucketId, key)).obj_id ?? null;
+    } catch (err) {
+      if (errorCode(err) === "no_such_key") return null;
+      throw err;
+    }
+  }
+
   // ── spider.json ──────────────────────────────────────────────────────────
 
   async spider(): Promise<{ spider: Spider; etag: string | null } | null> {

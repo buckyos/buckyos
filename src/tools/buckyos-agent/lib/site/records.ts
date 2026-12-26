@@ -743,34 +743,41 @@ export function expiredChains(chains: ChainIndex, now: number): string[] {
 
 /**
  * Drops expired chains of this source from their record files; a record left without chains goes with its files.
- * `held` says which FeedObjects HomeStation still holds: the chains that made them stay. The chain ids dropped and
- * the number of keys removed.
+ * `held` says which objects HomeStation still holds: the chains that made a FeedObject of them stay, and so does the
+ * last chain of a record while a card shows the record or one of its files. The chain ids dropped and the number of
+ * keys removed.
  */
 export async function cleanRecords(
   bucket: SiteBucket,
   source: string,
   chains: ChainIndex,
   expired: string[],
-  held: ((feedIds: string[]) => Promise<string[]>) | null,
+  held: ((objIds: string[]) => Promise<string[]>) | null,
   now: number,
   log: (message: string) => void,
 ): Promise<{ dropped: string[]; removed: number }> {
-  const found: { id: string; entry: ChainEntry; file: RecordFile | null; feeds: string[] }[] = [];
+  const found: { id: string; entry: ChainEntry; file: RecordFile | null; feeds: string[]; shown: string[] }[] = [];
+  const files = new Map<string, RecordFile | null>();
   for (const id of expired) {
     const entry = chains[id];
-    const file = await readRecordFile(bucket, entry.type, entry.record);
+    const key = recordFileKey(entry.type, entry.record);
+    const file = files.get(key) ?? await readRecordFile(bucket, entry.type, entry.record);
+    files.set(key, file);
     const feeds = file?.history.filter((h) => h.source === source && h.section === entry.section).map((h) => h.feed_id) ?? [];
-    found.push({ id, entry, file, feeds });
+    const shown = file?.history.map((h) => h.object_id) ?? [];
+    for (const stored of Object.values(file?.files ?? {})) {
+      const thumb = held && stored.thumb && stored.thumb !== stored.key ? await bucket.objectOf(stored.thumb) : null;
+      shown.push(stored.object, ...(thumb ? [thumb] : []));
+    }
+    found.push({ id, entry, file, feeds, shown });
   }
-  const kept = new Set<string>();
-  if (held) {
-    const all = found.flatMap((f) => f.feeds);
-    for (let i = 0; i < all.length; i += 500) for (const id of await held(all.slice(i, i + 500))) kept.add(id);
-  }
+  const asked = [...new Set(found.flatMap((f) => [...f.feeds, ...f.shown]))];
+  const kept = new Set(held && asked.length ? await held(asked) : []);
   const dropped: string[] = [];
   let removed = 0;
-  for (const { id, entry, file, feeds } of found) {
+  for (const { id, entry, file, feeds, shown } of found) {
     if (feeds.some((f) => kept.has(f))) continue;
+    if (file && Object.keys(file.chains).length === 1 && shown.some((object) => kept.has(object))) continue;
     delete chains[id];
     dropped.push(id);
     if (!file) continue;

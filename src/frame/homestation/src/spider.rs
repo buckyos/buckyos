@@ -11,6 +11,7 @@ use regex::Regex;
 use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::sync::OnceLock;
 
 const MAX_PAGE_BYTES: usize = 2 * 1024 * 1024;
@@ -595,27 +596,30 @@ impl Station {
         }))
     }
 
-    /// `capture.held` (K5): which of these the owner still holds: in a reading list, saved,
-    /// read later or liked. The Spider's cleanup keeps those.
+    /// `capture.held` (K5): which of these the owner still holds: a Feed Object in a reading list,
+    /// saved, read later or liked, and everything such an object shows (#933: a picture card made
+    /// from an article shows the article's picture). The Spider's cleanup keeps those.
     pub async fn capture_held(&self, obj_ids: Vec<String>) -> HsResult<Vec<String>> {
         if obj_ids.len() > 500 {
             return Err(bad("homestation.capture.tooMany: at most 500"));
         }
         self.db
             .call(move |c| {
+                let mut kept = HashSet::new();
+                let mut stmt = c.prepare(
+                    "SELECT obj_id FROM reading WHERE owner=?1
+                     UNION SELECT obj_id FROM personal WHERE owner=?1 AND (bookmark_on=1 OR read_later=1 OR like_entry IS NOT NULL)",
+                )?;
+                for id in stmt.query_map([c.owner], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()? {
+                    if let Some(feed) = crate::objects::get_feed(c, &id)? {
+                        kept.extend(crate::publish::shown_parts(c, &feed)?);
+                    }
+                    kept.insert(id);
+                }
                 let mut held = Vec::new();
                 for id in obj_ids {
                     let id = normalize_obj_id(&id);
-                    let yes = c
-                        .query_row(
-                            "SELECT 1 FROM reading WHERE owner=?1 AND obj_id=?2
-                             UNION SELECT 1 FROM personal WHERE owner=?1 AND obj_id=?2 AND (bookmark_on=1 OR read_later=1 OR like_entry IS NOT NULL)",
-                            params![c.owner, id],
-                            |_| Ok(()),
-                        )
-                        .optional()?
-                        .is_some();
-                    if yes && !held.contains(&id) {
+                    if kept.contains(&id) && !held.contains(&id) {
                         held.push(id);
                     }
                 }

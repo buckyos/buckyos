@@ -221,8 +221,8 @@ published and the source shows as failed. What was fetched and could not be publ
 time) waits in the working directory and is published by a later sync. Every article published
 is handed to the user's HomeStation (capture.put), which files it in its Inbox; what HomeStation
 did not take waits in the working directory and goes first next time. The daily clean-up keeps
-the articles HomeStation still holds (capture.held); what the Agent may not delete is set to
-expire instead.
+the articles HomeStation still holds or whose pictures it still shows (capture.held); what the
+Agent may not delete is set to expire instead.
 
 A record is one thing (a product, an order, an event, a mail): _data/r/<type>/<id>.json keeps its
 chains (source and section), its latest version and up to 200 versions; its files are under

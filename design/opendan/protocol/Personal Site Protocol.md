@@ -256,7 +256,7 @@ Spider 库（原站 Spider）的契约：用户 Spider 桶里的数据、来源�
 
 **送不送 HomeStation（Q7）。** 商品、活动的 FeedObject 送（§5.4，带 `wrapped`）；订单、邮件只留在库里，不送。
 
-**保留。** 一条链最后一次看到（`removed` 也算一次看到）之后：商品 180 天，订单 730 天，邮件 365 天；活动是结束那天之后 365 天。每天的清理（§5.1 第 7 步）问 `capture.held`：HomeStation 还 hold 着这条链的哪一版 FeedObject，这条链就留着；不 hold 的，链从记录文件里去掉、`history` 里它的那些版本一起去掉；一个记录没有链了，连同 `_data/rf/<type>/<record>/` 一起删。
+**保留。** 一条链最后一次看到（`removed` 也算一次看到）之后：商品 180 天，订单 730 天，邮件 365 天；活动是结束那天之后 365 天。每天的清理（§5.1 第 7 步）问 `capture.held`：HomeStation 还 hold 着这条链的哪一版 FeedObject，这条链就留着；一个记录剩最后一条链时，它的名词对象或文件还被别的卡片显示着，也留着；不 hold 的，链从记录文件里去掉、`history` 里它的那些版本一起去掉；一个记录没有链了，连同 `_data/rf/<type>/<record>/` 一起删。
 
 **花园。** 产出订单、邮件、主人日历（`section` 是 `calendar` 的活动）的来源不能授权给花园：`site garden grant` 拒绝，这几类等它们的产品单另定。
 
@@ -403,7 +403,7 @@ Spider 维护 Goal 的作业：
 | 4 翻译与归类 | §5.2 |
 | 5 封装与写入 | 图片、Markdown 先写，拿到 `cyfile`；组 FeedObject、校验、算 ObjId；写文章；每发布 10 篇和结束时重写 `feed` |
 | 6 送进 HomeStation | 每写完一篇就 `capture.put`（§5.4） |
-| 7 清理 | 每天一次：过保留期、HomeStation 不再 hold 的文章（连同它的 Markdown）和没有文章引用的图片，一次至多删 500 个（§5.4）；过了保留期的链（§3.7），一次至多问 500 条 |
+| 7 清理 | 每天一次：过保留期、HomeStation 不再 hold、图片也不再显示的文章（连同它的 Markdown）和没有文章引用的图片，一次至多删 500 个（§5.4）；过了保留期的链（§3.7），一次至多问 500 条 |
 | 8 记录 | 结果行：`{ summary, kind?, metrics: { listed, new, published, rejected, images, tokens, ms, pending, pending_reason, hs_sent, hs_pending, records, read_tokens } }`。`records` 是这一次写的 `act` 数（记录的 FeedObject 条数），`read_tokens` 是 `ctx.read` 用掉的 token（算在 `tokens` 里），检查脚本据此看出哪个来源最费 token、该不该换成结构化的路。`pending` 是取到了还没发布的篇数，`pending_reason` 是 `null` 或 `feed` 里 `pending.reason` 的值（§3.2）；`hs_sent`、`hs_pending` 见 §5.4。宿主不保留退出码为 0 的运行的 `kind`，检查脚本靠这几项知道翻译被拒、图片在等、HomeStation 没收 |
 
 - 续跑：没发布完的文章（取到了、还没翻译或还没取完图）记在作业的 `data/pending.json`，下一次先做它们。`--time-limit` 缺省 480 秒：到时不再开始新的一篇，已发布的已经可见。
@@ -461,7 +461,8 @@ Spider 维护 Goal 的作业：
 
 **清理时避开 HomeStation 还 hold 着的。**
 
-- §5.1 第 7 步先问 `capture.held { home, obj_ids }`：`obj_ids` 是过了保留期的文章当前版本的 ObjId，至多 500 个，按抓取时间从旧到新。结果 `{ held: [ObjId] }`：还在某个待读列表里，或者被收藏、稍后读、点赞的。
+- §5.1 第 7 步先问 `capture.held { home, obj_ids }`：`obj_ids` 是过了保留期的文章当前版本的 ObjId，至多 500 个，按抓取时间从旧到新。结果 `{ held: [ObjId] }`：还在某个待读列表里，或者被收藏、稍后读、点赞的，以及它们显示的对象。
+- 剩下的再按图片问一遍：把每篇的图片在桶里绑定的 ObjId 拿去问，有一张 held，这一篇就整个留着（文章、Markdown 和全部图片）。由文章做出来的图片卡是另一个 FeedObject，用的是同一张图，只问文章的 ObjId 问不出来（#933）。卡片从列表里移除后，下一次清理照常删。
 - held 的这一天不删，第二天再问。问不到（HomeStation 连不上）时这一天的清理推迟到下一次同步。
 - 桶的过期时间（§2）仍是兜底：一篇 held 了 181 天以上的文章照样被桶删掉。
 - 删除失败（Agent 没有删除权）时把这个 key 重新绑定一次，过期时间设成现在，由桶收走；别的删除错误记一行日志，等过期。都不算同步失败。`site source rm`、`site source put` 删旧版本时也一样。
@@ -508,7 +509,7 @@ Spider 维护 Goal 的作业：
    - 原文没变、有新标签：不重取图片、不重译，`rev` 加一、外壳带 `base_on` 和合起来的标签（`stored: "revised"`，HomeStation 回 `replaced`，同 §5.4 的更正）。
    - 原文变了：整个重做一遍，`rev` 加一、带 `base_on`（`stored: "revised"`）。
 6. **`feed/_found.json`。** 同 §3.2 的形状，按收进来的时刻从新到旧，至多 100 条；每次 capture 带 `If-Match` 改写它。
-7. **清理。** 每次 capture 顺带：`feed/_found.json` 里收进来超过 30 天（主人读过的 180 天）的，先问 `capture.held`，HomeStation 不再 hold 的连同 Markdown、不再被 `_found` 其他文章用到的图片删掉（删不掉就改成立刻过期），从 feed 里去掉。问不到 HomeStation 时这一次不清理。被挤出 feed 的 100 条以外的旧文章只靠桶的过期时间（§2）收走。
+7. **清理。** 每次 capture 顺带：`feed/_found.json` 里收进来超过 30 天（主人读过的 180 天）的，先按 §5.4 问 `capture.held`（文章和它的图片），HomeStation 不再 hold 的连同 Markdown、不再被 `_found` 其他文章用到的图片删掉（删不掉就改成立刻过期），从 feed 里去掉。问不到 HomeStation 时这一次不清理。被挤出 feed 的 100 条以外的旧文章只靠桶的过期时间（§2）收走。
 8. **送进 HomeStation。** 同 §5.4 的 `capture.put`，`spider` 是 `{ source: "_found", source_title, needs: "http"（有 --file 时 "browser"）, article, url }`。没送到时文章已经存下，命令以 `transient`（HomeStation 不收这个对象时 `failed`）结束；同一条 `site capture` 再跑一次就会送。
 
 输出同其他子命令：stdout 一行 AgentToolResult。成功时 `title` 是 `site capture => done`，`detail`：

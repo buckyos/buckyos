@@ -505,15 +505,9 @@ impl Station {
             .db
             .call(move |c| {
                 let Some(feed) = crate::objects::get_feed(c, &id)? else { return Ok(vec![]) };
-                let mut files = crate::publish::file_parts(&feed);
-                for inner in [feed.wraps.as_deref().map(normalize_obj_id), feed.comment_target_key()].into_iter().flatten() {
-                    if let Some(inner) = crate::objects::get_feed(c, &inner)? {
-                        files.extend(crate::publish::file_parts(&inner));
-                    }
-                }
                 let mut missing = Vec::new();
-                for file in files {
-                    if !has_object(c, &file)? {
+                for file in crate::publish::shown_parts(c, &feed)? {
+                    if crate::publish::is_file(&file) && !has_object(c, &file)? {
                         missing.push(file);
                     }
                 }
