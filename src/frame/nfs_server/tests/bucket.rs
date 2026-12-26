@@ -175,6 +175,19 @@ async fn declared_buckets_data_plane_and_rbac() {
         let r = srv.data(Method::GET, &format!("{LIB}/2026/a.txt"), who.as_deref()).send().await.unwrap();
         assert_eq!(r.status(), StatusCode::FORBIDDEN);
     }
+    // HEAD has no body: the header says which error it is, and no more than GET says to somebody without access.
+    for (path, who, status, code) in [
+        ("user/photos/alice/nope/a.txt".to_string(), Some(alice_photos.clone()), 404, "bucket_not_found"),
+        (format!("{LIB}/2026/none.txt"), Some(alice_photos.clone()), 404, "no_such_key"),
+        (format!("{LIB}/2026/none.txt"), Some(ui("bob")), 403, "permission_denied"),
+        (format!("{LIB}/2026/a.txt"), Some(ui("bob")), 403, "permission_denied"),
+        (format!("{LIB}/2026/a.txt"), None, 403, "permission_denied"),
+    ] {
+        let head = srv.data(Method::HEAD, &path, who.as_deref()).send().await.unwrap();
+        assert_eq!((head.status().as_u16(), head.headers()["x-bucky-error-code"].to_str().unwrap()), (status, code), "{path}");
+        let get = srv.data(Method::GET, &path, who.as_deref()).send().await.unwrap();
+        assert_eq!(get.json::<Value>().await.unwrap()["error"], code);
+    }
     // The zone owner may list and read (D16) but not write.
     assert_eq!(srv.data(Method::GET, &format!("{LIB}/2026/a.txt"), Some(&ui("owner"))).send().await.unwrap().status(), StatusCode::OK);
     assert_eq!(

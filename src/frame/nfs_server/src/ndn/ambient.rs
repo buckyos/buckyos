@@ -4,10 +4,12 @@
 //! A source this Zone cannot read anonymously stays `origin_unavailable`.
 
 use super::public::{anonymous_client, pull_verified, validate_source};
+use crate::bucket::http::to_axum;
 use crate::state::SharedState;
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use bucket_store::http::error_response;
 use bucket_store::{Availability, Binding, BucketError, BucketResult, BucketStore, DataPolicy, ListRequest};
 use ndn_lib::ObjId;
 use serde_json::json;
@@ -103,9 +105,7 @@ pub async fn miss_response(state: &SharedState, store: &BucketStore, b: &Binding
         return None;
     }
     if !trigger(state, store, b) {
-        let e = BucketError::OriginUnavailable(b.key.clone());
-        let body = json!({"error": e.code(), "message": e.to_string()});
-        return Some((StatusCode::NOT_FOUND, Json(body)).into_response());
+        return Some(to_axum(error_response(&BucketError::OriginUnavailable(b.key.clone()))));
     }
     let mut r = (StatusCode::ACCEPTED, Json(json!({"status": "fetching"}))).into_response();
     r.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("5"));

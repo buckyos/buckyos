@@ -958,7 +958,7 @@ S3 面没有标准配额 API（AWS 自己也没有），不映射；`HeadBucket`
 
 | 路由 | 方法 | 说明 |
 | --- | --- | --- |
-| `/bucket/v1/{bucket_id}/{key}` | `GET` / `HEAD` | 按名字读内容，Range、ETag、`If-None-Match` → 304 |
+| `/bucket/v1/{bucket_id}/{key}` | `GET` / `HEAD` | 按名字读内容，Range、ETag、`If-None-Match` → 304；出错时响应头 `x-bucky-error-code` 与正文的 `error` 相同，`HEAD` 靠它区分几种 404 |
 | `/bucket/v1/{bucket_id}/{key}` | `PUT` | 小对象直传：网关接收字节、切 chunk、建 FileObject、绑定；≤ 32 MiB 单请求；大文件仍走 tus + `auto_bind` |
 | `/ndm/v1/uploads` | tus | `Upload-Metadata` 增加 `bucket`、`key`、`auto_bind` |
 

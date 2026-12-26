@@ -489,6 +489,8 @@ async fn ambient_content_comes_back_from_its_origin() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     let gone: Value = here.http.get(&url).bearer_auth(&bob).send().await.unwrap().json().await.unwrap();
     assert_eq!(gone["error"], "origin_unavailable");
+    let r = here.http.head(&url).bearer_auth(&bob).send().await.unwrap();
+    assert_eq!((r.status(), r.headers()["x-bucky-error-code"].to_str().unwrap()), (StatusCode::NOT_FOUND, "origin_unavailable"));
     let head = here.call(&bob, "bucket.head", json!({"bucket_id": bucket, "key": "k"})).await.unwrap();
     assert_eq!(head["availability"], "remote");
 
