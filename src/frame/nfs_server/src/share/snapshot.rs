@@ -29,11 +29,13 @@ use std::sync::Arc;
 pub enum PlanNode {
     File { name: String, disk: PathBuf, size: u64, mtime: i64 },
     Dir { name: String, children: Vec<PlanNode> },
+    /// Already an immutable object of this Zone (source.rs): shared as it is.
+    Stored(ObjId),
 }
 
 #[derive(Debug, Clone)]
 pub struct SourcePlan {
-    /// `cyfs:///<root>/<rel>` of the source (private, never put in objects).
+    /// `cyfs:///<root>/<rel>` of the source (private, never put in objects), or `object:<root id>`.
     pub source_path: String,
     pub name: String,
     pub kind: &'static str,
@@ -42,8 +44,23 @@ pub struct SourcePlan {
     pub total_size: u64,
     pub item_count: u64,
     pub excluded: Vec<Value>,
+    /// The first files of a folder, `{path, size}`: what the user is shown before sharing it.
+    pub files: Vec<Value>,
     pub mtime: i64,
     pub fingerprint: String,
+}
+
+pub(super) const LISTED_FILES: usize = 100;
+
+fn list_files(prefix: &str, children: &[PlanNode], out: &mut Vec<Value>) {
+    for child in children {
+        match child {
+            _ if out.len() >= LISTED_FILES => return,
+            PlanNode::File { name, size, .. } => out.push(json!({"path": format!("{prefix}{name}"), "size": size})),
+            PlanNode::Dir { name, children } => list_files(&format!("{prefix}{name}/"), children, out),
+            PlanNode::Stored(_) => {}
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -165,7 +182,7 @@ impl AppState {
     /// Resolves and walks a share source (Read access required), without
     /// touching the named store.
     pub fn share_plan_source(&self, actor: &Actor, source: &Locator) -> NfsResult<SourcePlan> {
-        let delegated = actor.app_id().is_some();
+        let delegated = matches!(actor, Actor::Delegated { .. } | Actor::Granted { .. });
         let actor = &actor.file_actor();
         let node = self.resolve_for(actor, source, Level::Read, "read").map_err(|e| {
             if e.code == ErrorCode::PermissionDenied {
@@ -223,11 +240,16 @@ impl AppState {
             let body = json!([source_path, kind, walk.total, walk.items, walk.max_mtime, walk.excluded.len()]).to_string();
             hex::encode(&Sha256::digest(body.as_bytes())[..12])
         };
+        let mut files = Vec::new();
+        if let PlanNode::Dir { children, .. } = &plan_root {
+            list_files("", children, &mut files);
+        }
         Ok(SourcePlan {
             source_path,
             name,
             kind,
             mime,
+            files,
             root: plan_root,
             total_size: walk.total,
             item_count: walk.items,
@@ -257,10 +279,18 @@ async fn delegated_shares_cannot_snapshot_managed_databases() {
     let plan = |rel: &str, actor: &Actor| {
         state.share_plan_source(actor, &Locator { path: Some(format!("/{rel}")), ..Default::default() })
     };
+    let granted = |root: &str| Actor::Granted {
+        cap_id: "cap".into(),
+        app: "app:other.alice.bns.did@alice".into(),
+        issuer: Box::new(owner.clone()),
+        root: root.into(),
+        rel: String::new(),
+        read: true,
+    };
     for rel in [file, "alice", "cache", "cache/@rdb/alice/game.alice.bns.did"] {
-        let args = json!({"source": {"path": format!("/{rel}")}});
-        let error = super::rpc::dispatch(&state, &app, "share.plan", &args, None).await.unwrap_err();
-        assert_eq!(error.code, ErrorCode::PermissionDenied);
+        for actor in [app.clone(), granted(rel.split('/').next().unwrap())] {
+            assert_eq!(plan(rel, &actor).unwrap_err().code, ErrorCode::PermissionDenied, "{rel}");
+        }
     }
     #[cfg(unix)]
     {
@@ -271,7 +301,7 @@ async fn delegated_shares_cannot_snapshot_managed_databases() {
     assert!(plan(file, &owner).is_ok());
 }
 
-fn ndn_err(e: impl std::fmt::Display) -> NfsError {
+pub(super) fn ndn_err(e: impl std::fmt::Display) -> NfsError {
     internal(format!("named store: {e}"))
 }
 
@@ -358,6 +388,7 @@ fn store_dir<'a>(
                     changed |= c;
                     dir.add_directory(name.clone(), sub_id, sub.total_size).map_err(ndn_err)?;
                 }
+                PlanNode::Stored(_) => return Err(internal("a stored object is shared whole")),
             }
         }
         let (dir_id, dir_str) = dir.gen_obj_id().map_err(ndn_err)?;
@@ -392,6 +423,13 @@ pub async fn run_snapshot(store: &NamedDataMgr, plan: &SourcePlan, progress: &Pr
                 source_changed: changed,
             })
         }
+        PlanNode::Stored(id) => Ok(SnapshotResult {
+            obj_id: id.to_string(),
+            obj_type: if id.is_dir_object() { OBJ_TYPE_DIR } else { OBJ_TYPE_FILE },
+            total_size: plan.total_size,
+            item_count: plan.item_count,
+            source_changed: false,
+        }),
     }
 }
 

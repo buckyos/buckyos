@@ -12,7 +12,6 @@ use crate::filedb::{CollectionPatchOp, CollectionRow, ViewRow};
 use crate::namespace::{canonical_path, EntryRow, Node};
 use crate::state::AppState;
 use crate::types::{WantMask, WireRef};
-use crate::watch::ContainerKey;
 use serde_json::{json, Value};
 
 impl AppState {
@@ -300,17 +299,8 @@ impl AppState {
             ops.push(self.decode_collection_op(actor, &c, op)?);
         }
         let new_gen = self.db.collection_patch(c.node_id, expected, &ops)?;
-        let revision = format!("g-{}", new_gen);
-        let key = ContainerKey::Node(c.node_id);
-        self.bus.emit_container_changed(
-            &key,
-            json!(WireRef::live(format!("n_{}", c.node_id), 1)),
-            "collection",
-            &revision,
-            "entries_changed",
-            None,
-        );
-        Ok(json!({ "revision": revision }))
+        self.revisions.advance();
+        Ok(json!({ "revision": format!("g-{}", new_gen) }))
     }
 
     fn decode_collection_op(&self, actor: &Actor, c: &CollectionRow, op: &Value) -> NfsResult<CollectionPatchOp> {

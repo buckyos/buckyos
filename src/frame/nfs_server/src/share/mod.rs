@@ -5,7 +5,8 @@
 //!
 //! - `db`: share tables in filedb; `snapshot`: source → immutable named object,
 //!   retained while the share is active by key `<share_id>` of the bucket
-//!   `zone/nfs-server/_/shares` (nfs-server hosts it, so in process).
+//!   `zone/nfs-server/_/shares` (nfs-server hosts it, so in process); `source`: shares of
+//!   bucket versions and stored objects, taken as they are.
 //! - `rpc`: NFSP extension methods `share.*` (same envelope/session as files).
 //! - `serving`: the visitor data plane and page; `public`: Public observations.
 //!
@@ -17,6 +18,7 @@ pub mod public;
 pub mod rpc;
 pub mod serving;
 pub mod snapshot;
+pub mod source;
 
 use crate::config::{NamedStoreSource, ServerConfig};
 use crate::error::*;
@@ -362,7 +364,7 @@ async fn expire(state: &SharedState, share: &db::ShareRow) {
     }
 }
 
-/// Once a minute: expire due links, flush statistics, prune the access log,
+/// Once a minute: expire due links, close handoffs nobody reported on, flush statistics, prune the access log,
 /// and every 5 minutes rescan Public. Snapshot retention is reconciled once at start.
 pub async fn sweeper_loop(state: SharedState) {
     if ShareMgr::store_configured(&state.config) {
@@ -397,6 +399,9 @@ pub async fn sweep_once(state: &SharedState) {
             }
         }
         Err(e) => log::warn!("share sweeper: {}", e),
+    }
+    if let Err(e) = rpc::close_overdue_handoffs(state).await {
+        log::warn!("share handoffs past their deadline: {}", e.message);
     }
     if let Err(e) = state.db.share_access_prune(now - ACCESS_LOG_DAYS * 86400) {
         log::warn!("share access log prune: {}", e);

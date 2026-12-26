@@ -82,7 +82,7 @@ fn pair(name: &str, kind: &str) -> (String, String) {
     (name.to_string(), kind.to_string())
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn documents_buckets_are_projected_into_the_users_home() {
     init_rbac().await;
     let tmp = tempfile::tempdir().unwrap();
@@ -192,6 +192,22 @@ async fn documents_buckets_are_projected_into_the_users_home() {
     let del = fs.call("delete", "/home/alice/Apps/Photos/library", json!({"name": "2026", "recursive": true})).await;
     assert_eq!(del["ok"], true, "{del}");
     assert_eq!(fs.names("/home/alice/Apps/Photos/library").await, vec![pair("2026", "file")]);
+
+    // What the App writes while a folder is being deleted stays.
+    let put = |key: String, body: &'static str| {
+        let request = http.put(format!("{base}/bucket/v1/user/photos/alice/library/{key}")).bearer_auth(&alice).body(body);
+        async move { assert!(request.send().await.unwrap().status().is_success()) }
+    };
+    for i in 0..200 {
+        put(format!("trip/{i:03}.jpg"), "old").await;
+    }
+    let (del, ()) = tokio::join!(fs.call("delete", "/home/alice/Apps/Photos/library", json!({"name": "trip", "recursive": true})), async {
+        while http.get(format!("{base}/bucket/v1/user/photos/alice/library/trip/000.jpg")).bearer_auth(&alice).send().await.unwrap().status().is_success() {}
+        put("trip/199.jpg".into(), "edited").await;
+        put("trip/new.jpg".into(), "new").await;
+    });
+    assert_eq!((&del["error"]["code"], &del["error"]["reason"]), (&json!("REV_MISMATCH"), &json!("newer_kept")), "{del}");
+    assert_eq!(fs.names("/home/alice/Apps/Photos/library/trip").await, vec![pair("199.jpg", "file"), pair("new.jpg", "file")]);
 
     let bucket = fs.call("delete", "/home/alice/Apps/Photos", json!({"name": "library"})).await;
     assert_eq!(bucket["ok"], false, "buckets go with their app: {bucket}");

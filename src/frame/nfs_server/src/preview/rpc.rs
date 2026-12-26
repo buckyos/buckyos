@@ -106,6 +106,7 @@ fn actor_key(actor: &Actor) -> String {
         Actor::Admin(u) => format!("admin:{}", u.as_deref().unwrap_or("-")),
         Actor::User(u) => format!("user:{u}"),
         Actor::Delegated { user, app, .. } => format!("app:{app}:{user}"),
+        Actor::Granted { cap_id, .. } => format!("grant:{cap_id}"),
         Actor::Anonymous => "anonymous".into(),
     }
 }

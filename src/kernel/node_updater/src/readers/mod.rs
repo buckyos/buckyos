@@ -19,6 +19,10 @@ use std::path::{Component, Path, PathBuf};
 pub(crate) const AIWORKSPACE_SETTINGS_V1: &str = "buckyos.aiworkspace.settings.v1";
 pub(crate) const AICC_STORAGE_V11: i64 = 11;
 pub(crate) const MSG_CENTER_STORAGE_V13: i64 = 13;
+/// The `nfs-server` schema ver0 wrote into its backup manifests, compared as is.
+pub(crate) const BUCKET_INDEX_VER0: &str = "cyfs-ndn native layout (user_version 0)";
+/// The `nfs-metadata` schema ver0 wrote into its backup manifests, compared as is.
+pub(crate) const FILEDB_VER0: &str = "1; kv: mounts buckyos.nfs_server.mounts.v1, share_token_secret and handle_key 32-byte hex, acl_defaults_seeded \"1\"";
 /// The `aiworkspace` schema ver0 wrote into its backup manifests, compared as is.
 pub(crate) const AIWORKSPACE_VER0: &str = "format 1.0, doc 7, local 1, library 2, users 1, sessions 1";
 

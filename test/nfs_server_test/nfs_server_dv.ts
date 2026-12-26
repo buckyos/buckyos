@@ -76,7 +76,7 @@ await test("hello: reachable through gateway, protocol negotiated", async () => 
   const r = await c.hello();
   assert(r.version === "nfsp/0", `protocol version, got ${r.version}`);
   assert(r.session.length > 0, "session issued");
-  assert(r.features.includes("watch.sse"), "features advertised");
+  assert(!r.features.includes("watch.sse"), "no watch on this backend");
   assert(r.features.includes("acl"), "acl feature advertised");
   console.log(`  identity: ${JSON.stringify(r.identity)}`);
   assert(SKIP_LOGIN || r.identity?.role !== "anonymous", "token recognized");

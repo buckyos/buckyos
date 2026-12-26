@@ -1,9 +1,14 @@
+use async_trait::async_trait;
 use buckyos_api::{
-    Event, SharedKEventRingBuffer, KEVENT_SERVICE_MAIN_PORT, KEVENT_SERVICE_NATIVE_PORT,
+    bucket_error_code, get_buckyos_api_runtime, verify_nfs_session_token, BucketClient, BucketKey,
+    Event, NfsSessionClaims, SharedKEventRingBuffer, TokenPrincipalKind, KEVENT_SERVICE_MAIN_PORT,
+    KEVENT_SERVICE_NATIVE_PORT, NFS_SERVER_SERVICE_NAME,
 };
 use buckyos_http_server::Runner;
-use kevent::{run_native_tcp_server, KEventHttpServer, KEventService};
-use log::{error, info};
+use kevent::{
+    run_native_tcp_server, BucketKeyGate, BucketKeyHub, KEventHttpServer, KEventService, Refusal,
+};
+use log::{debug, error, info};
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,6 +21,79 @@ const SHARED_RING_DRAIN_BATCH: usize = 128;
 const SHARED_RING_WAIT_TIMEOUT_MS: u64 = 500;
 #[cfg(not(target_os = "linux"))]
 const SHARED_RING_WAIT_TIMEOUT_MS: u64 = 1;
+
+fn unavailable(error: impl std::fmt::Display) -> Refusal {
+    Refusal::Unavailable(error.to_string())
+}
+
+/// Verify Hub answers for the login, nfs-server for the keys.
+struct ZoneBucketKeyGate;
+
+impl ZoneBucketKeyGate {
+    async fn claims(token: &str) -> Result<NfsSessionClaims, Refusal> {
+        get_buckyos_api_runtime().map_err(unavailable)?;
+        verify_nfs_session_token(token, None)
+            .await
+            .map_err(|error| {
+                debug!("bucket keys: refused token: {error}");
+                Refusal::Unauthenticated
+            })
+    }
+}
+
+#[async_trait]
+impl BucketKeyGate for ZoneBucketKeyGate {
+    async fn check_subscriber(&self, token: &str, keys: &[BucketKey]) -> Result<u64, Refusal> {
+        let claims = Self::claims(token).await?;
+        if !matches!(
+            claims.principal_kind,
+            TokenPrincipalKind::User | TokenPrincipalKind::App
+        ) {
+            return Err(Refusal::Forbidden);
+        }
+        let expires_at = claims.exp.ok_or(Refusal::Unauthenticated)?;
+        let runtime = get_buckyos_api_runtime().map_err(unavailable)?;
+        let verify_hub = runtime.get_verify_hub_client().await.map_err(unavailable)?;
+        if !verify_hub
+            .session_active(token)
+            .await
+            .map_err(unavailable)?
+        {
+            return Err(Refusal::Unauthenticated);
+        }
+        let url = runtime
+            .get_zone_service_url(NFS_SERVER_SERVICE_NAME, false)
+            .await
+            .map_err(unavailable)?;
+        let nfs = BucketClient::new(kRPC::kRPC::new(&url, Some(token.to_string())));
+        match nfs.check_key_events(keys).await {
+            Ok(true) => Ok(expires_at),
+            Ok(false) => Err(Refusal::Forbidden),
+            Err(error)
+                if matches!(
+                    bucket_error_code(&error),
+                    Some("permission_denied" | "invalid_argument")
+                ) =>
+            {
+                Err(Refusal::Forbidden)
+            }
+            Err(error) => Err(unavailable(error)),
+        }
+    }
+
+    async fn check_publisher(&self, token: &str) -> Result<(), Refusal> {
+        let claims = Self::claims(token).await?;
+        let service = matches!(
+            claims.principal_kind,
+            TokenPrincipalKind::System | TokenPrincipalKind::Device
+        );
+        if service && claims.authorization_key == format!("system:{NFS_SERVER_SERVICE_NAME}") {
+            Ok(())
+        } else {
+            Err(Refusal::Forbidden)
+        }
+    }
+}
 
 pub async fn start_node_kevent_service(
     service: Arc<KEventService>,
@@ -39,7 +117,10 @@ pub async fn start_node_kevent_service(
         }
     }
 
-    let http_server = Arc::new(KEventHttpServer::new(service.clone()));
+    let http_server = Arc::new(
+        KEventHttpServer::new(service.clone())
+            .with_bucket_keys(BucketKeyHub::new(Arc::new(ZoneBucketKeyGate))),
+    );
     let runner = Runner::new(KEVENT_SERVICE_MAIN_PORT);
 
     let add_result = runner.add_http_server("/kapi/kevent".to_string(), http_server);

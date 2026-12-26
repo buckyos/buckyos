@@ -527,7 +527,7 @@ async fn mutations_stay_out_of_filedb_and_realms_do_not_mix() {
     assert_eq!(c.code("set_meta", json!({"args": {"ref": renamed["ref"], "records": [{"ns": "user", "key": "k", "value": 1}]}})).await, "UNSUPPORTED");
     assert_eq!(c.code("bind_ref", json!({"args": {"parent_ref": projects["ref"], "name": "r", "target_ref": inbox["ref"]}})).await, "UNSUPPORTED");
     assert_eq!(c.code("bind_ref", json!({"args": {"parent_ref": inbox["ref"], "name": "r", "target_ref": renamed["ref"]}})).await, "UNSUPPORTED");
-    assert_eq!(c.code("grant", json!({"args": {"ref": renamed["ref"]}})).await, "UNSUPPORTED");
+    assert_eq!(c.code("grant", json!({"args": {"ref": renamed["ref"], "app_instance": "luz@owner"}})).await, "UNSUPPORTED");
     assert_eq!(c.code("search", json!({"args": {"q": "renamed", "scope": {"realm": "host", "path": "/Users"}}})).await, "UNSUPPORTED");
     let shared = c.call("share.plan", json!({"args": {"source": at_renamed}})).await;
     assert_eq!(shared["error"]["code"], "UNSUPPORTED", "{shared}");

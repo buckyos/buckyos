@@ -130,6 +130,39 @@ pub struct GrantRow {
     pub revoked: bool,
 }
 
+/// A directory a user granted to one App instance. Times are Unix seconds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppGrant {
+    pub cap_id: String,
+    /// `cyfs:///<root>/<path>`
+    pub subtree: String,
+    pub ops: Vec<String>,
+    pub issuer: String,
+    /// `<app_id>@<user>`
+    pub app_instance: String,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub revoked: bool,
+}
+
+const APP_GRANT_SELECT: &str = "SELECT cap_id, subtree, ops_json, issuer, app_instance, created_at, expires_at, revoked
+    FROM grants WHERE issuer IS NOT NULL AND app_instance IS NOT NULL AND expires_at IS NOT NULL";
+
+fn app_grant_row(r: &rusqlite::Row) -> rusqlite::Result<AppGrant> {
+    Ok(AppGrant {
+        cap_id: r.get(0)?,
+        subtree: r.get(1)?,
+        ops: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
+        issuer: r.get(3)?,
+        app_instance: r.get(4)?,
+        created_at: r.get(5)?,
+        expires_at: r.get(6)?,
+        revoked: r.get::<_, i64>(7)? != 0,
+    })
+}
+
+pub const SCHEMA_VERSION: u32 = 2;
+
 const SCHEMA: &str = include_str!("filedb.sql");
 
 impl FileDb {
@@ -149,7 +182,7 @@ impl FileDb {
     }
 
     fn initialize(conn: &Connection) -> rusqlite::Result<()> {
-        buckyos_sqlite_schema::initialize(conn, 1, &[
+        buckyos_sqlite_schema::initialize(conn, SCHEMA_VERSION, &[
             SCHEMA, crate::share::db::SCHEMA, crate::ndm::SCHEMA,
             crate::preview::SCHEMA, crate::archive::password::SCHEMA,
         ])
@@ -1252,45 +1285,77 @@ impl FileDb {
 
     // ---------- grants ----------
 
-    pub fn grant_create(
-        &self,
-        cap_id: &str,
-        token_hash: &str,
-        subtree: &str,
-        ops: &[String],
-        audience: Option<&str>,
-        expires_at: Option<i64>,
-        max_uses: Option<i64>,
-    ) -> NfsResult<()> {
+    /// Grants the directory, or renews what the same user granted the same App there: the App
+    /// keeps the id it already has.
+    pub fn app_grant_put(&self, new: &AppGrant) -> NfsResult<AppGrant> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let ops = serde_json::to_string(&new.ops).unwrap();
+        let renewed = tx
+            .query_row(
+                "UPDATE grants SET ops_json=?4, expires_at=?5
+                 WHERE issuer=?1 AND app_instance=?2 AND subtree=?3 AND revoked=0 RETURNING cap_id",
+                params![new.issuer, new.app_instance, new.subtree, ops, new.expires_at],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?;
+        let cap_id = match renewed {
+            Some(cap_id) => cap_id,
+            None => {
+                tx.execute(
+                    "INSERT INTO grants(cap_id, token_hash, subtree, ops_json, expires_at, created_at, issuer, app_instance)
+                     VALUES(?1,'',?2,?3,?4,?5,?6,?7)",
+                    params![new.cap_id, new.subtree, ops, new.expires_at, new.created_at, new.issuer, new.app_instance],
+                )?;
+                new.cap_id.clone()
+            }
+        };
+        let saved = tx.query_row(&format!("{APP_GRANT_SELECT} AND cap_id=?1"), params![cap_id], app_grant_row)?;
+        tx.commit()?;
+        Ok(saved)
+    }
+
+    pub fn app_grant(&self, cap_id: &str) -> NfsResult<Option<AppGrant>> {
+        Ok(self.lock().query_row(&format!("{APP_GRANT_SELECT} AND cap_id=?1"), params![cap_id], app_grant_row).optional()?)
+    }
+
+    /// Neither revoked nor expired, newest first.
+    pub fn app_grants_live(&self) -> NfsResult<Vec<AppGrant>> {
         let conn = self.lock();
-        conn.execute(
-            "INSERT INTO grants(cap_id, token_hash, subtree, ops_json, audience, expires_at, max_uses, created_at)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-            params![
-                cap_id,
-                token_hash,
-                subtree,
-                serde_json::to_string(ops).unwrap(),
-                audience,
-                expires_at,
-                max_uses,
-                unix_now()
-            ],
+        let mut stmt = conn.prepare(&format!("{APP_GRANT_SELECT} AND revoked=0 AND expires_at>?1 ORDER BY created_at DESC, cap_id"))?;
+        let rows = stmt.query_map(params![unix_now()], app_grant_row)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn app_grant_revoke(&self, cap_id: &str) -> NfsResult<()> {
+        self.lock().execute("UPDATE grants SET revoked=1 WHERE cap_id=?1 AND issuer IS NOT NULL", params![cap_id])?;
+        Ok(())
+    }
+
+    /// The App instance was removed. Returns how many grants ended.
+    pub fn app_grants_revoke_instance(&self, app_instance: &str) -> NfsResult<usize> {
+        Ok(self.lock().execute("UPDATE grants SET revoked=1 WHERE app_instance=?1 AND revoked=0", params![app_instance])?)
+    }
+
+    /// The directory at `subtree` (a `cyfs:///` path) or above it is gone.
+    pub fn app_grants_revoke_under(&self, subtree: &str) -> NfsResult<()> {
+        let prefix = format!("{subtree}/");
+        self.lock().execute(
+            "UPDATE grants SET revoked=1 WHERE issuer IS NOT NULL AND revoked=0 AND (subtree=?1 OR substr(subtree, 1, ?2) = ?3)",
+            params![subtree, prefix.chars().count() as i64, prefix],
         )?;
         Ok(())
     }
 
-    pub fn grant_subtree(&self, cap_id: &str) -> NfsResult<Option<String>> {
-        let conn = self.lock();
-        Ok(conn
-            .query_row("SELECT subtree FROM grants WHERE cap_id=?1", params![cap_id], |r| r.get(0))
-            .optional()?)
-    }
-
-    pub fn grant_revoke(&self, cap_id: &str) -> NfsResult<bool> {
-        let conn = self.lock();
-        let n = conn.execute("UPDATE grants SET revoked=1 WHERE cap_id=?1", params![cap_id])?;
-        Ok(n > 0)
+    /// Grants follow a directory moved through the protocol.
+    pub fn app_grants_move(&self, old: &str, new: &str) -> NfsResult<()> {
+        let prefix = format!("{old}/");
+        self.lock().execute(
+            "UPDATE grants SET subtree = ?2 || substr(subtree, ?3)
+             WHERE issuer IS NOT NULL AND (subtree=?1 OR substr(subtree, 1, ?4) = ?5)",
+            params![old, new, old.chars().count() as i64 + 1, prefix.chars().count() as i64, prefix],
+        )?;
+        Ok(())
     }
 
     pub fn grant_by_token_hash(&self, token_hash: &str) -> NfsResult<Option<GrantRow>> {
@@ -1455,12 +1520,12 @@ mod tests {
         let copy = dir.path().join("copy.sqlite");
         drop(FileDb::open(&filedb).unwrap());
         drop(crate::copy::CopyJournal::open(dir.path()).unwrap());
-        for path in [&filedb, &copy] {
+        for (path, version) in [(&filedb, SCHEMA_VERSION), (&copy, 1)] {
             let conn = Connection::open(path).unwrap();
             assert_eq!(
-                conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+                conn.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0))
                     .unwrap(),
-                1
+                version
             );
             conn.pragma_update(None, "user_version", 0).unwrap();
         }
@@ -1735,14 +1800,55 @@ mod tests {
     }
 
     #[test]
-    fn grants_lifecycle() {
+    fn app_grants_are_renewed_follow_the_folder_and_end() {
         let d = db();
-        d.grant_create("cap_1", "hash1", "cyfs:///home/x", &["read".into()], None, Some(9999999999), None)
+        let grant = |cap: &str, path: &str, app: &str, expires_at: i64| AppGrant {
+            cap_id: cap.into(),
+            subtree: format!("cyfs:///home/alice/{path}"),
+            ops: vec!["list".into()],
+            issuer: "alice".into(),
+            app_instance: app.into(),
+            created_at: 1,
+            expires_at,
+            revoked: false,
+        };
+        let far = unix_now() + 1000;
+        assert_eq!(d.app_grant_put(&grant("cap_1", "pic", "luz@alice", far)).unwrap().cap_id, "cap_1");
+        // The same folder for the same App keeps its id, also after it ran out.
+        assert_eq!(d.app_grant_put(&grant("cap_2", "pic", "luz@alice", 5)).unwrap(), grant("cap_1", "pic", "luz@alice", 5));
+        assert!(d.app_grants_live().unwrap().is_empty());
+        d.app_grant_put(&grant("cap_3", "pic", "luz@alice", far)).unwrap();
+        d.app_grant_put(&grant("cap_4", "pic/2024", "other@alice", far)).unwrap();
+        d.app_grant_put(&grant("cap_5", "pictures", "luz@alice", far)).unwrap();
+
+        d.app_grants_move("cyfs:///home/alice/pic", "cyfs:///home/alice/照片").unwrap();
+        let path = |cap: &str| d.app_grant(cap).unwrap().unwrap().subtree;
+        assert_eq!(path("cap_1"), "cyfs:///home/alice/照片");
+        assert_eq!(path("cap_4"), "cyfs:///home/alice/照片/2024");
+        assert_eq!(path("cap_5"), "cyfs:///home/alice/pictures");
+
+        let live = || d.app_grants_live().unwrap().into_iter().map(|g| g.cap_id).collect::<Vec<_>>();
+        d.app_grants_revoke_under("cyfs:///home/alice/照片").unwrap();
+        assert_eq!(live(), ["cap_5"]);
+        // A revoked grant does not come back; granting again is a new one.
+        assert_eq!(d.app_grant_put(&grant("cap_6", "照片", "luz@alice", far)).unwrap().cap_id, "cap_6");
+        assert_eq!(d.app_grants_revoke_instance("luz@alice").unwrap(), 2);
+        assert!(live().is_empty());
+        assert!(d.app_grant("cap_1").unwrap().unwrap().revoked);
+        assert!(d.app_grant("cap_nope").unwrap().is_none());
+    }
+
+    #[test]
+    fn share_links_are_no_app_grants() {
+        let d = db();
+        d.lock()
+            .execute(
+                "INSERT INTO grants(cap_id, token_hash, subtree, ops_json, expires_at, created_at) VALUES('cap_s','h','obj:x','[\"read\"]',9999999999,1)",
+                [],
+            )
             .unwrap();
-        let g = d.grant_by_token_hash("hash1").unwrap().unwrap();
-        assert!(!g.revoked);
-        assert!(d.grant_revoke("cap_1").unwrap());
-        assert!(d.grant_by_token_hash("hash1").unwrap().unwrap().revoked);
-        assert!(!d.grant_revoke("cap_nope").unwrap());
+        assert!(d.app_grant("cap_s").unwrap().is_none());
+        d.app_grant_revoke("cap_s").unwrap();
+        assert!(!d.grant_by_token_hash("h").unwrap().unwrap().revoked);
     }
 }

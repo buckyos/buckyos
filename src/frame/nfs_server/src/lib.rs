@@ -12,6 +12,7 @@
 
 pub mod access;
 pub mod acl;
+pub mod app_grant;
 pub mod archive;
 pub mod auth;
 pub mod backup_checklist;
@@ -33,6 +34,7 @@ pub mod preview;
 pub mod rating;
 pub mod reconciler;
 pub mod recent;
+pub mod revision;
 pub mod search;
 pub mod server;
 pub mod session;
@@ -40,7 +42,6 @@ pub mod share;
 pub mod state;
 pub mod types;
 pub mod uploads;
-pub mod watch;
 
 pub use config::{ExportRoot, ServerConfig};
 pub use server::build_router;

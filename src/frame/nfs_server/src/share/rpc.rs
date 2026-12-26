@@ -4,12 +4,12 @@
 
 use super::db::*;
 use super::snapshot::{self, SourcePlan};
+use super::source::{self, ShareSource};
 use super::{release, ShareMgr};
 use crate::acl::{Actor, Level, PUBLIC};
 use crate::error::*;
 use crate::fsutil::unix_now;
 use crate::state::SharedState;
-use crate::types::Locator;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -33,6 +33,10 @@ pub const HOMESTATION_MAX_ITEM: u64 = 32 * 1024 * 1024;
 /// msg-center's object route serves single-chunk files only (one 32 MiB chunk).
 pub const MESSAGEHUB_MAX_ITEM: u64 = 32 * 1024 * 1024;
 const TITLE_MAX: usize = 200;
+const CAPTION_MAX: usize = 5000;
+/// How long a handoff waits for its target's report.
+pub const HANDOFF_WAIT_MS: i64 = 24 * 3600 * 1000;
+const INPUT_VERSION: u32 = 2;
 
 /// Who a `share.*` call acts for.
 struct Principal {
@@ -40,12 +44,22 @@ struct Principal {
     owner: String,
     /// Who actually called (the owner, an admin, or "system").
     actor_user: String,
+    /// The App or Agent asking: by itself, or through a system page (`source_app`).
     app: Option<String>,
+    /// `app` asks by itself: its service, or a page of it the user is signed in to.
+    delegated: bool,
+    /// It is an Agent, which looks after its owner's shares.
+    agent: bool,
     source: &'static str,
     admin: bool,
     /// File access used for snapshot sources.
     file_actor: Actor,
+    /// An App without its user shares files of a folder the user granted it, and names the grant.
+    folder: Option<FolderGrant>,
 }
+
+/// The `cap_id` the request named, if any.
+struct FolderGrant(Option<String>);
 
 async fn principal(state: &SharedState, actor: &Actor, args: &Value) -> NfsResult<Principal> {
     let hint = match args["source_hint"].as_str() {
@@ -56,6 +70,8 @@ async fn principal(state: &SharedState, actor: &Actor, args: &Value) -> NfsResul
     match actor {
         Actor::Anonymous => Err(NfsError::new(ErrorCode::PermissionDenied, "sign in to manage shares")
             .with("reason", json!("unauthenticated"))),
+        // `share.*` is asked with the App session itself.
+        Actor::Granted { .. } => Err(crate::access::denied("share", actor)),
         Actor::Admin(None) => {
             // Zone services and devices (the CLI on a node) act for the zone owner unless they name a user.
             let owner = match args["on_behalf_of"].as_str().filter(|u| !u.is_empty()) {
@@ -69,32 +85,71 @@ async fn principal(state: &SharedState, actor: &Actor, args: &Value) -> NfsResul
             };
             let file_actor = owner_actor(state, &owner).await;
             let source = if hint == "gui" { "system" } else { hint };
-            Ok(Principal { owner, actor_user: "system".into(), app: None, source, admin: true, file_actor })
+            Ok(Principal { owner, actor_user: "system".into(), app: None, delegated: false, agent: false, source, admin: true, file_actor, folder: None })
         }
         Actor::Admin(Some(u)) => Ok(Principal {
             owner: u.clone(),
             actor_user: u.clone(),
             app: None,
+            delegated: false,
+            agent: false,
             source: hint,
             admin: true,
             file_actor: actor.clone(),
+            folder: None,
         }),
         Actor::User(u) => Ok(Principal {
             owner: u.clone(),
             actor_user: u.clone(),
             app: None,
+            delegated: false,
+            agent: false,
             source: hint,
             admin: false,
             file_actor: actor.clone(),
+            folder: None,
         }),
         Actor::Delegated { user, app, .. } => Ok(Principal {
             owner: user.clone(),
             actor_user: user.clone(),
             app: Some(app.clone()),
+            delegated: true,
+            agent: false,
             source: if hint == "gui" { "agent" } else { hint },
             admin: false,
             file_actor: actor.clone(),
+            folder: None,
         }),
+    }
+}
+
+impl Principal {
+    /// An App asking by itself (not an Agent): it only sees the shares it asked for.
+    fn own_app(&self) -> Option<&str> {
+        self.app.as_deref().filter(|app| self.delegated && !self.agent && app.starts_with("app:"))
+    }
+
+    /// An App asking with its own session (on a page it is the user who asks) reads paths
+    /// through the folder grant it names. What an Agent may share is for its permission mode.
+    fn name_folder(&mut self, actor: &Actor, grant: Option<&str>) {
+        if matches!(actor, Actor::Delegated { .. }) && self.own_app().is_some() {
+            self.folder = Some(FolderGrant(grant.map(String::from)));
+        }
+    }
+
+    /// The caller asked for this share, so what became of the handoff is not for it to know:
+    /// a post must not be traded for something (nfs-bucket-design.md §5.2).
+    fn asked_for(&self, share: &ShareRow) -> bool {
+        self.delegated && share.created_by_app.is_some() && share.created_by_app == self.app
+    }
+
+    /// The user acting for the App `app` (`app:<instance>`).
+    fn for_app(mut self, app: String, delegated: bool) -> Principal {
+        self.file_actor =
+            Actor::Delegated { user: self.owner.clone(), app: app.clone(), admin: self.file_actor.is_admin() };
+        self.app = Some(app);
+        self.delegated = delegated;
+        self
     }
 }
 
@@ -112,18 +167,35 @@ pub async fn dispatch(
     actor: &Actor,
     method: &str,
     args: &Value,
+    grant: Option<&str>,
     bearer: Option<&str>,
 ) -> NfsResult<Value> {
-    require_agent_share_permission(state, actor, method).await?;
-    let p = principal(state, actor, args).await?;
+    let agent = match agent_mode(state, actor, method).await {
+        // Not known to be an Agent: it sees what an App sees.
+        Err(_) if !WRITE_METHODS.contains(&method) && method != "share.plan" => None,
+        mode => mode?,
+    };
+    check_agent_share_permission(agent, method)?;
+    let mut p = principal(state, actor, args).await?;
+    p.agent = agent.is_some();
+    if let Some(app) = page_app(state, actor, bearer).await? {
+        p.admin = false;
+        p = p.for_app(app, true);
+    } else if let Some(app) = args["source_app"].as_str() {
+        // A system page asks for the App it shows the share dialog for.
+        crate::auth::require_system_page(state, actor, bearer).await?;
+        let instance: buckyos_api::AppInstanceId = app.parse().map_err(|e| invalid(format!("source_app: {e}")))?;
+        p = p.for_app(format!("app:{instance}"), false);
+    }
+    p.name_folder(actor, grant);
     match method {
         "share.capabilities" => Ok(capabilities(state)),
-        "share.plan" => plan(state, &p, args).await,
+        "share.plan" => plan(state, &p, args, bearer).await,
         "share.create" => create(state, &p, args, bearer, Intent::Link).await,
         "share.app.handoff" => create(state, &p, args, bearer, Intent::Handoff).await,
         "share.operation" => operation(state, &p, args),
         "share.get" => get(state, &p, args).await,
-        "share.list" => list(state, &p, args),
+        "share.list" => list(state, &p, args, bearer).await,
         "share.update" => update(state, &p, args),
         "share.stop" => stop(state, &p, args).await,
         "share.hide" => hide(state, &p, args),
@@ -134,19 +206,33 @@ pub async fn dispatch(
     }
 }
 
-async fn require_agent_share_permission(
+/// The App whose page the user is signed in to.
+async fn page_app(state: &SharedState, actor: &Actor, token: Option<&str>) -> NfsResult<Option<String>> {
+    let (Actor::User(_) | Actor::Admin(Some(_)), Some(token)) = (actor, token) else { return Ok(None) };
+    let test_key = match &state.config.auth {
+        crate::config::AuthMode::TestKey { public_key, .. } => Some(public_key.as_str()),
+        _ => None,
+    };
+    let claims = buckyos_api::verify_nfs_session_token(token, test_key)
+        .await
+        .map_err(|e| NfsError::new(ErrorCode::PermissionDenied, e.to_string()))?;
+    Ok(Some(claims.app_id).filter(|app| app.starts_with("app:")))
+}
+
+/// The permission mode when an Agent asks: under its own DID, or with the session of its App.
+async fn agent_mode(
     state: &SharedState,
     actor: &Actor,
     method: &str,
-) -> NfsResult<()> {
-    if !WRITE_METHODS.contains(&method)
-        || !matches!(state.config.auth, crate::config::AuthMode::Runtime)
-    {
-        return Ok(());
-    }
+) -> NfsResult<Option<buckyos_api::AgentPermissionMode>> {
     let Actor::Delegated { user, app, .. } = actor else {
-        return Ok(());
+        return Ok(None);
     };
+    if !matches!(state.config.auth, crate::config::AuthMode::Runtime)
+        || !(WRITE_METHODS.contains(&method) || app.starts_with("app:"))
+    {
+        return Ok(None);
+    }
     let runtime = buckyos_api::get_buckyos_api_runtime()
         .map_err(|error| internal(error.to_string()))?;
     let client = runtime
@@ -157,7 +243,7 @@ async fn require_agent_share_permission(
         let target = buckyos_api::AuthTarget::from_canonical_key(app)
             .map_err(|error| NfsError::new(ErrorCode::PermissionDenied, error))?;
         let buckyos_api::AuthTarget::App { app_instance_id } = target else {
-            return Ok(());
+            return Ok(None);
         };
         buckyos_api::load_agent_permission_mode(client.as_ref(), &app_instance_id)
             .await
@@ -180,7 +266,7 @@ async fn require_agent_share_permission(
         }
         Some(spec.permission_mode)
     };
-    check_agent_share_permission(mode, method)
+    Ok(mode)
 }
 
 fn check_agent_share_permission(
@@ -219,6 +305,30 @@ mod agent_permission_tests {
             assert!(check_agent_share_permission(Some(ReadOnly), method).is_ok());
         }
     }
+
+    /// An Agent shares the files of its user, under its own DID or with the session of its App.
+    #[tokio::test]
+    async fn only_an_ordinary_app_needs_a_folder_grant() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home/alice");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("a.txt"), b"a").unwrap();
+        let mut config = crate::config::config_from_data_root(tmp.path()).unwrap();
+        config.auth = crate::config::AuthMode::TestKey { public_key: String::new(), zone_owner: "owner".into() };
+        let state = crate::state::AppState::new(config).unwrap();
+        let session = |app: &str| Actor::Delegated { user: "alice".into(), app: app.into(), admin: false };
+        let args = json!({"source": {"path": "home/alice/a.txt"}});
+        for (app, agent, may) in [("jarvis", false, true), ("jarvis", true, true), ("app:jarvis@alice", true, true), ("app:notes@alice", false, false)] {
+            let mut p = principal(&state, &session(app), &args).await.unwrap();
+            p.agent = agent;
+            p.name_folder(&session(app), None);
+            let planned = plan(&state, &p, &args, None).await;
+            assert_eq!(planned.is_ok(), may, "{app} {agent}");
+            if let Err(e) = planned {
+                assert_eq!(e.details["reason"], "not_granted");
+            }
+        }
+    }
 }
 
 // ---------- helpers ----------
@@ -231,9 +341,39 @@ fn str_arg<'a>(args: &'a Value, key: &str) -> NfsResult<&'a str> {
     args[key].as_str().filter(|s| !s.is_empty()).ok_or_else(|| invalid(format!("{} required", key)))
 }
 
-fn source_arg(args: &Value) -> NfsResult<Locator> {
-    let v = args.get("source").filter(|v| !v.is_null()).ok_or_else(|| invalid("source required"))?;
-    serde_json::from_value(v.clone()).map_err(|e| invalid(format!("bad source locator: {}", e)))
+fn source_arg(args: &Value) -> NfsResult<ShareSource> {
+    ShareSource::parse(args.get("source").filter(|v| !v.is_null()).ok_or_else(|| invalid("source required"))?)
+}
+
+/// The App `app` reading the folder its user granted it, to share something in there.
+async fn folder_actor(state: &SharedState, app: &str, cap_id: Option<&str>) -> NfsResult<Actor> {
+    let cap_id = cap_id.ok_or_else(|| {
+        reason(
+            ErrorCode::PermissionDenied,
+            "not_granted",
+            "by itself an app only shares files of a folder its user granted it; otherwise show the system share dialog",
+        )
+    })?;
+    crate::app_grant::actor_for(state, app, cap_id, "read").await
+}
+
+/// Checks that the caller may share `source`, and what it holds right now.
+async fn plan_source(state: &SharedState, p: &Principal, source: &ShareSource, bearer: Option<&str>) -> NfsResult<SourcePlan> {
+    if let ShareSource::Path(at) = source {
+        return match (&p.folder, &p.app) {
+            (Some(FolderGrant(cap_id)), Some(app)) => {
+                state.share_plan_source(&folder_actor(state, app, cap_id.as_deref()).await?, at)
+            }
+            _ => state.share_plan_source(&p.file_actor, at),
+        };
+    }
+    let page_app = p.app.as_deref().filter(|_| !p.delegated);
+    let root = source::object_root(state, &p.owner, page_app, bearer, source).await?;
+    let name = match source {
+        ShareSource::Bucket(b) => b.key.trim_end_matches('/').rsplit('/').next().unwrap_or(""),
+        _ => "",
+    };
+    source::plan_object(state, root, name).await
 }
 
 fn clean_title(raw: Option<&str>, fallback: &str) -> String {
@@ -254,12 +394,45 @@ fn effective_status(share: &ShareRow, cap: Option<&CapRow>) -> String {
     }
 }
 
-/// A share the caller may manage: its owner, or an admin. Others see "not found".
+/// A share the caller may see: its owner's, or an admin's; an App only those it asked for, and
+/// not the link a handoff made for its target. Others see "not found".
 fn load_share(state: &SharedState, p: &Principal, share_id: &str) -> NfsResult<ShareRow> {
+    let mine = |s: &ShareRow| match p.own_app() {
+        Some(app) => {
+            s.owner_user_id == p.owner && s.created_by_app.as_deref() == Some(app) && (s.kind != "link" || s.related_share_id.is_none())
+        }
+        None => s.owner_user_id == p.owner || p.admin,
+    };
     match state.db.share_get(share_id)? {
-        Some(s) if !shelf::is_shelf(&s) && (s.owner_user_id == p.owner || p.admin) => Ok(s),
+        Some(s) if !shelf::is_shelf(&s) && mine(&s) => Ok(s),
         _ => Err(not_found(format!("share '{}' not found", share_id))),
     }
+}
+
+/// A share the caller may change. A handoff it asked for has left its hands.
+fn load_managed(state: &SharedState, p: &Principal, share_id: &str) -> NfsResult<ShareRow> {
+    let share = load_share(state, p, share_id)?;
+    if share.kind == "app_delivery" && p.asked_for(&share) {
+        return Err(reason(ErrorCode::PermissionDenied, "handed_off", "the target app has this share now"));
+    }
+    Ok(share)
+}
+
+fn view_for(state: &SharedState, p: &Principal, s: &ShareRow) -> NfsResult<Value> {
+    if s.kind == "app_delivery" && p.asked_for(s) {
+        return Ok(json!({
+            "share_id": s.share_id,
+            "kind": s.kind,
+            "title": s.title,
+            "status": "handed_off",
+            "created_at": s.created_at,
+            "owner_user_id": s.owner_user_id,
+            "created_by_app": s.created_by_app,
+            "obj_id": s.obj_id,
+            "source_path": s.source_path,
+        }));
+    }
+    share_view(state, &p.owner, s)
 }
 
 fn audit_source(p: &Principal, share: &ShareRow) -> &'static str {
@@ -336,13 +509,34 @@ pub fn share_view(state: &SharedState, viewer: &str, s: &ShareRow) -> NfsResult<
     }
     if let Some(d) = delivery {
         v["target_app"] = json!(d.target_app);
-        v["delivery_state"] = json!(d.delivery_state);
+        v["delivery_state"] = json!(delivery_state(state, &d)?);
         v["business_ref"] = json!(d.business_ref);
         v["handoff_at"] = json!(d.handoff_at);
         v["reported_at"] = json!(d.reported_at);
         v["delivery_error"] = json!(d.error);
     }
     Ok(v)
+}
+
+/// What the operation behind a delivery agreed on, if it was made with a deadline.
+fn handoff_input(state: &SharedState, share_id: &str) -> NfsResult<Option<OperationInput>> {
+    let Some(op) = state.db.share_operation_of(share_id)? else { return Ok(None) };
+    Ok(serde_json::from_value::<OperationInput>(op.input).ok().filter(|i| i.handoff_deadline.is_some()))
+}
+
+fn overdue(input: Option<&OperationInput>) -> bool {
+    input.and_then(|i| i.handoff_deadline).is_some_and(|t| t <= now_ms())
+}
+
+fn delivery_state(state: &SharedState, d: &DeliveryRow) -> NfsResult<String> {
+    if d.delivery_state == "handed_off" && overdue(handoff_input(state, &d.share_id)?.as_ref()) {
+        return Ok("unknown".into());
+    }
+    Ok(d.delivery_state.clone())
+}
+
+fn now_ms() -> i64 {
+    bucket_store::now_ms()
 }
 
 impl crate::state::AppState {
@@ -444,21 +638,25 @@ fn source_public(state: &SharedState, source_path: &str) -> Value {
     json!({"in_publish_dir": in_publish, "public_acl": public_acl, "public_url": url, "principal": PUBLIC})
 }
 
-async fn plan(state: &SharedState, p: &Principal, args: &Value) -> NfsResult<Value> {
+async fn plan(state: &SharedState, p: &Principal, args: &Value, bearer: Option<&str>) -> NfsResult<Value> {
     let intent = args["intent"].as_str().unwrap_or("create_link");
     if !matches!(intent, "create_link" | "app_handoff") {
         return Err(invalid("intent must be create_link or app_handoff"));
     }
     let source = source_arg(args)?;
-    let plan = state.share_plan_source(&p.file_actor, &source)?;
+    let plan = plan_source(state, p, &source, bearer).await?;
+    let in_background = runs_in_background(state, source.kind(), plan.total_size);
     let mut warnings = Vec::new();
     if !plan.excluded.is_empty() {
         warnings.push("excluded_items");
     }
-    if plan.total_size > state.config.share.sync_threshold {
+    if in_background {
         warnings.push("runs_in_background");
     }
-    let public = source_public(state, &plan.source_path);
+    let public = match source {
+        ShareSource::Path(_) => source_public(state, &plan.source_path),
+        _ => json!({"in_publish_dir": false, "public_acl": false, "public_url": null, "principal": PUBLIC}),
+    };
     if public["in_publish_dir"] == true || public["public_acl"] == true {
         warnings.push("already_public");
     }
@@ -468,13 +666,14 @@ async fn plan(state: &SharedState, p: &Principal, args: &Value) -> NfsResult<Val
             owner: Some(p.owner.clone()),
             source_path: Some(plan.source_path.clone()),
             status: Some("active".into()),
+            asked_by: p.own_app().map(String::from),
             include_hidden: true,
             exclude_shelf: true,
             limit: 20,
             ..Default::default()
         })?
         .iter()
-        .map(|s| share_view(state, &p.owner, s))
+        .map(|s| view_for(state, p, s))
         .collect::<NfsResult<Vec<_>>>()?
         .into_iter()
         .filter(|v| v["status"] == "active")
@@ -486,9 +685,9 @@ async fn plan(state: &SharedState, p: &Principal, args: &Value) -> NfsResult<Val
         "site": {"has_index_html": has_index},
         "plan_fingerprint": plan.fingerprint,
         "source": {"path": plan.source_path, "name": plan.name, "kind": plan.kind, "mime": plan.mime},
-        "estimate": {"total_size": plan.total_size, "item_count": plan.item_count, "excluded": plan.excluded},
+        "estimate": {"total_size": plan.total_size, "item_count": plan.item_count, "excluded": plan.excluded, "files": plan.files},
         "warnings": warnings,
-        "requires_task": plan.total_size > state.config.share.sync_threshold,
+        "requires_task": in_background,
         "existing": existing,
         "source_public": public,
     });
@@ -525,17 +724,40 @@ fn yes() -> bool {
 /// What an operation runs; stored in `share_operations.input_json`.
 #[derive(Debug, Clone, serde::Serialize, Deserialize)]
 pub struct OperationInput {
+    pub input_version: u32,
     pub intent: String,
-    pub source: Locator,
+    /// `path`, `bucket` or `object`: how to read `source`.
+    pub source_kind: String,
+    pub source: Value,
+    /// The object an object source stood for when it was checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<String>,
+    /// The folder grant an App shared a path with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cap_id: Option<String>,
     pub title: Option<String>,
+    /// The text to go with a handoff; only its target page reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
     #[serde(default)]
     pub policy: Option<PolicyInput>,
     #[serde(default)]
     pub target_app: Option<String>,
+    /// `<target>@<user>`: who may open the handoff and report on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_instance: Option<String>,
+    /// Milliseconds; without a report by then the outcome is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_deadline: Option<i64>,
     #[serde(default)]
     pub plan_fingerprint: Option<String>,
     /// Comparable digest of the request (idempotent replays must match it).
     pub digest: String,
+}
+
+/// Copying files into the store takes time; an object already there does not.
+fn runs_in_background(state: &SharedState, source_kind: &str, total_size: u64) -> bool {
+    source_kind == "path" && total_size > state.config.share.sync_threshold
 }
 
 fn parse_policy(state: &SharedState, v: &Value) -> NfsResult<(PolicyInput, Option<String>)> {
@@ -594,21 +816,29 @@ async fn create(state: &SharedState, p: &Principal, args: &Value, bearer: Option
         }
     };
     let title = args["title"].as_str().map(|t| clean_title(Some(t), ""));
+    let caption = args["caption"].as_str().map(str::trim).filter(|c| !c.is_empty()).map(String::from);
+    if caption.as_ref().is_some_and(|c| intent == Intent::Link || c.chars().count() > CAPTION_MAX) {
+        return Err(invalid(format!("caption goes with an app handoff (max {CAPTION_MAX} characters)")));
+    }
+    let target_instance = target_app.as_ref().map(|target| format!("{target}@{}", p.owner));
     let digest = {
-        let body = json!([
-            if intent == Intent::Link { "create_link" } else { "app_handoff" },
-            args["source"],
-            title,
-            policy.as_ref().map(|p| json!([p.access, args["policy"].get("expires_at"), p.allow_download])),
-            pw_digest,
-            target_app
-        ]);
-        ShareMgr::token_hash(&body.to_string())
+        let mut body = vec![
+            json!(if intent == Intent::Link { "create_link" } else { "app_handoff" }),
+            args["source"].clone(),
+            json!(title),
+            json!(policy.as_ref().map(|p| json!([p.access, args["policy"].get("expires_at"), p.allow_download]))),
+            json!(pw_digest),
+            json!(target_app),
+        ];
+        if p.app.is_some() || caption.is_some() {
+            body.extend([json!(p.app), json!(caption)]);
+        }
+        ShareMgr::token_hash(&Value::from(body).to_string())
     };
     if let Some(op) = state.db.share_operation_by_key(&p.owner, key)? {
         return replay(state, p, op, &digest);
     }
-    let plan = state.share_plan_source(&p.file_actor, &source)?;
+    let plan = plan_source(state, p, &source, bearer).await?;
     if let Some(fp) = args["plan_fingerprint"].as_str() {
         if fp != plan.fingerprint {
             return Err(reason(ErrorCode::Stale, "plan_stale", "the source changed since it was planned; plan again"));
@@ -618,12 +848,20 @@ async fn create(state: &SharedState, p: &Principal, args: &Value, bearer: Option
         return Err(reason(ErrorCode::Unsupported, "share_host_unavailable", "share links are not configured on this server"));
     }
     state.share.store(&state.config).await?;
+    let in_background = runs_in_background(state, source.kind(), plan.total_size);
     let input = OperationInput {
+        input_version: INPUT_VERSION,
         intent: if intent == Intent::Link { "create_link".into() } else { "app_handoff".into() },
-        source,
+        source_kind: source.kind().into(),
+        source: serde_json::to_value(&source)?,
+        root_id: plan.source_path.strip_prefix(source::OBJECT_SOURCE).map(String::from),
+        cap_id: p.folder.as_ref().filter(|_| source.kind() == "path").and_then(|f| f.0.clone()),
         title,
+        caption,
         policy,
         target_app,
+        handoff_deadline: target_instance.is_some().then(|| now_ms() + HANDOFF_WAIT_MS),
+        target_instance,
         plan_fingerprint: Some(plan.fingerprint.clone()),
         digest: digest.clone(),
     };
@@ -649,7 +887,7 @@ async fn create(state: &SharedState, p: &Principal, args: &Value, bearer: Option
         let existing = state.db.share_operation_by_key(&p.owner, key)?.ok_or_else(|| internal("operation vanished"))?;
         return replay(state, p, existing, &digest);
     }
-    if plan.total_size <= state.config.share.sync_threshold {
+    if !in_background {
         let op = execute(state, op, Some(plan), p.source).await?;
         return operation_view(state, p, &op);
     }
@@ -769,12 +1007,12 @@ pub fn spawn_operation(state: SharedState, operation_id: String, source: &'stati
 }
 
 /// Restart recovery (design §3.7): background operations resume; in-request
-/// ones died with the request.
+/// ones died with the request (nobody is left to prove the right to an object source).
 pub fn recover_operations(state: &SharedState) {
     let Ok(ops) = state.db.share_operations_unfinished() else { return };
     for mut op in ops {
-        let background = op.progress.as_ref().and_then(|p| p["total_bytes"].as_u64()).unwrap_or(0) > state.config.share.sync_threshold;
-        if background {
+        let total = op.progress.as_ref().and_then(|p| p["total_bytes"].as_u64()).unwrap_or(0);
+        if runs_in_background(state, op.input["source_kind"].as_str().unwrap_or(""), total) {
             spawn_operation(state.clone(), op.operation_id.clone(), "system");
         } else {
             op.state = "failed".into();
@@ -806,7 +1044,17 @@ async fn execute(state: &SharedState, mut op: OperationRow, plan: Option<SourceP
                     admin: actor.is_admin(),
                 };
             }
-            match state.share_plan_source(&actor, &input.source) {
+            let source = ShareSource::parse(&input.source)?;
+            let actor = match (&op.actor_app_id, &input.cap_id) {
+                (Some(app), Some(cap_id)) => folder_actor(state, app, Some(cap_id)).await,
+                _ => Ok(actor),
+            };
+            let planned = match (&source, actor) {
+                (_, Err(e)) => Err(e),
+                (ShareSource::Path(at), Ok(actor)) => state.share_plan_source(&actor, at),
+                _ => Err(reason(ErrorCode::Stale, "reauthorize", "share this content again")),
+            };
+            match planned {
                 Ok(p) => p,
                 Err(e) => return fail(state, op, e),
             }
@@ -962,6 +1210,9 @@ async fn create_link_share(
 /// An app delivery; in link mode also a non-expiring holder link (D14), the
 /// two shares pointing at each other.
 async fn create_delivery(state: &SharedState, ctx: &NewCtx<'_>, target: &str, link_mode: bool) -> NfsResult<(String, Option<String>)> {
+    if link_mode && state.config.share.base_url.is_none() {
+        return Err(reason(ErrorCode::Unsupported, "share_host_unavailable", "share links are not configured on this server"));
+    }
     let share_id = new_id("sh");
     let link_id = link_mode.then(|| new_id("sh"));
     let row = base_row(ctx, &share_id, "app_delivery", link_id.as_deref(), None);
@@ -997,50 +1248,51 @@ async fn create_delivery(state: &SharedState, ctx: &NewCtx<'_>, target: &str, li
     )
     .await?;
     if let Some(link_id) = &link_id {
-        if state.config.share.base_url.is_none() {
-            return Err(reason(ErrorCode::Unsupported, "share_host_unavailable", "share links are not configured on this server"));
-        }
         let policy = PolicyInput { access: "holder".into(), expires_at: None, allow_download: true, password_hash: None };
         create_link_share(state, ctx, &policy, Some(link_id.clone()), Some(&share_id)).await?;
     }
     Ok((share_id, link_id))
 }
 
-/// The launch payload the Desktop passes to the target app (design §3.10).
+/// What the target app shows and takes over. The launch payload carries the share id alone:
+/// the target asks for the rest with it, as long as the handoff is open.
 fn handoff_view(state: &SharedState, op: &OperationRow) -> NfsResult<Option<Value>> {
     let (Some(share_id), Some(result)) = (&op.share_id, &op.result) else { return Ok(None) };
     let Some(delivery) = state.db.share_delivery(share_id)? else { return Ok(None) };
     let Some(share) = state.db.share_get(share_id)? else { return Ok(None) };
+    let input: OperationInput = serde_json::from_value(op.input.clone())?;
     let version = state.db.share_version_get(&share.obj_id)?;
     let (name, size, mime) = match &version {
         Some(v) => (v.root_name.clone(), v.total_size, v.mime.clone()),
         None => (share.title.clone(), 0, None),
     };
     let link_share_id = result["link_share_id"].as_str();
-    let url = match link_share_id {
-        Some(id) => state.db.share_get(id)?.and_then(|s| link_url(state, s.cap_id.as_deref())),
-        None => None,
-    };
-    let kind = result["kind"].as_str().unwrap_or("file");
     let mode = if link_share_id.is_some() { "link" } else { "attachment" };
-    let payload = match (delivery.target_app.as_str(), mode) {
-        ("messagehub", "attachment") => json!({"share": {"shareId": share_id, "objId": share.obj_id, "name": name, "size": size, "mime": mime}}),
-        ("messagehub", _) => json!({"share": {"shareId": share_id, "name": name, "size": size, "mime": mime, "url": url, "title": share.title}}),
-        (_, "attachment") => json!({"compose": {"shareId": share_id, "attachments": [{"kind": kind, "name": name, "object": share.obj_id, "status": "uploaded"}]}}),
-        _ => json!({"compose": {"shareId": share_id, "link": {"url": url, "title": share.title.chars().take(120).collect::<String>()}}}),
-    };
-    Ok(Some(json!({
+    let open = share.status == "active" && !overdue(Some(&input));
+    let mut v = json!({
         "share_id": share_id,
-        "obj_id": share.obj_id,
         "name": name,
         "size": size,
         "mime": mime,
-        "kind": kind,
+        "kind": result["kind"].as_str().unwrap_or("file"),
         "mode": mode,
-        "link_share_id": link_share_id,
-        "url": url,
-        "launch": {"appId": delivery.target_app, "payload": payload},
-    })))
+        "open": open,
+        "delivery_state": delivery_state(state, &delivery)?,
+        "deadline": input.handoff_deadline,
+        "launch": {"appId": delivery.target_app, "payload": {"shareId": share_id}},
+    });
+    if open {
+        let url = match link_share_id {
+            Some(id) => state.db.share_get(id)?.and_then(|s| link_url(state, s.cap_id.as_deref())),
+            None => None,
+        };
+        v["obj_id"] = json!(share.obj_id);
+        v["title"] = json!(share.title);
+        v["caption"] = json!(input.caption);
+        v["link_share_id"] = json!(link_share_id);
+        v["url"] = json!(url);
+    }
+    Ok(Some(v))
 }
 
 fn operation_view(state: &SharedState, p: &Principal, op: &OperationRow) -> NfsResult<Value> {
@@ -1066,27 +1318,41 @@ fn operation_view(state: &SharedState, p: &Principal, op: &OperationRow) -> NfsR
     if op.state == "completed" {
         if let Some(share_id) = &op.share_id {
             if let Some(share) = state.db.share_get(share_id)? {
-                v["share"] = share_view(state, &p.owner, &share)?;
-                if share.owner_user_id == p.owner {
+                v["share"] = view_for(state, p, &share)?;
+                if share.owner_user_id == p.owner && share.kind == "link" {
                     v["url"] = json!(link_url(state, share.cap_id.as_deref()));
                 }
             }
         }
-        if op.intent == "app_handoff" {
+        if op.intent == "app_handoff" && op.owner_user_id == p.owner && (!p.delegated || is_target(op, p)) {
             v["handoff"] = json!(handoff_view(state, op)?);
         }
     }
     Ok(v)
 }
 
+/// The App a handoff was made for, with its own session.
+fn is_target(op: &OperationRow, p: &Principal) -> bool {
+    let target = op.input["target_instance"].as_str();
+    target.is_some() && p.own_app().and_then(|app| app.strip_prefix("app:")) == target
+}
+
+/// By `operation_id`, or by the `share_id` a handoff's target was launched with.
 fn operation(state: &SharedState, p: &Principal, args: &Value) -> NfsResult<Value> {
-    let id = str_arg(args, "operation_id")?;
-    let op = match state.db.share_operation(id)? {
-        Some(op) if op.owner_user_id == p.owner || p.admin => op,
-        _ => return Err(not_found(format!("operation '{}' not found", id))),
+    let (id, found) = match args["share_id"].as_str() {
+        Some(id) => (id, state.db.share_operation_of(id)?),
+        None => {
+            let id = str_arg(args, "operation_id")?;
+            (id, state.db.share_operation(id)?)
+        }
     };
+    let visible = |op: &OperationRow| match p.own_app() {
+        Some(app) => op.owner_user_id == p.owner && (op.actor_app_id.as_deref() == Some(app) || is_target(op, p)),
+        None => op.owner_user_id == p.owner || p.admin,
+    };
+    let Some(op) = found.filter(visible) else { return Err(not_found(format!("operation '{}' not found", id))) };
     if args["cancel"].as_bool() == Some(true) {
-        if let Some(progress) = state.share.running(id) {
+        if let Some(progress) = state.share.running(&op.operation_id) {
             progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         }
     }
@@ -1097,7 +1363,10 @@ fn operation(state: &SharedState, p: &Principal, args: &Value) -> NfsResult<Valu
 
 async fn get(state: &SharedState, p: &Principal, args: &Value) -> NfsResult<Value> {
     let share = load_share(state, p, str_arg(args, "share_id")?)?;
-    let mut v = share_view(state, &p.owner, &share)?;
+    let mut v = view_for(state, p, &share)?;
+    if share.kind == "app_delivery" && p.asked_for(&share) {
+        return Ok(v);
+    }
     v["retention"] = json!(super::retention(state, &share.share_id)
         .await?
         .map(|b| json!({"bucket_id": b.bucket_id, "key": b.key, "obj_id": b.obj_id, "version": b.version, "bound_at": b.created_at}))
@@ -1112,7 +1381,7 @@ async fn get(state: &SharedState, p: &Principal, args: &Value) -> NfsResult<Valu
     Ok(v)
 }
 
-fn list(state: &SharedState, p: &Principal, args: &Value) -> NfsResult<Value> {
+async fn list(state: &SharedState, p: &Principal, args: &Value, bearer: Option<&str>) -> NfsResult<Value> {
     let limit = args["limit"].as_i64().unwrap_or(50).clamp(1, 200);
     let offset = args["cursor"].as_str().and_then(|c| c.parse::<i64>().ok()).unwrap_or(0).max(0);
     let owner = match args["owner"].as_str() {
@@ -1122,10 +1391,7 @@ fn list(state: &SharedState, p: &Principal, args: &Value) -> NfsResult<Value> {
     };
     let source_path = match args.get("source").filter(|v| !v.is_null()) {
         Some(Value::String(s)) => Some(s.clone()),
-        Some(v) => {
-            let loc: Locator = serde_json::from_value(v.clone()).map_err(|e| invalid(format!("bad source: {e}")))?;
-            Some(state.share_plan_source(&p.file_actor, &loc)?.source_path)
-        }
+        Some(v) => Some(plan_source(state, p, &ShareSource::parse(v)?, bearer).await?.source_path),
         None => None,
     };
     let rows = state.db.share_list(&ListFilter {
@@ -1135,6 +1401,7 @@ fn list(state: &SharedState, p: &Principal, args: &Value) -> NfsResult<Value> {
         source_path,
         obj_id: args["obj_id"].as_str().map(String::from),
         q: args["q"].as_str().map(String::from),
+        asked_by: p.own_app().map(String::from),
         include_hidden: args["include_hidden"].as_bool().unwrap_or(false),
         exclude_shelf: true,
         offset,
@@ -1144,7 +1411,7 @@ fn list(state: &SharedState, p: &Principal, args: &Value) -> NfsResult<Value> {
     let items = rows
         .iter()
         .take(limit as usize)
-        .map(|s| share_view(state, &p.owner, s))
+        .map(|s| view_for(state, p, s))
         .collect::<NfsResult<Vec<_>>>()?;
     Ok(json!({"items": items, "next_cursor": more.then(|| (offset + limit).to_string())}))
 }
@@ -1166,7 +1433,7 @@ fn require_active(share: &ShareRow, cap: Option<&CapRow>) -> NfsResult<()> {
 }
 
 fn update(state: &SharedState, p: &Principal, args: &Value) -> NfsResult<Value> {
-    let share = load_share(state, p, str_arg(args, "share_id")?)?;
+    let share = load_managed(state, p, str_arg(args, "share_id")?)?;
     let expected = args["revision"].as_i64().ok_or_else(|| invalid("revision required"))?;
     let changes = args.get("changes").filter(|c| c.is_object()).ok_or_else(|| invalid("changes required"))?;
     let cap = match &share.cap_id {
@@ -1268,7 +1535,7 @@ fn update(state: &SharedState, p: &Principal, args: &Value) -> NfsResult<Value> 
 }
 
 async fn stop(state: &SharedState, p: &Principal, args: &Value) -> NfsResult<Value> {
-    let share = load_share(state, p, str_arg(args, "share_id")?)?;
+    let share = load_managed(state, p, str_arg(args, "share_id")?)?;
     let expected = args["revision"].as_i64().ok_or_else(|| invalid("revision required"))?;
     if matches!(share.status.as_str(), "stopped" | "expired" | "failed") {
         return Ok(json!({"status": share.status, "revision": share.revision}));
@@ -1323,7 +1590,7 @@ async fn stop_share(
 }
 
 fn hide(state: &SharedState, p: &Principal, args: &Value) -> NfsResult<Value> {
-    let share = load_share(state, p, str_arg(args, "share_id")?)?;
+    let share = load_managed(state, p, str_arg(args, "share_id")?)?;
     let hidden = args["hidden"].as_bool().ok_or_else(|| invalid("hidden must be bool"))?;
     let now = unix_now();
     let source = audit_source(p, &share);
@@ -1358,9 +1625,18 @@ fn hide(state: &SharedState, p: &Principal, args: &Value) -> NfsResult<Value> {
 // ---------- app report ----------
 
 async fn report(state: &SharedState, p: &Principal, args: &Value) -> NfsResult<Value> {
-    let share = load_share(state, p, str_arg(args, "share_id")?)?;
+    let share_id = str_arg(args, "share_id")?;
+    let op = state.db.share_operation_of(share_id)?;
+    let target = p.delegated && op.as_ref().is_some_and(|op| op.owner_user_id == p.owner && is_target(op, p));
+    let share = match state.db.share_get(share_id)?.filter(|_| target) {
+        Some(share) => share,
+        None => load_share(state, p, share_id)?,
+    };
     if share.owner_user_id != p.owner {
         return Err(reason(ErrorCode::PermissionDenied, "not_owner", "only the share owner reports its delivery"));
+    }
+    if p.delegated && !target {
+        return Err(reason(ErrorCode::PermissionDenied, "not_target", "only the app this share was handed to reports on it"));
     }
     let delivery_state = str_arg(args, "delivery_state")?;
     if !matches!(delivery_state, "confirmed" | "canceled" | "failed" | "unknown") {
@@ -1369,7 +1645,11 @@ async fn report(state: &SharedState, p: &Principal, args: &Value) -> NfsResult<V
     if state.db.share_delivery(&share.share_id)?.is_none() {
         return Err(invalid("not an app delivery"));
     }
-    let observed_at = args["observed_at"].as_i64().unwrap_or_else(|| unix_now() * 1000);
+    let input = handoff_input(state, &share.share_id)?;
+    if overdue(input.as_ref()) {
+        return Err(reason(ErrorCode::Stale, "handoff_expired", "the handoff ended without a report; its outcome stays unknown"));
+    }
+    let observed_at = args["observed_at"].as_i64().unwrap_or_else(now_ms);
     let business_ref = args.get("business_ref").filter(|v| !v.is_null());
     let error = args["error"].as_str();
     let accepted = state.db.share_delivery_report(
@@ -1394,24 +1674,52 @@ async fn report(state: &SharedState, p: &Principal, args: &Value) -> NfsResult<V
     if !accepted {
         return Err(reason(ErrorCode::Stale, "stale_report", "a newer delivery fact is already recorded"));
     }
-    // Nothing was sent: release the snapshot (and the link made for this post).
-    if matches!(delivery_state, "canceled" | "failed") && share.status == "active" {
-        for id in std::iter::once(share.share_id.clone()).chain(share.related_share_id.clone()) {
-            if let Some(s) = state.db.share_get(&id)? {
-                if s.status == "active" {
-                    if let Some(cap) = &s.cap_id {
-                        state.db.share_update(&s.share_id, s.revision, |tx, _| {
-                            tx.execute("UPDATE grants SET revoked=1 WHERE cap_id=?1", rusqlite::params![cap])?;
-                            Ok(())
-                        })?.ok();
-                    }
-                    state.db.share_set_status(&s.share_id, "stopped", Some(delivery_state), true, None)?;
-                    release(state, &s.share_id).await;
-                }
-            }
+    // Nothing was sent: the link made for this post goes too. Otherwise the target keeps what it
+    // shows by itself, and only the handoff's own hold ends.
+    let sent = !matches!(delivery_state, "canceled" | "failed");
+    if share.status == "active" && (!sent || input.is_some()) {
+        end_share(state, &share, delivery_state).await?;
+        let link = if sent { None } else { share.related_share_id.as_deref() };
+        if let Some(link) = link.map(|id| state.db.share_get(id)).transpose()?.flatten().filter(|s| s.status == "active") {
+            end_share(state, &link, delivery_state).await?;
         }
     }
     Ok(json!({"accepted": true, "delivery_state": delivery_state}))
+}
+
+async fn end_share(state: &SharedState, share: &ShareRow, why: &str) -> NfsResult<()> {
+    if let Some(cap) = &share.cap_id {
+        state.db.share_update(&share.share_id, share.revision, |tx, _| {
+            tx.execute("UPDATE grants SET revoked=1 WHERE cap_id=?1", rusqlite::params![cap])?;
+            Ok(())
+        })?.ok();
+    }
+    state.db.share_set_status(&share.share_id, "stopped", Some(why), true, None)?;
+    release(state, &share.share_id).await;
+    Ok(())
+}
+
+/// Handoffs nobody reported on in time: the outcome is unknown and the content no longer held
+/// for them. A link made for the post stays, it may be in use.
+pub async fn close_overdue_handoffs(state: &SharedState) -> NfsResult<()> {
+    for share in state.db.share_deliveries_overdue(now_ms())? {
+        let closed = state.db.share_delivery_timeout(AuditEntry {
+            share_id: &share.share_id,
+            action: "report",
+            revision_before: Some(share.revision),
+            revision_after: Some(share.revision),
+            actor_user_id: "system",
+            actor_app_id: None,
+            source: "system",
+            reason: Some("unknown"),
+            outcome: "ok",
+            at: unix_now(),
+        })?;
+        if closed && share.status == "active" {
+            end_share(state, &share, "unknown").await?;
+        }
+    }
+    Ok(())
 }
 
 // ---------- public / stats ----------
@@ -1461,6 +1769,7 @@ fn stats(state: &SharedState, p: &Principal, args: &Value) -> NfsResult<Value> {
             loop {
                 let page = state.db.share_list(&ListFilter {
                     owner: Some(p.owner.clone()),
+                    asked_by: p.own_app().map(String::from),
                     include_hidden: true,
                     exclude_shelf: true,
                     offset,
@@ -1485,7 +1794,10 @@ fn stats(state: &SharedState, p: &Principal, args: &Value) -> NfsResult<Value> {
         totals.bytes += s.bytes;
         totals.visitors += s.visitors;
     }
-    let (active, expiring) = state.db.share_count_expiring(Some(&p.owner), now, EXPIRING_WITHIN)?;
+    let (active, expiring) = match p.own_app() {
+        Some(_) => (None, None),
+        None => state.db.share_count_expiring(Some(&p.owner), now, EXPIRING_WITHIN).map(|(a, e)| (Some(a), Some(e)))?,
+    };
     Ok(json!({
         "granularity": if daily { "day" } else { "hour" },
         "from": from,

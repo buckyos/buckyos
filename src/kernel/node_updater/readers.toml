@@ -265,15 +265,19 @@ schema = "4"
 audit = ["frame/homestation/src/db.rs", "kernel/buckyos-api/src/homestation_client.rs"]
 depends = ["rdb"]
 
+# ver0（没有版本标记，0）→ 1：加上桶实例 bucket_instances 和键状态 bucket_key_states（nfs-bucket-schema.md §4.1）。
+# 旧桶各得一个代次，历史记为 partial，只登记当前绑定和删除标记；绑定、版本、授权、配额、快照不动。
+# 恢复备份时 1 的索引也换代次（convert），客户端手里的旧检查点一律失效。
 [[reader]]
 id = "nfs-server"
 library = "bucket_store"
 rust = "sql::bucket"
 owner = "nfs-server"
 areas = ["rdb/nfs-server/bucket-index"]
-schema = "cyfs-ndn native layout (user_version 0)"
-audit = ["frame/nfs_server/src/bucket/mod.rs", "kernel/buckyos-api/src/bucket_client.rs", "cyfs-ndn:src/bucket_store/src/db.rs"]
+schema = "1"
+audit = ["frame/nfs_server/src/bucket/mod.rs", "kernel/buckyos-api/src/bucket_client.rs", "cyfs-ndn:src/bucket_store/src/db.rs", "cyfs-ndn:src/bucket_store/src/keystate.rs"]
 depends = ["rdb"]
+convert = "bucket_instances"
 
 [[reader]]
 id = "verify-hub"
@@ -295,15 +299,19 @@ schema = "1"
 audit = ["kernel/sqlite_schema/src/lib.rs", "kernel/workflow/src/persistence.rs", "kernel/workflow/src/workflow.sql"]
 depends = []
 
+# ver0（1）→ 2：grants 加上签发人和应用实例两列，只有两项都有的目录凭证能给应用用；分享操作的输入写明版本和来源种类，
+# 并按 share_id 建索引（nfs-bucket-schema.md §4.4、§4.5）。旧凭证、分享、链接和操作都原样保留。
+# 恢复备份时撤销给应用的目录授权（convert），用户要重新选；分享链接照备份时的状态继续有效。
 [[reader]]
 id = "nfs-metadata"
 library = "node_updater"
 rust = "sql::filedb"
 owner = "nfs-server"
 areas = ["file/data/.fsdb/filedb.sqlite"]
-schema = "1; kv: mounts buckyos.nfs_server.mounts.v1, share_token_secret and handle_key 32-byte hex, acl_defaults_seeded \"1\""
-audit = ["kernel/sqlite_schema/src/lib.rs", "frame/nfs_server/src/filedb.rs", "frame/nfs_server/src/filedb.sql", "frame/nfs_server/src/share/share.sql", "frame/nfs_server/src/ndm/ndm.sql", "frame/nfs_server/src/preview/preview.sql", "frame/nfs_server/src/archive/password.sql", "kernel/buckyos-api/src/nfs_filedb.rs", "frame/nfs_server/src/mount/mod.rs", "frame/nfs_server/src/share/mod.rs", "frame/nfs_server/src/state.rs"]
+schema = "2; kv: mounts buckyos.nfs_server.mounts.v1, share_token_secret and handle_key 32-byte hex, acl_defaults_seeded \"1\""
+audit = ["kernel/sqlite_schema/src/lib.rs", "frame/nfs_server/src/filedb.rs", "frame/nfs_server/src/filedb.sql", "frame/nfs_server/src/share/share.sql", "frame/nfs_server/src/ndm/ndm.sql", "frame/nfs_server/src/preview/preview.sql", "frame/nfs_server/src/archive/password.sql", "kernel/buckyos-api/src/nfs_filedb.rs", "frame/nfs_server/src/mount/mod.rs", "frame/nfs_server/src/share/mod.rs", "frame/nfs_server/src/state.rs", "frame/nfs_server/src/app_grant.rs", "frame/nfs_server/src/share/rpc.rs", "frame/nfs_server/src/share/source.rs"]
 depends = []
+convert = "app_grants"
 
 [[reader]]
 id = "nfs-copy"

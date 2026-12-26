@@ -255,58 +255,95 @@ await test('pagination: cursor requests pass through uncached', async () => {
   assertEq(p2b!.entries.length, p2a!.entries.length, 'stable continuation')
 })
 
-await test('watch: resync clears all, container_changed invalidates one dir', async () => {
-  fs.mkdirSync(hp('wd'))
-  fs.writeFileSync(hp('wd/seed'), 'x')
-  await bc.list('/home/wd')
-  assert(store.dataKeys().length > 0, 'cache primed')
-
-  const events: (WireRef | null)[] = []
-  const off = bc.onInvalidate((ref) => {
-    events.push(ref)
+await test('without watch: no connection, changes found by looking again', async () => {
+  const asked: string[] = []
+  const fc = new NfsBrowserClient({
+    baseUrl: BASE,
+    store: new MemoryCacheStore(),
+    client: new NfspClient({ baseUrl: BASE, fetch: (input, init) => { asked.push(String(input)); return globalThis.fetch(input, init) } }),
   })
+  await fc.hello()
+  fc.connectWatch()
+  await new Promise((r) => setTimeout(r, 1500))
+  assert(!asked.some((u) => u.includes('/watch')), 'watch never asked for')
+  assert(!fc.watchConnected && fc.mustRecheck, 'the UI has to look again')
 
-  // First event on any connection is resync → full wipe (lossy contract).
-  bc.connectWatch()
-  await waitFor(() => events.includes(null), 'resync on connect')
-  assertEq(store.dataKeys().length, 0, 'resync wiped the whole cache')
-  await waitFor(() => bc.watchConnected, 'watch healthy')
+  // A write past the server leaves the directory's revision alone until a scan: the entries still tell.
+  fs.mkdirSync(hp('quiet'))
+  await bc.list('/home/quiet')
+  fs.writeFileSync(hp('quiet/bypass'), 'x')
+  const events: (WireRef | null)[] = []
+  const off = bc.onInvalidate((ref) => { events.push(ref) })
+  ageEntries(store, ATTR_TTL + 1)
+  await bc.list('/home/quiet')
+  await waitFor(() => events.length > 0, 'revalidation finds the file')
+  assertEq((await bc.list('/home/quiet'))!.entries.map((e) => e.name), ['bypass'], 'listed')
 
-  // Foreign write → container_changed → only that container invalidated.
-  const wd = await bc.list('/home/wd')
-  const unrelated = await bc.list('/home/modes')
-  assert(unrelated!.entries.length > 0, 'unrelated dir cached')
-  events.length = 0
-  await other.mkdir(wd!.container.ref as WireRef, 'pushed')
-  await waitFor(() => events.some((r) => r !== null), 'container_changed invalidate')
-  const pushedRef = events.find((r) => r !== null) as WireRef
-  assertEq(pushedRef, wd!.container.ref, 'callback carries the container ref')
-  const n = fetchCount
-  assert((await bc.list('/home/modes'))!.entries.length > 0, 'unrelated dir still cached')
-  assertEq(fetchCount, n, 'unrelated dir untouched (no refetch)')
-  const refreshed = await bc.list('/home/wd')
-  assert(fetchCount > n, 'invalidated dir refetched')
-  assert(refreshed!.entries.some((e) => e.name === 'pushed'), 'pushed change visible')
-
-  // Reconnect → resync again → full wipe again.
-  events.length = 0
-  bc.disconnectWatch()
-  bc.connectWatch()
-  await waitFor(() => events.includes(null), 'resync on reconnect')
-  assertEq(store.dataKeys().length, 0, 'reconnect wiped the cache')
-
-  // A change nobody announces (a mounted folder, a disk edit): the watch does not stretch the TTL.
-  await waitFor(() => bc.watchConnected, 'watch healthy again')
+  // A folder that is gone.
   fs.mkdirSync(hp('gone'))
   await bc.list('/home/gone')
   fs.rmdirSync(hp('gone'))
   events.length = 0
   ageEntries(store, ATTR_TTL + 1)
   await bc.list('/home/gone') // answered from the cache, checked behind it
-  await waitFor(() => events.length > 0, 'revalidation while watching')
+  await waitFor(() => events.length > 0, 'revalidation')
   await expectErr('NOT_FOUND', () => bc.list('/home/gone'))
   off()
-  bc.disconnectWatch()
+})
+
+await test('with watch: resync clears all, container_changed invalidates one dir, UNSUPPORTED ends it', async () => {
+  // This server does not offer watch; the stream of one that does is played here.
+  let push: ((event: string, data: object) => void) | null = null
+  let end: (() => void) | null = null
+  let offers = true
+  let watchRequests = 0
+  const watching: typeof fetch = async (input, init) => {
+    const url = String(input)
+    if (url.includes('/nfs/v1/watch')) {
+      watchRequests++
+      if (!offers) return new Response(JSON.stringify({ ok: false, error: { code: 'UNSUPPORTED', message: 'no watch' } }), { status: 400 })
+      return new Response(new ReadableStream({
+        start(ctl) {
+          push = (event, data) => ctl.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`))
+          end = () => ctl.close()
+          push('resync', { reason: 'connect' })
+        },
+      }))
+    }
+    const resp = await countingFetch(input, init)
+    if (!url.endsWith('/hello') || !offers) return resp
+    const body = (await resp.json()) as { result: { features: string[] } }
+    body.result.features.push('watch.sse')
+    return new Response(JSON.stringify(body))
+  }
+  const wstore = new MemoryCacheStore()
+  const wc = new NfsBrowserClient({ baseUrl: BASE, store: wstore, client: new NfspClient({ baseUrl: BASE, fetch: watching }) })
+  const events: (WireRef | null)[] = []
+  wc.onInvalidate((ref) => { events.push(ref) })
+  await wc.hello()
+  await waitFor(() => events.includes(null), 'resync on connect')
+  await waitFor(() => wc.watchConnected && !wc.mustRecheck, 'watch healthy')
+
+  fs.mkdirSync(hp('wd'))
+  const wd = await wc.list('/home/wd')
+  await wc.list('/home/modes')
+  events.length = 0
+  const { revision } = await other.mkdir(wd!.container.ref as WireRef, 'pushed')
+  push!('container_changed', { ref: wd!.container.ref, kind: 'dir', revision, reason: 'entries_changed' })
+  await waitFor(() => events.length > 0, 'container_changed invalidate')
+  assertEq(events, [wd!.container.ref as WireRef], 'callback carries the container ref')
+  const n = fetchCount
+  await wc.list('/home/modes')
+  assertEq(fetchCount, n, 'unrelated dir untouched (no refetch)')
+  assert((await wc.list('/home/wd'))!.entries.some((e) => e.name === 'pushed'), 'pushed change visible')
+
+  // The capability goes away: one refusal, then nobody asks again.
+  offers = false
+  end!()
+  await waitFor(() => watchRequests === 2, 'reconnect after the stream ended')
+  await new Promise((r) => setTimeout(r, 2500))
+  assertEq(watchRequests, 2, 'no retry after UNSUPPORTED')
+  assert(wc.mustRecheck, 'back to looking again')
 })
 
 await test('quota: failed write evicts oldest 25% then retries once', async () => {

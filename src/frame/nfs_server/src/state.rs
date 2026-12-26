@@ -5,9 +5,9 @@ use crate::config::ServerConfig;
 use crate::error::NfsResult;
 use crate::filedb::FileDb;
 use crate::handle::HandleCodec;
+use crate::revision::RevisionMgr;
 use crate::session::{LeaseMgr, SessionMgr};
 use crate::uploads::UploadMgr;
-use crate::watch::{EventBus, RevisionMgr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,12 +19,9 @@ pub struct AppState {
     /// Cached `system/zone_owner_user_id` (buckyos mode).
     pub zone_owner: std::sync::RwLock<Option<String>>,
     pub handles: HandleCodec,
-    /// Key for stateless watch tokens (per-process; watch state is volatile).
-    pub watch_key: [u8; 32],
     pub sessions: SessionMgr,
     pub leases: LeaseMgr,
     pub revisions: RevisionMgr,
-    pub bus: EventBus,
     pub uploads: UploadMgr,
     pub copies: crate::copy::CopyJournal,
     /// Reconciler's per-dir fingerprints from the previous scan (see reconciler.rs).
@@ -36,6 +33,7 @@ pub struct AppState {
     pub archive: crate::archive::cache::ArchiveMgr,
     pub ndn_egress: Arc<crate::ndn::EgressLimit>,
     pub ambient: crate::ndn::ambient::AmbientFetches,
+    pub instance_checks: crate::app_grant::InstanceChecks,
 }
 
 pub type SharedState = Arc<AppState>;
@@ -79,11 +77,9 @@ impl AppState {
         }
         Ok(Arc::new(AppState {
             handles: HandleCodec::new(handle_key),
-            watch_key: rand::random(),
             sessions: SessionMgr::new(config.replay_window),
             leases: LeaseMgr::new(Duration::from_secs(config.lease_ttl_secs)),
             revisions: RevisionMgr::new(),
-            bus: EventBus::new(),
             uploads,
             copies,
             scan_state: std::sync::Mutex::new(Default::default()),
@@ -97,6 +93,7 @@ impl AppState {
             archive,
             ndn_egress: crate::ndn::EgressLimit::new(config.ndn_anonymous_bytes_per_sec),
             ambient: Default::default(),
+            instance_checks: Default::default(),
             db,
             config,
         }))

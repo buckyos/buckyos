@@ -92,10 +92,12 @@ impl AppState {
             Node::Native { root, rel, .. } => self.acls.level(actor, root, rel),
             Node::Collection(c) => collection_level(actor, c),
             Node::CollectionGroup { collection, .. } => collection_level(actor, collection),
+            // Other Apps' buckets have grants of their own.
+            Node::Projection(_) if matches!(actor, Actor::Granted { .. }) => Level::None,
             Node::Projection(p) => self.acls.level(actor, HOME_ROOT, &p.rel),
             Node::Archive(a) => self.archive_level(actor, a),
             Node::View(_) | Node::ViewGroup { .. } => match actor {
-                Actor::Anonymous | Actor::Delegated { .. } => Level::None,
+                Actor::Anonymous | Actor::Delegated { .. } | Actor::Granted { .. } => Level::None,
                 _ => Level::Read,
             },
         }
@@ -284,7 +286,7 @@ impl AppState {
         std::fs::create_dir(&dir)?;
         self.acls.delete_subtree(&self.db, HOME_ROOT, user)?;
         if let Ok(node) = self.resolve_dfs_path(HOME_ROOT) {
-            self.bump_dir(&node, "entries_changed", Some(json!({"added": [user]})));
+            self.bump_dir(&node);
         }
         Ok(())
     }
@@ -296,37 +298,6 @@ impl AppState {
             return Err(denied(op, actor));
         }
         Ok(())
-    }
-
-    /// Whether an event about a container may reach this actor.
-    pub fn event_visible(&self, actor: &Actor, container: Option<&crate::watch::ContainerKey>, data: &Value) -> bool {
-        use crate::watch::ContainerKey;
-        if actor.is_admin() {
-            return true;
-        }
-        match container {
-            Some(ContainerKey::Root) => self.acls.root_level(actor) >= Level::Traverse,
-            // Pass-through watchers only get hint-less refreshes (e.g. a new share
-            // below); entry names in hints stay with readers.
-            Some(ContainerKey::Dir { root, rel }) => {
-                let level = self.acls.level(actor, root, rel);
-                level >= Level::Read || level >= Level::Traverse && data.get("hint").is_none()
-            }
-            Some(ContainerKey::Archive(_)) => false,
-            Some(ContainerKey::Node(id)) => self
-                .resolve_node_id(*id, None)
-                .map(|n| self.node_level(actor, &n) >= Level::Read)
-                .unwrap_or(false),
-            None => match data["anchor"].as_str().and_then(|a| a.strip_prefix("live:n_")) {
-                Some(id) => id
-                    .parse::<i64>()
-                    .ok()
-                    .and_then(|id| self.resolve_node_id(id, None).ok())
-                    .map(|n| self.node_level(actor, &n) >= Level::Read)
-                    .unwrap_or(false),
-                None => true,
-            },
-        }
     }
 
     // ---------- ACL methods ----------
@@ -487,13 +458,13 @@ impl AppState {
             updated_at: unix_now(),
         };
         self.acls.set(&self.db, record)?;
-        // Visibility of this node changed for others: let watchers re-list its parent.
+        // Visibility of this node changed for others: its parent lists differently now.
         let parent = match crate::fsutil::rel_split(&rel) {
             Some((p, _)) => self.resolve_native(&root, &p).ok(),
             None => Some(Node::Root),
         };
         if let Some(node) = parent {
-            self.bump_dir(&node, "acl_changed", None);
+            self.bump_dir(&node);
         }
         let saved = self.acls.get(&root, &rel);
         Ok(json!({"path": canonical_path(&root, &rel), "revision": record_revision(saved.as_ref())}))

@@ -64,6 +64,154 @@ fn aicc_v11_binding(instance: &str, model: &str) -> serde_json::Value {
     })
 }
 
+/// ver0's bucket index: a documents bucket with a live key, a rewritten one, a deleted one and one
+/// whose history alone is left, and a cache bucket, whose keys are not recorded.
+pub(crate) fn ver0_bucket_index(root: &Path) -> Connection {
+    let new_tables = |sql: &str| sql.contains(" bucket_instances") || sql.contains(" bucket_key_states");
+    let ddl: String = bucket_store::db::SCHEMA.split_inclusive(";\n").filter(|s| !new_tables(s)).collect();
+    let db = database(root, "data/nfs-server/bucket-index.db", &ddl);
+    db.execute_batch(
+        "INSERT INTO buckets(bucket_id,kind,data_policy,scope,appid,owner,name,version_seq,created_at) VALUES
+           ('user/notes/alice/library','data','documents','user','notes','alice','library',7,1),
+           ('zone/notes/_/thumbs','data','cache','zone','notes','_','thumbs',1,1);
+         INSERT INTO bindings(bucket_id,key,version,is_current,is_delete_marker,obj_id,created_at,created_by) VALUES
+           ('user/notes/alice/library','a',2,1,0,'cyfile:aa',1,'alice'),
+           ('user/notes/alice/library','b',3,0,0,'cyfile:bb',1,'alice'),
+           ('user/notes/alice/library','b',9,1,0,'cyfile:cc',1,'alice'),
+           ('user/notes/alice/library','c',4,0,0,'cyfile:dd',1,'alice'),
+           ('user/notes/alice/library','c',5,1,1,NULL,1,'alice'),
+           ('user/notes/alice/library','d',6,0,0,'cyfile:ee',1,'alice'),
+           ('zone/notes/_/thumbs','t',1,1,0,'cyfile:ff',1,'notes');",
+    )
+    .unwrap();
+    db
+}
+
+const FILEDB: [&str; 5] = [
+    include_str!("../../../../frame/nfs_server/src/filedb.sql"),
+    include_str!("../../../../frame/nfs_server/src/share/share.sql"),
+    include_str!("../../../../frame/nfs_server/src/ndm/ndm.sql"),
+    include_str!("../../../../frame/nfs_server/src/preview/preview.sql"),
+    include_str!("../../../../frame/nfs_server/src/archive/password.sql"),
+];
+
+/// ver0's file metadata: a link share with its operation, a handoff, and a folder credential that
+/// names neither who issued it nor which App it was for.
+pub(crate) fn ver0_filedb(root: &Path) -> Connection {
+    let ddl = FILEDB.join("\n");
+    let index = "CREATE INDEX IF NOT EXISTS idx_share_ops_share ON share_operations(share_id);\n";
+    let columns = ",\n  issuer TEXT,\n  app_instance TEXT";
+    assert!(ddl.contains(index) && ddl.contains(columns));
+    let db = database(root, "data/.fsdb/filedb.sqlite", &ddl.replace(index, "").replace(columns, ""));
+    db.execute_batch(
+        r#"INSERT INTO grants(cap_id,token_hash,subtree,ops_json,audience,expires_at,revoked,created_at) VALUES
+             ('cap_link','aa','obj:cyfile:aa','["read","list"]',NULL,NULL,0,1),
+             ('cap_dir','bb','cyfs:///home/alice/photos','["read","list"]','app:luz@alice',NULL,0,1);
+           INSERT INTO share_versions(obj_id,obj_type,root_name,total_size,item_count,source_path,prepared_at) VALUES
+             ('cyfile:aa','cyfile','report.txt',5,1,'cyfs:///home/alice/report.txt',1);
+           INSERT INTO shares(share_id,kind,owner_user_id,title,obj_id,source_path,cap_id,status,created_at,updated_at) VALUES
+             ('sh_link','link','alice','report.txt','cyfile:aa','cyfs:///home/alice/report.txt','cap_link','active',1,1),
+             ('sh_post','app_delivery','alice','report.txt','cyfile:aa','cyfs:///home/alice/report.txt',NULL,'active',1,1);
+           INSERT INTO share_link_policy(share_id,access) VALUES('sh_link','holder');
+           INSERT INTO share_deliveries(share_id,target_app,handoff_at,delivery_state) VALUES('sh_post','messagehub',1,'handed_off');
+           INSERT INTO share_operations(operation_id,intent,owner_user_id,actor_user_id,input_json,idempotency_key,share_id,state,created_at,updated_at) VALUES
+             ('op_link','create_link','alice','alice','{"intent":"create_link","source":{"path":"home/alice/report.txt"},"title":null,"policy":{"access":"holder","expires_at":null,"allow_download":true,"password_hash":null},"target_app":null,"plan_fingerprint":"f","digest":"d1"}','k1','sh_link','completed',1,1),
+             ('op_post','app_handoff','alice','alice','{"intent":"app_handoff","source":{"path":"home/alice/report.txt"},"title":null,"policy":null,"target_app":"messagehub","plan_fingerprint":"f","digest":"d2"}','k2','sh_post','completed',1,1);
+           PRAGMA user_version=1;"#,
+    )
+    .unwrap();
+    db
+}
+
+/// Every row of `sql`, as JSON values.
+pub(crate) fn rows(db: &Connection, sql: &str) -> Vec<Vec<serde_json::Value>> {
+    use rusqlite::types::ValueRef;
+    let mut stmt = db.prepare(sql).unwrap();
+    let columns = stmt.column_count();
+    stmt.query_map([], |r| {
+        (0..columns)
+            .map(|i| {
+                Ok(match r.get_ref(i)? {
+                    ValueRef::Null => serde_json::Value::Null,
+                    ValueRef::Integer(n) => n.into(),
+                    v => v.as_str().unwrap().into(),
+                })
+            })
+            .collect()
+    })
+    .unwrap()
+    .map(Result::unwrap)
+    .collect()
+}
+
+#[test]
+fn ver0_file_metadata_keeps_its_shares_and_gives_no_app_a_folder() {
+    let root = tempdir().unwrap();
+    let db = ver0_filedb(root.path());
+    let path = root.path().join("data/.fsdb/filedb.sqlite");
+    let work = tempdir().unwrap();
+    let changes = run(root.path(), work.path()).unwrap();
+    let staged = changes.iter().find(|c| c.target == path).unwrap().staged.clone().unwrap();
+    let new = Connection::open(&staged).unwrap();
+    for same in [
+        "SELECT cap_id, token_hash, subtree, ops_json, audience, expires_at, revoked, created_at FROM grants ORDER BY 1",
+        "SELECT * FROM shares ORDER BY 1",
+        "SELECT * FROM share_versions ORDER BY 1",
+        "SELECT * FROM share_deliveries ORDER BY 1",
+        "SELECT operation_id, idempotency_key, json_remove(input_json, '$.input_version', '$.source_kind') FROM share_operations ORDER BY 1",
+    ] {
+        assert_eq!(rows(&new, same), rows(&db, same), "{same}");
+    }
+    let added = rows(&new, "SELECT json_extract(input_json, '$.input_version'), json_extract(input_json, '$.source_kind'), json_extract(input_json, '$.handoff_deadline') FROM share_operations");
+    assert_eq!(serde_json::json!(added), serde_json::json!([[2, "path", null], [2, "path", null]]));
+    assert_eq!(rows(&new, "SELECT cap_id FROM grants WHERE issuer IS NOT NULL OR app_instance IS NOT NULL").len(), 0);
+    drop(new);
+
+    fs::copy(&staged, &path).unwrap();
+    assert!(run(root.path(), tempdir().unwrap().path()).unwrap().is_empty());
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("PRAGMA user_version=1").unwrap();
+    assert!(run(root.path(), tempdir().unwrap().path()).unwrap_err().unsupported, "1 with the new columns was never released");
+}
+
+/// `(key, revision, state)` of every recorded key.
+pub(crate) fn key_states(db: &Connection) -> Vec<(String, i64, String)> {
+    db.prepare("SELECT key, revision, state FROM bucket_key_states ORDER BY key").unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect()
+}
+
+#[test]
+fn a_ver0_bucket_index_gets_instances_and_the_states_it_can_prove() {
+    let root = tempdir().unwrap();
+    let db = ver0_bucket_index(root.path());
+    let work = tempdir().unwrap();
+    let changes = run(root.path(), work.path()).unwrap();
+    let path = root.path().join("data/nfs-server/bucket-index.db");
+    let staged = changes.iter().find(|c| c.target == path).unwrap().staged.clone().unwrap();
+    let new = Connection::open(&staged).unwrap();
+    let state = |key: &str, revision, state: &str| (key.to_string(), revision, state.to_string());
+    assert_eq!(key_states(&new), [state("a", 10, "live"), state("b", 11, "live"), state("c", 12, "deleted")]);
+    let instances: Vec<(String, String, i64)> = new
+        .prepare("SELECT i.epoch, i.history, b.version_seq FROM buckets b JOIN bucket_instances i USING(bucket_id) ORDER BY b.bucket_id").unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect();
+    assert_eq!(instances.iter().map(|(_, h, seq)| (h.as_str(), *seq)).collect::<Vec<_>>(), [("partial", 12), ("partial", 1)]);
+    assert_ne!(instances[0].0, instances[1].0);
+    let bindings = |db: &Connection| -> Vec<(String, i64, i64)> {
+        db.prepare("SELECT key, version, is_current FROM bindings ORDER BY 1, 2").unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect()
+    };
+    assert_eq!(bindings(&new), bindings(&db));
+    drop(new);
+    bucket_store::IndexDb::open(&staged).unwrap();
+    assert!(bucket_store::IndexDb::open(&path).is_err(), "the service does not upgrade by itself");
+
+    fs::copy(&staged, &path).unwrap();
+    assert!(run(root.path(), tempdir().unwrap().path()).unwrap().is_empty());
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("PRAGMA user_version=0").unwrap();
+    assert!(run(root.path(), tempdir().unwrap().path()).unwrap_err().unsupported, "0 with the new tables was never released");
+}
+
 #[test]
 fn aicc_11_bindings_pin_the_origin_model_of_their_last_inventory() {
     let root = tempdir().unwrap();
@@ -985,6 +1133,7 @@ fn malformed_text_editor_data_aborts_after_verified_config_and_bucket_copies() {
         "data/nfs-server/bucket-index.db",
         bucket_store::db::SCHEMA,
     );
+    index.pragma_update(None, "user_version", bucket_store::INDEX_SCHEMA_VERSION).unwrap();
     index.execute("INSERT INTO buckets(bucket_id,kind,data_policy,scope,appid,owner,name,created_at) VALUES('r','user','app','user','text-editor.buckyos.bns.did','alice','recovery',0)",[]).unwrap();
     index.execute("INSERT INTO bindings(bucket_id,key,version,is_current,obj_id,created_at,created_by) VALUES('r','save/entry.json',1,1,?1,0,'alice')",[obj.to_string()]).unwrap();
     let err = run(root.path(), work.path()).unwrap_err();
@@ -1000,7 +1149,7 @@ fn malformed_text_editor_data_aborts_after_verified_config_and_bucket_copies() {
         index
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        0
+        bucket_store::INDEX_SCHEMA_VERSION
     );
 }
 
@@ -1688,19 +1837,8 @@ fn the_file_metadata_keys_are_read_as_nfs_server_reads_them() {
     use buckyos_api::nfs_filedb::*;
     let root = tempdir().unwrap();
     let probe = || run(root.path(), tempdir().unwrap().path());
-    let db = database(
-        root.path(),
-        "data/.fsdb/filedb.sqlite",
-        &[
-            include_str!("../../../../frame/nfs_server/src/filedb.sql"),
-            include_str!("../../../../frame/nfs_server/src/share/share.sql"),
-            include_str!("../../../../frame/nfs_server/src/ndm/ndm.sql"),
-            include_str!("../../../../frame/nfs_server/src/preview/preview.sql"),
-            include_str!("../../../../frame/nfs_server/src/archive/password.sql"),
-        ]
-        .join("\n"),
-    );
-    db.pragma_update(None, "user_version", 1).unwrap();
+    let db = database(root.path(), "data/.fsdb/filedb.sqlite", &FILEDB.join("\n"));
+    db.pragma_update(None, "user_version", 2).unwrap();
     let key = "11".repeat(32);
     let mounts = serde_json::to_string(&NfsMountTable::new(Vec::new())).unwrap();
     for (k, v) in [

@@ -156,6 +156,12 @@ pub fn modules(manifest: &Manifest) -> Vec<Value> {
             Some(_) if id == "msg-center" && *schema == crate::readers::MSG_CENTER_STORAGE_V13.to_string() => {
                 ("convert", String::new())
             }
+            Some(_) if id == "nfs-server" && *schema == crate::readers::BUCKET_INDEX_VER0 => {
+                ("convert", String::new())
+            }
+            Some(_) if id == "nfs-metadata" && *schema == crate::readers::FILEDB_VER0 => {
+                ("convert", String::new())
+            }
             Some(_) if id == "aiworkspace" && *schema == crate::readers::AIWORKSPACE_VER0 => {
                 ("convert", String::new())
             }

@@ -82,18 +82,59 @@ async fn start() -> Server {
                 "drop": {"kind": "data", "data_policy": "app_data", "scope": "zone"}
             }
         },
-        "editor": {"buckets": {"notes": {"kind": "object", "data_policy": "documents"}}}
+        "editor": {"buckets": {
+            "notes": {"kind": "object", "data_policy": "documents"},
+            "pages": {"kind": "data", "data_policy": "app_data"}
+        }}
     }))
     .unwrap();
     let state = AppState::new(config).unwrap();
+    Server { base: serve(&state).await, state, http: reqwest::Client::new(), _tmp: tmp }
+}
+
+async fn serve(state: &SharedState) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let app = nfs_server::server::build_router(state.clone());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    Server { base, state, http: reqwest::Client::new(), _tmp: tmp }
+    base
 }
 
 impl Server {
+    /// The service comes up again on the same data.
+    async fn restart(&mut self) {
+        self.state = AppState::new(self.state.config.clone()).unwrap();
+        self.base = serve(&self.state).await;
+    }
+
+    async fn finalize(&self, auth: &str, objects: &[(ndn_lib::ObjId, String)], root: &ndn_lib::ObjId) -> (StatusCode, Value) {
+        let objects: Vec<_> = objects.iter().map(|(id, body)| json!({"obj_id": id.to_string(), "obj_data": body})).collect();
+        let manifest = json!({"objects": objects, "roots": [root.to_string()]});
+        let resp = self.http.post(format!("{}/ndm/v1/import/finalize", self.base)).bearer_auth(auth).json(&manifest).send().await.unwrap();
+        (resp.status(), resp.json().await.unwrap())
+    }
+
+    /// Ends what an upload holds for a day by itself, then collects everything no longer held.
+    async fn collect(&self, holder: &str) {
+        let mgr = self.state.share.store(&self.state.config).await.unwrap();
+        mgr.unpin_owner(&format!("ndm-hold:{holder}")).await.unwrap();
+        for id in mgr.get_store_ids().await {
+            let store = mgr.get_store(&id).await.unwrap();
+            let store = store.lock().await;
+            loop {
+                let batch = store.fetch_outbox_ready(100).await.unwrap();
+                if batch.is_empty() {
+                    break;
+                }
+                for entry in batch {
+                    store.apply_edge(entry.msg.clone()).await.unwrap();
+                    store.complete_outbox_entry(entry.seq).await.unwrap();
+                }
+            }
+            store.gc_round(0).await.unwrap();
+        }
+    }
+
     async fn call(&self, token: &str, method: &str, params: Value) -> Result<Value, (String, Value)> {
         let body = json!({"method": method, "params": params, "sys": [1, token]});
         let v: Value = self.http.post(format!("{}/kapi/nfs-server", self.base)).json(&body).send().await.unwrap().json().await.unwrap();
@@ -245,6 +286,178 @@ async fn declared_buckets_data_plane_and_rbac() {
     let del = srv.data(Method::DELETE, &format!("{LIB}/2026/a.txt"), Some(&alice_photos)).send().await.unwrap();
     assert_eq!(del.status(), StatusCode::OK);
     assert_eq!(srv.data(Method::GET, &format!("{LIB}/2026/a.txt"), Some(&alice_photos)).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn strict_commits_through_the_service() {
+    const SAVES: &str = "user/photos/alice/index";
+    let srv = start().await;
+    let alice = via("alice", "photos");
+    let caps = srv.call(&alice, "bucket.capabilities", json!({})).await.unwrap();
+    assert_eq!(caps, json!({"strict_commit": true, "strict_commit_enforced": false, "key_events": true}));
+    let state = |key: &'static str| srv.call(&alice, "bucket.key_state", json!({"bucket_id": SAVES, "key": key}));
+    let never = state("save.json").await.unwrap();
+    assert_eq!((never["state"].as_str(), never.get("binding")), (Some("never"), None));
+
+    let put = srv.data(Method::PUT, &format!("{SAVES}/other.json"), Some(&alice)).body("one").send().await.unwrap();
+    let obj_id = put.json::<Value>().await.unwrap()["obj_id"].as_str().unwrap().to_string();
+    let op = |intent: &str, checkpoint: &Value| json!({"bucket_id": SAVES, "ops": [{"intent": intent, "key": "save.json", "checkpoint": checkpoint, "obj_id": obj_id}]});
+    let done = srv.call(&alice, "bucket.commit", op("create_first", &never["checkpoint"])).await.unwrap();
+    assert_eq!((done["epoch"].clone(), done["results"][0]["op"].as_str(), done["results"][0]["key"].as_str()), (never["epoch"].clone(), Some("put"), Some("save.json")));
+    let live = state("save.json").await.unwrap();
+    assert_eq!((live["state"].as_str(), live["checkpoint"].clone()), (Some("live"), done["results"][0]["checkpoint"].clone()));
+    assert_eq!(live["binding"]["obj_id"], json!(obj_id));
+
+    // A delete through the data plane is on the record too: the first device must not create again.
+    assert_eq!(srv.data(Method::DELETE, &format!("{SAVES}/save.json"), Some(&alice)).send().await.unwrap().status(), StatusCode::OK);
+    for (intent, checkpoint) in [("create_first", &never["checkpoint"]), ("replace", &live["checkpoint"])] {
+        assert_eq!(srv.call(&alice, "bucket.commit", op(intent, checkpoint)).await.unwrap_err().0, "precondition_failed");
+    }
+    let deleted = state("save.json").await.unwrap();
+    assert_eq!(deleted["state"], "deleted");
+    srv.call(&alice, "bucket.commit", op("restore", &deleted["checkpoint"])).await.unwrap();
+
+    // The checkpoint gives no access.
+    let live = state("save.json").await.unwrap();
+    for who in [via("bob", "photos"), via("alice", "editor")] {
+        assert_eq!(srv.call(&who, "bucket.key_state", json!({"bucket_id": SAVES, "key": "save.json"})).await.unwrap_err().0, "permission_denied");
+        assert_eq!(srv.call(&who, "bucket.commit", op("replace", &live["checkpoint"])).await.unwrap_err().0, "permission_denied");
+    }
+    assert_eq!(srv.call(&alice, "bucket.key_state", json!({"bucket_id": "zone/photos/_/drop", "key": "k"})).await.unwrap_err().0, "policy_violation");
+}
+
+#[tokio::test]
+async fn only_the_own_app_session_follows_keys() {
+    let srv = start().await;
+    let check = |who: String, bucket: &'static str, params: Value| {
+        let keys = json!({"keys": [{"bucket_id": bucket, "key": "heads/library"}]});
+        let mut params = params;
+        params["keys"] = keys["keys"].clone();
+        let srv = &srv;
+        async move { srv.call(&who, "bucket.check_key_events", params).await }
+    };
+    // Before the first write, by key name alone.
+    assert_eq!(check(via("alice", "photos"), LIB, json!({})).await.unwrap(), json!(true));
+    assert_eq!(check(token("alice", TokenPrincipalKind::App, "app:photos@alice"), LIB, json!({})).await.unwrap(), json!(true));
+
+    let grant = json!({"bucket_id": LIB, "grantee": {"kind": "user", "id": "bob"}, "actions": ["read", "list"], "prefix": ""});
+    srv.call(&ui("alice"), "bucket.grant", grant).await.unwrap();
+    let issued = srv.call(&ui("alice"), "bucket.create_access_token", json!({"bucket_id": LIB, "actions": ["read", "list"], "prefix": "", "expires_at": bucket_store::now_ms() + 600_000})).await.unwrap();
+    for (who, bucket, params) in [
+        (via("bob", "photos"), LIB, json!({})),
+        (via("bob", "photos"), LIB, json!({"access_token": issued["token"]})),
+        (via("alice", "editor"), LIB, json!({})),
+        (ui("alice"), LIB, json!({})),
+        (ui("owner"), LIB, json!({})),
+        (via("alice", "photos"), "zone/photos/_/drop", json!({})),
+        (via("alice", "photos"), "user/photos/alice/undeclared", json!({})),
+        (token("photos", TokenPrincipalKind::System, "system:photos"), LIB, json!({})),
+    ] {
+        assert_eq!(check(who, bucket, params).await.unwrap(), json!(false), "{bucket}");
+    }
+    let many: Vec<_> = (0..101).map(|i| json!({"bucket_id": LIB, "key": i.to_string()})).collect();
+    assert_eq!(srv.call(&via("alice", "photos"), "bucket.check_key_events", json!({"keys": many})).await.unwrap_err().0, "invalid_argument");
+}
+
+/// A page the way an app keeps one: its text and its pictures as parts of one folder object.
+fn page_of(text: &[u8], pictures: &[(&str, &[u8])]) -> (ndn_lib::ObjId, Vec<(ndn_lib::ObjId, String)>) {
+    let mut objects = Vec::new();
+    let mut folder = |name: &str, files: &[(&str, &[u8])], inner: Option<(&str, ndn_lib::ObjId)>| {
+        let mut dir = ndn_lib::DirObject::new(Some(name.into()));
+        for (name, bytes) in files {
+            let file = file_of(name, bytes);
+            dir.object_map.insert((*name).into(), ndn_lib::SimpleMapItem::ObjId(file.0.clone()));
+            objects.push(file);
+        }
+        if let Some((name, id)) = inner {
+            dir.object_map.insert(name.into(), ndn_lib::SimpleMapItem::ObjId(id));
+        }
+        let built = dir.gen_obj_id().unwrap();
+        objects.push(built.clone());
+        built.0
+    };
+    let pictures = folder("pictures", pictures, None);
+    let root = folder("page", &[("page.json", text)], Some(("pictures", pictures)));
+    (root, objects)
+}
+
+#[tokio::test]
+async fn pages_sharing_a_picture_are_kept_and_released_one_by_one() {
+    const PAGES: &str = "user/photos/alice/index";
+    const HOLDER: &str = "alice|app:photos@alice";
+    let mut srv = start().await;
+    let alice = via("alice", "photos");
+    let shared: &[u8] = b"\x89PNG shared by both pages";
+    let (first, first_objects) = page_of(b"{\"text\":\"first\"}", &[("shared.png", shared)]);
+    let (second, second_objects) = page_of(b"{\"text\":\"second\"}", &[("shared.png", shared), ("own.png", b"\x89PNG own")]);
+    let bind = |key: &str, id: &ndn_lib::ObjId, condition: Value| {
+        let mut p = json!({"bucket_id": PAGES, "key": key, "obj_id": id.to_string()});
+        p.as_object_mut().unwrap().extend(condition.as_object().unwrap().clone());
+        p
+    };
+    let head = |srv: &Server, key: &str| {
+        let (base, http, alice, key) = (srv.base.clone(), srv.http.clone(), alice.clone(), key.to_string());
+        async move {
+            let body = json!({"method": "bucket.head", "params": {"bucket_id": PAGES, "key": key}, "sys": [1, alice]});
+            http.post(format!("{base}/kapi/nfs-server")).json(&body).send().await.unwrap().json::<Value>().await.unwrap()["result"].take()
+        }
+    };
+
+    // Not all bytes are there yet: the page is not registered and cannot be bound.
+    assert!(srv.write_chunk(&alice, shared).await.is_success());
+    assert_eq!(srv.finalize(&alice, &first_objects, &first).await.0, StatusCode::CONFLICT);
+    assert!(srv.call(&alice, "bucket.put", bind("pages/1", &first, json!({"if_none_match": "*"}))).await.is_err());
+    assert!(head(&srv, "pages/1").await.is_null());
+    for bytes in [b"{\"text\":\"first\"}".as_slice(), b"{\"text\":\"second\"}", b"\x89PNG own"] {
+        assert!(srv.write_chunk(&alice, bytes).await.is_success());
+    }
+    let (status, ready) = srv.finalize(&alice, &first_objects, &first).await;
+    assert_eq!(status, StatusCode::OK, "{ready}");
+
+    // Stopped between the import and the bind: nothing is saved, and saving goes on after a restart.
+    srv.restart().await;
+    assert!(head(&srv, "pages/1").await.is_null());
+    let one = srv.call(&alice, "bucket.put", bind("pages/1", &first, json!({"if_none_match": "*"}))).await.unwrap();
+    assert_eq!(srv.finalize(&alice, &second_objects, &second).await.0, StatusCode::OK);
+    let two = srv.call(&alice, "bucket.put", bind("pages/2", &second, json!({"if_none_match": "*"}))).await.unwrap();
+
+    // Another device that has not seen this save changes nothing.
+    for condition in [json!({"if_none_match": "*"}), json!({"if_version": 0})] {
+        assert_eq!(srv.call(&alice, "bucket.put", bind("pages/2", &first, condition)).await.unwrap_err().0, "precondition_failed");
+    }
+    // Neither the other user nor the other app reads the page, or saves it as its own.
+    for who in [via("bob", "photos"), via("alice", "editor")] {
+        for (method, params) in [("bucket.head", json!({"bucket_id": PAGES, "key": "pages/2"})), ("bucket.put", bind("pages/2", &second, json!({})))] {
+            assert_eq!(srv.call(&who, method, params).await.unwrap_err().0, "permission_denied", "{method}");
+        }
+    }
+    assert_eq!(srv.call(&via("alice", "editor"), "bucket.put", json!({"bucket_id": "user/editor/alice/pages", "key": "copied", "obj_id": second.to_string()})).await.unwrap_err().0, "not_held");
+
+    // One page goes; the other keeps the picture through a restart and a collection.
+    srv.call(&alice, "bucket.delete", json!({"bucket_id": PAGES, "key": "pages/1", "if_version": one["version"]})).await.unwrap();
+    srv.restart().await;
+    srv.collect(HOLDER).await;
+    let kept = head(&srv, "pages/2").await;
+    assert_eq!((&kept["availability"], &kept["binding"]["obj_id"], &kept["binding"]["version"]), (&json!("local"), &json!(second.to_string()), &two["version"]));
+    let store = srv.state.share.store(&srv.state.config).await.unwrap().clone();
+    assert!(!store.is_object_exist(&first).await.unwrap(), "the released page is really collected");
+    for (id, _) in &second_objects {
+        assert!(store.is_object_stored(id, None).await.unwrap(), "{}", id.to_string());
+    }
+    let (mut reader, _) = store.open_reader(&file_of("shared.png", shared).0, None).await.unwrap();
+    let mut bytes = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut reader, &mut bytes).await.unwrap();
+    assert_eq!(bytes, shared);
+
+    // Bytes that are gone say so: the page is still listed, but not as complete.
+    let own = ndn_lib::ChunkHasher::new(None).unwrap().calc_mix_chunk_id_from_bytes(b"\x89PNG own").unwrap();
+    store.remove_chunk(&own).await.unwrap();
+    let broken = head(&srv, "pages/2").await;
+    assert_eq!((&broken["availability"], &broken["binding"]["obj_id"]), (&json!("evicted"), &json!(second.to_string())));
+
+    srv.call(&alice, "bucket.delete", json!({"bucket_id": PAGES, "key": "pages/2"})).await.unwrap();
+    srv.collect(HOLDER).await;
+    assert!(!store.is_object_exist(&second).await.unwrap());
 }
 
 #[tokio::test]

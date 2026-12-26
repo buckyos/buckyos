@@ -14,6 +14,28 @@ use tokio::time::{timeout, Instant};
 
 pub const DEFAULT_DAEMON_READER_CAPACITY: usize = 1024;
 
+/// Topics carry no identity, and bucket keys are private ([`crate::BucketKeyHub`]).
+fn reject_bucket_topic(topic: &str) -> KEventResult<()> {
+    if topic.trim_start_matches('/').split('/').next() == Some("bucket") {
+        return Err(KEventError::NotSupported(format!(
+            "{topic}: changes of bucket keys are followed at {}",
+            buckyos_api::KEVENT_BUCKET_KEYS_PATH
+        )));
+    }
+    Ok(())
+}
+
+fn validate_topic_event(eventid: &str, data: &Value) -> KEventResult<()> {
+    if !is_global_eventid(eventid) {
+        return Err(KEventError::InvalidEventId(
+            "daemon only accepts global eventid".to_string(),
+        ));
+    }
+    validate_eventid(eventid)?;
+    reject_bucket_topic(eventid)?;
+    validate_event_data_size(data)
+}
+
 #[async_trait]
 pub trait KEventPeerPublisher: Send + Sync {
     async fn broadcast(&self, event: &Event) -> KEventResult<()>;
@@ -194,6 +216,7 @@ impl KEventService {
         }
         for pattern in &patterns {
             validate_pattern(pattern)?;
+            reject_bucket_topic(pattern)?;
             if !is_global_pattern(pattern) {
                 return Err(KEventError::InvalidPattern(
                     "daemon only supports global patterns".to_string(),
@@ -229,13 +252,7 @@ impl KEventService {
     }
 
     pub async fn publish_local_global(&self, eventid: &str, data: Value) -> KEventResult<()> {
-        if !is_global_eventid(eventid) {
-            return Err(KEventError::InvalidEventId(
-                "daemon only accepts global eventid".to_string(),
-            ));
-        }
-        validate_eventid(eventid)?;
-        validate_event_data_size(&data)?;
+        validate_topic_event(eventid, &data)?;
 
         let event = Event {
             eventid: eventid.to_string(),
@@ -270,13 +287,7 @@ impl KEventService {
     }
 
     pub async fn publish_external_global(&self, mut event: Event) -> KEventResult<()> {
-        if !is_global_eventid(&event.eventid) {
-            return Err(KEventError::InvalidEventId(
-                "daemon only accepts global eventid".to_string(),
-            ));
-        }
-        validate_eventid(&event.eventid)?;
-        validate_event_data_size(&event.data)?;
+        validate_topic_event(&event.eventid, &event.data)?;
         if event.ingress_node.is_none() {
             event.ingress_node = Some(self.source_node.clone());
         }
@@ -289,13 +300,7 @@ impl KEventService {
     }
 
     pub async fn accept_external_global(&self, mut event: Event) -> KEventResult<()> {
-        if !is_global_eventid(&event.eventid) {
-            return Err(KEventError::InvalidEventId(
-                "daemon only accepts global eventid".to_string(),
-            ));
-        }
-        validate_eventid(&event.eventid)?;
-        validate_event_data_size(&event.data)?;
+        validate_topic_event(&event.eventid, &event.data)?;
         event.ingress_node = Some(self.source_node.clone());
         self.mirror_to_shared_ring(&event).await?;
         self.distribute(&event).await;
@@ -307,13 +312,7 @@ impl KEventService {
     }
 
     pub async fn publish_from_peer(&self, mut event: Event) -> KEventResult<()> {
-        if !is_global_eventid(&event.eventid) {
-            return Err(KEventError::InvalidEventId(
-                "peer event must be global eventid".to_string(),
-            ));
-        }
-        validate_eventid(&event.eventid)?;
-        validate_event_data_size(&event.data)?;
+        validate_topic_event(&event.eventid, &event.data)?;
         if event.ingress_node.is_none() {
             event.ingress_node = Some(event.source_node.clone());
         }

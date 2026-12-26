@@ -1070,6 +1070,60 @@ fn ver0_workspace_backup_is_migrated_on_restore() {
     assert_eq!((status, r.module.as_str()), ("unsupported_schema", "aiworkspace"));
 }
 
+/// A backup brings back an older state under keys clients have seen since.
+#[test]
+fn buckets_are_new_instances_after_a_restore() {
+    let node = activated();
+    let index = crate::readers::tests::ver0_bucket_index(&node.root);
+    let tx = index.unchecked_transaction().unwrap();
+    tx.execute_batch(bucket_store::db::SCHEMA).unwrap();
+    bucket_store::restart_instances(&tx, 1).unwrap();
+    tx.pragma_update(None, "user_version", bucket_store::INDEX_SCHEMA_VERSION).unwrap();
+    tx.commit().unwrap();
+    let epochs = |db: &rusqlite::Connection| -> Vec<(String, String)> {
+        db.prepare("SELECT epoch, history FROM bucket_instances ORDER BY bucket_id").unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect()
+    };
+    let before = epochs(&index);
+    drop(index);
+    let backup = exported(&node);
+    let target = empty_node(&node.base, "target");
+    let (status, r) = import(&target, &backup);
+    assert_eq!(status, "success", "{}", r.reason);
+    let restored = rusqlite::Connection::open(target.join("data/nfs-server/bucket-index.db")).unwrap();
+    let after = epochs(&restored);
+    assert_eq!(after.len(), before.len());
+    assert!(after.iter().all(|(epoch, history)| history == "partial" && before.iter().all(|(old, _)| old != epoch)));
+    assert_eq!(crate::readers::tests::key_states(&restored).len(), 3);
+}
+
+/// What Apps may read is chosen again after a restore; shared links go on working.
+#[test]
+fn folders_given_to_apps_end_with_a_restore_and_links_do_not() {
+    let node = activated();
+    let db = crate::readers::tests::ver0_filedb(&node.root);
+    db.execute_batch(
+        r#"ALTER TABLE grants ADD COLUMN issuer TEXT;
+           ALTER TABLE grants ADD COLUMN app_instance TEXT;
+           CREATE INDEX idx_share_ops_share ON share_operations(share_id);
+           UPDATE share_operations SET input_json=json_set(input_json, '$.input_version', 2, '$.source_kind', 'path');
+           INSERT INTO grants(cap_id,token_hash,subtree,ops_json,expires_at,created_at,issuer,app_instance) VALUES
+             ('cap_app','','cyfs:///home/alice/photos','["list","read"]',9999999999,1,'alice','luz@alice');
+           PRAGMA user_version=2;"#,
+    )
+    .unwrap();
+    drop(db);
+    let backup = exported(&node);
+    let target = empty_node(&node.base, "target");
+    let (status, r) = import(&target, &backup);
+    assert_eq!(status, "success", "{}", r.reason);
+    let warnings = r.extra.get("warnings").cloned().unwrap_or_default().to_string();
+    assert!(warnings.contains("1 folders have to be chosen again") && warnings.contains("1 shared links"), "{warnings}");
+    let db = rusqlite::Connection::open(target.join("data/.fsdb/filedb.sqlite")).unwrap();
+    let revoked = crate::readers::tests::rows(&db, "SELECT cap_id, revoked FROM grants ORDER BY 1");
+    assert_eq!(serde_json::json!(revoked), json!([["cap_app", 1], ["cap_dir", 0], ["cap_link", 0]]));
+}
+
 /// Every reader whose schema a released version wrote differently is converted on restore. A reader whose
 /// `schema` changed needs a branch in `inspect::modules` (Node Updater 设计 §5).
 #[test]
@@ -1095,7 +1149,7 @@ fn every_released_manifest_is_restorable() {
                 .map(|m| m["id"].as_str().unwrap())
                 .collect();
             converted.sort();
-            assert_eq!(converted, ["agent-storage", "aicc", "aiworkspace", "msg-center", "service-settings"]);
+            assert_eq!(converted, ["agent-storage", "aicc", "aiworkspace", "msg-center", "nfs-metadata", "nfs-server", "service-settings"]);
         }
     }
 }
@@ -1161,6 +1215,9 @@ fn a_ver0_backup_with_every_old_format_is_restored_in_one_import() {
     .unwrap();
     drop(aicc);
 
+    drop(crate::readers::tests::ver0_bucket_index(root));
+    drop(crate::readers::tests::ver0_filedb(root));
+
     ver0_workspace_data(root);
     ver0_workspace(&root.join("data/aiworkspace/trash/ws_ver0bbbb-1765000000000"), "ws_ver0bbbb");
 
@@ -1201,6 +1258,11 @@ fn a_ver0_backup_with_every_old_format_is_restored_in_one_import() {
     let aicc = rusqlite::Connection::open(target.join("data/aicc/aicc-usage-log.db")).unwrap();
     let raw: String = aicc.query_row("SELECT record_json FROM aicc_execution_record", [], |r| r.get(0)).unwrap();
     assert_eq!(serde_json::from_str::<Value>(&raw).unwrap()["binding"]["origin_model"], "sora-2");
+
+    let index = rusqlite::Connection::open(target.join("data/nfs-server/bucket-index.db")).unwrap();
+    assert_eq!(crate::readers::tests::key_states(&index).len(), 3);
+    let files = rusqlite::Connection::open(target.join("data/.fsdb/filedb.sqlite")).unwrap();
+    assert_eq!(files.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 2);
 
     assert_ver0_workspace_converted(root, &target);
     let (version, values) = crate::readers::tests::workspace_state(

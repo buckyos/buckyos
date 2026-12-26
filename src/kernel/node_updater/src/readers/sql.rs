@@ -773,13 +773,35 @@ pub(super) fn bucket(ctx: &mut Context) -> Result<(), Failure> {
     for path in paths {
         if let Some(db) = Database::copy(ctx, &path)? {
             let expected = reference(ctx, &[bucket_store::db::SCHEMA])?;
-            verify_schema(ctx, &db, 0, None, &expected)?;
+            let converted = bucket_from_v0(ctx, &db, &expected)?;
+            verify_schema(ctx, &db, bucket_store::INDEX_SCHEMA_VERSION, None, &expected)?;
             ctx.editor
                 .discover(&db.conn)
                 .map_err(|e| ctx.error(path.display(), e))?;
+            if converted {
+                db.stage(ctx)?;
+            }
         }
     }
     Ok(())
+}
+
+/// ver0 recorded no bucket instances and no key states; the current bindings are what is left to know.
+fn bucket_from_v0(ctx: &Context, db: &Database, expected: &Layout) -> Result<bool, Failure> {
+    let failed = |e: rusqlite::Error| ctx.error(db.src.display(), e);
+    let version: i64 = db.conn.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(failed)?;
+    if version != 0 {
+        return Ok(false);
+    }
+    let mut ver0 = expected.clone();
+    ver0.retain(|(_, name), _| !name.starts_with("bucket_instances") && !name.starts_with("bucket_key_states"));
+    check_layout(ctx, db, &ver0)?;
+    let tx = db.conn.unchecked_transaction().map_err(failed)?;
+    tx.execute_batch(bucket_store::db::SCHEMA).map_err(failed)?;
+    bucket_store::restart_instances(&tx, bucket_store::now_ms()).map_err(|e| ctx.error(db.src.display(), e))?;
+    tx.pragma_update(None, "user_version", bucket_store::INDEX_SCHEMA_VERSION).map_err(failed)?;
+    tx.commit().map_err(failed)?;
+    Ok(true)
 }
 pub(super) fn families(ctx: &mut Context) -> Result<(), Failure> {
     stores(
@@ -815,7 +837,8 @@ pub(super) fn filedb(ctx: &mut Context) -> Result<(), Failure> {
             source_sql!("frame/nfs_server/src/archive/password.sql"),
         ],
     )?;
-    verify_schema(ctx, &db, 1, None, &expected)?;
+    let converted = filedb_from_v1(ctx, &db, &expected)?;
+    verify_schema(ctx, &db, FILEDB_SCHEMA, None, &expected)?;
     // nfs-server reads these keys of `kv` and no other.
     json_rows(ctx, &db, "SELECT k, v FROM kv", |k, v| {
         match k {
@@ -825,7 +848,48 @@ pub(super) fn filedb(ctx: &mut Context) -> Result<(), Failure> {
             _ => Ok(()),
         }
         .map_err(|e| format!("kv {k}: {e}"))
-    })
+    })?;
+    if converted {
+        db.stage(ctx)?;
+    }
+    Ok(())
+}
+
+const FILEDB_SCHEMA: i64 = 2;
+
+/// ver0 (1) had no folders granted to Apps, and shared nothing but paths. A folder credential of
+/// that time names neither its issuer nor its App: it stays, and opens nothing.
+fn filedb_from_v1(ctx: &Context, db: &Database, expected: &Layout) -> Result<bool, Failure> {
+    let failed = |e: rusqlite::Error| ctx.error(db.src.display(), e);
+    let version: i64 = db.conn.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(failed)?;
+    if version != 1 {
+        return Ok(false);
+    }
+    const GRANTS: &str = "CREATE TABLE grants(
+        cap_id TEXT PRIMARY KEY, token_hash TEXT NOT NULL, subtree TEXT NOT NULL, ops_json TEXT NOT NULL,
+        audience TEXT, expires_at INTEGER, max_uses INTEGER, revoked INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL)";
+    let mut ver0 = expected.clone();
+    ver0.remove(&("index".into(), "idx_share_ops_share".into()));
+    ver0.insert(("table".into(), "grants".into()), canonical_sql(GRANTS));
+    check_layout(ctx, db, &ver0)?;
+    json_rows(ctx, db, "SELECT operation_id, input_json FROM share_operations", |id, v| {
+        match serde_json::from_str::<serde_json::Value>(v) {
+            Ok(v) if v["source"].is_object() && v.get("input_version").is_none() => Ok(()),
+            _ => Err(format!("share_operations {id}: unrecognized input_json")),
+        }
+    })?;
+    let tx = db.conn.unchecked_transaction().map_err(failed)?;
+    tx.execute_batch(
+        "ALTER TABLE grants ADD COLUMN issuer TEXT;
+         ALTER TABLE grants ADD COLUMN app_instance TEXT;
+         CREATE INDEX idx_share_ops_share ON share_operations(share_id);
+         UPDATE share_operations SET input_json=json_set(input_json, '$.input_version', 2, '$.source_kind', 'path');",
+    )
+    .map_err(failed)?;
+    tx.pragma_update(None, "user_version", FILEDB_SCHEMA).map_err(failed)?;
+    tx.commit().map_err(failed)?;
+    Ok(true)
 }
 pub(super) fn copy_jobs(ctx: &mut Context) -> Result<(), Failure> {
     stores(

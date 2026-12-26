@@ -152,12 +152,6 @@ pub fn native_entry_ref(root: &str, parent_rel: &str, name: &str, ino: u64) -> S
     format!("ne_{}", hex::encode(&h.finalize()[..12]))
 }
 
-/// Stable watch token for a container key (stateless: keyed hash).
-pub fn watch_token(key: &[u8], container_key: &str) -> String {
-    let mac = hmac16(key, container_key.as_bytes());
-    format!("w_{}", hex::encode(&mac[..10]))
-}
-
 /// Stateless list cursor (NFSP §5.2): encodes revision-at-start, order and the
 /// last emitted sort key. `c_<b64url(json)>`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

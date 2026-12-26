@@ -55,7 +55,7 @@ impl ProviderRpc for DfsBackend {
             headers.insert(header::AUTHORIZATION, value);
         }
         let actor = authenticate(&self.state, &Credentials::from_headers(&headers)).await.map_err(rpc_error)?;
-        require_file_actor(&actor).map_err(rpc_error)?;
+        let actor = require_file_actor(&self.state, actor, None, method).await.map_err(rpc_error)?;
         let path = params["path"].as_str().unwrap_or_default().to_string();
         let at = Locator { uri: Some(dfs_uri(&path)), ..Default::default() };
         let want = WantMask::from_opt(&None);

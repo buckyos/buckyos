@@ -2912,6 +2912,11 @@ impl BuckyOSRuntime {
         Ok(client.clone())
     }
 
+    /// The HTTP side of this node's KEvent service.
+    pub fn local_kevent_url(&self, path: &str) -> String {
+        format!("http://{}:{}{}", self.resolve_local_service_host(), crate::KEVENT_SERVICE_MAIN_PORT, path)
+    }
+
     fn build_kevent_client(&self) -> Result<KEventClient> {
         let source_node = self.app_id.as_str();
         match self.runtime_type {

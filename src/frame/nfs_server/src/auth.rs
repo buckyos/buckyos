@@ -80,6 +80,20 @@ pub async fn authenticate(state: &AppState, creds: &Credentials) -> NfsResult<Ac
     Ok(Actor::Anonymous)
 }
 
+/// The token `authenticate` went by.
+pub async fn session_token(state: &AppState, headers: &HeaderMap) -> Option<String> {
+    let creds = Credentials::from_headers(headers);
+    if let Some(bearer) = creds.bearer() {
+        return Some(bearer.to_string());
+    }
+    for token in creds.cookie_tokens() {
+        if verify(state, token).await.is_ok() {
+            return Some(token.clone());
+        }
+    }
+    None
+}
+
 async fn verify(state: &AppState, token: &str) -> NfsResult<Actor> {
     let test_key = match &state.config.auth {
         AuthMode::TestKey { public_key, .. } => Some(public_key.as_str()),
@@ -99,7 +113,7 @@ async fn verify(state: &AppState, token: &str) -> NfsResult<Actor> {
         // Zone services and zone devices (CLI on a node) are trusted, as in control-panel.
         TokenPrincipalKind::System | TokenPrincipalKind::Device => Ok(Actor::Admin(None)),
         // Apps act for the signed-in user (`sub`); Agents for the user owning them.
-        // Only `share.*` accepts these (D13); the file plane rejects them.
+        // `share.*` accepts these (D13), but an App reads paths and the file plane only with a grant.
         TokenPrincipalKind::App => {
             let admin = is_zone_owner(state, &claims.subject).await;
             Ok(Actor::Delegated { user: claims.subject, app: claims.app_id, admin })
@@ -133,16 +147,36 @@ pub async fn host_grant_for(state: &AppState, creds: &Credentials, actor: &Actor
     granted.then_some(crate::acl::HostGrant { exp })
 }
 
-/// Rejects App/Agent sessions outside `share.*`.
-pub fn require_file_actor(actor: &Actor) -> NfsResult<()> {
-    match actor {
-        Actor::Delegated { .. } => Err(NfsError::new(
+/// The one gate of the file plane (everything but `share.*`): people pass as themselves, an App
+/// only with a folder its user granted it. `method` is the NFSP method, `read` for file bytes.
+pub async fn require_file_actor(state: &AppState, actor: Actor, grant: Option<&str>, method: &str) -> NfsResult<Actor> {
+    match (&actor, grant) {
+        (Actor::Delegated { app, .. }, Some(cap_id)) => crate::app_grant::actor_for(state, app, cap_id, method).await,
+        (Actor::Delegated { .. }, None) => Err(NfsError::new(
             ErrorCode::PermissionDenied,
             "app and agent sessions cannot access files directly",
         )
         .with("reason", serde_json::json!("delegated_session"))),
-        _ => Ok(()),
+        _ => Ok(actor),
     }
+}
+
+/// What only the user may decide is asked on the system's own pages: a page of an App holds a
+/// session of the user too, but one made for that App.
+pub async fn require_system_page(state: &AppState, actor: &Actor, bearer: Option<&str>) -> NfsResult<()> {
+    let test_key = match &state.config.auth {
+        AuthMode::TestKey { public_key, .. } => Some(public_key.as_str()),
+        AuthMode::Runtime => None,
+        AuthMode::Disabled => return Ok(()),
+    };
+    if let (Some(user), Some(token)) = (actor.user_id(), bearer) {
+        let claims = buckyos_api::verify_nfs_session_token(token, test_key).await.map_err(|e| unauthenticated(e.to_string()))?;
+        if claims.principal_kind == TokenPrincipalKind::User && claims.subject == user && claims.app_id.starts_with("system:") {
+            return Ok(());
+        }
+    }
+    Err(NfsError::new(ErrorCode::PermissionDenied, "only the user can allow this, on a page of the system")
+        .with("reason", serde_json::json!("system_page_required")))
 }
 
 /// `(owner user id, agent id)` of a zone agent DID, from `users/<u>/agents/<id>/spec`.

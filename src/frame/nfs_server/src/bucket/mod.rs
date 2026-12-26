@@ -6,6 +6,7 @@
 //! the GC host and maintenance loops (`tasks`).
 
 pub mod http;
+pub mod key_events;
 pub mod projection;
 pub mod rpc;
 pub mod s3;
@@ -16,7 +17,7 @@ use crate::auth::Credentials;
 use crate::config::AuthMode;
 use crate::ndm;
 use crate::state::AppState;
-use bucket_store::{Action, BucketError, BucketEvent, BucketInfo, BucketResult, BucketScope, BucketStore, Caller, EventSink, IdentityPolicy, IndexDb};
+use bucket_store::{Action, BucketError, BucketInfo, BucketResult, BucketScope, BucketStore, Caller, IdentityPolicy, IndexDb};
 use buckyos_api::TokenPrincipalKind;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -65,33 +66,6 @@ async fn index_path(state: &AppState) -> BucketResult<PathBuf> {
     }
 }
 
-struct KEventSink;
-
-impl EventSink for KEventSink {
-    fn emit(&self, event: BucketEvent) {
-        let id = match &event {
-            BucketEvent::Object { bucket_id, .. } => buckyos_api::bucket_event_id(bucket_id),
-            BucketEvent::QuotaWarning { bucket_id: Some(b), .. } => buckyos_api::bucket_event_id(b),
-            BucketEvent::QuotaWarning { pool_kind, pool_id, .. } => {
-                let pool = pool_id.clone().unwrap_or_default().replace('@', "/");
-                format!("/bucket-quota/{}/{}", pool_kind.map(|k| k.as_str()).unwrap_or("pool"), pool)
-            }
-        };
-        let Ok(data) = serde_json::to_value(&event) else { return };
-        tokio::spawn(async move {
-            let Ok(runtime) = buckyos_api::get_buckyos_api_runtime() else { return };
-            match runtime.get_kevent_client().await {
-                Ok(client) => {
-                    if let Err(e) = client.pub_event(&id, data).await {
-                        log::debug!("bucket event {id}: {e:?}");
-                    }
-                }
-                Err(e) => log::debug!("bucket event {id}: no kevent client: {e:?}"),
-            }
-        });
-    }
-}
-
 impl BucketHost {
     pub async fn store(&self, state: &AppState) -> BucketResult<&Arc<BucketStore>> {
         self.store
@@ -106,7 +80,7 @@ impl BucketHost {
                 log::info!("bucket index at {}", path.display());
                 let store = BucketStore::new(IndexDb::open(&path)?, ndm);
                 if matches!(state.config.auth, AuthMode::Runtime) {
-                    store.set_event_sink(Arc::new(KEventSink));
+                    store.set_event_sink(Arc::new(key_events::KEventSink::start()));
                 }
                 Ok(store)
             })

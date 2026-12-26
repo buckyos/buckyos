@@ -1,5 +1,5 @@
 //! HTTP binding (NFSP §4): control plane `POST /nfs/v1/{method}`, batch,
-//! watch SSE, the data-plane read endpoint, and the minimal tus upload area.
+//! the data-plane read endpoint, and the minimal tus upload area.
 
 use crate::acl::{with_host_grant, Actor, HostGrant, Level, HOST_ROOT};
 use crate::auth::{authenticate, Credentials};
@@ -11,11 +11,10 @@ use crate::types::*;
 use axum::body::{Body, Bytes};
 use axum::extract::{Path as AxPath, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
-use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, options, patch, post, put};
 use axum::Router;
-use futures_util::stream::{self, Stream, StreamExt};
+use futures_util::stream::{self, Stream};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -134,11 +133,14 @@ async fn control_handler(
         }
         Err(e) => return envelope_error(&state, e),
     };
-    if !(method == "hello" || method == "bye" || method.starts_with("share.")) {
-        if let Err(e) = crate::auth::require_file_actor(&actor) {
-            return envelope_error(&state, e);
+    let file_actor = if method == "hello" || method == "bye" || method.starts_with("share.") {
+        actor.clone()
+    } else {
+        match crate::auth::require_file_actor(&state, actor.clone(), env.grant.as_deref(), &method).await {
+            Ok(a) => a,
+            Err(e) => return envelope_error(&state, e),
         }
-    }
+    };
     let grant = crate::auth::host_grant_for(&state, &creds, &actor).await;
     if method == "hello" {
         return match op_hello(&state, &env, actor, grant) {
@@ -155,7 +157,7 @@ async fn control_handler(
         (sudo_exp > crate::fsutil::unix_now() as u64).then_some(HostGrant { exp: g.exp.min(sudo_exp) })
     });
     let ctx = crate::archive::RequestCtx::from_headers(&headers);
-    crate::archive::scope(ctx, with_host_grant(grant, control_in_session(state, method, env, actor, session, creds, headers))).await
+    crate::archive::scope(ctx, with_host_grant(grant, control_in_session(state, method, env, file_actor, session, creds, headers))).await
 }
 
 async fn control_in_session(
@@ -234,7 +236,7 @@ fn envelope_ok(state: &SharedState, result: Value) -> Response {
     let body = json!({
         "ok": true,
         "result": result,
-        "server_rev": state.bus.server_rev(),
+        "server_rev": state.revisions.server_rev(),
     });
     (StatusCode::OK, axum::Json(body)).into_response()
 }
@@ -244,7 +246,7 @@ fn envelope_error(state: &SharedState, e: NfsError) -> Response {
     let body = json!({
         "ok": false,
         "error": e.to_json(),
-        "server_rev": state.bus.server_rev(),
+        "server_rev": state.revisions.server_rev(),
     });
     (status, axum::Json(body)).into_response()
 }
@@ -275,7 +277,7 @@ fn op_hello(state: &SharedState, env: &Envelope, actor: Actor, grant: Option<Hos
         "role": match &actor {
             Actor::Admin(_) => "admin",
             Actor::User(_) => "user",
-            Actor::Delegated { .. } => "delegated",
+            Actor::Delegated { .. } | Actor::Granted { .. } => "delegated",
             Actor::Anonymous => "anonymous",
         },
     });
@@ -324,7 +326,8 @@ async fn dispatch(
     let at = env.at.as_ref();
     let args = &env.args;
     if method.starts_with("share.") {
-        return crate::share::rpc::dispatch(state, actor, method, args, bearer).await;
+        let token = crate::auth::session_token(state, headers).await;
+        return crate::share::rpc::dispatch(state, actor, method, args, env.grant.as_deref(), token.as_deref()).await;
     }
     if method.starts_with("mount.") {
         return crate::mount::dispatch(state, actor, method, args).await;
@@ -386,8 +389,12 @@ async fn dispatch(
         "create_collection" => state.op_create_collection(actor, args, &want),
         "open_collection" => state.op_open_collection(actor, args, &want),
         "collection_patch" => state.op_collection_patch(actor, args),
-        "grant" => state.op_grant(actor, args),
+        "grant" => {
+            crate::auth::require_system_page(state, actor, bearer).await?;
+            state.op_grant(actor, args).await
+        }
         "revoke" => state.op_revoke(actor, args),
+        "list_grants" => state.op_list_grants(actor),
         "get_acl" => state.op_get_acl(actor, at, args),
         "set_acl" => state.op_set_acl(actor, at, args),
         "list_acls" => state.op_list_acls(actor),
@@ -491,76 +498,15 @@ async fn op_batch(state: &SharedState, actor: &Actor, env: &Envelope) -> NfsResu
     Ok(json!({ "results": results, "completed": completed }))
 }
 
-// ---------- watch (SSE) ----------
+// ---------- watch ----------
 
-#[derive(serde::Deserialize)]
-struct WatchQuery {
-    session: Option<String>,
-    tokens: Option<String>,
-}
-
-async fn watch_handler(
-    State(state): State<SharedState>,
-    Query(q): Query<WatchQuery>,
-    headers: HeaderMap,
-) -> Response {
-    let actor = match authenticate(&state, &Credentials::from_headers(&headers)).await {
-        Ok(a) => a,
-        Err(e) => return envelope_error(&state, e),
-    };
-    if let Err(e) = crate::auth::require_file_actor(&actor) {
-        return envelope_error(&state, e);
+/// Watch is an optional capability this backend does not offer (nfs_server.md §6). The path is
+/// answered so that an older client learns to stop asking.
+async fn watch_handler(State(state): State<SharedState>, headers: HeaderMap) -> Response {
+    match authenticate(&state, &Credentials::from_headers(&headers)).await {
+        Ok(_) => envelope_error(&state, NfsError::new(ErrorCode::Unsupported, "this file service does not push changes; list again instead")),
+        Err(e) => envelope_error(&state, e),
     }
-    if let Err(e) = session_for(&state, q.session.as_deref(), &actor) {
-        return envelope_error(&state, e);
-    }
-    let tokens: Option<std::collections::HashSet<String>> = q.tokens.map(|t| {
-        t.split(',').filter(|s| !s.is_empty()).map(|s| s.to_string()).collect()
-    });
-    let rx = state.bus.subscribe();
-    let watch_key = state.watch_key;
-    let st = state.clone();
-    // Reconnects always start with resync; no event buffering (D11).
-    let first = stream::iter(vec![Ok::<SseEvent, std::convert::Infallible>(
-        SseEvent::default().event("resync").data(json!({"reason":"connect"}).to_string()),
-    )]);
-    let rest = stream::unfold((rx, tokens), move |(mut rx, tokens)| {
-        let st = st.clone();
-        let actor = actor.clone();
-        async move {
-        loop {
-            match rx.recv().await {
-                Ok(ev) => {
-                    if let (Some(filter), Some(container)) = (&tokens, &ev.container) {
-                        let token = crate::handle::watch_token(&watch_key, container);
-                        if !filter.contains(&token) {
-                            continue;
-                        }
-                    }
-                    if ev.event != "resync" && !st.event_visible(&actor, ev.key.as_ref(), &ev.data) {
-                        continue;
-                    }
-                    let sse = SseEvent::default()
-                        .id(ev.server_rev.to_string())
-                        .event(ev.event.clone())
-                        .data(ev.data.to_string());
-                    return Some((Ok(sse), (rx, tokens)));
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    // Buffer rolled over: the client must resync (lossy by contract).
-                    let sse = SseEvent::default()
-                        .event("resync")
-                        .data(json!({"reason":"lagged"}).to_string());
-                    return Some((Ok(sse), (rx, tokens)));
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
-            }
-        }
-        }
-    });
-    Sse::new(first.chain(rest))
-        .keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(15)))
-        .into_response()
 }
 
 // ---------- data plane read ----------
@@ -575,9 +521,10 @@ async fn read_handler(
         Ok(a) => a,
         Err(e) => return envelope_error(&state, e),
     };
-    if let Err(e) = crate::auth::require_file_actor(&actor) {
-        return envelope_error(&state, e);
-    }
+    let actor = match crate::auth::require_file_actor(&state, actor, q.get("grant").map(String::as_str), "read").await {
+        Ok(a) => a,
+        Err(e) => return envelope_error(&state, e),
+    };
     let host = node_id.starts_with("nh_") && state.handles.decode(&node_id).is_ok_and(|h| h.r == HOST_ROOT);
     let grant = if host {
         let exp = q.get("hx").and_then(|hx| state.handles.verify_read(&node_id, hx));
@@ -789,7 +736,7 @@ pub(crate) fn parse_range(header: Option<&str>, len: u64) -> Result<Option<(u64,
 /// Upload chunks must come from the principal whose session holds the lease.
 async fn upload_owner_check(state: &SharedState, fb: &str, headers: &HeaderMap) -> NfsResult<()> {
     let actor = authenticate(state, &Credentials::from_headers(headers)).await?;
-    crate::auth::require_file_actor(&actor)?;
+    let actor = crate::auth::require_file_actor(state, actor, None, "upload").await?;
     let owner = state.leases.session_of_upload(fb).and_then(|s| state.sessions.actor(&s));
     match owner {
         Some(owner) if owner == actor => Ok(()),

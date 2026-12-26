@@ -1,12 +1,15 @@
-use crate::KEventService;
+use crate::{BucketKeyHub, BucketKeyStream, KEventService, Refusal, StreamStep};
 use async_trait::async_trait;
-use buckyos_api::{Event, KEventDaemonRequest, KEventDaemonResponse, KEventError};
+use buckyos_api::{
+    BucketKeyChange, BucketKeysPublish, BucketKeysSubscribe, Event, KEventDaemonRequest,
+    KEventDaemonResponse, KEventError, MAX_BUCKET_KEYS,
+};
 use buckyos_http_server::{
     server_err, HttpServer, ServerError, ServerErrorCode, ServerResult, StreamInfo,
 };
 use bytes::Bytes;
 use futures::{stream, TryStreamExt};
-use http::header::{CACHE_CONTROL, CONTENT_TYPE};
+use http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE};
 use http::{Method, StatusCode, Version};
 use http_body_util::{combinators::BoxBody, BodyExt, Full, StreamBody};
 use hyper::body::Frame;
@@ -14,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::mpsc;
 
 const DEFAULT_HTTP_STREAM_KEEPALIVE_MS: u64 = 15_000;
@@ -48,12 +52,20 @@ enum KEventStreamFrame {
     Error {
         error: String,
     },
+    KeyChanged {
+        #[serde(flatten)]
+        change: BucketKeyChange,
+    },
+    End {
+        reason: &'static str,
+    },
 }
 
 #[derive(Clone)]
 pub struct KEventHttpServer {
     service: Arc<KEventService>,
     stream_seq: Arc<AtomicU64>,
+    bucket_keys: Option<BucketKeyHub>,
 }
 
 impl KEventHttpServer {
@@ -61,7 +73,13 @@ impl KEventHttpServer {
         Self {
             service,
             stream_seq: Arc::new(AtomicU64::new(0)),
+            bucket_keys: None,
         }
+    }
+
+    pub fn with_bucket_keys(mut self, hub: BucketKeyHub) -> Self {
+        self.bucket_keys = Some(hub);
+        self
     }
 
     pub fn service(&self) -> Arc<KEventService> {
@@ -73,10 +91,23 @@ impl KEventHttpServer {
         path: &str,
         body: &[u8],
     ) -> ServerResult<http::Response<BoxBody<Bytes, ServerError>>> {
+        self.handle_authorized_request(path, None, body).await
+    }
+
+    pub async fn handle_authorized_request(
+        &self,
+        path: &str,
+        token: Option<&str>,
+        body: &[u8],
+    ) -> ServerResult<http::Response<BoxBody<Bytes, ServerError>>> {
         match normalize_http_path(path) {
             Some(KEventHttpRoute::Native) => self.handle_native_http(body).await,
             Some(KEventHttpRoute::Stream) => self.handle_stream_http(body).await,
             Some(KEventHttpRoute::Publish) => self.handle_publish_http(body).await,
+            Some(KEventHttpRoute::BucketKeys) => self.handle_bucket_keys_http(token, body).await,
+            Some(KEventHttpRoute::BucketKeysPublish) => {
+                self.handle_bucket_keys_publish_http(token, body).await
+            }
             None => Self::build_http_json_response(
                 StatusCode::BAD_REQUEST,
                 json!({ "error": format!("Unsupported kevent path: {}", path) }),
@@ -221,6 +252,130 @@ impl KEventHttpServer {
         Self::build_stream_response(receiver)
     }
 
+    async fn handle_bucket_keys_publish_http(
+        &self,
+        token: Option<&str>,
+        body: &[u8],
+    ) -> ServerResult<http::Response<BoxBody<Bytes, ServerError>>> {
+        let (hub, token) = match self.bucket_keys_access(token) {
+            Ok(access) => access,
+            Err(refusal) => return Self::build_refusal(refusal),
+        };
+        let changes = match serde_json::from_slice::<BucketKeysPublish>(body) {
+            Ok(req) if (1..=MAX_BUCKET_KEYS).contains(&req.changes.len()) => req.changes,
+            Ok(_) => return Self::build_bad_request(format!("1 to {MAX_BUCKET_KEYS} changes")),
+            Err(error) => return Self::build_bad_request(error.to_string()),
+        };
+        match hub.publish(token, changes).await {
+            Ok(()) => Self::build_http_json_response(StatusCode::OK, json!({ "status": "ok" })),
+            Err(refusal) => Self::build_refusal(refusal),
+        }
+    }
+
+    async fn handle_bucket_keys_http(
+        &self,
+        token: Option<&str>,
+        body: &[u8],
+    ) -> ServerResult<http::Response<BoxBody<Bytes, ServerError>>> {
+        let (hub, token) = match self.bucket_keys_access(token) {
+            Ok(access) => access,
+            Err(refusal) => return Self::build_refusal(refusal),
+        };
+        let req = match serde_json::from_slice::<BucketKeysSubscribe>(body) {
+            Ok(req) if (1..=MAX_BUCKET_KEYS).contains(&req.keys.len()) => req,
+            Ok(_) => return Self::build_bad_request(format!("1 to {MAX_BUCKET_KEYS} keys")),
+            Err(error) => return Self::build_bad_request(error.to_string()),
+        };
+        let keepalive_ms = normalize_keepalive_ms(req.keepalive_ms);
+        let stream = match hub.subscribe(token, req.keys).await {
+            Ok(stream) => stream,
+            Err(refusal) => return Self::build_refusal(refusal),
+        };
+        let (sender, receiver) = mpsc::channel(32);
+        tokio::spawn(Self::run_bucket_key_stream(stream, keepalive_ms, sender));
+        Self::build_stream_response(receiver)
+    }
+
+    async fn run_bucket_key_stream(
+        mut stream: BucketKeyStream,
+        keepalive_ms: u64,
+        sender: mpsc::Sender<std::result::Result<Bytes, ServerError>>,
+    ) {
+        let ack = KEventStreamFrame::Ack {
+            connection_id: format!("bucket_keys_{}", stream.id()),
+            keepalive_ms,
+        };
+        if !Self::send_stream_frame(&sender, &ack).await {
+            return;
+        }
+        loop {
+            let step = tokio::select! {
+                step = stream.next(Duration::from_millis(keepalive_ms)) => step,
+                _ = sender.closed() => return,
+            };
+            let frames = match step {
+                StreamStep::Changes(changes) => changes
+                    .into_iter()
+                    .map(|change| KEventStreamFrame::KeyChanged { change })
+                    .collect(),
+                StreamStep::Idle => vec![KEventStreamFrame::Keepalive {
+                    at_ms: current_time_ms(),
+                }],
+                StreamStep::Ended(reason) => {
+                    Self::send_stream_frame(&sender, &KEventStreamFrame::End { reason }).await;
+                    return;
+                }
+            };
+            for frame in &frames {
+                if !Self::send_stream_frame(&sender, frame).await {
+                    return;
+                }
+            }
+        }
+    }
+
+    fn bucket_keys_access<'a>(
+        &self,
+        token: Option<&'a str>,
+    ) -> std::result::Result<(&BucketKeyHub, &'a str), Refusal> {
+        let hub = self
+            .bucket_keys
+            .as_ref()
+            .ok_or_else(|| Refusal::Unavailable("bucket keys are not served here".to_string()))?;
+        Ok((hub, token.ok_or(Refusal::Unauthenticated)?))
+    }
+
+    fn build_refusal(
+        refusal: Refusal,
+    ) -> ServerResult<http::Response<BoxBody<Bytes, ServerError>>> {
+        let (status, code, message) = match refusal {
+            Refusal::Unauthenticated => (
+                StatusCode::UNAUTHORIZED,
+                "unauthenticated",
+                "a valid login is required".to_string(),
+            ),
+            Refusal::Forbidden => (
+                StatusCode::FORBIDDEN,
+                "access_denied",
+                "only keys the signed-in app may read and follow in the user's own buckets"
+                    .to_string(),
+            ),
+            Refusal::Unavailable(reason) => {
+                (StatusCode::SERVICE_UNAVAILABLE, "unavailable", reason)
+            }
+        };
+        Self::build_http_json_response(status, json!({ "error": message, "code": code }))
+    }
+
+    fn build_bad_request(
+        message: String,
+    ) -> ServerResult<http::Response<BoxBody<Bytes, ServerError>>> {
+        Self::build_http_json_response(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": message, "code": "invalid_argument" }),
+        )
+    }
+
     fn boxed_http_body(bytes: Vec<u8>) -> BoxBody<Bytes, ServerError> {
         Full::new(Bytes::from(bytes))
             .map_err(|never: std::convert::Infallible| match never {})
@@ -337,6 +492,12 @@ impl HttpServer for KEventHttpServer {
         }
 
         let path = req.uri().path().to_string();
+        let token = req
+            .headers()
+            .get(AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .map(|value| value.trim().to_string());
         let collected = req.into_body().collect().await.map_err(|error| {
             server_err!(
                 ServerErrorCode::BadRequest,
@@ -345,7 +506,8 @@ impl HttpServer for KEventHttpServer {
             )
         })?;
         let body = collected.to_bytes();
-        self.handle_http_request(path.as_str(), body.as_ref()).await
+        self.handle_authorized_request(path.as_str(), token.as_deref(), body.as_ref())
+            .await
     }
 
     fn id(&self) -> String {
@@ -365,6 +527,8 @@ enum KEventHttpRoute {
     Native,
     Stream,
     Publish,
+    BucketKeys,
+    BucketKeysPublish,
 }
 
 fn normalize_http_path(path: &str) -> Option<KEventHttpRoute> {
@@ -377,6 +541,8 @@ fn normalize_http_path(path: &str) -> Option<KEventHttpRoute> {
         "/" | "/kapi/kevent" => Some(KEventHttpRoute::Native),
         "/stream" | "/kapi/kevent/stream" => Some(KEventHttpRoute::Stream),
         "/publish" | "/kapi/kevent/publish" => Some(KEventHttpRoute::Publish),
+        buckyos_api::KEVENT_BUCKET_KEYS_PATH => Some(KEventHttpRoute::BucketKeys),
+        buckyos_api::KEVENT_BUCKET_KEYS_PUBLISH_PATH => Some(KEventHttpRoute::BucketKeysPublish),
         _ => None,
     }
 }

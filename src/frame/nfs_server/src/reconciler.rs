@@ -12,15 +12,11 @@
 //!   path gone, ino ambiguous or missing              → stale (诚实, 不猜)
 //!
 //! Bypass changes to directory contents are detected by per-dir fingerprints
-//! and surface as container_changed events; mass changes collapse into a
-//! single resync (watch is lossy by contract, D11).
+//! and give the directory a new revision.
 
 use crate::error::NfsResult;
-use crate::fsutil::{join_root, lstat};
-use crate::handle::NativeHandle;
+use crate::revision::ContainerKey;
 use crate::state::{AppState, SharedState};
-use crate::watch::ContainerKey;
-use serde_json::json;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -41,11 +37,7 @@ pub struct ReconcileReport {
     pub rebound: usize,
     pub touched: usize,
     pub staled: usize,
-    pub resync: bool,
 }
-
-/// Dirs changed in one scan beyond this emit a single resync instead of events.
-const RESYNC_THRESHOLD: usize = 50;
 
 /// The background loop rescans a root only after this many times its last walk took.
 const SCAN_DUTY_DIVISOR: u32 = 10;
@@ -73,7 +65,7 @@ impl AppState {
         let mut report = ReconcileReport::default();
         let mut new_fps: HashMap<(String, String), u64> = HashMap::new();
         let mut scanned: HashSet<String> = HashSet::new();
-        let mut changed_dirs: Vec<(String, String, u64)> = Vec::new(); // root, rel, ino
+        let mut changed_dirs: Vec<(String, String)> = Vec::new(); // root, rel
 
         for export in &self.config.exports {
             let started = Instant::now();
@@ -86,7 +78,7 @@ impl AppState {
             if took >= Duration::from_secs(1) {
                 log::info!("reconcile: scanning '{}' took {:.1}s, next in {}s", export.id, took.as_secs_f64(), (took * SCAN_DUTY_DIVISOR).as_secs());
             }
-            let (entries, fps, dir_inos) = match result {
+            let (entries, fps) = match result {
                 Ok(r) => r,
                 Err(e) => {
                     log::warn!("reconcile: scanning '{}' failed: {}", export.id, e);
@@ -99,12 +91,12 @@ impl AppState {
             {
                 let st = self.scan_state.lock().unwrap();
                 let baselined = st.baselined.contains(&export.id);
-                for ((rel, fp), ino) in fps.iter().zip(dir_inos.iter()) {
+                for (rel, fp) in &fps {
                     let key = (export.id.clone(), rel.clone());
                     if baselined {
                         match st.fingerprints.get(&key) {
                             Some(old) if old == fp => {}
-                            _ => changed_dirs.push((export.id.clone(), rel.clone(), *ino)),
+                            _ => changed_dirs.push(key.clone()),
                         }
                     }
                     new_fps.insert(key, *fp);
@@ -113,35 +105,8 @@ impl AppState {
         }
 
         report.dirs_changed = changed_dirs.len();
-        if changed_dirs.len() > RESYNC_THRESHOLD {
-            report.resync = true;
-            self.bus.emit_resync("mass_bypass_change");
-            // Still bump revisions so cached listings are invalidated by CAS.
-            for (root, rel, _) in &changed_dirs {
-                self.revisions.bump(&ContainerKey::Dir { root: root.clone(), rel: rel.clone() });
-            }
-        } else {
-            for (root, rel, ino) in &changed_dirs {
-                let key = ContainerKey::Dir { root: root.clone(), rel: rel.clone() };
-                let revision = self.revisions.bump(&key);
-                let metadata = self.config.root(root).and_then(|r| lstat(&join_root(&r.path, rel)).ok());
-                let handle = NativeHandle {
-                    r: root.clone(),
-                    p: rel.clone(),
-                    i: *ino,
-                    d: metadata.as_ref().map(|m| m.id.dev).unwrap_or(0),
-                    b: metadata.and_then(|m| m.birth),
-                    k: "d".to_string(),
-                };
-                self.bus.emit_container_changed(
-                    &key,
-                    json!(crate::types::WireRef::live(self.handles.encode(&handle), 0)),
-                    "dir",
-                    &revision,
-                    "bypass_change",
-                    None,
-                );
-            }
+        for (root, rel) in changed_dirs {
+            self.revisions.bump(&ContainerKey::Dir { root, rel });
         }
 
         let mut st = self.scan_state.lock().unwrap();
@@ -238,15 +203,12 @@ impl AppState {
 #[allow(clippy::type_complexity)]
 fn scan_root(
     root: &std::path::Path,
-) -> NfsResult<(HashMap<String, ScannedEntry>, Vec<(String, u64)>, Vec<u64>)> {
+) -> NfsResult<(HashMap<String, ScannedEntry>, Vec<(String, u64)>)> {
     let mut entries: HashMap<String, ScannedEntry> = HashMap::new();
     let mut dir_hashers: HashMap<String, DefaultHasher> = HashMap::new();
-    let mut dir_inos: HashMap<String, u64> = HashMap::new();
     dir_hashers.insert(String::new(), DefaultHasher::new());
-    {
-        let root_meta = std::fs::symlink_metadata(root)?;
-        dir_inos.insert(String::new(), crate::fsutil::file_id(&root_meta).ino);
-    }
+    // A root that is gone is an error, not an empty tree.
+    std::fs::symlink_metadata(root)?;
 
     let walker = walkdir::WalkDir::new(root)
         .follow_links(false)
@@ -276,7 +238,6 @@ fn scan_root(
         }
         if meta.kind == "dir" {
             dir_hashers.insert(rel.clone(), DefaultHasher::new());
-            dir_inos.insert(rel.clone(), meta.id.ino);
         }
         entries.insert(
             rel,
@@ -294,8 +255,7 @@ fn scan_root(
         .map(|(rel, h)| (rel, h.finish()))
         .collect();
     fps.sort_by(|a, b| a.0.cmp(&b.0));
-    let inos: Vec<u64> = fps.iter().map(|(rel, _)| dir_inos.get(rel).copied().unwrap_or(0)).collect();
-    Ok((entries, fps, inos))
+    Ok((entries, fps))
 }
 
 /// Background loop driven by --scan-interval-secs.
@@ -312,9 +272,9 @@ pub async fn reconcile_loop(state: SharedState, interval_secs: u64) {
                     || report.renamed + report.rebound + report.touched + report.staled > 0
                 {
                     log::info!(
-                        "reconcile: dirs_changed={} renamed={} rebound={} touched={} staled={} resync={}",
+                        "reconcile: dirs_changed={} renamed={} rebound={} touched={} staled={}",
                         report.dirs_changed, report.renamed, report.rebound,
-                        report.touched, report.staled, report.resync
+                        report.touched, report.staled
                     );
                 }
             }

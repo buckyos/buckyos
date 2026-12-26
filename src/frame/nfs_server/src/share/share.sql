@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS share_operations(
   updated_at INTEGER NOT NULL,
   UNIQUE(owner_user_id, idempotency_key)
 );
+CREATE INDEX IF NOT EXISTS idx_share_ops_share ON share_operations(share_id);
 CREATE TABLE IF NOT EXISTS share_versions(
   obj_id TEXT PRIMARY KEY,
   obj_type TEXT NOT NULL,

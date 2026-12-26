@@ -286,10 +286,11 @@ p, admin, obj://config/system/default_device, read|write, allow
 # A user's own buckets, the app's own buckets, a service's own buckets; admin may
 # list/read/manage every bucket but not write or delete (D16). Agents and grants,
 # tokens and data-policy rules are decided by nfs-server after this layer.
-p, users, obj://bucket/user/{appid}/{users}/*, list|read|create|write|delete|manage, allow
-p, admin, obj://bucket/user/{appid}/{admin}/*, list|read|create|write|delete|manage, allow
+# `subscribe`: reminders that a key changed. Only the user's own buckets of the app they use.
+p, users, obj://bucket/user/{appid}/{users}/*, list|read|create|write|delete|manage|subscribe, allow
+p, admin, obj://bucket/user/{appid}/{admin}/*, list|read|create|write|delete|manage|subscribe, allow
 p, admin, obj://bucket/*, list|read|manage, allow
-p, app, obj://bucket/user/{app}/*, list|read|create|write|delete|manage, allow
+p, app, obj://bucket/user/{app}/*, list|read|create|write|delete|manage|subscribe, allow
 p, agent_read_only, obj://bucket/user/{agent_read_only}/*, list|read|create|write, allow
 p, frame, obj://bucket/user/{frame}/*, all, allow
 p, frame, obj://bucket/zone/{frame}/*, all, allow
@@ -474,6 +475,20 @@ mod tests {
     // otherwise a parallel test can swap the policy out from under us.
     lazy_static! {
         static ref TEST_LOCK: Mutex<()> = Mutex::new(());
+    }
+
+    #[tokio::test]
+    async fn bucket_keys_are_followed_by_their_user_in_the_owning_app() {
+        let _guard = TEST_LOCK.lock().await;
+        let config = build_current_rbac_config(Some(
+            "g, carol, admin\ng, alice, users\ng, bob, users\ng, app:photos, app\ng, app:editor, app",
+        ));
+        rbac::create_enforcer(&config.model, &config.policy).await.unwrap();
+        let key = "obj://bucket/user/photos/alice/library/heads/library";
+        assert!(rbac::enforce("alice", "app:photos", key, "subscribe", None).await);
+        for (user, app) in [("bob", "app:photos"), ("alice", "app:editor"), ("carol", "app:photos"), ("carol", "system:control-panel")] {
+            assert!(!rbac::enforce(user, app, key, "subscribe", None).await, "{user} {app}");
+        }
     }
 
     #[tokio::test]

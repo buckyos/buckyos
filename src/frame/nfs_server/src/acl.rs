@@ -74,8 +74,12 @@ pub enum Actor {
     Admin(Option<String>),
     User(String),
     /// An App or Agent session acting for `user` (D13): only `share.*`
-    /// accepts it, as that user's file actor; path ACLs never grant it.
+    /// accepts it, an Agent as that user's file actor, an App for paths only
+    /// with a folder grant; path ACLs never grant it.
     Delegated { user: String, app: String, admin: bool },
+    /// An App reading one folder with a grant (app_grant.rs): what `issuer` may read below
+    /// `root/rel`, never more. Without `read` the bytes stay closed.
+    Granted { cap_id: String, app: String, issuer: Box<Actor>, root: String, rel: String, read: bool },
     Anonymous,
 }
 
@@ -84,7 +88,7 @@ impl Actor {
         match self {
             Actor::Admin(u) => u.as_deref(),
             Actor::User(u) | Actor::Delegated { user: u, .. } => Some(u),
-            Actor::Anonymous => None,
+            Actor::Granted { .. } | Actor::Anonymous => None,
         }
     }
 
@@ -113,13 +117,14 @@ impl Actor {
         match self {
             Actor::Admin(Some(u)) | Actor::User(u) => format!("{}{}", USER_PREFIX, u),
             Actor::Delegated { user, app, .. } => format!("app:{}@{}", app, user),
+            Actor::Granted { cap_id, app, .. } => format!("{app} {cap_id}"),
             Actor::Admin(None) => "system".to_string(),
             Actor::Anonymous => PUBLIC.to_string(),
         }
     }
 
     fn matches(&self, principal: &str) -> bool {
-        if matches!(self, Actor::Delegated { .. }) {
+        if matches!(self, Actor::Delegated { .. } | Actor::Granted { .. }) {
             return false;
         }
         match principal {
@@ -233,6 +238,10 @@ impl AclTable {
         if matches!(actor, Actor::Delegated { .. }) {
             return Level::None;
         }
+        if let Actor::Granted { issuer, root: granted_root, rel: granted_rel, .. } = actor {
+            let inside = root == granted_root && (rel == granted_rel || is_under(rel, granted_rel));
+            return if inside { self.level(issuer, root, rel).min(Level::Read) } else { Level::None };
+        }
         if let (Some(owner), Some(me)) = (home_owner(root, rel), actor.user_id()) {
             if owner == me {
                 return Level::Manage;
@@ -255,7 +264,7 @@ impl AclTable {
         match actor {
             Actor::Admin(_) => Level::Read,
             Actor::User(_) => Level::Traverse,
-            Actor::Delegated { .. } => Level::None,
+            Actor::Delegated { .. } | Actor::Granted { .. } => Level::None,
             Actor::Anonymous => {
                 let map = self.map.read().unwrap();
                 if map.values().any(|r| r.grant_for(actor) >= Level::Read) {

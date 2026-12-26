@@ -139,6 +139,8 @@ pub struct ListFilter {
     pub source_path: Option<String>,
     pub obj_id: Option<String>,
     pub q: Option<String>,
+    /// Shares this App asked for, without the links made for its handoffs.
+    pub asked_by: Option<String>,
     pub include_hidden: bool,
     pub exclude_shelf: bool,
     pub offset: i64,
@@ -367,6 +369,9 @@ impl FileDb {
         if let Some(o) = &f.obj_id {
             push(&mut sql, " AND obj_id=?", o.clone().into());
         }
+        if let Some(app) = &f.asked_by {
+            push(&mut sql, " AND created_by_app=? AND (kind<>'link' OR related_share_id IS NULL)", app.clone().into());
+        }
         if let Some(q) = f.q.as_ref().filter(|q| !q.is_empty()) {
             let like = format!("%{}%", q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
             push(&mut sql, " AND (title LIKE ? ESCAPE '\\'", like.clone().into());
@@ -549,6 +554,33 @@ impl FileDb {
         Ok(true)
     }
 
+    /// Gives up waiting for a report; false when one came in meanwhile.
+    pub fn share_delivery_timeout(&self, audit: AuditEntry) -> NfsResult<bool> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let n = tx.execute(
+            "UPDATE share_deliveries SET delivery_state='unknown' WHERE share_id=?1 AND delivery_state='handed_off'",
+            params![audit.share_id],
+        )?;
+        if n > 0 {
+            insert_audit(&tx, &audit)?;
+        }
+        tx.commit()?;
+        Ok(n > 0)
+    }
+
+    /// Handoffs whose target never reported: past the deadline agreed when they began.
+    pub fn share_deliveries_overdue(&self, now_ms: i64) -> NfsResult<Vec<ShareRow>> {
+        let conn = self.lock();
+        let cols = SHARE_COLS.split(", ").map(|c| format!("s.{c}")).collect::<Vec<_>>().join(", ");
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {cols} FROM share_deliveries d JOIN shares s ON s.share_id=d.share_id JOIN share_operations o ON o.share_id=d.share_id
+             WHERE d.delivery_state='handed_off' AND json_extract(o.input_json, '$.handoff_deadline')<=?1"
+        ))?;
+        let rows = stmt.query_map(params![now_ms], share_row)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     // ---------- audit ----------
 
     pub fn share_audit_add(&self, a: AuditEntry) -> NfsResult<()> {
@@ -585,6 +617,13 @@ impl FileDb {
         let conn = self.lock();
         Ok(conn
             .query_row(&format!("SELECT {OP_COLS} FROM share_operations WHERE operation_id=?1"), params![operation_id], op_row)
+            .optional()?)
+    }
+
+    pub fn share_operation_of(&self, share_id: &str) -> NfsResult<Option<OperationRow>> {
+        let conn = self.lock();
+        Ok(conn
+            .query_row(&format!("SELECT {OP_COLS} FROM share_operations WHERE share_id=?1"), params![share_id], op_row)
             .optional()?)
     }
 

@@ -151,6 +151,63 @@ pub fn named_store(ctx: &mut Convert<'_>) -> Result<()> {
     write_json(&path, &config)
 }
 
+/// Clients may have seen changes made after the backup: every bucket goes on as a new instance, so
+/// that none of their checkpoints passes. An index without instances gets them from the migration.
+pub fn bucket_instances(ctx: &mut Convert<'_>) -> Result<()> {
+    let path = bucket_index(ctx.root)?;
+    if !path.exists() {
+        return Ok(());
+    }
+    let mut db = rusqlite::Connection::open(&path)?;
+    let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version == bucket_store::INDEX_SCHEMA_VERSION {
+        let tx = db.transaction()?;
+        bucket_store::restart_instances(&tx, bucket_store::now_ms())?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+fn bucket_index(root: &Path) -> Result<std::path::PathBuf> {
+    use buckyos_api::*;
+    let mut config = bucket_index_rdb_instance_config();
+    let system_config = root.join("local/system_config");
+    if system_config.exists() {
+        let key = format!("services/{NFS_SERVER_SERVICE_NAME}/spec");
+        if let Some(spec) = system_config::sled_provider::SledStore::open_existing(&system_config)?.snapshot()?.get(key.as_bytes()) {
+            for (id, declared) in parse_spec_rdb_instances(&key, std::str::from_utf8(spec)?)? {
+                if id == BUCKET_INDEX_RDB_INSTANCE_ID {
+                    config = declared;
+                }
+            }
+        }
+    }
+    let paths = offline_rdb_paths(root, NFS_SERVER_SERVICE_NAME, None, BUCKET_INDEX_RDB_INSTANCE_ID, &config)?;
+    Ok(paths.into_iter().next().context("the bucket index has no path")?.1)
+}
+
+/// The folders Apps may read, and links stopped, since the backup are unknown here. An App asks
+/// again; the links stay as the backup had them, since restoring a Zone means they work.
+pub fn app_grants(ctx: &mut Convert<'_>) -> Result<()> {
+    let path = ctx.root.join("data/.fsdb/filedb.sqlite");
+    if !path.exists() {
+        return Ok(());
+    }
+    let db = rusqlite::Connection::open(&path)?;
+    let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    if version >= 2 {
+        let ended = db.execute("UPDATE grants SET revoked=1 WHERE app_instance IS NOT NULL AND revoked=0", [])?;
+        if ended > 0 {
+            ctx.warnings.push(format!("{ended} folders have to be chosen again in the Apps that read them"));
+        }
+    }
+    let links: i64 = db.query_row("SELECT COUNT(*) FROM shares WHERE kind='link' AND status='active'", [], |r| r.get(0))?;
+    if links > 0 {
+        ctx.warnings.push(format!("{links} shared links are as they were at the time of the backup; stop again those stopped since"));
+    }
+    Ok(())
+}
+
 /// The OS account host-runtime Agents run as exists only on Linux, and only
 /// when this computer has the same account.
 pub fn host_account(ctx: &mut Convert<'_>) -> Result<()> {

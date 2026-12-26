@@ -59,7 +59,7 @@ fn rater_for_write(state: &SharedState, actor: &Actor, given: Option<&Value>) ->
         }
     };
     match (actor, own_rater(state, actor), given) {
-        (Actor::Delegated { .. } | Actor::Anonymous, _, _) => Err(crate::access::denied("rate", actor)),
+        (Actor::Delegated { .. } | Actor::Granted { .. } | Actor::Anonymous, _, _) => Err(crate::access::denied("rate", actor)),
         (_, Some(me), None) => Ok(me),
         (_, Some(me), Some(r)) if r == me => Ok(me),
         (Actor::Admin(None), _, Some(r)) => Ok(r),
@@ -173,7 +173,7 @@ async fn op_set(state: &SharedState, actor: &Actor, env: &Envelope, headers: &He
 }
 
 async fn op_get(state: &SharedState, actor: &Actor, env: &Envelope, headers: &HeaderMap) -> NfsResult<Value> {
-    if matches!(actor, Actor::Anonymous | Actor::Delegated { .. }) {
+    if matches!(actor, Actor::Anonymous | Actor::Delegated { .. } | Actor::Granted { .. }) {
         return Err(crate::access::denied("read", actor));
     }
     let list = |key: &str| -> NfsResult<Vec<Value>> {

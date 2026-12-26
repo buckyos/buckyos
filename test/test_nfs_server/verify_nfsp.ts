@@ -23,7 +23,6 @@ import {
   NfspError,
   liveRef,
   type WireRef,
-  type WatchEvent,
 } from '../../src/frame/desktop/src/api/nfsp_client.ts'
 
 const BASE = process.env.NFSP_BASE ?? 'http://127.0.0.1:3261'
@@ -76,9 +75,10 @@ await test('hello: version negotiation, features, limits, realms', async () => {
   const r = await c.hello()
   assertEq(r.version, 'nfsp/0', 'protocol version')
   assert(r.session.length > 0, 'session issued')
-  for (const f of ['view', 'collection', 'reference-binding', 'watch.sse', 'search.name'])
+  for (const f of ['view', 'collection', 'reference-binding', 'search.name'])
     assert(r.features.includes(f), `feature ${f} advertised`)
   assert(!r.features.includes('repr'), 'unimplemented repr not advertised')
+  assert(!r.features.includes('watch.sse'), 'no watch on this backend')
   assert(r.limits.max_batch > 0 && r.limits.max_list > 0, 'limits present')
   assertEq(r.realms[0], { id: 'dfs', writable: true }, 'dfs realm')
 })
@@ -102,7 +102,7 @@ await test('browse: resolve/list/stat, want groups, error paths', async () => {
   assertEq(home.entries.map((e) => e.name), ['a.txt', 'docs'], 'byte-ordered names')
   assertEq(home.entries[0].target.kind, 'file', 'a.txt is file')
   assertEq(home.entries[0].target.attrs!.size, 5, 'a.txt size')
-  assert(home.watch_token!.startsWith('w_'), 'watch token issued')
+  assertEq(home.watch_token, undefined, 'no watch token without watch')
 
   // stat by ref round-trips; access urls present.
   const info = await c.stat(home.entries[0].target.ref, { want: ['base', 'ident', 'access'] })
@@ -502,50 +502,19 @@ await test('search: name mode, cursor, scope', async () => {
   assertEq(scoped.hits.length, 1, 'scoped search')
 })
 
-await test('grant/revoke record lifecycle', async () => {
+await test('grants: only a signed-in user can let an App in', async () => {
+  // The standalone server knows no users; the lifecycle is covered by the Rust tests (tests/app_grant.rs).
   fs.mkdirSync(hp('public'))
-  const g = await c.grant('/home/public', { ops: ['read', 'list'], ttl: 3600 })
-  assert(g.token.length > 30, 'token issued')
-  assertEq(g.subtree, 'cyfs:///home/public', 'subtree canonicalized')
-  assert(g.expires_at! > Date.now() / 1000 - 60, 'expiry set')
-  await c.revoke(g.cap_id)
-  await expectErr('NOT_FOUND', () => c.revoke('cap_missing'), 404)
+  await expectErr('PERMISSION_DENIED', () => c.grant('/home/public', 'luz@alice', { ttl: 3600 }), 403)
 })
 
-await test('watch SSE: resync-first, token filtering, container_changed', async () => {
-  fs.mkdirSync(hp('observed'))
-  const listing = await c.list('/home/observed')
-  const token = listing.watch_token!
-  const homeRef = (await c.resolve('/home')).ref as WireRef
-  const obsRef = listing.container.ref as WireRef
-
-  const stream = c.watch({ tokens: [token] })
-  const next = async (): Promise<WatchEvent> => {
-    const race = await Promise.race([
-      stream.next(),
-      new Promise<never>((_, rej) => setTimeout(() => rej(new Error('watch timeout')), 5000)),
-    ])
-    assert(!race.done, 'stream stayed open')
-    return race.value
-  }
-
-  const first = await next()
-  assertEq(first.event, 'resync', 'first event is resync (D11)')
-  assertEq(first.data.reason, 'connect', 'connect reason')
-
-  await c.mkdir(obsRef, 'newdir')
-  const ev = await next()
-  assertEq(ev.event, 'container_changed', 'change event')
-  assertEq(ev.data.reason, 'entries_changed', 'reason')
-  assert((ev.data as any).revision, 'revision carried')
-
-  // Unwatched container changes must not leak through the token filter.
-  await c.mkdir(homeRef, 'elsewhere')
-  await c.mkdir(obsRef, 'marker')
-  const marker = await next()
-  assertEq(marker.event, 'container_changed', 'marker event')
-  assert(!JSON.stringify(marker.data).includes('elsewhere'), 'no leak from unwatched dir')
-  stream.close()
+await test('watch is refused, not opened', async () => {
+  assert(!c.canWatch, 'client knows from hello')
+  await expectErr('UNSUPPORTED', () => c.watch().next(), 501)
+  // An older client that asks anyway gets an answer instead of a stream.
+  const resp = await fetch(`${BASE}/nfs/v1/watch?session=${c.sessionId}`)
+  assertEq(resp.status, 400, 'refused')
+  assertEq(((await resp.json()) as any).error.code, 'UNSUPPORTED', 'code')
 })
 
 await test('reconciler: bypass rename/rebind/delete via debug reconcile', async () => {

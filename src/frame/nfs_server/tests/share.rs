@@ -42,6 +42,16 @@ fn user_token(user: &str) -> String {
     )
 }
 
+/// The user on a page of an app.
+fn on_page(user: &str, app: &str) -> String {
+    token_for(user, TokenPrincipalKind::User, AuthTarget::from_canonical_key(&format!("app:{app}@{user}")).unwrap())
+}
+
+/// The service of an app acting for the user.
+fn service_of(user: &str, app: &str) -> String {
+    token_for(user, TokenPrincipalKind::App, AuthTarget::from_canonical_key(&format!("app:{app}@{user}")).unwrap())
+}
+
 struct Server {
     base: String,
     data: PathBuf,
@@ -54,6 +64,8 @@ struct Client {
     http: reqwest::Client,
     token: Option<String>,
     session: String,
+    /// The folder grant an App names with its requests.
+    grant: Option<String>,
     seq: AtomicU64,
 }
 
@@ -114,6 +126,7 @@ impl Server {
             http: reqwest::Client::new(),
             token,
             session: String::new(),
+            grant: None,
             seq: AtomicU64::new(1),
         };
         let hello = c.post("hello", json!({"args": {"versions": ["nfsp/0"]}})).await;
@@ -143,6 +156,9 @@ impl Client {
 
     async fn call(&self, method: &str, args: Value) -> Value {
         let mut body = json!({"session": self.session, "args": args});
+        if let Some(g) = &self.grant {
+            body["grant"] = json!(g);
+        }
         if nfs_server::share::rpc::WRITE_METHODS.contains(&method) {
             body["seq"] = json!(self.seq.fetch_add(1, Ordering::SeqCst));
         }
@@ -159,6 +175,16 @@ impl Client {
         let v = self.call(method, args).await;
         assert_eq!(v["ok"], false, "{} should fail: {}", method, v);
         v["error"].clone()
+    }
+
+    /// Lets the App `app` read the folder `path`; `more` adds `ops` or `ttl`.
+    async fn grant(&self, path: &str, app: &str, more: Value) -> String {
+        let mut args = json!({"subtree": {"path": path}, "app_instance": app});
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let seq = self.seq.fetch_add(1, Ordering::SeqCst);
+        let v = self.post("grant", json!({"session": self.session, "seq": seq, "args": args})).await;
+        assert_eq!(v["ok"], true, "{v}");
+        v["result"]["cap_id"].as_str().unwrap().to_string()
     }
 
     async fn create(&self, path: &str, policy: Value) -> Value {
@@ -556,6 +582,10 @@ async fn folder_share_excludes_and_lists() {
     assert!(excluded.contains(&("link.txt".to_string(), "symlink".to_string())));
     assert_eq!(plan["estimate"]["item_count"], 2);
     assert_eq!(plan["estimate"]["total_size"], 7);
+    let listed: Vec<(&str, u64)> =
+        plan["estimate"]["files"].as_array().unwrap().iter().map(|f| (f["path"].as_str().unwrap(), f["size"].as_u64().unwrap())).collect();
+    assert_eq!((listed.len(), listed.iter().map(|(_, size)| size).sum::<u64>()), (2, 7), "{listed:?}");
+    assert!(listed.iter().any(|(path, _)| path.contains('/')), "{listed:?}");
 
     let op = alice.create("home/alice/docs", json!({"access": "holder"})).await;
     assert!(op["share"]["obj_id"].as_str().unwrap().starts_with("cydir:"));
@@ -715,29 +745,19 @@ async fn permissions_and_live_caps() {
     let anon = srv.client_with(None).await;
     assert_eq!(anon.err("share.list", json!({})).await["reason"], "unauthenticated");
 
-    // A live-subtree cap from the low-level `grant` never opens /s/* (design §3.5).
-    let seq = alice.seq.fetch_add(1, Ordering::SeqCst);
-    let mut seq_body = json!({"session": alice.session, "seq": seq, "args": {"subtree": {"path": "home/alice/docs"}}});
-    seq_body["args"]["ops"] = json!(["read", "list"]);
-    let granted = alice.post("grant", seq_body).await;
-    assert_eq!(granted["ok"], true, "{}", granted);
-    let live = granted["result"]["token"].as_str().unwrap();
-    assert_eq!(srv.get(&format!("/s/{live}")).send().await.unwrap().status(), 404);
-
-    // App sessions act for their user on share.* only (D13).
-    let app = srv
-        .client_with(Some(token_for(
-            "alice",
-            TokenPrincipalKind::App,
-            AuthTarget::from_canonical_key("app:jarvis@alice").unwrap(),
-        )))
+    // App sessions reach share.* only, and their user's files through a folder the user granted.
+    let mut app = srv
+        .client_with(Some(service_of("alice", "jarvis")))
         .await;
+    app.grant = Some(alice.grant("home/alice", "jarvis@alice", json!({})).await);
     let op = app.create("home/alice/report.txt", json!({"access": "holder"})).await;
     assert_eq!(op["share"]["created_by_app"], "app:jarvis@alice");
     let got = alice.ok("share.get", json!({"share_id": op["share_id"]})).await;
     assert_eq!(got["audit"][0]["actor_app_id"], "app:jarvis@alice");
     assert_eq!(got["audit"][0]["source"], "agent");
+    let own_grant = app.grant.take();
     let listing = app.call("list", json!({})).await;
+    app.grant = own_grant;
     assert_eq!(listing["ok"], false);
     assert_eq!(listing["error"]["reason"], "delegated_session");
     let read = app.err("share.plan", json!({"source": {"path": "home/bob/secret.txt"}})).await;
@@ -863,10 +883,11 @@ async fn app_handoffs() {
     let h = &op["handoff"];
     assert_eq!(h["mode"], "attachment");
     assert_eq!(h["kind"], "image");
-    assert_eq!(h["launch"]["appId"], "homestation");
-    let att = &h["launch"]["payload"]["compose"]["attachments"][0];
-    assert_eq!(att["object"], h["obj_id"]);
-    assert_eq!(att["status"], "uploaded");
+    // The target is launched with the share id alone and asks for the rest with it.
+    assert_eq!(h["launch"], json!({"appId": "homestation", "payload": {"shareId": h["share_id"]}}));
+    let opened = alice.ok("share.operation", json!({"share_id": h["share_id"]})).await;
+    assert_eq!(opened["handoff"], *h);
+    assert_eq!(h["open"], true);
     assert_eq!(op["share"]["kind"], "app_delivery");
     assert_eq!(op["share"]["delivery_state"], "handed_off");
     let store = srv.state.share.store(&srv.state.config).await.unwrap();
@@ -887,7 +908,12 @@ async fn app_handoffs() {
     let got = alice.ok("share.get", json!({"share_id": share_id})).await;
     assert_eq!(got["delivery_state"], "confirmed");
     assert_eq!(got["business_ref"]["entry"], "e1");
+    // The post holds its own copy; the handoff's hold ends with the report.
+    assert_eq!((&got["status"], &got["retention"]), (&json!("stopped"), &json!([])));
+    let opened = alice.ok("share.operation", json!({"share_id": share_id})).await;
+    assert_eq!((&opened["handoff"]["open"], &opened["handoff"]["obj_id"]), (&json!(false), &Value::Null));
     let bob = srv.client("bob").await;
+    assert_eq!(bob.err("share.operation", json!({"share_id": share_id})).await["code"], "NOT_FOUND");
     assert_eq!(bob.err("share.app.report", json!({"share_id": share_id, "delivery_state": "failed"})).await["code"], "NOT_FOUND");
 
     // A PDF does not fit HomeStation: a non-expiring holder link goes in the post (D14).
@@ -897,7 +923,6 @@ async fn app_handoffs() {
     let h = &op["handoff"];
     assert_eq!(h["mode"], "link");
     let url = h["url"].as_str().unwrap();
-    assert_eq!(h["launch"]["payload"]["compose"]["link"]["url"], url);
     let link = alice.ok("share.get", json!({"share_id": h["link_share_id"]})).await;
     assert_eq!(link["kind"], "link");
     assert!(link["expires_at"].is_null());
@@ -928,12 +953,13 @@ async fn app_handoffs() {
     let op = alice
         .ok("share.app.handoff", json!({"source": {"path": "home/alice/report.txt"}, "target_app": "messagehub", "idempotency_key": "m1"}))
         .await;
-    assert_eq!(op["handoff"]["launch"]["payload"]["share"]["objId"], op["handoff"]["obj_id"]);
+    assert_eq!(op["handoff"]["mode"], "attachment");
+    assert_eq!(op["handoff"]["launch"]["payload"], json!({"shareId": op["share_id"]}));
     let op = alice
         .ok("share.app.handoff", json!({"source": {"path": "home/alice/docs"}, "target_app": "messagehub", "idempotency_key": "m2"}))
         .await;
     assert_eq!(op["handoff"]["mode"], "link");
-    assert!(op["handoff"]["launch"]["payload"]["share"]["url"].is_string());
+    assert!(op["handoff"]["url"].is_string());
     assert_eq!(
         alice.err("share.app.handoff", json!({"source": {"path": "home/alice/report.txt"}, "target_app": "mail", "idempotency_key": "x"})).await["reason"],
         "target_unsupported"
@@ -1107,4 +1133,432 @@ async fn snapshots_are_retained_by_the_shares_bucket() {
     assert_eq!(run_gc(&srv.state).await.evicted_objects, 1);
     assert!(!mgr.is_object_exist(&oid).await.unwrap());
     assert_eq!(mgr.debug_dump_expand_state(&chunk).await.unwrap().eviction_class, 0);
+}
+
+/// Shares of what is an object already: a version in a bucket of the user, or an upload.
+mod objects {
+    use super::*;
+    use bucket_store::{Caller, PutRequest};
+    use ndn_lib::{ChunkHasher, DirObject, FileObject, NamedObject, ObjId};
+
+    const NOTES: &str = "user/notes/alice/library";
+    const DRAFTS: &str = "user/notes/alice/drafts";
+
+    static RBAC: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
+
+    async fn server() -> Server {
+        RBAC.get_or_init(|| async {
+            let groups = "g, owner, admin\ng, alice, users\ng, bob, users\ng, app:notes, app\ng, app:other, app\ng, system:control-panel, system\n";
+            let policy = overlap_rbac_policy(DEFAULT_RBAC_POLICY, groups);
+            rbac::create_enforcer(DEFAULT_RBAC_MODEL.trim(), policy.trim()).await.unwrap();
+        })
+        .await;
+        let srv = start_with(|config| {
+            config.bucket_specs = serde_json::from_value(json!({
+                "notes": {"buckets": {
+                    "library": {"kind": "data", "data_policy": "app_data"},
+                    "drafts": {"kind": "object", "data_policy": "app_data"}
+                }},
+                "other": {"buckets": {"library": {"kind": "data", "data_policy": "app_data"}}}
+            }))
+            .unwrap();
+        })
+        .await;
+        for id in [NOTES, DRAFTS, "user/notes/bob/library", "user/other/alice/library"] {
+            nfs_server::bucket::spec::ensure(&srv.state, &id.parse().unwrap()).await.unwrap();
+        }
+        srv
+    }
+
+    async fn file(srv: &Server, name: &str, bytes: &[u8]) -> FileObject {
+        let store = srv.state.share.store(&srv.state.config).await.unwrap();
+        let chunk = ChunkHasher::new(None).unwrap().calc_mix_chunk_id_from_bytes(bytes).unwrap();
+        store.put_chunk(&chunk, bytes).await.unwrap();
+        let file = FileObject::new(name.into(), bytes.len() as u64, chunk.to_string());
+        let (id, body) = file.gen_obj_id();
+        store.put_object(&id, &body).await.unwrap();
+        file
+    }
+
+    async fn store_dir(srv: &Server, dir: &DirObject) -> ObjId {
+        let store = srv.state.share.store(&srv.state.config).await.unwrap();
+        let (id, body) = dir.gen_obj_id().unwrap();
+        store.put_object(&id, &body).await.unwrap();
+        id
+    }
+
+    /// A page with two pictures in a folder of its own.
+    async fn page(srv: &Server, text: &[u8]) -> ObjId {
+        let mut pics = DirObject::new(Some("pictures".into()));
+        for (name, bytes) in [("one.png", b"\x89PNG one".as_slice()), ("two.png", b"\x89PNG two")] {
+            let (id, _) = file(srv, name, bytes).await.gen_obj_id();
+            pics.object_map.insert(name.into(), ndn_lib::SimpleMapItem::ObjId(id));
+        }
+        let pics = store_dir(srv, &pics).await;
+        let mut root = DirObject::new(Some("Trip".into()));
+        root.add_file("page.json".into(), serde_json::to_value(file(srv, "page.json", text).await).unwrap(), text.len() as u64).unwrap();
+        root.add_directory("pictures".into(), pics, 18).unwrap();
+        store_dir(srv, &root).await
+    }
+
+    async fn bind(srv: &Server, bucket: &str, key: &str, id: &ObjId) -> u64 {
+        let buckets = srv.state.buckets.store(&srv.state).await.unwrap();
+        let req = PutRequest { key: key.into(), obj_id: id.to_string(), ..Default::default() };
+        buckets.put(&bucket.parse().unwrap(), &Caller::system(), req).await.unwrap().version
+    }
+
+    fn link(source: Value) -> Value {
+        json!({"source": source, "policy": {"access": "holder"}, "idempotency_key": uuid::Uuid::new_v4().to_string()})
+    }
+
+    async fn body(url: &str) -> (u16, Vec<u8>) {
+        let r = reqwest::get(url).await.unwrap();
+        (r.status().as_u16(), r.bytes().await.unwrap().to_vec())
+    }
+
+    #[tokio::test]
+    async fn a_page_with_two_pictures_stays_what_was_shared() {
+        let srv = server().await;
+        let (first, second) = (page(&srv, b"{\"text\":\"first\"}").await, page(&srv, b"{\"text\":\"second\"}").await);
+        let version = bind(&srv, NOTES, "notes/trip", &first).await;
+        let source = json!({"bucket_id": NOTES, "key": "notes/trip", "version": version});
+        let notes = srv.client_with(Some(on_page("alice", "notes"))).await;
+        let plan = notes.ok("share.plan", json!({"source": source})).await;
+        assert_eq!(plan["source"], json!({"path": format!("object:{}", first.to_string()), "name": "Trip", "kind": "dir", "mime": null}));
+        assert_eq!((&plan["estimate"]["item_count"], &plan["requires_task"]), (&json!(3), &json!(false)));
+        assert_eq!(plan["estimate"]["files"].as_array().unwrap().len(), 3, "{plan}");
+        let op = notes.ok("share.create", link(source.clone())).await;
+        assert_eq!(op["share"]["obj_id"], json!(first.to_string()));
+        assert_eq!(op["share"]["created_by_app"], "app:notes@alice");
+        let url = op["url"].as_str().unwrap().to_string();
+
+        // A browser that knows nothing but the link reads the page and both pictures.
+        let shared = || async {
+            assert_eq!(body(&format!("{url}/d/page.json")).await, (200, b"{\"text\":\"first\"}".to_vec()));
+            assert_eq!(body(&format!("{url}/d/pictures/one.png")).await, (200, b"\x89PNG one".to_vec()));
+            assert_eq!(body(&format!("{url}/d/pictures/two.png")).await, (200, b"\x89PNG two".to_vec()));
+        };
+        shared().await;
+        // Nothing outside the shared root, by name or by id.
+        for path in ["d/other.json", "d/pictures/../../page.json", &format!("d/{}", second.to_string()), &format!("d/pictures/{}", first.to_string())] {
+            assert_eq!(body(&format!("{url}/{path}")).await.0, 404, "{path}");
+        }
+
+        // The key moves on, then goes away; the share holds its own root through a collection.
+        bind(&srv, NOTES, "notes/trip", &second).await;
+        assert_eq!(notes.err("share.create", link(source)).await["reason"], "source_changed");
+        let buckets = srv.state.buckets.store(&srv.state).await.unwrap();
+        buckets.delete(&NOTES.parse().unwrap(), &Caller::system(), "notes/trip", None, None).await.unwrap();
+        let store = srv.state.share.store(&srv.state.config).await.unwrap();
+        store.maintenance_round(true).await.unwrap();
+        nfs_server::share::reconcile_retention(&srv.state, 0).await.unwrap();
+        shared().await;
+
+        let share = notes.ok("share.get", json!({"share_id": op["share_id"]})).await;
+        notes.ok("share.stop", json!({"share_id": op["share_id"], "revision": share["revision"]})).await;
+        assert_eq!(body(&format!("{url}/d/page.json")).await.0, 404);
+    }
+
+    #[tokio::test]
+    async fn only_what_the_caller_holds_can_be_shared() {
+        let srv = server().await;
+        let root = page(&srv, b"{}").await;
+        let version = bind(&srv, NOTES, "a", &root).await;
+        let theirs = bind(&srv, "user/notes/bob/library", "a", &root).await;
+        let notes = srv.client_with(Some(on_page("alice", "notes"))).await;
+        let service = srv.client_with(Some(service_of("alice", "notes"))).await;
+        let other = srv.client_with(Some(on_page("alice", "other"))).await;
+        let system = srv.client("alice").await;
+        let bob = srv.client("bob").await;
+        let mine = json!({"bucket_id": NOTES, "key": "a", "version": version});
+        let object = json!({"obj_id": root.to_string()});
+        for (client, source) in [
+            (&notes, json!({"bucket_id": "user/notes/bob/library", "key": "a", "version": theirs})),
+            (&other, mine.clone()),
+            (&other, object.clone()),
+            (&bob, mine.clone()),
+        ] {
+            assert_eq!(client.err("share.plan", json!({"source": source})).await["reason"], "source_not_shareable", "{source}");
+        }
+        for client in [&notes, &service, &system] {
+            client.ok("share.plan", json!({"source": mine})).await;
+            client.ok("share.plan", json!({"source": object})).await;
+        }
+        // The system's dialog asks for the App that opened it, and only the system may name one.
+        system.ok("share.plan", json!({"source": mine, "source_app": "notes@alice"})).await;
+        let asked = system.err("share.plan", json!({"source": mine, "source_app": "other@alice"})).await;
+        assert_eq!(asked["reason"], "source_not_shareable");
+        let op = system.ok("share.create", { let mut a = link(mine.clone()); a["source_app"] = json!("notes@alice"); a }).await;
+        assert_eq!(op["share"]["created_by_app"], "app:notes@alice");
+
+        // A document of the App's own format has no reader for visitors: refused, not left out.
+        let store = srv.state.share.store(&srv.state.config).await.unwrap();
+        let (note, note_body) = ndn_lib::build_named_object_by_json("jobj", &json!({"schema": "note", "text": "hi"}));
+        store.put_object(&note, &note_body).await.unwrap();
+        let mut dir = DirObject::new(Some("mixed".into()));
+        dir.object_map.insert("note.jobj".into(), ndn_lib::SimpleMapItem::ObjId(note.clone()));
+        let mixed = store_dir(&srv, &dir).await;
+        for (bucket, id, path) in [(NOTES, &mixed, "note.jobj"), (DRAFTS, &note, "")] {
+            let version = bind(&srv, bucket, "note", id).await;
+            let refused = notes.err("share.create", link(json!({"bucket_id": bucket, "key": "note", "version": version}))).await;
+            assert_eq!((&refused["reason"], &refused["path"]), (&json!("unsupported_content"), &json!(path)), "{refused}");
+        }
+        assert_eq!(notes.err("share.plan", json!({"source": {"bucket_id": NOTES, "key": "a"}})).await["code"], "INVALID_ARGUMENT");
+    }
+
+    #[tokio::test]
+    async fn an_upload_is_shared_by_who_brought_it_in() {
+        let srv = server().await;
+        let token = on_page("alice", "notes");
+        let bytes = b"\x89PNG fresh";
+        let http = reqwest::Client::new();
+        let chunk = ChunkHasher::new(None).unwrap().calc_mix_chunk_id_from_bytes(bytes).unwrap();
+        let written = http
+            .put(format!("{}/ndm/proxy/v1/write/chunk/{}", srv.base, chunk.to_string()))
+            .header("NDM-Chunk-Size", bytes.len().to_string())
+            .header("Content-Type", "application/octet-stream")
+            .body(bytes.to_vec())
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert!(written.status().is_success());
+        let (id, body) = FileObject::new("fresh.png".into(), bytes.len() as u64, chunk.to_string()).gen_obj_id();
+        let manifest = json!({"objects": [{"obj_id": id.to_string(), "obj_data": body}], "roots": [id.to_string()]});
+        let done = http.post(format!("{}/ndm/v1/import/finalize", srv.base)).bearer_auth(&token).json(&manifest).send().await.unwrap();
+        assert!(done.status().is_success());
+        let source = json!({"obj_id": id.to_string()});
+        let notes = srv.client_with(Some(token)).await;
+        let system = srv.client("alice").await;
+        notes.ok("share.plan", json!({"source": source})).await;
+        system.ok("share.plan", json!({"source": source, "source_app": "notes@alice"})).await;
+        // Being able to read every object of the Zone does not make it one's own.
+        for (client, args) in [
+            (&system, json!({"source": source, "source_app": "other@alice"})),
+            (&srv.client_with(Some(on_page("alice", "other"))).await, json!({"source": source})),
+            (&srv.client("bob").await, json!({"source": source})),
+        ] {
+            assert_eq!(client.err("share.plan", args).await["reason"], "source_not_shareable");
+        }
+    }
+
+    async fn handoff(client: &Client, source: Value, key: &str) -> Value {
+        let args = json!({"source": source, "target_app": "homestation", "source_app": "notes@alice", "caption": "from the trip", "idempotency_key": key});
+        client.ok("share.app.handoff", args).await
+    }
+
+    #[tokio::test]
+    async fn the_asking_app_learns_nothing_past_the_handoff() {
+        let srv = server().await;
+        let picture = file(&srv, "one.png", b"\x89PNG one").await.gen_obj_id().0;
+        let root = page(&srv, b"{}").await;
+        let (picture_version, page_version) = (bind(&srv, NOTES, "p", &picture).await, bind(&srv, NOTES, "a", &root).await);
+        let system = srv.client("alice").await;
+        let notes = srv.client_with(Some(on_page("alice", "notes"))).await;
+        let service = srv.client_with(Some(service_of("alice", "notes"))).await;
+        let other = srv.client_with(Some(on_page("alice", "other"))).await;
+
+        let op = handoff(&system, json!({"bucket_id": NOTES, "key": "p", "version": picture_version}), "h1").await;
+        assert_eq!((&op["handoff"]["mode"], &op["handoff"]["caption"]), (&json!("attachment"), &json!("from the trip")));
+        let linked = handoff(&system, json!({"bucket_id": NOTES, "key": "a", "version": page_version}), "h2").await;
+        assert_eq!(linked["handoff"]["mode"], "link");
+
+        let seen = |client: &'static str, v: &Value| {
+            let text = v.to_string();
+            for word in ["from the trip", "confirmed", "delivery_state", "business_ref", "/s/", "audit", "stopped"] {
+                assert!(!text.contains(word), "{client} learns {word}: {text}");
+            }
+        };
+        let before = notes.ok("share.get", json!({"share_id": op["share_id"]})).await;
+        for id in [&op["share_id"], &linked["share_id"]] {
+            let report = json!({"share_id": id, "delivery_state": "confirmed", "business_ref": {"entry": "e1"}});
+            assert_eq!(notes.err("share.app.report", report.clone()).await["reason"], "not_target");
+            assert_eq!(other.err("share.app.report", report.clone()).await["code"], "NOT_FOUND");
+            system.ok("share.app.report", report).await;
+        }
+        assert_eq!(notes.ok("share.get", json!({"share_id": op["share_id"]})).await, before);
+        for (name, client) in [("page", &notes), ("service", &service)] {
+            for id in [&op, &linked] {
+                seen(name, &client.ok("share.get", json!({"share_id": id["share_id"]})).await);
+                seen(name, &client.ok("share.operation", json!({"operation_id": id["operation_id"]})).await);
+                seen(name, &client.ok("share.operation", json!({"share_id": id["share_id"]})).await);
+            }
+            let list = client.ok("share.list", json!({"include_hidden": true})).await;
+            assert_eq!(list["items"].as_array().unwrap().len(), 2);
+            seen(name, &list);
+            assert_eq!(client.err("share.get", json!({"share_id": linked["handoff"]["link_share_id"]})).await["code"], "NOT_FOUND");
+            let stop = client.err("share.stop", json!({"share_id": op["share_id"], "revision": 1})).await;
+            assert_eq!(stop["reason"], "handed_off");
+        }
+        assert_eq!(other.ok("share.list", json!({})).await["items"], json!([]));
+        // The user sees it all, and the link that was posted lives on.
+        let full = system.ok("share.get", json!({"share_id": linked["share_id"]})).await;
+        assert_eq!((&full["delivery_state"], &full["status"]), (&json!("confirmed"), &json!("stopped")));
+        assert_eq!(full["related"]["status"], "active");
+        assert_eq!(body(&format!("{}/d/page.json", linked["handoff"]["url"].as_str().unwrap())).await.0, 200);
+    }
+
+    #[tokio::test]
+    async fn a_handoff_without_a_report_ends_after_a_day() {
+        let srv = server().await;
+        let root = page(&srv, b"{}").await;
+        let version = bind(&srv, NOTES, "a", &root).await;
+        let system = srv.client("alice").await;
+        let op = handoff(&system, json!({"bucket_id": NOTES, "key": "a", "version": version}), "h1").await;
+        let deadline = op["handoff"]["deadline"].as_i64().unwrap();
+        let wait = deadline - bucket_store::now_ms();
+        assert!((86_390_000..=86_400_000).contains(&wait), "{wait}");
+        nfs_server::share::sweep_once(&srv.state).await;
+        assert_eq!(system.ok("share.get", json!({"share_id": op["share_id"]})).await["delivery_state"], "handed_off");
+
+        rusqlite::Connection::open(srv.state.config.db_path())
+            .unwrap()
+            .execute("UPDATE share_operations SET input_json=json_set(input_json, '$.handoff_deadline', ?1)", [bucket_store::now_ms()])
+            .unwrap();
+        // The outcome is unknown from that moment, before anything has swept.
+        let late = system.err("share.app.report", json!({"share_id": op["share_id"], "delivery_state": "confirmed"})).await;
+        assert_eq!(late["reason"], "handoff_expired");
+        assert_eq!(system.ok("share.get", json!({"share_id": op["share_id"]})).await["delivery_state"], "unknown");
+        assert_eq!(system.ok("share.operation", json!({"share_id": op["share_id"]})).await["handoff"]["open"], false);
+        nfs_server::share::sweep_once(&srv.state).await;
+        let ended = system.ok("share.get", json!({"share_id": op["share_id"]})).await;
+        assert_eq!((&ended["status"], &ended["status_reason"], &ended["retention"]), (&json!("stopped"), &json!("unknown"), &json!([])));
+        // The link may be in a post by now.
+        assert_eq!(ended["related"]["status"], "active");
+        assert_eq!(system.err("share.app.report", json!({"share_id": op["share_id"], "delivery_state": "confirmed"})).await["reason"], "handoff_expired");
+    }
+}
+
+/// An App's service has only its own session: it shares files by path from the folders its user
+/// granted it, and leaves everything else to the system's share dialog.
+mod granted_folders {
+    use super::*;
+
+    async fn service(srv: &Server, user: &str, app: &str, grant: Option<&String>) -> Client {
+        let mut c = srv.client_with(Some(service_of(user, app))).await;
+        c.grant = grant.cloned();
+        c
+    }
+
+    /// Every way to have a path read ends the same.
+    async fn refused(app: &Client, path: &str, why: &str) -> Value {
+        let source = json!({"path": path});
+        let key = || uuid::Uuid::new_v4().to_string();
+        let mut last = Value::Null;
+        for (method, args) in [
+            ("share.plan", json!({"source": source})),
+            ("share.plan", json!({"source": source, "intent": "app_handoff", "target": "homestation"})),
+            ("share.create", json!({"source": source, "policy": {"access": "holder"}, "idempotency_key": key()})),
+            ("share.app.handoff", json!({"source": source, "target_app": "homestation", "idempotency_key": key()})),
+        ] {
+            let e = app.err(method, args).await;
+            assert_eq!((&e["code"], &e["reason"]), (&json!("PERMISSION_DENIED"), &json!(why)), "{method} {path}: {e}");
+            last = e;
+        }
+        last
+    }
+
+    #[tokio::test]
+    async fn without_a_grant_no_path_is_read() {
+        let srv = start().await;
+        let alice = srv.client("alice").await;
+        let notes = service(&srv, "alice", "notes", None).await;
+        let there = refused(&notes, "home/alice/docs", "not_granted").await;
+        for path in ["home/alice/docs/a.txt", "home/alice/nothing.txt", "home/bob/secret.txt", "srv/library"] {
+            assert_eq!(refused(&notes, path, "not_granted").await, there, "{path}");
+        }
+        // Naming the App it stands for is for the system's pages.
+        let named = json!({"source": {"path": "home/alice/report.txt"}, "source_app": "notes@alice"});
+        assert_eq!(notes.err("share.plan", named.clone()).await["reason"], "system_page_required");
+        assert_eq!(alice.ok("share.list", json!({"include_hidden": true})).await["items"], json!([]));
+
+        // The user, on a page of the App and in the system's dialog opened by it.
+        let page = srv.client_with(Some(on_page("alice", "notes"))).await;
+        page.ok("share.plan", json!({"source": {"path": "home/alice/report.txt"}})).await;
+        let op = page.create("home/alice/report.txt", json!({"access": "holder"})).await;
+        assert_eq!(op["share"]["created_by_app"], "app:notes@alice");
+        alice.ok("share.plan", named.clone()).await;
+        let mut args = named;
+        args["policy"] = json!({"access": "holder"});
+        args["idempotency_key"] = json!("dialog");
+        assert_eq!(alice.ok("share.create", args).await["state"], "completed");
+    }
+
+    #[tokio::test]
+    async fn a_granted_folder_can_be_shared_from() {
+        let srv = start().await;
+        let (alice, bob) = (srv.client("alice").await, srv.client("bob").await);
+        std::fs::create_dir_all(srv.data.join("home/alice/docs-old")).unwrap();
+        let docs = alice.grant("home/alice/docs", "notes@alice", json!({})).await;
+        let notes = service(&srv, "alice", "notes", Some(&docs)).await;
+
+        let plan = notes.ok("share.plan", json!({"source": {"path": "home/alice/docs"}})).await;
+        assert_eq!(plan["estimate"]["files"].as_array().unwrap().len(), 2, "{plan}");
+        let op = notes.create("home/alice/docs/a.txt", json!({"access": "holder"})).await;
+        assert_eq!(op["share"]["created_by_app"], "app:notes@alice");
+        let seen = alice.ok("share.get", json!({"share_id": op["share_id"]})).await;
+        assert_eq!((&seen["owner_user_id"], &seen["source_path"]), (&json!("alice"), &json!("cyfs:///home/alice/docs/a.txt")));
+        assert_eq!(seen["audit"][0]["actor_app_id"], "app:notes@alice");
+        notes.create("home/alice/docs/sub", json!({"access": "holder"})).await;
+        let handoff = json!({"source": {"path": "home/alice/docs/a.txt"}, "target_app": "homestation", "idempotency_key": "h"});
+        assert_eq!(notes.ok("share.app.handoff", handoff).await["state"], "completed");
+
+        // Past the folder, whether something is there or not.
+        for path in ["home/alice/report.txt", "home/alice/nothing.txt", "home/alice", "home/alice/docs-old", "home/bob/secret.txt"] {
+            refused(&notes, path, "source_not_readable").await;
+        }
+        // A grant is good for the App it was given to, for reading, and as long as it lasts.
+        for (user, app) in [("alice", "other"), ("bob", "notes")] {
+            refused(&service(&srv, user, app, Some(&docs)).await, "home/alice/docs/a.txt", "not_granted").await;
+        }
+        let made_up = service(&srv, "alice", "notes", Some(&"cap_0".to_string())).await;
+        refused(&made_up, "home/alice/docs/a.txt", "not_granted").await;
+        let look = alice.grant("home/alice/docs/sub", "notes@alice", json!({"ops": ["list"]})).await;
+        refused(&service(&srv, "alice", "notes", Some(&look)).await, "home/alice/docs/sub/b.txt", "not_granted").await;
+        let brief = bob.grant("home/bob", "notes@bob", json!({"ttl": 1})).await;
+        tokio::time::sleep(std::time::Duration::from_millis(2100)).await;
+        refused(&service(&srv, "bob", "notes", Some(&brief)).await, "home/bob/secret.txt", "grant_expired").await;
+
+        // What was shared stays shared until the user stops it.
+        let seq = alice.seq.fetch_add(1, Ordering::SeqCst);
+        alice.post("revoke", json!({"session": alice.session, "seq": seq, "args": {"cap_id": docs}})).await;
+        refused(&notes, "home/alice/docs/a.txt", "grant_revoked").await;
+        let link = format!("/s/{}/d", token_of(op["url"].as_str().unwrap()));
+        assert_eq!(srv.get(&link).send().await.unwrap().text().await.unwrap(), "aaa");
+    }
+
+    #[tokio::test]
+    async fn a_resumed_share_checks_the_grant_again() {
+        let srv = start_with(|c| c.share.sync_threshold = 1).await;
+        let alice = srv.client("alice").await;
+        let docs = alice.grant("home/alice/docs", "notes@alice", json!({})).await;
+        let notes = service(&srv, "alice", "notes", Some(&docs)).await;
+        let args = json!({"source": {"path": "home/alice/docs/a.txt"}, "policy": {"access": "holder"}, "idempotency_key": "big"});
+        let op = notes.ok("share.create", args).await;
+        let ended = || async {
+            for _ in 0..200 {
+                let now = alice.ok("share.operation", json!({"operation_id": op["operation_id"]})).await;
+                if now["state"] != "running" {
+                    return now;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            panic!("still running");
+        };
+        assert_eq!(ended().await["state"], "completed");
+
+        // As after a restart in the middle, once with the grant and once without.
+        let interrupted = || {
+            let db = rusqlite::Connection::open(srv.state.config.db_path()).unwrap();
+            db.execute("UPDATE share_operations SET state='running', share_id=NULL, result_json=NULL", []).unwrap();
+            nfs_server::share::rpc::recover_operations(&srv.state);
+        };
+        interrupted();
+        assert_eq!(ended().await["state"], "completed");
+        let seq = alice.seq.fetch_add(1, Ordering::SeqCst);
+        alice.post("revoke", json!({"session": alice.session, "seq": seq, "args": {"cap_id": docs}})).await;
+        interrupted();
+        let failed = ended().await;
+        assert_eq!((&failed["state"], &failed["error"]["reason"]), (&json!("failed"), &json!("grant_revoked")), "{failed}");
+    }
 }

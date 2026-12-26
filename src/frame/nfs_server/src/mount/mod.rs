@@ -79,7 +79,7 @@ struct Retry {
 struct Health {
     online: bool,
     probing: bool,
-    /// The state the folder's watchers were last told.
+    /// The state the folder around it was last listed with.
     announced: Option<bool>,
 }
 
@@ -236,7 +236,7 @@ impl MountMgr {
         self.health.lock().unwrap().entry(id.to_string()).or_default().online = online;
     }
 
-    /// The mount's state when it differs from what its watchers were told last.
+    /// The mount's state when it differs from what it was at the last call.
     fn take_change(&self, id: &str) -> Option<bool> {
         let mut health = self.health.lock().unwrap();
         let entry = health.get_mut(id)?;
@@ -637,7 +637,7 @@ async fn op_add(state: &SharedState, actor: &Actor, args: &Value) -> NfsResult<V
     };
     state.mounts.set_online(&record.id, true);
     audit(actor, "add", format_args!("path=/{}/{} target={}", root, child_rel, record.target));
-    let revision = state.bump_dir(&parent, "entries_changed", Some(json!({"added": [name]})));
+    let revision = state.bump_dir(&parent);
     let node = state.resolve_native(root, &child_rel)?;
     Ok(json!({"mount": state.mount_json(&record), "ref": state.node_ref(&node), "revision": revision}))
 }
@@ -647,9 +647,9 @@ fn op_remove(state: &SharedState, actor: &Actor, args: &Value) -> NfsResult<Valu
     state.require_mount_write(actor, &record)?;
     state.mount_detach(&record, true)?;
     audit(actor, "remove", format_args!("path=/{}/{} target={}", record.root, record.path, record.target));
-    let (parent_rel, name) = crate::fsutil::rel_split(&record.path).unwrap_or_default();
+    let (parent_rel, _) = crate::fsutil::rel_split(&record.path).unwrap_or_default();
     let revision = match state.resolve_native(&record.root, &parent_rel) {
-        Ok(parent) => state.bump_dir(&parent, "entries_changed", Some(json!({"removed": [name]}))),
+        Ok(parent) => state.bump_dir(&parent),
         Err(_) => String::new(),
     };
     Ok(json!({"removed": record.id, "revision": revision}))
@@ -708,7 +708,7 @@ async fn op_reconnect(state: &SharedState, actor: &Actor, args: &Value) -> NfsRe
     connect(state, record.clone()).await.map_err(failure)?;
     let (parent_rel, _) = crate::fsutil::rel_split(&record.path).unwrap_or_default();
     if let Ok(parent) = state.resolve_native(&record.root, &parent_rel) {
-        state.bump_dir(&parent, "entries_changed", None);
+        state.bump_dir(&parent);
     }
     Ok(json!({"mount": state.mount_json(&record)}))
 }
@@ -859,12 +859,12 @@ pub async fn maintain(state: &SharedState) {
             }
         }
     }
-    // A share that came or went changes how its folder lists: the folder around it tells its watchers.
+    // A share that came or went changes how its folder lists: that folder gets a new revision.
     for record in state.mounts.all() {
         if state.mounts.take_change(&record.id).is_some() {
             let (parent_rel, _) = crate::fsutil::rel_split(&record.path).unwrap_or_default();
             if let Ok(parent) = state.resolve_native(&record.root, &parent_rel) {
-                state.bump_dir(&parent, "entries_changed", None);
+                state.bump_dir(&parent);
             }
         }
     }

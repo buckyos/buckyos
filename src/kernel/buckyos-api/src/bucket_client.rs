@@ -6,7 +6,7 @@ use crate::{RdbBackend, RdbInstanceConfig, RdbPartition};
 use ::kRPC::{kRPC, RPCErrors};
 pub use bucket_store::types::*;
 pub use bucket_store::{
-    AccessCheck, AccessToken, Action, Grant, GrantRequest, Grantee, GranteeKind, IssuedToken, PoolQuota, QuotaUpdate,
+    AccessCheck, AccessToken, Action, Grant, GrantRequest, Grantee, GranteeKind, IssuedToken, KeyChange, PoolQuota, QuotaUpdate,
     QuotaView, Reference, RestoreReport, SnapshotInfo, TokenRequest, UsageReport,
 };
 use ndn_lib::{NamedObject, ObjId};
@@ -17,8 +17,12 @@ use std::collections::HashMap;
 
 pub const BUCKET_INDEX_RDB_INSTANCE_ID: &str = "bucket-index";
 pub const BUCKET_DATA_PATH: &str = "/bucket/v1/";
-/// kevent id prefix of object events: `/bucket/<scope>/<appid>/<owner>/<name>`.
-pub const BUCKET_EVENT_PREFIX: &str = "/bucket/";
+/// KEvent's stream of changed keys, for sessions that may read them.
+pub const KEVENT_BUCKET_KEYS_PATH: &str = "/kapi/kevent/bucket_keys";
+/// Where nfs-server reports changed keys to the KEvent service of its node.
+pub const KEVENT_BUCKET_KEYS_PUBLISH_PATH: &str = "/kapi/kevent/bucket_keys/publish";
+/// Keys of one subscription, and changes of one report.
+pub const MAX_BUCKET_KEYS: usize = 100;
 
 /// `bucket-index` lives in nfs-server's `user_data` partition; bucket_store
 /// creates its tables, the instance is registered so the system can list and back it up.
@@ -46,8 +50,36 @@ pub fn validate_app_buckets(buckets: &HashMap<String, BucketDecl>, storage_quota
     issues
 }
 
-pub fn bucket_event_id(bucket_id: &BucketId) -> String {
-    format!("{BUCKET_EVENT_PREFIX}{bucket_id}")
+/// One key of one bucket, compared literally: `/` and `*` in a key mean nothing special.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct BucketKey {
+    pub bucket_id: BucketId,
+    pub key: String,
+}
+
+/// A reminder that `key` changed. Read the key to see what it is now.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BucketKeyChange {
+    #[serde(flatten)]
+    pub key: BucketKey,
+    pub change: KeyChange,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct BucketKeysPublish {
+    pub changes: Vec<BucketKeyChange>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct BucketKeysSubscribe {
+    pub keys: Vec<BucketKey>,
+    #[serde(default)]
+    pub keepalive_ms: Option<u64>,
+}
+
+/// kevent id of a bucket's quota warnings.
+pub fn bucket_quota_event_id(bucket_id: &BucketId) -> String {
+    format!("/bucket-quota/bucket/{bucket_id}")
 }
 
 /// What `bucket.release_app` did with one bucket of an uninstalled app instance.
@@ -71,6 +103,21 @@ pub struct AppRelease {
     pub appid: String,
     pub owner: String,
     pub buckets: Vec<ReleasedBucket>,
+}
+
+/// What this nfs-server can do with buckets (`bucket.capabilities`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BucketCapabilities {
+    /// `bucket.key_state` and `bucket.commit`.
+    pub strict_commit: bool,
+    /// False: other clients may still write without a checkpoint and so bring a deleted key back.
+    pub strict_commit_enforced: bool,
+    /// KEvent streams the changes of exact keys ([`KEVENT_BUCKET_KEYS_PATH`]).
+    pub key_events: bool,
+}
+
+impl BucketCapabilities {
+    pub const CURRENT: Self = Self { strict_commit: true, strict_commit_enforced: false, key_events: true };
 }
 
 /// kRPC client of the bucket service (nfs-server).
@@ -165,6 +212,27 @@ impl BucketClient {
 
     pub async fn batch(&self, bucket_id: &BucketId, ops: &[BatchOp]) -> Result<Vec<BatchResult>, RPCErrors> {
         self.call_as("bucket.batch", json!({"bucket_id": bucket_id, "ops": ops})).await
+    }
+
+    pub async fn capabilities(&self) -> Result<BucketCapabilities, RPCErrors> {
+        self.call_as("bucket.capabilities", json!({})).await
+    }
+
+    /// What is known about `key`, and the checkpoint a [`Self::commit`] of it needs.
+    pub async fn key_state(&self, bucket_id: &BucketId, key: &str) -> Result<KeyState, RPCErrors> {
+        self.call_as("bucket.key_state", json!({"bucket_id": bucket_id, "key": key})).await
+    }
+
+    /// Whether the session of this client may follow the changes of `keys`: the user's own
+    /// buckets of the app they are signed in to, with `subscribe` and `read` on every key.
+    pub async fn check_key_events(&self, keys: &[BucketKey]) -> Result<bool, RPCErrors> {
+        self.call_as("bucket.check_key_events", json!({"keys": keys})).await
+    }
+
+    /// Writes 1 to 100 keys only if each is still as its checkpoint says. When the
+    /// answer is lost, read the key states again; they do not tell whether this request succeeded.
+    pub async fn commit(&self, bucket_id: &BucketId, ops: &[CommitOp]) -> Result<CommitResult, RPCErrors> {
+        self.call_as("bucket.commit", json!({"bucket_id": bucket_id, "ops": ops})).await
     }
 
     /// Stores a local file in `store` (`runtime.get_named_store()` in a zone) and
@@ -447,7 +515,7 @@ mod tests {
             serde_json::from_value(json!({"d": {"kind": "data", "data_policy": "documents", "quota_mib": 1}})).unwrap();
         assert_eq!(validate_app_buckets(&bad, None).len(), 1);
         let id = BucketId::user("photos", "alice", "library").unwrap();
-        assert_eq!(bucket_event_id(&id), "/bucket/user/photos/alice/library");
+        assert_eq!(bucket_quota_event_id(&id), "/bucket-quota/bucket/user/photos/alice/library");
         let url = bucket_obj_url(&id, "2026/a.png");
         assert_eq!(url, "obj://bucket/user/photos/alice/library/2026/a.png");
         assert_eq!(parse_bucket_obj_url(&url), Some((id, "2026/a.png".to_string())));

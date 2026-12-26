@@ -2169,6 +2169,25 @@ impl VerifyHubApiHandler for VerifyHubServer {
         }
     }
 
+    async fn handle_session_active(&self, session_token: &str) -> Result<bool> {
+        let token: RPCSessionToken =
+            serde_json::from_value(verify_verify_hub_jwt(session_token, None).await?)
+                .map_err(|error| RPCErrors::InvalidToken(error.to_string()))?;
+        let claims = validate_verify_hub_token_claims(&token, TokenUse::Session)?;
+        let key = family_key(
+            token.sub.as_deref().unwrap_or_default(),
+            &claims.target,
+            get_token_session_id(&token)?,
+        );
+        let Some(family) = self.families().get(&key).await? else {
+            return Ok(false);
+        };
+        Ok(matches!(
+            self.recheck_family(&family).await?,
+            FamilyRecheck::Allowed(_)
+        ))
+    }
+
     async fn handle_login_by_exclusive_invite(
         &self,
         caller_token: Option<&str>,

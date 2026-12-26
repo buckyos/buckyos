@@ -53,6 +53,9 @@ pub struct Envelope {
     pub seq: Option<u64>,
     #[serde(default)]
     pub at: Option<Locator>,
+    /// The `cap_id` of the folder an App reads (app_grant.rs).
+    #[serde(default)]
+    pub grant: Option<String>,
     #[serde(default)]
     pub want: Option<Vec<String>>,
     #[serde(default)]
@@ -175,12 +178,12 @@ pub const SERVER_FEATURES: &[&str] = &[
     "view",
     "collection",
     "reference-binding",
-    "watch.sse",
     "search.name",
     "acl",
     "share",
     crate::mount::FEATURE,
     crate::rating::FEATURE,
+    crate::app_grant::FEATURE,
 ];
 
 pub const PROTOCOL_VERSION: &str = "nfsp/0";

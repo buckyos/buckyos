@@ -10,11 +10,11 @@ use crate::bucket::projection::{self, Projection};
 use crate::error::*;
 use crate::filedb::{Anchor, BindingRow, CollectionRow, Entity, ViewGroupRow, ViewRow};
 use crate::fsutil::*;
-use crate::handle::{native_entry_ref, watch_token, Cursor, NativeHandle, ROOT_NODE_ID};
+use crate::handle::{native_entry_ref, Cursor, NativeHandle, ROOT_NODE_ID};
 use crate::recent;
 use crate::state::AppState;
 use crate::types::{Capabilities, Locator, WantMask, WireRef};
-use crate::watch::ContainerKey;
+use crate::revision::ContainerKey;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -830,7 +830,6 @@ impl AppState {
             return Err(self.not_a_container(node, format!("{} nodes cannot be listed", node.kind())));
         }
         let limit = args.limit.unwrap_or(200).clamp(1, self.config.max_list);
-        let container_key = node.container_key().unwrap();
 
         let (default_order, mut rows, conflicts) = match node {
             Node::Root => ("name", self.root_entries(actor, want)?, Vec::new()),
@@ -945,7 +944,6 @@ impl AppState {
             "entries": entries,
             "truncated": truncated,
             "conflicts": conflicts,
-            "watch_token": watch_token(&self.watch_key, &container_key.canonical()),
         });
         if let Some(c) = next_cursor {
             out["next_cursor"] = json!(c);
@@ -1060,7 +1058,7 @@ impl AppState {
                 }),
             });
         }
-        if root == HOME_ROOT && !rel.is_empty() && !rel.contains('/') && dir_level >= Level::Read {
+        if root == HOME_ROOT && !rel.is_empty() && !rel.contains('/') && dir_level >= Level::Read && !matches!(actor, Actor::Granted { .. }) {
             for section in self.projection_sections(&rel) {
                 if natives.contains_key(section.dir()) {
                     continue;

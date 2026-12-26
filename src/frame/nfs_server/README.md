@@ -24,7 +24,8 @@ KernelService 身份 login(含心跳),读取 `services/nfs-server/settings`
 - 每个请求验证调用者的 Verify Hub session token（Bearer 或 SSO cookie），再按路径 ACL 授权；
   Zone owner 全权限，用户管理自己的 `home/<user_id>`，其余靠 ACL 记录授予，匿名只到 `public`。
   详见下文“鉴权与权限”及产品文档 §11。
-- App/Agent token 仅能访问 `share.*`，不能直接访问文件平面。服务模式下，绑定 Agent 的 runtime App
+- App/Agent token 能访问 `share.*`。App 要读文件平面，或在后台按路径分享，须在请求里带用户给它签发的目录授权（`grant`，产品文档 §11.4）；
+  Agent 不能直接访问文件平面。服务模式下，绑定 Agent 的 runtime App
   和独立 AgentDID 调用还检查 `AgentSpec.permission_mode`；`read_only` 拒绝
   `share.create/update/stop/hide/app.handoff/app.report`，返回 `PERMISSION_DENIED` 与
   `reason: agent_read_only`。读取分享、普通 App 和真实用户会话继续遵循原有授权。
@@ -79,21 +80,21 @@ cargo test -p nfs_server        # 单元与集成测试，不需要外部服务
 | 集合 | `create_collection` / `open_collection` / `collection_patch` + 通用 `list` | ✅ add_ref/remove_entry/move_entries/create_group/rename_group;成员只存 Ref,`canonical_path` 读取时批量补全 |
 | 搜索 | `search` | ✅ name mode;响应结构完整(`match_source`/`explain`/`sources[]`);先序遍历 + 路径游标 |
 | 权限 | `get_acl` / `set_acl` / `list_acls` | ✅ 路径 ACL(实现扩展);继承/关闭继承、内置 owner 规则、owner 可列出全部记录 |
-| 分享(活子树) | `grant` / `revoke` | ⚠️ 需 `manage`;签发/撤销/落库完整,**数据面不凭活子树 cap 放行** |
+| 应用读目录 | `grant` / `revoke` / `list_grants`(实现扩展,`hello` 广告 `grant.app`) | ✅ 用户让自己的一个应用限时读一个目录,只有 `list`、`read`;应用用自己的会话加授权编号访问;详见产品文档 §11.4 |
 | 分享(快照) | `share.*`(实现扩展) | ✅ 快照进 named store,分享有效期间绑定在 zone 桶 `zone/nfs-server/_/shares`(key = share_id,停止/到期即解绑);`/s/{token}` 访客页/下载/密码/到期;审计、访问统计、Public 投影、MessageHub/HomeStation 交接;详见产品文档 §12 |
 | 派生 | `repr` / `get_repr`(实现扩展) | ✅ Preview Pipeline:ffmpeg/ffprobe(媒体)、LibreOffice `soffice`(文档→PDF、旧表格→xlsx)、ImageMagick(RAW 等图片)、poppler(PDF 缩略图)、pandoc(EPUB / ipynb / Markdown→HTML)五组,每组有则用、没有就 `unsupported`;产物进 zone 桶 `zone/nfs-server/_/preview-cache`;见下文「预览管线」 |
-| 通知 | `watch`（SSE） | 当前仍实现 `container_changed`、`meta_changed`、`resync` 和 `watch_token` 过滤。OS FS 后端按计划关闭，见下文 |
+| 通知 | `GET /nfs/v1/watch` | 不提供。`hello` 不声明 `watch.sse`，`list` 不返回 `watch_token`，直接请求得到 `UNSUPPORTED`，见下文 |
 | 数据面 | `GET /nfs/v1/read/{node_id}` | ✅ Range/ETag(弱)/If-None-Match/Content-Disposition;**不发 immutable**(link 语义,§4.2) |
 | 压缩包 | `resolve`/`stat`/`list`/`read`/`repr`/`copy_submit` 进入 ZIP / 7z / tar(含 .tar.gz 等)/ 单个压缩文件 + `archive.unlock` / `archive.forget`(实现扩展) | ✅ 只读;见下文「压缩包浏览」 |
 
 | 挂载 | `mount.list` / `mount.add` / `mount.remove` / `mount.reconnect` / `mount.discover` / `mount.browse`(实现扩展) | ✅ Zone 里的文件夹链接到 `smb://` 共享或本设备的 `file://` 目录:系统符号链接 + 系统 SMB 客户端(Linux 内核 CIFS 已在真机验证;macOS、Windows 未验证);局域网扫描、列共享;见 `product/bucky_file/nfs_server.md` §15 |
 
-当前代码在 `hello` 中声明的能力包括 `view` `collection` `reference-binding` `watch.sse` `search.name` `acl` `share` `mount` `rating`,
+当前代码在 `hello` 中声明的能力包括 `view` `collection` `reference-binding` `search.name` `acl` `grant.app` `share` `mount` `rating`,
 找到任一组转换器时再加 `repr`;并返回 `identity {user_id, role}`、`repr`(转换器能力,见「预览管线」)与
 `archive`(能打开的压缩包格式,见「压缩包浏览」)。
 不广告(未实现):`frozen-subtree` `search.semantic` `get_tree` `publish_dir`。
 
-**已定，待实施。** [Watch 迁移方案](../../../product/bucky_file/nfs_server.md#6-watch-通知面)保留 NFSP 的可选通知能力，OS FS 后端关闭对外 Watch。先让客户端在 `hello.features` 缺少 `watch.sse` 时不连接、不重试，再停止返回 `watch_token` 和提供事件流。Reconciler 继续维护锚点。完整 CYFS 后端以已发布的目录树快照支持[内容库快速建立与同步](../../../design/nfs_server/nfs-bucket-design.md#83-luz-相册怎样快速建库和同步)。
+**Watch。** 它是 NFSP 的可选能力，OS FS 后端不提供（[契约](../../../product/bucky_file/nfs_server.md#6-watch-通知面)）。客户端靠重新列目录发现变化。Reconciler 照常维护锚点，并给内容变过的目录换新的 `revision`。完整 CYFS 后端以已发布的目录树快照支持[内容库快速建立与同步](../../../design/nfs_server/nfs-bucket-design.md#83-luz-相册怎样快速建库和同步)。
 
 ## filedb(§3.2 最小持久集)
 
@@ -114,7 +115,7 @@ v1 用**扫描循环 + 访问时校验**替代平台 watcher(inotify/USN/FSEvent
 - 访问时:同路径新原生 ID → 覆盖保存启发式重绑;路径消失 → stale。
 - 扫描时:ino 唯一命中新路径 → rename 跟随(目录 move 级联改写子孙锚点);
   同路径新 ino → 重绑;歧义(硬链接)或消失 → **stale,不猜**。
-- 当前实现比较目录指纹，发现变化时发送 `container_changed`，单轮超过 50 个目录时合并为 `resync`。这部分对外通知随 OS FS 的 Watch 一起关闭。
+- 比较目录指纹，内容变过的目录得到新的 `revision`。
 
 ## 降级契约(照 §4.2,须写进客户端文档)
 
@@ -122,7 +123,7 @@ v1 用**扫描循环 + 访问时校验**替代平台 watcher(inotify/USN/FSEvent
 - 重放窗口(`seq`)在内存,重启后按协议走 `SEQ_OUT_OF_WINDOW`/重新 resolve。
 - 租约对协议客户端是真互斥;对服务器本机进程是**劝告性**——旁路编辑在 commit 时显式
   `TARGET_MISMATCH{reason:"bypass_modified"}`,绝不静默覆盖。
-- 当前 Watch 为有损提示，重连或积压时发 `resync`，不补发。没有 Watch 时，刷新和重建会话后主动回读。
+- 没有变化推送。客户端在打开、回到前台、手动刷新和重建会话后主动回读。
 - `NEED_PULL` 服务端会产生于 `commit_file{hash}` 未命中本地内容时(客户端须上传)。
 - symlink:v1 在解析/列举中作为独立 `kind:symlink` 节点返回(不跟随),数据面读取时跟随。
   这是对 D2(默认跟随)的显式偏离,换取 handle 语义精确,阶段二随 fs_meta 统一。
@@ -155,7 +156,7 @@ v1 用**扫描循环 + 访问时校验**替代平台 watcher(inotify/USN/FSEvent
 
 ## 后续接入(不在 v1)
 
-1. 活子树 cap 校验(grant 数据面放行)与 App/Agent 主体的文件平面访问。按请求鉴权、路径 ACL 与快照分享已完成。
+1. Agent 主体的文件平面访问。按请求鉴权、路径 ACL、快照分享和应用读目录已完成。
 2. NamedStore link 模式(`add_chunk_by_link_to_local_file` / qcid 阶梯)替换 `content_index`。
 3. `view_patch`、`get_tree`、`publish_dir`/Frozen、referral 设备视图;`repr` 的 CAD、邮件文件等管线。
 4. NativeTree trait 冻结(M7):第二个实现(fs_meta)落地时从 `namespace.rs` 提取。
@@ -240,10 +241,10 @@ loopback 监听且显式开启 `--debug-api`。测试仍执行 JWT 签名及标�
   owner 与 `home/<user>` 主人为内置 `manage`;记录 `{inherit, entries[{principal, level}]}` 向下继承,
   principal 为 `user:<id>` / `zone_users` / `public`(只读)。记录随 move 迁移、随 delete 删除。
 - `access.rs`:协议边界检查(路径 locator 先判权限再 lstat;非 owner 不经过符号链接目录,读文件链接按
-  真实路径授权)、引用目标交集、watch 事件过滤、ACL 方法。新建/移入路径前清理孤儿记录;复制每次运行重验。
+  真实路径授权)、引用目标交集、ACL 方法。新建/移入路径前清理孤儿记录;复制每次运行重验。
 - 服务模式首次启动写入 `srv/library`(zone_users 可写)、`srv/publish`(公开只读)两条默认记录。
 - 回归:`cargo test -p nfs_server --test acl`(测试密钥签发 token,覆盖可见性、继承、公开、cookie、
-  会话绑定、probe/dedup 侧信道、collection、copy、watch、符号链接、单文件写、孤儿记录)。Desktop 真实后端用例见
+  会话绑定、probe/dedup 侧信道、collection、copy、符号链接、单文件写、孤儿记录)。Desktop 真实后端用例见
   `tests/e2e/pages/filebrowser.permissions.nfsp.spec.ts`(`FB_ACL_E2E=1`,文件头有命令)。
 
 ## NDM 网关

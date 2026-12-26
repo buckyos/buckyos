@@ -1,5 +1,5 @@
 //! Write operations (NFSP §5.3/§5.5): mkdir, move, delete, bind_ref, unlink,
-//! open_write / commit_file, probe, meta, grant/revoke.
+//! open_write / commit_file, probe, meta.
 //!
 //! All container structure writes take an optional opaque `expected_revision`
 //! (CAS). File content writes go through the lease manager. Bypass writers
@@ -14,7 +14,7 @@ use crate::handle::native_entry_ref;
 use crate::namespace::{canonical_path, current_zone_cyfs_path, Node};
 use crate::state::AppState;
 use crate::types::{Locator, WireRef};
-use crate::watch::ContainerKey;
+use crate::revision::ContainerKey;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -101,25 +101,9 @@ impl AppState {
         Ok(())
     }
 
-    /// Bumps a dir's revision and emits container_changed. Returns the revision.
-    pub(crate) fn bump_dir(&self, node: &Node, reason: &str, hint: Option<Value>) -> String {
-        let key = match node.container_key() {
-            Some(k) => k,
-            None => return String::new(),
-        };
-        let revision = self.revisions.bump(&key);
-        if is_host(node) {
-            return revision;
-        }
-        self.bus.emit_container_changed(
-            &key,
-            json!(self.node_ref(node)),
-            "dir",
-            &revision,
-            reason,
-            hint,
-        );
-        revision
+    /// Bumps a dir's revision and returns it.
+    pub(crate) fn bump_dir(&self, node: &Node) -> String {
+        node.container_key().map(|key| self.revisions.bump(&key)).unwrap_or_default()
     }
 
     /// Saving over an existing file needs `write` on that file (a per-file
@@ -143,6 +127,12 @@ impl AppState {
         if root == HOST_ROOT {
             return Ok(());
         }
+        self.path_gone(root, rel)
+    }
+
+    /// What was said about a path goes with what was there: its access records and app grants.
+    fn path_gone(&self, root: &str, rel: &str) -> NfsResult<()> {
+        self.db.app_grants_revoke_under(&canonical_path(root, rel))?;
         self.acls.delete_subtree(&self.db, root, rel)
     }
 
@@ -202,7 +192,7 @@ impl AppState {
         let revision = if existed {
             self.revisions.current(&parent.container_key().unwrap())
         } else {
-            self.bump_dir(&parent, "entries_changed", Some(json!({"added":[name]})))
+            self.bump_dir(&parent)
         };
         if root == HOST_ROOT && !existed {
             host_audit(actor, "mkdir", format_args!("path=/{}", child_rel));
@@ -276,7 +266,7 @@ impl AppState {
                             host_audit(actor, "mkdir", format_args!("path=/{}", next));
                         }
                         let parent = self.resolve_native(&root_id, &cur)?;
-                        self.bump_dir(&parent, "entries_changed", Some(json!({"added":[seg]})));
+                        self.bump_dir(&parent);
                     }
                 }
                 cur = next;
@@ -364,14 +354,15 @@ impl AppState {
             self.db.content_index_move_prefix(&from_root, &src_rel, &to_root, &dst_rel)?;
             self.db.content_hash_move_prefix(&format!("{from_root}/{src_rel}"), &format!("{to_root}/{dst_rel}"))?;
             self.acls.move_prefix(&self.db, &from_root, &src_rel, &to_root, &dst_rel)?;
+            self.db.app_grants_move(&canonical_path(&from_root, &src_rel), &canonical_path(&to_root, &dst_rel))?;
             self.mounts.move_prefix(&self.db, &from_root, &src_rel, &to_root, &dst_rel)?;
         }
         let from_revision =
-            self.bump_dir(&from_parent, "entries_changed", Some(json!({"removed":[from_name]})));
+            self.bump_dir(&from_parent);
         let to_revision = if from_parent.container_key() == to_parent.container_key() {
             from_revision.clone()
         } else {
-            self.bump_dir(&to_parent, "entries_changed", Some(json!({"added":[to_name]})))
+            self.bump_dir(&to_parent)
         };
         Ok(json!({"from_revision": from_revision, "to_revision": to_revision}))
     }
@@ -394,9 +385,9 @@ impl AppState {
         if let Some(record) = self.mounts.get(&root, &target_rel).filter(|_| root != HOST_ROOT) {
             self.mount_detach(&record, true)?;
             self.db.anchors_delete_subtree(&root, &target_rel)?;
-            self.acls.delete_subtree(&self.db, &root, &target_rel)?;
+            self.path_gone(&root, &target_rel)?;
             log::info!("mount-audit user={} op=remove path=/{}/{} target={}", actor.label(), root, target_rel, record.target);
-            let revision = self.bump_dir(&parent, "entries_changed", Some(json!({"removed":[name]})));
+            let revision = self.bump_dir(&parent);
             return Ok(json!({ "revision": revision, "unmounted": record.id }));
         }
         let meta = match std::fs::symlink_metadata(&target) {
@@ -440,11 +431,11 @@ impl AppState {
         } else {
             // Destroyed natives: anchors marked deleted, inbound references go stale.
             self.db.anchors_delete_subtree(&root, &target_rel)?;
-            self.acls.delete_subtree(&self.db, &root, &target_rel)?;
+            self.path_gone(&root, &target_rel)?;
             self.mounts_deleted_under(&root, &target_rel)?;
         }
         let revision =
-            self.bump_dir(&parent, "entries_changed", Some(json!({"removed":[name]})));
+            self.bump_dir(&parent);
         Ok(json!({ "revision": revision }))
     }
 
@@ -488,7 +479,7 @@ impl AppState {
         // Re-resolve the parent so the bump sees its anchored identity.
         let parent = self.resolve_native(&root, &rel)?;
         let revision =
-            self.bump_dir(&parent, "entries_changed", Some(json!({"added":[name]})));
+            self.bump_dir(&parent);
         Ok(json!({"entry_ref": format!("be_{}", entry_id), "revision": revision}))
     }
 
@@ -524,22 +515,7 @@ impl AppState {
         self.check_dir_cas(&parent_key, args["expected_revision"].as_str())?;
         // Unlink removes only the entry, never the target (NFSP §3.1.1).
         self.db.binding_delete(id)?;
-        let revision = self.revisions.bump(&parent_key);
-        if parent_anchor.state == "ok" {
-            if let Ok(parent) = self
-                .resolve_dfs_path(&format!("{}/{}", parent_anchor.root_id, parent_anchor.path))
-            {
-                self.bus.emit_container_changed(
-                    &parent_key,
-                    json!(self.node_ref(&parent)),
-                    "dir",
-                    &revision,
-                    "entries_changed",
-                    Some(json!({"removed":[b.name]})),
-                );
-            }
-        }
-        Ok(json!({ "revision": revision }))
+        Ok(json!({ "revision": self.revisions.bump(&parent_key) }))
     }
 
     // ---------- open_write / commit_file ----------
@@ -755,7 +731,7 @@ impl AppState {
             self.leases.release(&root, &target_rel, &h.lease_id);
         }
         let revision =
-            self.bump_dir(&parent, "entries_changed", Some(json!({"added":[name]})));
+            self.bump_dir(&parent);
         let node = self.resolve_native(&root, &target_rel)?;
         let mut result = json!({
             "ref": self.node_ref(&node),
@@ -869,7 +845,7 @@ impl AppState {
             }
             let final_meta = lstat(&target)?;
             let revision = if existed { self.revisions.current(&parent.container_key().unwrap()) }
-                else { self.bump_dir(&parent, "entries_changed", Some(json!({"added":[name]}))) };
+                else { self.bump_dir(&parent) };
             if root == HOST_ROOT && !existed {
                 host_audit(actor, "write", format_args!("path=/{} dir_object={}", target_rel, obj_id));
             }
@@ -997,11 +973,7 @@ impl AppState {
             self.db.meta_set(&anchor, "user", key, &r["value"], &source, visibility)?;
             count += 1;
         }
-        self.bus.emit(
-            "meta_changed",
-            None,
-            json!({"anchor": anchor, "ns": ["user"]}),
-        );
+        self.revisions.advance();
         Ok(json!({ "updated": count }))
     }
 
@@ -1022,79 +994,6 @@ impl AppState {
             Node::Native { root, rel, .. } => self.resolve_native(root, rel),
             n => Ok(n.clone()),
         }
-    }
-
-    // ---------- grant / revoke ----------
-
-    pub fn op_grant(&self, actor: &Actor, args: &Value) -> NfsResult<Value> {
-        let subtree = if let Some(s) = args.get("subtree").filter(|v| !v.is_null()) {
-            let loc: Locator = serde_json::from_value(s.clone())
-                .map_err(|_| invalid("bad subtree locator"))?;
-            match self.resolve_for(actor, &loc, Level::Manage, "manage")? {
-                Node::Native { root, .. } if root == HOST_ROOT => return Err(host_unsupported("A capability")),
-                Node::Native { root, rel, .. } => canonical_path(&root, &rel),
-                Node::Root => "cyfs:///".to_string(),
-                Node::View(v) => format!("view://{}", v.view_id),
-                Node::Collection(c) => format!("collection://{}", c.collection_id),
-                _ => return Err(invalid("unsupported grant subtree")),
-            }
-        } else if args.get("ref").map(|v| !v.is_null()).unwrap_or(false) {
-            let r: WireRef =
-                serde_json::from_value(args["ref"].clone()).map_err(|_| invalid("bad ref"))?;
-            match self.resolve_ref_for(actor, &r, Level::Manage, "manage")? {
-                Node::Native { root, .. } if root == HOST_ROOT => return Err(host_unsupported("A capability")),
-                Node::Native { root, rel, .. } => canonical_path(&root, &rel),
-                Node::View(v) => format!("view://{}", v.view_id),
-                Node::Collection(c) => format!("collection://{}", c.collection_id),
-                _ => return Err(invalid("unsupported grant subtree")),
-            }
-        } else {
-            return Err(invalid("grant requires subtree or ref"));
-        };
-        let ops: Vec<String> = args["ops"]
-            .as_array()
-            .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
-            .unwrap_or_else(|| vec!["read".to_string(), "list".to_string()]);
-        let expires_at = args["ttl"].as_i64().map(|ttl| unix_now() + ttl);
-        let audience = args["audience"].as_str();
-        let max_uses = args["max_uses"].as_i64();
-        let cap_id = format!("cap_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-        let token_bytes: [u8; 32] = rand::random();
-        let token = {
-            use base64::Engine;
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(token_bytes)
-        };
-        let token_hash = hex::encode(Sha256::digest(token.as_bytes()));
-        self.db
-            .grant_create(&cap_id, &token_hash, &subtree, &ops, audience, expires_at, max_uses)?;
-        let mut out = json!({"cap_id": cap_id, "token": token, "subtree": subtree, "ops": ops});
-        if let Some(e) = expires_at {
-            out["expires_at"] = json!(e);
-        }
-        Ok(out)
-    }
-
-    pub fn op_revoke(&self, actor: &Actor, args: &Value) -> NfsResult<Value> {
-        let cap_id =
-            args["cap_id"].as_str().ok_or_else(|| invalid("revoke requires cap_id"))?;
-        let subtree = self
-            .db
-            .grant_subtree(cap_id)?
-            .ok_or_else(|| not_found(format!("cap '{}' not found", cap_id)))?;
-        let managed = match current_zone_cyfs_path(&subtree)? {
-            Some(path) => self.path_level(actor, &path)? >= Level::Manage,
-            None => self
-                .resolve_locator(&Locator { uri: Some(subtree), ..Default::default() })
-                .map(|n| self.node_level(actor, &n) >= Level::Manage)
-                .unwrap_or(actor.is_admin()),
-        };
-        if !managed {
-            return Err(denied("manage", actor));
-        }
-        if !self.db.grant_revoke(cap_id)? {
-            return Err(not_found(format!("cap '{}' not found", cap_id)));
-        }
-        Ok(json!({ "revoked": cap_id }))
     }
 }
 

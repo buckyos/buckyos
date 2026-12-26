@@ -9,7 +9,7 @@ use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use bucket_store::*;
-use buckyos_api::bucket_client::{AppRelease, ReleaseAction, ReleasedBucket};
+use buckyos_api::bucket_client::{AppRelease, BucketCapabilities, ReleaseAction, ReleasedBucket};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -97,6 +97,7 @@ fn require_admin(admin: bool) -> BucketResult<()> {
 /// rest are deleted. The caller has already withdrawn the declarations, so the spec
 /// sync that follows does not bring them back.
 async fn release_app(state: &SharedState, store: &BucketStore, appid: &str, owner: &str, keep_app_data: bool) -> BucketResult<AppRelease> {
+    state.end_app_grants(&format!("{appid}@{owner}")).map_err(|e| BucketError::Internal(e.message))?;
     let mut buckets = Vec::new();
     for b in store.list_buckets(Some(owner), Some(appid), None)? {
         let keep = b.data_policy.user_owned() || (keep_app_data && b.data_policy == DataPolicy::AppData);
@@ -191,6 +192,16 @@ pub async fn dispatch(state: &SharedState, session: &Session, method: &str, p: &
         "bucket.batch" => {
             let id = bucket_arg(state, p).await?;
             to_value(store.batch(&id, c, arg(p, "ops")?).await?)
+        }
+        "bucket.capabilities" => to_value(BucketCapabilities::CURRENT),
+        "bucket.check_key_events" => to_value(super::key_events::check(state, session, &arg::<Vec<buckyos_api::BucketKey>>(p, "keys")?).await?),
+        "bucket.key_state" => {
+            let id = bucket_arg(state, p).await?;
+            to_value(store.key_state(&id, c, &arg::<String>(p, "key")?).await?)
+        }
+        "bucket.commit" => {
+            let id = bucket_arg(state, p).await?;
+            to_value(store.commit(&id, c, arg(p, "ops")?).await?)
         }
         "bucket.set_metadata" => {
             let id = bucket_arg(state, p).await?;

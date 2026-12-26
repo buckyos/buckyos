@@ -192,7 +192,6 @@ async fn hello_negotiation_and_browse() {
     assert_eq!(entries[0]["target"]["attrs"]["size"], 5);
     assert_eq!(entries[1]["name"], "docs");
     assert_eq!(entries[1]["target"]["kind"], "dir");
-    assert!(home["watch_token"].as_str().unwrap().starts_with("w_"));
 
     // stat by ref round-trips.
     let file_ref = entries[0]["target"]["ref"].clone();
@@ -1039,32 +1038,13 @@ async fn search_name_mode() {
     assert_eq!(r3["hits"].as_array().unwrap().len(), 1);
 }
 
-#[tokio::test]
-async fn grants_record_and_revoke() {
-    let s = start_server().await;
-    std::fs::create_dir(s.home.join("public")).unwrap();
-    let g = s
-        .ok_write(
-            "grant",
-            json!({"args": {"subtree": {"realm": "dfs", "path": "/home/public"},
-                            "ops": ["read", "list"], "ttl": 3600}}),
-        )
-        .await;
-    let cap_id = g["cap_id"].as_str().unwrap().to_string();
-    assert!(g["token"].as_str().unwrap().len() > 30);
-    assert_eq!(g["subtree"], "cyfs:///home/public");
-    assert!(g["expires_at"].as_i64().unwrap() > 0);
-    s.ok_write("revoke", json!({"args": {"cap_id": cap_id}})).await;
-    let (_, v) = s.expect_err("revoke", json!({"args": {"cap_id": "cap_missing"}}), "NOT_FOUND").await;
-    assert_eq!(v["error"]["code"], "NOT_FOUND");
-}
-
 // ---------- M3: reconciler ----------
 
 #[tokio::test]
 async fn reconciler_follows_bypass_changes() {
     let s = start_server().await;
     std::fs::create_dir(s.home.join("watched")).unwrap();
+    std::fs::create_dir(s.home.join("untouched")).unwrap();
     s.upload("/home/watched", "tracked.txt", b"original").await;
     s.ok_write(
         "set_meta",
@@ -1095,11 +1075,18 @@ async fn reconciler_follows_bypass_changes() {
         }
     };
     reconcile(&s.client, s.base.clone()).await;
+    let revision = |path: &'static str| {
+        let s = &s;
+        async move { s.ok("list", json!({"at": {"path": path}})).await["container"]["revision"].clone() }
+    };
+    let before = (revision("/home/watched").await, revision("/home/untouched").await);
 
-    // 1) Bypass rename: anchor path follows, LiveRef keeps resolving.
+    // 1) Bypass rename: anchor path follows, LiveRef keeps resolving, the directory gets a new revision.
     std::fs::rename(s.home.join("watched/tracked.txt"), s.home.join("watched/moved.txt")).unwrap();
     let rep = reconcile(&s.client, s.base.clone()).await;
     assert_eq!(rep["renamed"], 1, "report: {}", rep);
+    assert_ne!(revision("/home/watched").await, before.0);
+    assert_eq!(revision("/home/untouched").await, before.1);
     let after = s
         .ok("stat", json!({"at": {"ref": {"type": "live", "node_id": stable_id, "gen": 1}}, "want": ["base"]}))
         .await;
@@ -1154,74 +1141,29 @@ async fn stale_handle_after_bypass_replace() {
     assert_eq!(again["kind"], "file");
 }
 
-// ---------- watch (SSE) ----------
+// ---------- watch ----------
 
+/// This backend does not offer watch: nothing advertises it, and an older client that asks is told
+/// so instead of being given a stream.
 #[tokio::test]
-async fn watch_resync_and_container_changed() {
-    use tokio::io::AsyncWriteExt;
+async fn watch_is_not_offered() {
     let s = start_server().await;
-    std::fs::create_dir(s.home.join("observed")).unwrap();
-    let listing = s.ok("list", json!({"at": {"realm": "dfs", "path": "/home/observed"}})).await;
-    let token = listing["watch_token"].as_str().unwrap().to_string();
+    let hello = s.ok("hello", json!({"args": {"versions": ["nfsp/0"], "features": ["watch.sse"]}})).await;
+    assert!(!hello["features"].as_array().unwrap().iter().any(|f| f == "watch.sse"), "{}", hello["features"]);
+    assert!(s.ok("list", json!({"at": {"path": "/home"}})).await.get("watch_token").is_none());
 
-    // Raw SSE client (avoids extra dev-deps).
-    let mut conn = tokio::net::TcpStream::connect(s.addr).await.unwrap();
-    let req = format!(
-        "GET /nfs/v1/watch?session={}&tokens={} HTTP/1.1\r\nHost: t\r\nAccept: text/event-stream\r\n\r\n",
-        s.session, token
-    );
-    conn.write_all(req.as_bytes()).await.unwrap();
-
-    async fn read_until(conn: &mut tokio::net::TcpStream, needle: &str) -> String {
-        use tokio::io::AsyncReadExt;
-        let mut buf = Vec::new();
-        let mut chunk = [0u8; 4096];
-        loop {
-            let n = tokio::time::timeout(
-                std::time::Duration::from_secs(5),
-                conn.read(&mut chunk),
-            )
+    for query in [format!("session={}&tokens=w_0", s.session), format!("session={}", s.session), "session=gone".into()] {
+        let resp = s
+            .client
+            .get(format!("{}/nfs/v1/watch?{}", s.base, query))
+            .header("Accept", "text/event-stream")
+            .send()
             .await
-            .expect("SSE read timed out")
             .unwrap();
-            assert!(n > 0, "SSE closed early");
-            buf.extend_from_slice(&chunk[..n]);
-            let text = String::from_utf8_lossy(&buf).into_owned();
-            if text.contains(needle) {
-                return text;
-            }
-        }
+        assert_eq!(resp.status().as_u16(), 400);
+        let v: Value = resp.json().await.unwrap();
+        assert_eq!(v["error"]["code"], "UNSUPPORTED", "{}", v);
     }
-
-    // First event is always resync (D11 reconnect semantics).
-    let text = read_until(&mut conn, "event: resync").await;
-    assert!(text.contains("text/event-stream"));
-
-    // A write into the watched dir produces container_changed with revision.
-    s.ok_write(
-        "mkdir",
-        json!({"at": {"ref": s.path_ref("/home/observed").await}, "args": {"name": "newdir"}}),
-    )
-    .await;
-    let text = read_until(&mut conn, "event: container_changed").await;
-    assert!(text.contains("entries_changed"));
-    assert!(text.contains("revision"));
-
-    // A write to an UNWATCHED dir must not arrive: emit one, then a watched
-    // marker event, and assert ordering shows no unwatched payload.
-    s.ok_write("mkdir", json!({"at": {"ref": s.path_ref("/home").await}, "args": {"name": "elsewhere"}}))
-        .await;
-    s.ok_write(
-        "mkdir",
-        json!({"at": {"ref": s.path_ref("/home/observed").await}, "args": {"name": "marker"}}),
-    )
-    .await;
-    let text = read_until(&mut conn, "marker").await;
-    assert!(
-        !text.contains("elsewhere"),
-        "unwatched container leaked into filtered stream: {}",
-        text
-    );
 }
 
 // ---------- session lifecycle ----------

@@ -362,50 +362,6 @@ fn hex_sha256(data: &[u8]) -> String {
 }
 
 #[tokio::test]
-async fn watch_events_respect_acls() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let s = start().await;
-    let alice = s.client(Some("alice")).await;
-    let bob = s.client(Some("bob")).await;
-    let addr = s.base.trim_start_matches("http://").to_string();
-
-    // Unauthenticated or foreign watchers are refused outright.
-    let resp = reqwest::Client::new()
-        .get(format!("{}/nfs/v1/watch?session={}", s.base, alice.session))
-        .bearer_auth(token("bob"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status().as_u16(), 403);
-
-    let mut conn = tokio::net::TcpStream::connect(&addr).await.unwrap();
-    let req = format!(
-        "GET /nfs/v1/watch?session={} HTTP/1.1\r\nHost: t\r\nAccept: text/event-stream\r\nAuthorization: Bearer {}\r\n\r\n",
-        alice.session,
-        token("alice")
-    );
-    conn.write_all(req.as_bytes()).await.unwrap();
-    let mut seen = String::new();
-    let mut read_until = async |needle: &str| {
-        let mut chunk = [0u8; 4096];
-        while !seen.contains(needle) {
-            let n = tokio::time::timeout(std::time::Duration::from_secs(5), conn.read(&mut chunk))
-                .await
-                .expect("SSE read timed out")
-                .unwrap();
-            assert!(n > 0, "SSE closed early");
-            seen.push_str(&String::from_utf8_lossy(&chunk[..n]));
-        }
-        seen.clone()
-    };
-    read_until("event: resync").await;
-    bob.ok_write("mkdir", json!({"at": {"path": "/home/bob"}, "args": {"name": "bob-hidden"}})).await;
-    alice.ok_write("mkdir", json!({"at": {"path": "/home/alice"}, "args": {"name": "alice-marker"}})).await;
-    let text = read_until("alice-marker").await;
-    assert!(!text.contains("bob-hidden"), "leaked: {}", text);
-}
-
-#[tokio::test]
 async fn copy_cannot_read_or_write_outside_grants() {
     // The ACL gate runs before any TaskMgr call, so an unreachable endpoint is fine.
     let s = start_with(|c| {

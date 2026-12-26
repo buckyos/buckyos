@@ -942,12 +942,18 @@ async fn test_login_and_verify() {
         "New session token should be valid"
     );
 
+    assert!(handler.handle_session_active(&new_token_pair.session_token).await.unwrap());
+
     // Test 5: Logout using the current refresh token
     let logout_result = handler
         .handle_logout(new_token_pair.refresh_token.as_str())
         .await;
     assert!(logout_result.is_ok(), "Logout should succeed");
     assert!(logout_result.unwrap(), "Logout should return true");
+    assert!(
+        !handler.handle_session_active(&new_token_pair.session_token).await.unwrap(),
+        "the token still verifies, the login behind it is over"
+    );
 
     // Test 6: Reuse old refresh token from before refresh (should fail)
     let reuse_result = handler

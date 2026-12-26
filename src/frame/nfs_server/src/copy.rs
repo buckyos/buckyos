@@ -1145,11 +1145,7 @@ fn choose_target(state: &SharedState, id: &str, row: &mut Row) -> NfsResult<bool
 }
 fn notify_destination(state: &SharedState, row: &Row) {
     if let Ok(node) = state.resolve_dfs_path(parent(&row.target)) {
-        state.bump_dir(
-            &node,
-            "copy",
-            Some(json!({"name":row.target.rsplit('/').next()})),
-        );
+        state.bump_dir(&node);
     }
 }
 fn reconcile_prepared(state: &SharedState, id: &str, row: &mut Row) -> NfsResult<()> {

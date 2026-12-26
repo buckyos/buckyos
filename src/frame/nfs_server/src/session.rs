@@ -2,8 +2,8 @@
 //! (NFSP §6.3), and file write leases with fencing seq (Ops_v3 I4).
 //!
 //! All of this is deliberately volatile (nfs_server.md §3.1): a restart drops
-//! sessions and leases; clients recover through SEQ_OUT_OF_WINDOW / STALE /
-//! watch resync — the same paths they must implement anyway.
+//! sessions and leases; clients recover through SEQ_OUT_OF_WINDOW / STALE —
+//! the same paths they must implement anyway.
 
 use crate::acl::Actor;
 use crate::error::{ErrorCode, NfsError, NfsResult};

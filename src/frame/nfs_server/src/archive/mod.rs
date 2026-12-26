@@ -523,7 +523,10 @@ impl AppState {
     /// readable object (`ndm::may_read`, checked per request).
     pub fn archive_level(&self, actor: &Actor, a: &ArchiveNode) -> Level {
         let ok = match &a.outer {
+            // What is in an archive is read from its bytes.
+            _ if matches!(actor, Actor::Granted { read: false, .. }) => false,
             Outer::Native { root, rel, .. } => self.acls.level(actor, root, rel) >= Level::Read,
+            _ if matches!(actor, Actor::Granted { .. }) => false,
             Outer::Projection { rel, .. } => self.acls.level(actor, HOME_ROOT, rel) >= Level::Read,
             Outer::Object { obj_id } => granted(obj_id),
         };

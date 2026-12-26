@@ -372,7 +372,8 @@ impl AppState {
     }
 
     /// `delete` of an entry of a projected directory: unbinds the key, or every
-    /// key under a prefix with `recursive`. Buckets and app folders stay.
+    /// key under a prefix with `recursive`. Buckets and app folders stay, and so
+    /// does whatever the app wrote after the delete began.
     pub async fn projection_delete(&self, actor: &Actor, parent: &Projection, name: &str, recursive: bool) -> NfsResult<Value> {
         let child = self.projection_child(parent, name)?;
         if self.acls.level(actor, HOME_ROOT, &child.rel) < Level::Write {
@@ -382,23 +383,37 @@ impl AppState {
         let caller = Caller::system();
         match &child.at {
             ProjAt::File { bucket, binding } => {
-                store.delete(&bucket.bucket_id, &caller, &binding.key, None, None).await.map_err(bucket_err)?;
+                if !store.delete_current(bucket, &binding.key, binding.version).await.map_err(bucket_err)? {
+                    return Err(NfsError::new(ErrorCode::RevMismatch, format!("'{name}' changed while it was being deleted")));
+                }
                 log::info!("Files: {:?} deleted {}/{}", actor.user_id(), bucket.bucket_id, binding.key);
             }
             ProjAt::Dir { bucket, prefix } if !prefix.is_empty() => {
                 if !recursive {
                     return Err(NfsError::new(ErrorCode::NotEmpty, format!("directory '{name}' is not empty (pass recursive:true)")));
                 }
+                let mut found = Vec::new();
+                let mut start_after = None;
                 loop {
-                    let req = ListRequest { prefix: prefix.clone(), delimiter: None, start_after: None, limit: Some(LIST_PAGE) };
+                    let req = ListRequest { prefix: prefix.clone(), delimiter: None, start_after, limit: Some(LIST_PAGE) };
                     let page = store.list_objects(&bucket.bucket_id, &caller, &req).await.map_err(bucket_err)?;
-                    if page.items.is_empty() {
+                    found.extend(page.items.into_iter().map(|b| (b.key, b.version)));
+                    start_after = page.next_start_after;
+                    if start_after.is_none() {
                         break;
                     }
-                    for b in page.items {
-                        store.delete(&bucket.bucket_id, &caller, &b.key, None, None).await.map_err(bucket_err)?;
-                        log::info!("Files: {:?} deleted {}/{}", actor.user_id(), bucket.bucket_id, b.key);
+                }
+                let mut kept = 0;
+                for (key, version) in found {
+                    if store.delete_current(bucket, &key, version).await.map_err(bucket_err)? {
+                        log::info!("Files: {:?} deleted {}/{key}", actor.user_id(), bucket.bucket_id);
+                    } else if current(&store, bucket, &key).map_err(bucket_err)?.is_some() {
+                        kept += 1;
                     }
+                }
+                if kept > 0 {
+                    return Err(NfsError::new(ErrorCode::RevMismatch, format!("{kept} files changed while '{name}' was being deleted and were kept"))
+                        .with("reason", json!("newer_kept")));
                 }
             }
             _ => return Err(NfsError::new(ErrorCode::PolicyDenied, "apps and their buckets are removed through the app, not from Files")),

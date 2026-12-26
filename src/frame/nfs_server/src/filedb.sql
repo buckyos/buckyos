@@ -105,6 +105,7 @@ CREATE TABLE IF NOT EXISTS meta_records(
   UNIQUE(anchor, ns, key)
 );
 CREATE INDEX IF NOT EXISTS idx_meta_anchor ON meta_records(anchor);
+-- Share links, and directories granted to an App (`issuer` and `app_instance` set, no token).
 CREATE TABLE IF NOT EXISTS grants(
   cap_id TEXT PRIMARY KEY,
   token_hash TEXT NOT NULL,
@@ -114,7 +115,9 @@ CREATE TABLE IF NOT EXISTS grants(
   expires_at INTEGER,
   max_uses INTEGER,
   revoked INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  issuer TEXT,
+  app_instance TEXT
 );
 CREATE TABLE IF NOT EXISTS acls(
   root_id TEXT NOT NULL,

@@ -924,6 +924,18 @@ impl VerifyHubClient {
             }
         }
     }
+
+    /// Whether the login behind `session_token` still stands: a signature stays valid until it
+    /// expires, also after a logout. For long-lived connections that must end with the login.
+    pub async fn session_active(&self, session_token: &str) -> Result<bool> {
+        match self {
+            Self::InProcess(handler) => handler.handle_session_active(session_token).await,
+            Self::KRPC(client) => {
+                let params = VerifyTokenRequest::new(session_token.to_string(), None).to_json()?;
+                Self::call_typed(client, "session_active", params).await
+            }
+        }
+    }
 }
 
 #[async_trait]
@@ -935,6 +947,8 @@ pub trait VerifyHubApiHandler: Send + Sync {
         session_token: &str,
         expected_target: Option<AuthTarget>,
     ) -> Result<bool>;
+
+    async fn handle_session_active(&self, session_token: &str) -> Result<bool>;
 
     async fn handle_refresh_token(&self, refresh_jwt: &str) -> Result<TokenPair>;
 
@@ -1259,6 +1273,10 @@ impl<T: VerifyHubApiHandler> RPCHandler for VerifyHubRpcHandler<T> {
                         .map_err(|e| RPCErrors::ParserResponseError(e.to_string()))?,
                 )
             }
+            "session_active" => {
+                let request = VerifyTokenRequest::from_json(req.params)?;
+                success_value(self.0.handle_session_active(&request.session_token).await?)?
+            }
             _ => return Err(RPCErrors::UnknownMethod(req.method.clone())),
         };
 
@@ -1549,6 +1567,10 @@ mod tests {
         ) -> Result<bool> {
             let mut calls = self.calls.lock().unwrap();
             calls.verify_token = Some((session_token.to_string(), expected_target));
+            Ok(true)
+        }
+
+        async fn handle_session_active(&self, _session_token: &str) -> Result<bool> {
             Ok(true)
         }
 
