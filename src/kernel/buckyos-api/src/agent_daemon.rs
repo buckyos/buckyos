@@ -29,6 +29,10 @@ pub struct AgentDaemonDevice {
     pub created_at_ms: u64,
 }
 
+/// The kRPC error code of `executor.stream.open` for a device that was revoked, has expired or was
+/// deleted, or that this App may no longer use: asking again changes nothing.
+pub const AGENT_EXECUTOR_REVOKED: &str = "executor_revoked";
+
 /// `services/control_panel/agent_executors/<executor_id>`: the Agent Daemon devices control-panel issued.
 pub const AGENT_EXECUTOR_RECORDS_KEY: &str = "services/control_panel/agent_executors";
 

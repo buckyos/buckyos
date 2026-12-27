@@ -682,6 +682,11 @@ impl OutputCollector {
         self.tail.drain(..overflow);
     }
 
+    /// `n` bytes of the stream lie between what was pushed and what follows.
+    pub(crate) fn skip(&mut self, n: usize) {
+        self.total += n;
+    }
+
     pub(crate) fn is_truncated(&self) -> bool {
         self.total > self.head.len() + self.tail.len()
     }
@@ -1553,6 +1558,14 @@ impl ShellTool {
         };
         if handle.cancellable() {
             match handle.kill().await {
+                Ok(out) if !out.timed_out => AgentToolError::Cancelled {
+                    message: format!(
+                        "shell ({runtime}): `{command}` had already ended with exit code {} when it was to be stopped because {}. Do not repeat it for its side effects.{tail}",
+                        out.exit_code,
+                        cause_text(cause)
+                    ),
+                    effect_unknown: false,
+                },
                 Ok(out) => AgentToolError::Cancelled {
                     message: format!(
                         "shell ({runtime}): {} after {}ms because {}. It may have had partial side effects; check before repeating it.{tail}",

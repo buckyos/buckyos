@@ -9,7 +9,7 @@ use std::time::Duration;
 use buckyos_api::*;
 use futures_util::{SinkExt, StreamExt};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncWriteExt, DuplexStream};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, Command};
 use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
@@ -81,7 +81,7 @@ async fn send(socket: &mut Socket, message: AgentDaemonServerMessage) {
 }
 
 async fn accept(listener: &TcpListener, path: &str, credential: &str) -> Socket {
-    let (stream, _) = tokio::time::timeout(Duration::from_secs(12), listener.accept())
+    let (stream, _) = tokio::time::timeout(Duration::from_secs(20), listener.accept())
         .await
         .unwrap()
         .unwrap();
@@ -109,6 +109,42 @@ async fn accept(listener: &TcpListener, path: &str, credential: &str) -> Socket 
     assert_eq!(uri, path);
     assert_eq!(authorization, format!("Bearer {credential}"));
     socket
+}
+
+async fn accept_management(listener: &TcpListener) -> Socket {
+    accept(
+        listener,
+        &format!("{AGENT_DAEMON_MANAGE_PATH}?executor_id=test-executor"),
+        SECRET,
+    )
+    .await
+}
+
+/// Answer the next connection with a plain HTTP status.
+async fn reject(listener: &TcpListener, status: &str) {
+    let (mut stream, _) = tokio::time::timeout(Duration::from_secs(20), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut request = Vec::new();
+    while !request.ends_with(b"\r\n\r\n") {
+        request.push(stream.read_u8().await.unwrap());
+    }
+    stream
+        .write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+}
+
+async fn ended(child: Child) -> (Option<i32>, String) {
+    let output = tokio::time::timeout(Duration::from_secs(8), child.wait_with_output())
+        .await
+        .expect("daemon still running")
+        .unwrap();
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
 }
 
 async fn start(dir: &Path, listener: &TcpListener) -> Child {
@@ -142,6 +178,15 @@ async fn welcome(
     generation: u64,
     expiry: Option<u64>,
 ) -> (String, String, Option<String>) {
+    welcome_with(socket, config(work, generation), expiry).await
+}
+
+async fn welcome_with(
+    socket: &mut Socket,
+    config: ExecutorConfig,
+    expiry: Option<u64>,
+) -> (String, String, Option<String>) {
+    let generation = config.generation;
     let AgentDaemonClientMessage::Hello {
         protocol_version,
         executor_id,
@@ -164,7 +209,7 @@ async fn welcome(
             expires_at_ms: expiry,
             heartbeat_interval_ms: AGENT_DAEMON_HEARTBEAT_MS,
             lease_timeout_ms: AGENT_DAEMON_LEASE_MS,
-            config: config(work, generation),
+            config,
         },
     )
     .await;
@@ -492,12 +537,8 @@ async fn real_daemon_exec_file_reconnect_expiry_and_credential_redaction() {
         .await
         .unwrap()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
     let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(3), "{stderr}");
     assert!(stderr.contains("expired"));
     assert!(!stderr.contains(SECRET));
     assert!(!stderr.contains(TOKEN));
@@ -602,14 +643,148 @@ async fn real_daemon_deadline_interrupts_reconnect_backoff_and_welcome() {
             .await
             .expect("URL deadline must interrupt reconnect delay and welcome wait")
             .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(String::from_utf8_lossy(&output.stderr).contains("expired"));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(3), "{stderr}");
+        assert!(stderr.contains("expired"));
         drop(stalled);
     }
+}
+
+/// The network goes away for longer than the authorization lasts, and the Zone
+/// cannot read its records for a moment after that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_outage_past_the_lease_leaves_accepted_commands_running() {
+    let temp = tempfile::tempdir().unwrap();
+    let work = temp.path().join("work");
+    std::fs::create_dir(&work).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let child = start(&temp.path().join("state"), &listener).await;
+    let mut management = accept_management(&listener).await;
+    let mut short = config(&work, 1);
+    short.auth_valid_until_ms = node_executor::now_ms() + 2_500;
+    let (_, store_id, _) = welcome_with(&mut management, short, None).await;
+    let mut wire = open_stream(&mut management, &listener, 1, &store_id).await;
+    exec(
+        &mut wire,
+        &store_id,
+        "build",
+        if cfg!(windows) {
+            "Start-Sleep -Seconds 5; [System.IO.File]::WriteAllText((Join-Path $PWD 'built.txt'), 'built')"
+        } else {
+            "sleep 5; printf built > built.txt"
+        },
+        &work,
+    )
+    .await;
+    drop(management);
+    drop(wire);
+    reject(&listener, "503 Service Unavailable").await;
+    let mut management = accept_management(&listener).await;
+    let (_, store, resume) = welcome(&mut management, &work, 1, None).await;
+    assert_eq!(store, store_id);
+    assert_eq!(resume.as_deref(), Some("resume-secret-1"));
+    let mut wire = open_stream(&mut management, &listener, 1, &store_id).await;
+    assert_eq!(
+        finished(&mut wire, &store_id, "build").await.state,
+        ExecutorOpState::Succeeded
+    );
+    assert_eq!(std::fs::read(work.join("built.txt")).unwrap(), b"built");
+    drop(child);
+}
+
+/// The Zone registered the reconnect but its Welcome was lost: it holds the
+/// executor for the previous connection until that lease runs out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lost_welcome_does_not_end_the_daemon() {
+    let temp = tempfile::tempdir().unwrap();
+    let work = temp.path().join("work");
+    std::fs::create_dir(&work).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let child = start(&temp.path().join("state"), &listener).await;
+    let mut management = accept_management(&listener).await;
+    let (instance, store_id, _) = welcome(&mut management, &work, 1, None).await;
+    drop(management);
+    let mut lost = accept_management(&listener).await;
+    assert!(matches!(
+        receive(&mut lost).await,
+        AgentDaemonClientMessage::Hello { .. }
+    ));
+    drop(lost);
+    let mut occupied = accept_management(&listener).await;
+    receive(&mut occupied).await;
+    send(
+        &mut occupied,
+        AgentDaemonServerMessage::Closing {
+            reason: "already_active".into(),
+        },
+    )
+    .await;
+    let mut management = accept_management(&listener).await;
+    let (same_instance, same_store, _) = welcome(&mut management, &work, 2, None).await;
+    assert_eq!((same_instance, same_store), (instance, store_id));
+    send(
+        &mut management,
+        AgentDaemonServerMessage::Closing {
+            reason: "revoked".into(),
+        },
+    )
+    .await;
+    let (code, stderr) = ended(child).await;
+    assert_eq!(code, Some(3), "{stderr}");
+    assert!(stderr.contains("revoked"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "takes three minutes of backoff"]
+async fn the_daemon_never_gives_up_reconnecting() {
+    let temp = tempfile::tempdir().unwrap();
+    let work = temp.path().join("work");
+    std::fs::create_dir(&work).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut child = start(&temp.path().join("state"), &listener).await;
+    let mut management = accept_management(&listener).await;
+    let (_, store_id, _) = welcome(&mut management, &work, 1, None).await;
+    drop(management);
+    for _ in 0..12 {
+        reject(&listener, "502 Bad Gateway").await;
+    }
+    let mut management = accept_management(&listener).await;
+    let (_, store, _) = welcome(&mut management, &work, 2, None).await;
+    assert_eq!(store, store_id);
+    assert!(child.try_wait().unwrap().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refusal_before_the_welcome_is_told_from_a_temporary_failure() {
+    for (reason, code, says) in [
+        ("already_active", 1, "already in use"),
+        ("revoked", 3, "revoked"),
+        ("unsupported_protocol", 3, "unsupported"),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let child = start(&temp.path().join("state"), &listener).await;
+        for closing in ["authorization_unavailable", reason] {
+            let mut management = accept_management(&listener).await;
+            receive(&mut management).await;
+            send(
+                &mut management,
+                AgentDaemonServerMessage::Closing {
+                    reason: closing.into(),
+                },
+            )
+            .await;
+        }
+        let (actual, stderr) = ended(child).await;
+        assert_eq!(actual, Some(code), "{reason}: {stderr}");
+        assert!(stderr.contains(says), "{reason}: {stderr}");
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let child = start(&temp.path().join("state"), &listener).await;
+    reject(&listener, "403 Forbidden").await;
+    let (code, stderr) = ended(child).await;
+    assert_eq!(code, Some(3), "{stderr}");
 }
 
 #[cfg(any(target_os = "macos", windows))]

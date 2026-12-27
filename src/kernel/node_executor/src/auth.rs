@@ -121,6 +121,12 @@ impl AuthState {
             .map(|s| (s.config.clone(), s.valid_until_suspend_ms))
     }
 
+    /// The enabled snapshot, whether or not its lease still runs.
+    pub fn latest(&self) -> Option<ExecutorConfig> {
+        let guard = self.snapshot.read().unwrap();
+        guard.as_ref().filter(|s| s.config.is_open()).map(|s| s.config.clone())
+    }
+
     pub fn has_snapshot(&self) -> bool {
         self.snapshot.read().unwrap().is_some()
     }

@@ -13,7 +13,7 @@ Use `agent-session` for the commands below. The environment supplies this conver
 
 #### Files and runtimes
 
-`copy --from <session|workspace|runtime_id>:<path> --to <...>:<path> [--replace]` transfers one file, verified and committed whole. Use `copy status <id>` or `copy cancel <id>`.
+`copy --from <session|workspace|runtime_id>:<path> --to <...>:<path> [--replace]` transfers one file, verified and committed whole. Use `copy status <id>` or `copy cancel <id>`. A copy the network or a timeout stopped keeps what arrived: run the same command again in this session to go on, or `copy cancel <id>` to drop it.
 
 `run --runtime <runtime_id|workspace> [--cwd <absolute dir>] [--timeout <secs>] -- <command>` returns the target's output and exit code (124 on timeout). The target's PATH and shell apply. Separate arguments run a command (`-- sh -c 'a; b'`); one quoted string runs as a shell line (`-- 'a | b'`). Quote expressions for the shell that should interpret them.
 

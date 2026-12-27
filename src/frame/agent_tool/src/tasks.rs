@@ -98,14 +98,22 @@ impl ShellTask {
     }
 
     /// The command ended: its result is the one the call would have
-    /// returned had it ended within its wait.
-    fn finish(&self, out: crate::llm_bash::BashRunOutput, cancelled: bool) -> TaskState {
-        let envelope = if cancelled {
+    /// returned had it ended within its wait. `cancel`: it was observed by a
+    /// cancel, which a command that had ended by itself outran.
+    fn finish(&self, out: crate::llm_bash::BashRunOutput, cancel: bool) -> TaskState {
+        let stopped = cancel && out.timed_out;
+        let envelope = if stopped {
             shell_cancelled_result(&self.shape, &self.command, out)
         } else {
             shell_finished_result(&self.shape, &self.command, out)
         };
-        let result = TaskResult::from_tool_result(&envelope);
+        let mut result = TaskResult::from_tool_result(&envelope);
+        if cancel && !stopped {
+            result.output = format!(
+                "The cancel had no effect: the command had already ended by itself.\n{}",
+                result.output
+            );
+        }
         *self.finished.lock().expect("shell task") = Some(result.clone());
         TaskState::Finished(result)
     }
@@ -173,12 +181,23 @@ impl LocalTask for ShellTask {
             return Ok(TaskState::Finished(done));
         }
         let mut handle = self.handle.lock().await;
-        match handle.kill().await {
-            Ok(out) => Ok(self.finish(out, true)),
-            Err(e) => Ok(TaskState::Unknown {
-                reason: format!("cancel failed: {e}"),
-            }),
+        if let Ok(Some(out)) = handle.wait(Duration::from_millis(1)).await {
+            return Ok(self.finish(out, true));
         }
+        let error = match handle.kill().await {
+            Ok(out) => return Ok(self.finish(out, true)),
+            Err(e) => e,
+        };
+        drop(handle);
+        Ok(match self.poll(Duration::from_millis(1)).await {
+            TaskState::Running { brief, elapsed_ms, output_tail, cancellable } => TaskState::Running {
+                brief,
+                elapsed_ms,
+                output_tail: format!("{output_tail}\n[the cancel is not confirmed, the command may still be running: {error}]"),
+                cancellable,
+            },
+            state => state,
+        })
     }
     async fn release(&self) {
         if self.finished().is_none() {

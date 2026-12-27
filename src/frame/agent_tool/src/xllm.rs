@@ -4016,6 +4016,9 @@ pub struct XllmDeps {
     /// 为 true 时不获取工作目录互斥锁（宿主自行协调，例如 libOpenDAN 的
     /// 多个 session 共享 workspace，由活动视图避让）。
     pub skip_workdir_lock: bool,
+    /// Where `executor_call` records its operations so that later runs find
+    /// them (an Agent Session's directory); `None`: in the run directory.
+    pub executor_records: Option<PathBuf>,
     /// Opening of the runtime protocol of hosted runs (`prepare_hosted`).
     pub host_protocol: HostProtocolFlavor,
     /// Which of xllm's own sections a hosted run appends after the host's
@@ -4083,6 +4086,7 @@ impl Default for XllmDeps {
             runtime_env: BTreeMap::new(),
             runtime_path_prefix: Vec::new(),
             skip_workdir_lock: false,
+            executor_records: None,
             host_protocol: HostProtocolFlavor::OneShot,
             host_prompt_sections: HostPromptSections::default(),
             shell_note: None,
@@ -4997,7 +5001,7 @@ async fn expand_tool_sources(
         match src {
             ToolSource::Group { groupname } => {
                 if groupname == "executor" {
-                    for tool in crate::runtime::executor::executor_tools(manager.run_binding()) {
+                    for tool in crate::runtime::executor::executor_tools(manager.run_binding(), deps.executor_records.clone()) {
                         out.push(manager.register(tool, &desc)?);
                     }
                     continue;

@@ -3,7 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { spawn, execFile, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { promisify } from 'node:util'
 // @deno-types="../../../buckyos-websdk/dist/node.d.ts"
-import { ExecutorClient } from '../../../buckyos-websdk/dist/node.mjs'
+import { ExecutorClient, buckyos } from '../../../buckyos-websdk/dist/node.mjs'
 import type { ExecutorClient as ExecutorClientApi, ExecutorCommandStream, ExecutorAccess, ExecutorTarget, ExecutorOperationLocator } from '../../../buckyos-websdk/dist/executor_client.d.ts'
 
 interface E2EConfig {
@@ -65,6 +65,12 @@ async function content(client: ExecutorCommandStream, loc: ExecutorOperationLoca
   const reply = await client.query(loc, channel)
   return Buffer.from(reply.chunk?.data_b64 ?? '', 'base64').toString()
 }
+/** Switch the device on for the Agent, as the owner does in Settings. */
+async function assign(id: string) {
+  await new buckyos.kRPCClient(config.control_url, config.owner_token).call('agent.update', {
+    agent_id: config.agent_did.replace('did:web:', ''), runtimes: { [`exec-${id}`]: { enabled: true } },
+  })
+}
 async function stop(id: string) {
   await ssh(`${quote(config.remote_binary)} stop --executor ${quote(id)}`)
   await until(async () => !await online(id))
@@ -82,6 +88,7 @@ try {
     profiles: { user: { workdir_roots: ['/home/agenttester'], principals: [config.agent_did], ops: ['open_stream', 'describe', 'exec', 'read', 'write', 'edit', 'query', 'cancel'] } },
   })
   const id = created.device.executor_id
+  await assign(id)
   assert.equal(await online(id), undefined)
   record('created device is invisible before launch')
   await launch(created.access_url)
@@ -134,6 +141,27 @@ try {
     assert.equal((await terminal(stream, interrupted)).op?.state, 'succeeded')
     assert.equal(await ssh(`cat ${quote(marker)}`), 'once')
     record('management transport loss reconnects with a new generation and no action replay')
+    const during = locator(selected, 'ends-during-outage')
+    const across = locator(selected, 'ends-after-outage')
+    await stream.exec(during, 'sleep 20; echo during; exit 7', '/home/agenttester')
+    await stream.exec(across, 'sleep 50; echo across; exit 3', '/home/agenttester')
+    const rule = `OUTPUT -p tcp -d ${endpoint.hostname} --dport ${endpoint.port || 443} -j DROP`
+    await execute('qm', ['guest', 'exec', String(config.vm_id ?? 111), '--', '/bin/sh', '-c', `iptables -I ${rule}; (sleep 40; iptables -D ${rule}) >/dev/null 2>&1 &`], { timeout: 15000 })
+    await until(async () => !await online(id), 60000)
+    selected = await until(async () => await online(id) && await target(id), 90000)
+    assert.equal(selected.store_id, during.store_id)
+    stream.close()
+    stream = await agent.connect(selected, config.agent_token, 'pve-sdk-e2e', 'pve-e2e')
+    const client = stream
+    for (const [loc, output, code] of [[during, 'during\n', 7], [across, 'across\n', 3]] as const) {
+      const ended = await until(async () => {
+        const op = (await client.query(loc, undefined, 0, 500)).op
+        return op && !['starting', 'running'].includes(op.state) && op
+      }, 60000)
+      assert.equal((ended.result as { exit_code?: number }).exit_code, code, JSON.stringify(ended))
+      assert.equal(await content(client, loc, 'stdout'), output)
+    }
+    record('commands run through a 40 second outage and keep their exit codes and output')
   }
   const duplicate = await launch(created.access_url, '--data-dir /home/agenttester/duplicate-ledger')
   await until(() => duplicate.exitCode !== null)
@@ -159,6 +187,7 @@ try {
   stream.close()
   record('revocation closes online route')
   const expired = await admin.issueAccess(id, Date.now() + 7000)
+  await assign(id)
   await launch(expired.access_url)
   const expiringTarget = await target(id)
   const expiryStart = Date.now()

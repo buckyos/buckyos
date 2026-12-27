@@ -271,7 +271,7 @@ impl Default for ExecutorLimits {
     fn default() -> Self {
         Self {
             max_streams: 4,
-            max_concurrency: 2,
+            max_concurrency: 8,
             max_execution_ms: 3_600_000,
             max_output_bytes_per_stream: 8 * 1024 * 1024,
             max_file_bytes: 1024 * 1024,

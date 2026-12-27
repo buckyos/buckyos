@@ -65,6 +65,13 @@ fn invalid(message: impl ToString) -> RPCErrors {
 fn forbidden() -> RPCErrors {
     RPCErrors::InvalidToken("executor access denied".into())
 }
+fn revoked() -> RPCErrors {
+    RPCErrors::Detailed(::kRPC::RPCErrorDetail::new(
+        AGENT_EXECUTOR_REVOKED,
+        "executor access was revoked, has expired or was deleted",
+        None,
+    ))
+}
 fn record_key(id: &str) -> Result<String, RPCErrors> {
     if id.len() != 36 || uuid::Uuid::parse_str(id).is_err() {
         return Err(invalid("invalid executor_id"));
@@ -136,13 +143,23 @@ async fn config_client() -> Result<Arc<SystemConfigClient>, RPCErrors> {
     get_buckyos_api_runtime()?.get_system_config_client().await
 }
 
+/// `None`: there is no such device (as opposed to a failed read).
+async fn find_record(id: &str) -> Result<Option<AgentExecutorRecord>, RPCErrors> {
+    let Ok(key) = record_key(id) else {
+        return Ok(None);
+    };
+    match config_client().await?.get(&key).await {
+        Ok(raw) => serde_json::from_str(&raw.value).map(Some).map_err(failure),
+        Err(SystemConfigError::KeyNotFound(_)) => Ok(None),
+        Err(error) => Err(failure(error)),
+    }
+}
+
 async fn load_record(id: &str) -> Result<AgentExecutorRecord, RPCErrors> {
-    let raw = config_client()
+    record_key(id)?;
+    find_record(id)
         .await?
-        .get(&record_key(id)?)
-        .await
-        .map_err(failure)?;
-    serde_json::from_str(&raw.value).map_err(failure)
+        .ok_or_else(|| failure("executor not found"))
 }
 
 async fn save_record(record: &AgentExecutorRecord) -> Result<(), RPCErrors> {
@@ -617,10 +634,10 @@ impl ControlPanelServer {
             .and_then(Value::as_u64)
             .ok_or_else(|| invalid("generation required"))?;
         let profile = Self::require_param_str(req, "profile_id")?;
-        let record = load_record(&id).await?;
-        if !record.active(now_ms()) || record.device.owner_user_id != session.subject {
-            return Err(forbidden());
-        }
+        let record = find_record(&id)
+            .await?
+            .filter(|record| record.active(now_ms()) && record.device.owner_user_id == session.subject)
+            .ok_or_else(revoked)?;
         let config = snapshot(&record, None).await?;
         if !authorized_profiles(
             &config,
@@ -628,7 +645,7 @@ impl ControlPanelServer {
         )
         .contains(&profile)
         {
-            return Err(forbidden());
+            return Err(revoked());
         }
         session.expires_at_ms = session
             .expires_at_ms
@@ -727,6 +744,16 @@ async fn send_control(socket: &mut Socket, message: &AgentDaemonServerMessage) -
     .map_err(|_| ())
 }
 
+async fn send_closing(socket: &mut Socket, reason: &str) {
+    let _ = send_control(
+        socket,
+        &AgentDaemonServerMessage::Closing {
+            reason: reason.into(),
+        },
+    )
+    .await;
+}
+
 impl ControlPanelServer {
     pub(super) async fn serve_agent_daemon_ws(
         &self,
@@ -754,14 +781,22 @@ impl ControlPanelServer {
             else {
                 return reject(http::StatusCode::FORBIDDEN, "executor credentials required");
             };
-            let Ok(record) = load_record(&id).await else {
-                return reject(http::StatusCode::FORBIDDEN, "executor credentials rejected");
+            let record = match find_record(&id).await {
+                Ok(record) => record,
+                Err(error) => {
+                    log::warn!("executor {id}: cannot read its record: {error}");
+                    return reject(
+                        http::StatusCode::SERVICE_UNAVAILABLE,
+                        "executor records are unavailable",
+                    );
+                }
             };
-            if !record.active(now_ms())
-                || bearer
-                    .as_ref()
-                    .is_none_or(|token| digest(token) != record.credential_sha256)
-            {
+            if !record.is_some_and(|record| {
+                record.active(now_ms())
+                    && bearer
+                        .as_ref()
+                        .is_some_and(|token| digest(token) == record.credential_sha256)
+            }) {
                 return reject(http::StatusCode::FORBIDDEN, "executor credentials rejected");
             }
             (id, true)
@@ -831,8 +866,11 @@ impl ControlPanelServer {
         else {
             return;
         };
-        if protocol_version != AGENT_DAEMON_PROTOCOL_VERSION
-            || executor_id != id
+        if protocol_version != AGENT_DAEMON_PROTOCOL_VERSION {
+            send_closing(&mut socket, "unsupported_protocol").await;
+            return;
+        }
+        if executor_id != id
             || instance_id.is_empty()
             || instance_id.len() > 128
         {
@@ -840,10 +878,6 @@ impl ControlPanelServer {
         }
         let registration = async {
             let _mutation = self.agent_daemon.mutations.lock().await;
-            let record = load_record(&id).await?;
-            if !record.active(now_ms()) || digest(&credential) != record.credential_sha256 {
-                return Err(forbidden());
-            }
             let previous = self
                 .agent_daemon
                 .connections
@@ -851,11 +885,23 @@ impl ControlPanelServer {
                 .await
                 .get(&id)
                 .map(|connection| connection.config.clone());
-            let config = snapshot(&record, previous.as_ref()).await?;
+            let authorization = async {
+                let record = load_record(&id).await?;
+                if !record.active(now_ms()) || digest(&credential) != record.credential_sha256 {
+                    return Err(forbidden());
+                }
+                let config = snapshot(&record, previous.as_ref()).await?;
+                Ok((record, config))
+            }
+            .await;
+            let (record, config) = authorization.map_err(|error: RPCErrors| {
+                log::warn!("executor {id}: cannot authorize its daemon: {error}");
+                "authorization_unavailable"
+            })?;
             let mut connections = self.agent_daemon.connections.lock().await;
             if let Some(old) = connections.get(&id) {
                 if !old.accepts_reconnect(&instance_id, resume_token.as_deref()) {
-                    return Err(failure("executor already has an active instance"));
+                    return Err("already_active");
                 }
                 old.cancel.send_replace(true);
             }
@@ -893,14 +939,8 @@ impl ControlPanelServer {
         let (record, config, generation, resume_token, mut messages, mut cancel) =
             match registration {
                 Ok(registration) => registration,
-                Err(error) => {
-                    let _ = send_control(
-                        &mut socket,
-                        &AgentDaemonServerMessage::Closing {
-                            reason: error.to_string(),
-                        },
-                    )
-                    .await;
+                Err(reason) => {
+                    send_closing(&mut socket, reason).await;
                     return;
                 }
             };
@@ -986,13 +1026,7 @@ impl ControlPanelServer {
                 connections.remove(&id);
             }
         }
-        let _ = send_control(
-            &mut socket,
-            &AgentDaemonServerMessage::Closing {
-                reason: close_reason.into(),
-            },
-        )
-        .await;
+        send_closing(&mut socket, close_reason).await;
         let _ = tokio::time::timeout(Duration::from_secs(1), socket.close(None)).await;
     }
 
@@ -1416,6 +1450,24 @@ mod tests {
         assert!(
             matches!(rejected, Err(tokio_tungstenite::tungstenite::Error::Http(response)) if response.status() == http::StatusCode::FORBIDDEN)
         );
+        // A device that cannot be looked up is not one that was revoked.
+        for (id, status) in [
+            ("no-such-device".to_string(), http::StatusCode::FORBIDDEN),
+            (uuid::Uuid::new_v4().to_string(), http::StatusCode::SERVICE_UNAVAILABLE),
+        ] {
+            let mut request =
+                format!("ws://{address}{AGENT_DAEMON_MANAGE_PATH}?executor_id={id}")
+                    .into_client_request()
+                    .unwrap();
+            request
+                .headers_mut()
+                .insert("Authorization", "Bearer secret".parse().unwrap());
+            let rejected = tokio_tungstenite::connect_async(request).await;
+            assert!(
+                matches!(&rejected, Err(tokio_tungstenite::tungstenite::Error::Http(response)) if response.status() == status),
+                "{id}: {rejected:?}"
+            );
+        }
         for (id, ticket, expiry, generation) in [
             ("wrong", "wrong-ticket", now_ms() + 10_000, 7),
             ("expired", "agent-ticket", now_ms() - 1, 7),

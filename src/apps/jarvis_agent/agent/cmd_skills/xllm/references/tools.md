@@ -24,6 +24,6 @@ tools:
     - groupname: executor
 ```
 
-Use `executor_list`, copy `executor_id`, `generation`, `store_id`, then choose `profile_id` from `profiles` for `executor_call`. Query/cancel an accepted operation by `operation_call_id`. After reconnection rediscover the generation and retain the original store. An unknown outcome or invalid locator requires inspection before another execution.
+Use `executor_list`, copy `executor_id`, `store_id`, then choose `profile_id` from `profiles` for `executor_call`. `exec` takes one command or up to 8 independent ones. They run on without the connection; query/cancel them by `operation_call_id` with the same target, whatever connected since. Delivery `unknown` or an invalid locator requires inspection before another execution. Long jobs, complete output and tmux: skill `buckyos_admin`, `references/executors.md`.
 
 Linux targets expose commands/files. Windows commands use PowerShell 7 or Windows PowerShell. Desktop operations on native Windows/macOS use the separate SDK Computer protocol (`design/arch/agent_daemon.md`). For remote commands inspect `buckyos command describe executor exec` / `buckyos command describe executor query` or `src/frame/agent_tool/src/runtime/executor.rs`.

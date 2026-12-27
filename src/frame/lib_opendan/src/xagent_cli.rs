@@ -1591,7 +1591,7 @@ async fn cmd_copy(mut a: Args) -> R<i32> {
         }
         Some("cancel") => {
             a.next("cancel")?;
-            crate::transfer::request_cancel(&sd, &a.next("<transfer_id>")?)?
+            crate::transfer::request_cancel(c.agent.as_ref(), &sd, &a.next("<transfer_id>")?).await?
         }
         Some("list") => {
             print(&crate::transfer::list(&sd)?);

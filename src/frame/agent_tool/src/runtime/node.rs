@@ -17,7 +17,7 @@ use buckyos_api::{
     ExecutorDataFrame, ExecutorDescribeOk, ExecutorDescribeRequest, ExecutorEdit,
     ExecutorEditRequest, ExecutorError, ExecutorErrorCode, ExecutorExecRequest, ExecutorFrame,
     ExecutorFileResult, ExecutorLimits, ExecutorLogin, ExecutorLoginOk, ExecutorOpRef, ExecutorOpState,
-    ExecutorOpStatus, ExecutorPathRequest, ExecutorPathType, ExecutorQueryRequest,
+    ExecutorOpStatus, ExecutorOutputSummary, ExecutorPathRequest, ExecutorPathType, ExecutorQueryRequest,
     ExecutorReadRequest, ExecutorRenameRequest, ExecutorServerMessage, ExecutorStatRequest,
     ExecutorUploadEnd, ExecutorWriteMode, ExecutorWriteRequest, EXECUTOR_MAX_DATA_BYTES,
     EXECUTOR_MAX_QUERY_BYTES,
@@ -34,7 +34,7 @@ use super::files::{
     WholeEditResult, WholeWriteMode, WholeWriteResult, WriteChunk,
 };
 use super::{
-    AgentRuntime, Capabilities, RuntimeConfig, RuntimeDescriptor, RuntimeInfo,
+    AgentRuntime, Capabilities, Excerpt, RuntimeConfig, RuntimeDescriptor, RuntimeInfo,
     RuntimeOpenCtx, CURRENT_TOOL_CALL,
 };
 use crate::exec_tracking::unresolved_reason;
@@ -54,11 +54,13 @@ const REQUEST_SLACK: Duration = Duration::from_secs(30);
 const QUERY_WAIT_MS: u64 = 25_000;
 const FILE_OP_TIMEOUT: Duration = Duration::from_secs(180);
 const KILL_CONFIRM: Duration = Duration::from_secs(30);
-/// A node answers `Busy` while all its execution slots are taken, before it
-/// records anything; the same operation is offered again for this long.
-const BUSY_RETRY_WINDOW: Duration = Duration::from_secs(60);
-const BUSY_RETRY_FIRST: Duration = Duration::from_millis(100);
-const BUSY_RETRY_MAX: Duration = Duration::from_secs(2);
+/// The same operation is offered again for this long while the node answers
+/// `Busy` (nothing was recorded) or cannot be reached.
+pub(super) const SUBMIT_RETRY_WINDOW: Duration = Duration::from_secs(60);
+const RETRY_FIRST: Duration = Duration::from_millis(100);
+const RETRY_MAX: Duration = Duration::from_secs(2);
+/// How long an executor keeps the result of an operation.
+const RESULT_RETENTION_MS: u64 = 7 * 24 * 3600 * 1000;
 
 pub use buckyos_api::node_executor_ipc::ExecutorIo as NodeIo;
 
@@ -68,14 +70,63 @@ pub use buckyos_api::node_executor_ipc::ExecutorIo as NodeIo;
 pub trait NodeExecutorConnector: Send + Sync {
     async fn connect(&self, node_did: &str) -> std::io::Result<Box<dyn NodeIo>>;
     async fn session_token(&self) -> Result<String, String>;
+    /// A stream and the token to log in on it with.
+    async fn open(&self, node_did: &str) -> Result<(Box<dyn NodeIo>, String), ExecutorError> {
+        let token = self.session_token().await.map_err(no_token)?;
+        let stream = self.connect(node_did).await.map_err(|e| {
+            ExecutorError::new(ExecutorErrorCode::Unavailable, format!("cannot reach the node executor of {node_did}: {e}"))
+        })?;
+        Ok((stream, token))
+    }
     fn executor_target(&self) -> Option<super::executor::ExecutorTarget> { None }
+}
+
+pub(super) fn no_token(e: String) -> ExecutorError {
+    ExecutorError::new(ExecutorErrorCode::Unauthenticated, format!("no session token: {e}"))
 }
 
 fn unavailable(msg: impl Into<String>) -> ExecutorError {
     ExecutorError::new(ExecutorErrorCode::Unavailable, msg).unknown_effect()
 }
 
-fn tool_error(e: ExecutorError) -> AgentToolError {
+/// What a failed query says about an operation last heard of at
+/// `last_contact_ms`: a note while it may still run there, the error once
+/// nothing more can be learned about it.
+fn lost_contact(mut e: ExecutorError, last_contact_ms: u64) -> Result<String, ExecutorError> {
+    let silent_ms = now_ms().saturating_sub(last_contact_ms);
+    if matches!(
+        e.code,
+        ExecutorErrorCode::NotFound
+            | ExecutorErrorCode::ResultExpired
+            | ExecutorErrorCode::StoreMismatch
+            | ExecutorErrorCode::Disabled
+            | ExecutorErrorCode::Forbidden
+    ) {
+        return Err(e);
+    }
+    if silent_ms >= RESULT_RETENTION_MS {
+        e.message = format!("no contact for {}, longer than results are kept: {}", crate::llm_bash::fmt_elapsed(silent_ms), e.message);
+        return Err(e);
+    }
+    let last = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(last_contact_ms as i64)
+        .map(|t| t.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+        .unwrap_or_default();
+    Ok(format!(
+        "[no contact with the executor now, last contact {last} ({} ago): {}. The command may still be running there]",
+        crate::llm_bash::fmt_elapsed(silent_ms),
+        e.message
+    ))
+}
+
+fn with_note(tail: &str, note: &str) -> String {
+    if tail.trim().is_empty() {
+        note.to_string()
+    } else {
+        format!("{}\n{note}", tail.trim_end())
+    }
+}
+
+pub(super) fn tool_error(e: ExecutorError) -> AgentToolError {
     match e.code {
         ExecutorErrorCode::InvalidArgument
         | ExecutorErrorCode::Forbidden
@@ -118,8 +169,10 @@ pub(crate) struct NodeClient {
     run: RunBindingSlot,
     default_run_id: String,
     expected_store: Option<String>,
-    conn: tokio::sync::Mutex<Option<Arc<Conn>>>,
+    conn: tokio::sync::Mutex<Option<Result<Arc<Conn>, (Instant, ExecutorError)>>>,
+    last_contact_ms: AtomicU64,
     seq: AtomicU64,
+    attempts: u8,
 }
 
 impl std::fmt::Debug for NodeClient {
@@ -150,8 +203,16 @@ impl NodeClient {
             default_run_id: default_run_id.into(),
             expected_store,
             conn: tokio::sync::Mutex::new(None),
+            last_contact_ms: AtomicU64::new(0),
             seq: AtomicU64::new(1),
+            attempts: 2,
         }
+    }
+
+    /// For a caller that checked this login: a request lost with its stream is
+    /// not resent under another one.
+    fn without_resend(self) -> Self {
+        Self { attempts: 1, ..self }
     }
 
     fn run_id(&self) -> String {
@@ -168,14 +229,9 @@ impl NodeClient {
     }
 
     async fn open_stream(&self, run_id: &str) -> Result<Conn, ExecutorError> {
-        let token = self.connector.session_token().await.map_err(|e| {
-            ExecutorError::new(ExecutorErrorCode::Unauthenticated, format!("no session token: {e}"))
-        })?;
-        let stream = self
-            .connector
-            .connect(&self.node_did)
+        let (stream, token) = tokio::time::timeout(REQUEST_SLACK, self.connector.open(&self.node_did))
             .await
-            .map_err(|e| ExecutorError::new(ExecutorErrorCode::Unavailable, format!("cannot reach the node executor of {}: {e}", self.node_did)))?;
+            .map_err(|_| unavailable(format!("cannot reach the node executor of {}: timed out", self.node_did)))??;
         let (mut rd, mut wr) = tokio::io::split(stream);
         let login = ExecutorClientMessage::Login(ExecutorLogin {
             v: NODE_EXECUTOR_PROTOCOL_VERSION,
@@ -271,17 +327,40 @@ impl NodeClient {
     async fn conn(&self) -> Result<Arc<Conn>, ExecutorError> {
         let mut guard = self.conn.lock().await;
         let run_id = self.run_id();
-        if let Some(c) = guard.as_ref() {
-            if c.alive.load(Ordering::SeqCst)
+        match &*guard {
+            Some(Ok(c)) if c.alive.load(Ordering::SeqCst)
                 && c.run_id == run_id
-                && c.login.token_expires_at_ms > now_ms() + 10_000
+                && c.login.token_expires_at_ms > now_ms() + 10_000 =>
             {
                 return Ok(c.clone());
             }
+            Some(Err((at, e))) if at.elapsed() < RETRY_MAX => return Err(e.clone()),
+            _ => {}
         }
-        let conn = Arc::new(self.open_stream(&run_id).await?);
-        *guard = Some(conn.clone());
-        Ok(conn)
+        match self.open_stream(&run_id).await {
+            Ok(conn) => {
+                let conn = Arc::new(conn);
+                *guard = Some(Ok(conn.clone()));
+                self.contacted();
+                Ok(conn)
+            }
+            Err(mut e) => {
+                e.effect_unknown = false;
+                if e.code == ExecutorErrorCode::Busy {
+                    e.code = ExecutorErrorCode::Unavailable;
+                }
+                *guard = Some(Err((Instant::now(), e.clone())));
+                Err(e)
+            }
+        }
+    }
+
+    fn contacted(&self) {
+        self.last_contact_ms.store(now_ms(), Ordering::SeqCst);
+    }
+
+    pub(crate) fn last_contact_ms(&self) -> u64 {
+        self.last_contact_ms.load(Ordering::SeqCst)
     }
 
     pub(crate) async fn login_info(&self) -> Result<ExecutorLoginOk, ExecutorError> {
@@ -289,7 +368,7 @@ impl NodeClient {
     }
 
     /// Send one request (plus an upload) and wait for its reply; resend once
-    /// on a new stream when the stream is lost.
+    /// on a new stream when the stream is lost or its grant was replaced.
     async fn request(
         &self,
         build: impl Fn(&str, &str, &str) -> ExecutorClientMessage,
@@ -297,8 +376,14 @@ impl NodeClient {
         wait: Duration,
     ) -> Result<ExecutorServerMessage, ExecutorError> {
         let mut last = unavailable("node executor stream lost");
-        for _ in 0..if self.connector.executor_target().is_some() { 1 } else { 2 } {
-            let conn = self.conn().await?;
+        for attempt in 0..self.attempts {
+            let conn = match self.conn().await {
+                Ok(conn) => conn,
+                Err(mut e) => {
+                    e.effect_unknown = attempt > 0 && last.effect_unknown;
+                    return Err(e);
+                }
+            };
             let rid = self.rid();
             let (tx, rx) = oneshot::channel();
             conn.pending.lock().unwrap().insert(rid.clone(), tx);
@@ -331,8 +416,18 @@ impl NodeClient {
                 continue;
             }
             match tokio::time::timeout(wait + REQUEST_SLACK, rx).await {
-                Ok(Ok(ExecutorServerMessage::Error(e))) => return Err(e.error),
-                Ok(Ok(reply)) => return Ok(reply),
+                Ok(Ok(ExecutorServerMessage::Error(e))) => {
+                    self.contacted();
+                    if attempt > 0 || e.error.code != ExecutorErrorCode::Forbidden {
+                        return Err(e.error);
+                    }
+                    conn.alive.store(false, Ordering::SeqCst);
+                    last = e.error;
+                }
+                Ok(Ok(reply)) => {
+                    self.contacted();
+                    return Ok(reply);
+                }
                 Ok(Err(_)) => {
                     last = unavailable("node executor stream closed");
                 }
@@ -381,20 +476,43 @@ impl NodeClient {
         }
     }
 
-    /// Submit `op`, waiting for a free execution slot: `Busy` means the node
-    /// recorded nothing, so the same locator is offered again (a duplicate
-    /// is answered with the first submission's status).
     pub(crate) async fn submit(&self, loc: &OperationLocator, op: &RemoteOp<'_>) -> Result<ExecutorOpStatus, ExecutorError> {
-        let deadline = Instant::now() + BUSY_RETRY_WINDOW;
-        let mut delay = BUSY_RETRY_FIRST;
+        self.submit_until(loc, op, Instant::now() + SUBMIT_RETRY_WINDOW).await
+    }
+
+    /// Submit `op`, offering the same locator again while the node is busy or
+    /// out of reach (a duplicate is answered with the first submission's
+    /// status, so it never runs twice). `Busy` means the node recorded
+    /// nothing; a stream lost after sending leaves the delivery unknown.
+    pub(crate) async fn submit_until(
+        &self,
+        loc: &OperationLocator,
+        op: &RemoteOp<'_>,
+        deadline: Instant,
+    ) -> Result<ExecutorOpStatus, ExecutorError> {
+        let mut delay = RETRY_FIRST;
+        let mut unknown = false;
         loop {
-            match self.submit_once(loc, op).await {
-                Err(e) if e.code == ExecutorErrorCode::Busy && Instant::now() + delay < deadline => {
-                    tokio::time::sleep(delay).await;
-                    delay = (delay * 2).min(BUSY_RETRY_MAX);
-                }
-                other => return other,
+            let mut e = match self.submit_once(loc, op).await {
+                Ok(status) => return Ok(status),
+                Err(e) => e,
+            };
+            unknown = e.effect_unknown || (unknown && e.code != ExecutorErrorCode::Busy);
+            if matches!(e.code, ExecutorErrorCode::Busy | ExecutorErrorCode::Unavailable)
+                && Instant::now() + delay < deadline
+            {
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(RETRY_MAX);
+                continue;
             }
+            e.effect_unknown = unknown;
+            if unknown {
+                e.message = format!(
+                    "it is not known whether operation {} reached the executor; query it before running anything again: {}",
+                    loc.op_id, e.message
+                );
+            }
+            return Err(e);
         }
     }
 
@@ -618,25 +736,35 @@ impl NodeClient {
         Self::accepted(reply)
     }
 
-    /// Long-poll until terminal or `deadline`; `Ok(None)` at the deadline.
+    /// Long-poll until terminal or `deadline`; `Ok(None)` at the deadline. A
+    /// lost contact is retried until then.
     pub(crate) async fn wait_terminal(&self, op_id: &str, deadline: Instant) -> Result<Option<ExecutorOpStatus>, ExecutorError> {
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             let wait = (left.as_millis() as u64).min(QUERY_WAIT_MS);
-            let (status, _) = self.query(op_id, None, 0, wait).await?;
-            if status.state.is_terminal() {
-                return Ok(Some(status));
-            }
-            if Instant::now() >= deadline {
-                return Ok(None);
+            match self.query(op_id, None, 0, wait).await {
+                Ok((status, _)) if status.state.is_terminal() => return Ok(Some(status)),
+                Ok(_) if Instant::now() >= deadline => return Ok(None),
+                Ok(_) => {}
+                Err(e) => {
+                    lost_contact(e.clone(), now_ms())?;
+                    if Instant::now() >= deadline {
+                        return Err(e.unknown_effect());
+                    }
+                    tokio::time::sleep(RETRY_MAX.min(deadline.saturating_duration_since(Instant::now()))).await;
+                }
             }
         }
     }
 
     pub(crate) async fn read_channel(&self, op_id: &str, channel: ExecutorChannel, max: usize) -> Result<Vec<u8>, ExecutorError> {
+        self.read_range(op_id, channel, 0, max).await
+    }
+
+    async fn read_range(&self, op_id: &str, channel: ExecutorChannel, offset: u64, max: usize) -> Result<Vec<u8>, ExecutorError> {
         let mut out = Vec::new();
         loop {
-            let (_, chunk) = self.query(op_id, Some(channel), out.len() as u64, 0).await?;
+            let (_, chunk) = self.query(op_id, Some(channel), offset + out.len() as u64, 0).await?;
             let Some((data, eof)) = chunk else { break };
             if data.is_empty() {
                 break;
@@ -837,14 +965,18 @@ impl NodeClient {
             }
             return Ok(existing);
         }
-        let login = self.login_info().await.map_err(tool_error)?;
+        let executor_target = self.connector.executor_target();
+        let store_id = match &executor_target {
+            Some(target) => target.store_id.clone(),
+            None => self.login_info().await.map_err(tool_error)?.store_id,
+        };
         let loc = OperationLocator {
             version: LOCATOR_VERSION,
-            node_did: if self.connector.executor_target().is_some() { String::new() } else { self.node_did.clone() },
-            executor_target: self.connector.executor_target(),
+            node_did: if executor_target.is_some() { String::new() } else { self.node_did.clone() },
+            executor_target,
             profile_id: self.profile_id.clone(),
             runtime_id: self.runtime_id.clone(),
-            store_id: login.store_id,
+            store_id,
             run_id: self.run_id(),
             call_id: call_id.into(),
             op_id: format!("op-{}", uuid_like()),
@@ -1011,6 +1143,7 @@ impl NodeBashRunner {
             max_output: req.max_output_bytes,
             started: Instant::now(),
             tail: Mutex::new((0, Vec::new())),
+            lost: None,
             done: None,
         }))
     }
@@ -1023,26 +1156,43 @@ pub(crate) struct NodeCommandHandle {
     max_output: usize,
     started: Instant,
     tail: Mutex<(u64, Vec<u8>)>,
+    /// Set while the node cannot be asked: the command counts as running.
+    lost: Option<String>,
     done: Option<BashRunOutput>,
 }
 
 impl NodeCommandHandle {
-    async fn output_of(&self, status: &ExecutorOpStatus) -> Result<BashRunOutput, AgentToolError> {
+    /// The start and the end of what the node kept of one stream.
+    async fn excerpt(&self, channel: ExecutorChannel, summary: Option<&ExecutorOutputSummary>) -> Result<Excerpt, ExecutorError> {
+        let Some(summary) = summary else {
+            return Ok(Excerpt::default());
+        };
+        let kept = summary.retained_bytes as usize;
+        let (head, tail) = Excerpt::parts(kept, self.max_output);
+        Ok(Excerpt {
+            head: self.client.read_channel(&self.op_id, channel, head).await?,
+            tail: if tail == 0 {
+                Vec::new()
+            } else {
+                self.client.read_range(&self.op_id, channel, (kept - tail) as u64, tail).await?
+            },
+            total: if tail == 0 { kept } else { summary.total_bytes as usize },
+        })
+    }
+
+    async fn output_of(&self, status: &ExecutorOpStatus) -> Result<BashRunOutput, ExecutorError> {
         let result = status.result.clone();
-        let stdout = self
-            .client
-            .read_channel(&self.op_id, ExecutorChannel::Stdout, self.max_output + 1)
-            .await
-            .map_err(tool_error)?;
-        let mut stderr = self
-            .client
-            .read_channel(&self.op_id, ExecutorChannel::Stderr, self.max_output + 1)
-            .await
-            .map_err(tool_error)?;
+        let (mut stdout, mut stderr) = (Excerpt::default(), Excerpt::default());
+        if status.expired {
+            stderr.append("[the output has expired on the executor]");
+        } else if let Some(result) = &result {
+            stdout = self.excerpt(ExecutorChannel::Stdout, result.stdout.as_ref()).await?;
+            stderr = self.excerpt(ExecutorChannel::Stderr, result.stderr.as_ref()).await?;
+        }
         let state = status.state;
         if let Some(err) = result.as_ref().and_then(|r| r.error.as_ref()) {
             if !matches!(state, ExecutorOpState::Succeeded | ExecutorOpState::Failed) || result.as_ref().and_then(|r| r.exit_code).is_none() {
-                stderr.extend_from_slice(format!("\n[remote_node {:?}] {}", state, err.message).as_bytes());
+                stderr.append(&format!("\n[remote_node {:?}] {}", state, err.message));
             }
         }
         let exit_code = result.as_ref().and_then(|r| r.exit_code).unwrap_or(match state {
@@ -1053,8 +1203,8 @@ impl NodeCommandHandle {
         let timed_out = matches!(state, ExecutorOpState::TimedOut | ExecutorOpState::Cancelled);
         let mut out = super::output(
             exit_code,
-            &stdout,
-            &stderr,
+            stdout,
+            stderr,
             self.max_output,
             timed_out,
             self.started.elapsed(),
@@ -1080,33 +1230,44 @@ impl CommandHandle for NodeCommandHandle {
         if let Some(out) = &self.done {
             return Ok(Some(out.clone()));
         }
-        let status = self
-            .client
-            .wait_terminal(&self.op_id, Instant::now() + timeout)
-            .await
-            .map_err(tool_error)?;
-        match status {
-            Some(status) => {
-                let out = self.output_of(&status).await?;
-                self.done = Some(out.clone());
-                Ok(Some(out))
+        let observed = async {
+            match self.client.wait_terminal(&self.op_id, Instant::now() + timeout).await? {
+                Some(status) => self.output_of(&status).await.map(Some),
+                None => Ok(None),
             }
-            None => Ok(None),
+        }
+        .await;
+        self.lost = None;
+        match observed {
+            Ok(out) => {
+                self.done = out.clone();
+                Ok(out)
+            }
+            Err(e) => {
+                self.lost = Some(lost_contact(e, self.client.last_contact_ms()).map_err(tool_error)?);
+                Ok(None)
+            }
         }
     }
 
     async fn progress(&self) -> CommandProgress {
         let offset = self.tail.lock().unwrap().0;
-        if let Ok((_, Some((data, _)))) = self.client.query(&self.op_id, Some(ExecutorChannel::Stdout), offset, 0).await {
-            let mut tail = self.tail.lock().unwrap();
-            tail.0 += data.len() as u64;
-            tail.1.extend_from_slice(&data);
-            let excess = tail.1.len().saturating_sub(OUTPUT_TAIL_BYTES);
-            tail.1.drain(..excess);
+        if self.lost.is_none() {
+            if let Ok((_, Some((data, _)))) = self.client.query(&self.op_id, Some(ExecutorChannel::Stdout), offset, 0).await {
+                let mut tail = self.tail.lock().unwrap();
+                tail.0 += data.len() as u64;
+                tail.1.extend_from_slice(&data);
+                let excess = tail.1.len().saturating_sub(OUTPUT_TAIL_BYTES);
+                tail.1.drain(..excess);
+            }
         }
+        let tail = String::from_utf8_lossy(&self.tail.lock().unwrap().1).to_string();
         CommandProgress {
             elapsed_ms: self.started.elapsed().as_millis() as u64,
-            output_tail: String::from_utf8_lossy(&self.tail.lock().unwrap().1).to_string(),
+            output_tail: match &self.lost {
+                Some(note) => with_note(&tail, note),
+                None => tail,
+            },
         }
     }
 
@@ -1122,8 +1283,7 @@ impl CommandHandle for NodeCommandHandle {
             .map_err(tool_error)?
         {
             Some(status) => {
-                let mut out = self.output_of(&status).await?;
-                out.timed_out = true;
+                let out = self.output_of(&status).await.map_err(tool_error)?;
                 self.done = Some(out.clone());
                 Ok(out)
             }
@@ -1560,12 +1720,14 @@ pub(crate) struct NodeRecovery {
     connector: Arc<dyn NodeExecutorConnector>,
     node_did: String,
     profile_id: String,
+    last_contact_ms: AtomicU64,
 }
 
 enum Recovered {
     NoLocator,
     Status(OperationLocator, ExecutorOpStatus, String, String),
-    Failed(OperationLocator, ExecutorError),
+    /// The error and when the node was last heard of.
+    Failed(OperationLocator, ExecutorError, u64),
 }
 
 impl NodeRecovery {
@@ -1588,8 +1750,14 @@ impl NodeRecovery {
         );
         let status = match client.query(&loc.op_id, None, 0, 0).await {
             Ok((s, _)) => s,
-            Err(e) => return Recovered::Failed(loc, e),
+            Err(e) => {
+                let last_contact_ms = self.last_contact_ms.fetch_max(client.last_contact_ms(), Ordering::SeqCst)
+                    .max(client.last_contact_ms())
+                    .max(loc.created_at_ms);
+                return Recovered::Failed(loc, e, last_contact_ms);
+            }
         };
+        self.last_contact_ms.fetch_max(client.last_contact_ms(), Ordering::SeqCst);
         let tail = |summary: Option<u64>| summary.unwrap_or(0).saturating_sub(OUTPUT_TAIL_BYTES as u64);
         let result = status.result.clone();
         let mut out = String::new();
@@ -1631,15 +1799,15 @@ impl NodeRecovery {
             Recovered::NoLocator => format!(
                 "{tool} (remote_node {node}): the previous executor exited before this call was sent to the node (no operation locator), so it did not run there."
             ),
-            Recovered::Failed(loc, e) if e.code == ExecutorErrorCode::StoreMismatch => format!(
+            Recovered::Failed(loc, e, _) if e.code == ExecutorErrorCode::StoreMismatch => format!(
                 "{tool} (remote_node {node}): the previous executor exited while operation {} was in flight, and the node's operation ledger has since been reset. Whether it ran cannot be determined; check the node before repeating it.",
                 loc.op_id
             ),
-            Recovered::Failed(loc, e) if e.code == ExecutorErrorCode::NotFound => format!(
+            Recovered::Failed(loc, e, _) if e.code == ExecutorErrorCode::NotFound => format!(
                 "{tool} (remote_node {node}): the previous executor exited while sending operation {}; the node has no record of it, so it was not accepted and did not run.",
                 loc.op_id
             ),
-            Recovered::Failed(loc, e) => format!(
+            Recovered::Failed(loc, e, _) => format!(
                 "{tool} (remote_node {node}): the previous executor exited while operation {} was in flight and the node cannot be queried now ({:?}: {}). It may have completed or may still be running; check before repeating it.",
                 loc.op_id, e.code, e.message
             ),
@@ -1670,11 +1838,19 @@ impl crate::tasks::RuntimeRecoveryReader for NodeRecovery {
     async fn shell_state(&self, run: &RunBinding, task_id: &str, call_id: &str) -> Option<TaskState> {
         match self.lookup(run, call_id).await {
             Recovered::NoLocator => None,
-            Recovered::Failed(loc, e) => Some(TaskState::Unknown {
-                reason: format!(
-                    "remote operation {} on {} cannot be queried ({:?}: {}); it may still be running",
-                    loc.op_id, self.node_did, e.code, e.message
-                ),
+            Recovered::Failed(loc, e, last_contact_ms) => Some(match lost_contact(e, last_contact_ms) {
+                Ok(note) => TaskState::Running {
+                    brief: format!("remote operation {} on {}", loc.op_id, self.node_did),
+                    elapsed_ms: now_ms().saturating_sub(loc.created_at_ms),
+                    output_tail: note,
+                    cancellable: false,
+                },
+                Err(e) => TaskState::Unknown {
+                    reason: format!(
+                        "nothing more can be learned about remote operation {} on {} ({:?}: {}); check its effects before repeating it",
+                        loc.op_id, self.node_did, e.code, e.message
+                    ),
+                },
             }),
             Recovered::Status(loc, status, out, err) => match status.state {
                 ExecutorOpState::Starting | ExecutorOpState::Running => Some(TaskState::Running {
@@ -1917,6 +2093,7 @@ impl AgentRuntime for RemoteNodeRuntime {
             connector: self.connector.clone(),
             node_did: node,
             profile_id: profile,
+            last_contact_ms: AtomicU64::new(0),
         }));
         Ok((effective, manager))
     }
@@ -1933,6 +2110,7 @@ impl AgentRuntime for RemoteNodeRuntime {
             connector: self.connector.clone(),
             node_did: node,
             profile_id: profile,
+            last_contact_ms: AtomicU64::new(0),
         }
         .describe(run, call)
         .await
@@ -2102,17 +2280,34 @@ mod tests {
         assert!(read_locator_checked(directory.path(), "call").is_err());
     }
 
+    /// Accepts the first `lost` operations without ever answering, then
+    /// answers them.
     struct DroppingConnector {
         lightweight: bool,
+        lost: usize,
         connections: Arc<AtomicU64>,
-        requests: Arc<AtomicU64>,
+        requests: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl DroppingConnector {
+        fn new(lightweight: bool, lost: usize) -> Arc<Self> {
+            Arc::new(Self { lightweight, lost, connections: Default::default(), requests: Default::default() })
+        }
+
+        fn client(self: &Arc<Self>) -> NodeClient {
+            NodeClient::new(self.clone(), "executor", "user", "runtime", crate::llm_bash::new_run_binding_slot(), "run", None)
+        }
+
+        fn sent(&self) -> Vec<String> {
+            self.requests.lock().unwrap().clone()
+        }
     }
 
     #[async_trait]
     impl NodeExecutorConnector for DroppingConnector {
         async fn connect(&self, _: &str) -> std::io::Result<Box<dyn NodeIo>> {
             self.connections.fetch_add(1, Ordering::SeqCst);
-            let requests = self.requests.clone();
+            let (requests, lost) = (self.requests.clone(), self.lost);
             let (client, mut server) = tokio::io::duplex(8192);
             tokio::spawn(async move {
                 read_executor_frame(&mut server).await.unwrap().unwrap();
@@ -2122,8 +2317,21 @@ mod tests {
                     "auth_valid_until_ms": now_ms() + 60_000, "token_expires_at_ms": now_ms() + 60_000,
                     "store_id": "ledger", "server_epoch": "epoch"});
                 server.write_all(&encode_executor_control(&reply).unwrap()).await.unwrap();
-                read_executor_frame(&mut server).await.unwrap().unwrap();
-                requests.fetch_add(1, Ordering::SeqCst);
+                while let Ok(Some(ExecutorFrame::Control(bytes))) = read_executor_frame(&mut server).await {
+                    let request: Value = serde_json::from_slice(&bytes).unwrap();
+                    let op_id = request["op_id"].as_str().unwrap().to_string();
+                    let sent = {
+                        let mut requests = requests.lock().unwrap();
+                        requests.push(op_id.clone());
+                        requests.len()
+                    };
+                    if sent <= lost {
+                        return;
+                    }
+                    let reply = json!({"type": "accepted", "request_id": request["request_id"], "op": {
+                        "op_id": op_id, "kind": "exec", "state": "running", "accepted_at_ms": now_ms()}});
+                    server.write_all(&encode_executor_control(&reply).unwrap()).await.unwrap();
+                }
             });
             Ok(Box::new(client))
         }
@@ -2131,26 +2339,69 @@ mod tests {
         async fn session_token(&self) -> Result<String, String> { Ok("session".into()) }
 
         fn executor_target(&self) -> Option<super::super::executor::ExecutorTarget> {
-            self.lightweight.then(|| super::super::executor::ExecutorTarget {
-                executor_id: "executor".into(), generation: 1, profile_id: "user".into(), store_id: "ledger".into(),
-            })
+            self.lightweight.then(|| serde_json::from_value(json!({
+                "executor_id": "executor", "profile_id": "user", "store_id": "ledger",
+            })).unwrap())
+        }
+    }
+
+    const OP: RemoteOp<'static> = RemoteOp::Mkdir { path: "/tmp/x" };
+
+    fn operation() -> OperationLocator {
+        serde_json::from_value(json!({
+            "version": LOCATOR_VERSION, "profile_id": "user", "runtime_id": "runtime", "store_id": "ledger", "run_id": "run",
+            "call_id": "call", "op_id": "operation", "kind": "mkdir", "request_digest": "digest", "created_at_ms": 1,
+        })).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_submission_whose_answer_is_lost_is_repeated_under_the_same_operation() {
+        for lightweight in [true, false] {
+            let connector = DroppingConnector::new(lightweight, 3);
+            let status = connector.client().submit(&operation(), &OP).await.unwrap();
+            assert_eq!(status.state, ExecutorOpState::Running);
+            assert_eq!(connector.sent(), ["operation"; 4]);
         }
     }
 
     #[tokio::test]
-    async fn lightweight_unknown_request_never_replays_and_node_retry_is_preserved() {
-        for (lightweight, expected) in [(true, 1), (false, 2)] {
-            let connections = Arc::new(AtomicU64::new(0));
-            let requests = Arc::new(AtomicU64::new(0));
-            let connector = Arc::new(DroppingConnector { lightweight, connections: connections.clone(), requests: requests.clone() });
-            let client = NodeClient::new(connector, "executor", "user", "runtime", crate::llm_bash::new_run_binding_slot(), "run", None);
-            let result = client.request(|id, store, run| ExecutorClientMessage::Exec(ExecutorExecRequest {
-                request_id: id.into(), store_id: store.into(), op_id: "operation".into(), run_id: run.into(), call_id: "call".into(),
-                cmd: "write side effect".into(), cwd: "/tmp".into(), env_overrides: BTreeMap::new(), execution_timeout_ms: Some(1000),
-            }), None, Duration::ZERO).await;
-            assert!(result.unwrap_err().effect_unknown);
-            assert_eq!(connections.load(Ordering::SeqCst), expected);
-            assert_eq!(requests.load(Ordering::SeqCst), expected);
+    async fn a_submission_never_answered_ends_as_an_unknown_delivery() {
+        let connector = DroppingConnector::new(true, usize::MAX);
+        let error = connector
+            .client()
+            .submit_until(&operation(), &OP, Instant::now() + Duration::from_millis(500))
+            .await
+            .unwrap_err();
+        assert!(error.effect_unknown && error.message.contains("not known whether operation operation"), "{error:?}");
+        let sent = connector.sent();
+        assert!(sent.len() >= 2 && sent.iter().all(|op| op == "operation"), "{sent:?}");
+    }
+
+    #[test]
+    fn an_executor_target_is_the_same_whatever_connection_it_was_reached_through() {
+        let target = |generation: Value| {
+            let mut target = json!({"executor_id": "executor", "profile_id": "user", "store_id": "ledger"});
+            if !generation.is_null() {
+                target["generation"] = generation;
+            }
+            serde_json::from_value::<super::super::executor::ExecutorTarget>(target).unwrap()
+        };
+        assert_eq!(target(json!(7)), target(Value::Null));
+        let mut other = target(Value::Null);
+        other.store_id = "another".into();
+        assert_ne!(other, target(Value::Null));
+    }
+
+    #[test]
+    fn only_a_definite_answer_or_a_week_of_silence_ends_the_tracking() {
+        let error = |code| ExecutorError::new(code, "reason");
+        for code in [ExecutorErrorCode::Unavailable, ExecutorErrorCode::Unauthenticated, ExecutorErrorCode::AuthExpired, ExecutorErrorCode::Internal] {
+            let note = lost_contact(error(code), now_ms() - 65_000).unwrap();
+            assert!(note.contains("last contact") && note.contains("1m05s ago") && note.contains("reason"), "{note}");
+            assert!(lost_contact(error(code), now_ms() - RESULT_RETENTION_MS).unwrap_err().message.contains("no contact for"));
+        }
+        for code in [ExecutorErrorCode::NotFound, ExecutorErrorCode::ResultExpired, ExecutorErrorCode::StoreMismatch, ExecutorErrorCode::Disabled] {
+            assert_eq!(lost_contact(error(code), now_ms()).unwrap_err().code, code);
         }
     }
 

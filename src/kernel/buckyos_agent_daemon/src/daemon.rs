@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use buckyos_api::*;
@@ -77,6 +77,76 @@ impl RbacChecker for Authorization {
     }
 }
 
+/// Why the daemon ended on its own.
+#[derive(Debug)]
+pub enum DaemonError {
+    /// The Zone does not accept this URL any more, or not this version:
+    /// starting again changes nothing.
+    Refused(String),
+    Failed(String),
+}
+
+impl DaemonError {
+    pub fn exit_code(&self) -> i32 {
+        match self {
+            Self::Refused(_) => 3,
+            Self::Failed(_) => 1,
+        }
+    }
+}
+
+impl std::fmt::Display for DaemonError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(message) | Self::Failed(message) => f.write_str(message),
+        }
+    }
+}
+
+impl<T: Into<String>> From<T> for DaemonError {
+    fn from(message: T) -> Self {
+        Self::Failed(message.into())
+    }
+}
+
+/// Why a management connection ended, or was not made.
+enum Disconnect {
+    Retry(String),
+    Refused(String),
+    /// Another instance holds this executor, or the previous connection of
+    /// this one has not run out yet.
+    Occupied,
+}
+
+impl<T: Into<String>> From<T> for Disconnect {
+    fn from(message: T) -> Self {
+        Self::Retry(message.into())
+    }
+}
+
+fn closed(reason: &str) -> Disconnect {
+    match reason {
+        "expired" => Disconnect::Refused("access URL expired".into()),
+        "revoked" | "revoked_or_replaced" => Disconnect::Refused("access URL revoked".into()),
+        "unsupported_protocol" => Disconnect::Refused("unsupported access protocol".into()),
+        "already_active" => Disconnect::Occupied,
+        reason => {
+            let reason: String = reason.chars().take(120).collect();
+            Disconnect::Retry(format!("management connection closed by Zone ({reason:?})"))
+        }
+    }
+}
+
+/// An online period this long starts the backoff over.
+const STABLE_ONLINE: Duration = Duration::from_secs(30);
+
+#[derive(Default)]
+struct Management {
+    /// Set once this process was online.
+    resume_token: Option<String>,
+    online_since: Option<Instant>,
+}
+
 pub struct DaemonOptions {
     pub access: AccessUrl,
     pub data_dir: PathBuf,
@@ -109,7 +179,7 @@ fn capabilities(shell: &std::path::Path, executor: &NodeExecutor) -> serde_json:
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-async fn connect(endpoint: &Url, secret: &str) -> Result<Socket, String> {
+async fn connect(endpoint: &Url, secret: &str) -> Result<Socket, Disconnect> {
     let mut request = endpoint
         .as_str()
         .into_client_request()
@@ -134,7 +204,10 @@ async fn connect(endpoint: &Url, secret: &str) -> Result<Socket, String> {
         Err(tokio_tungstenite::tungstenite::Error::Http(response))
             if [401, 403, 409, 410].contains(&response.status().as_u16()) =>
         {
-            Err(format!("access rejected ({})", response.status().as_u16()))
+            Err(Disconnect::Refused(format!(
+                "access rejected ({})",
+                response.status().as_u16()
+            )))
         }
         Err(_) => Err("WSS connection failed (check endpoint, network and TLS trust)".into()),
     }
@@ -198,7 +271,7 @@ async fn serve_data(
     server_time: u64,
     executor: NodeExecutor,
     auth: Arc<Authorization>,
-) -> Result<(), String> {
+) -> Result<(), Disconnect> {
     let requested_at = boot_ms();
     let socket = connect(&endpoint, &ticket).await?;
     let mut wire = agent_daemon_byte_stream(socket);
@@ -286,7 +359,10 @@ async fn retry_wait(retry: u32, stop: &mut watch::Receiver<bool>, deadline: &Dea
     }
 }
 
-pub async fn run(options: DaemonOptions, mut stop: watch::Receiver<bool>) -> Result<(), String> {
+pub async fn run(
+    options: DaemonOptions,
+    mut stop: watch::Receiver<bool>,
+) -> Result<(), DaemonError> {
     if !cfg!(any(target_os = "linux", target_os = "macos", windows)) {
         return Err("this build supports Linux, macOS and Windows hosts".into());
     }
@@ -389,7 +465,7 @@ pub async fn run(options: DaemonOptions, mut stop: watch::Receiver<bool>) -> Res
     };
     status.write(&dir)?;
     let instance = uuid::Uuid::new_v4().to_string();
-    let mut resume_token = None;
+    let mut management = Management::default();
     let mut deadline = Deadline::default();
     let mut retry = 0u32;
     let mut final_error = None;
@@ -407,60 +483,62 @@ pub async fn run(options: DaemonOptions, mut stop: watch::Receiver<bool>) -> Res
             _ = wait_deadline(&deadline) => break,
             result = connect(&management_endpoint, &options.access.secret) => result,
         };
-        let mut socket = match connection {
-            Ok(socket) => socket,
-            Err(error) => {
-                if error.starts_with("access rejected") || retry >= 8 {
-                    final_error = Some(error);
-                    break;
-                }
-                retry += 1;
-                eprintln!("{error}; reconnecting ({retry}/8)");
-                if !retry_wait(retry, &mut stop, &deadline).await {
-                    break;
-                }
-                continue;
+        management.online_since = None;
+        let result = match connection {
+            Ok(mut socket) => {
+                let result = connection_loop(
+                    &options,
+                    &executor,
+                    &auth,
+                    &mut socket,
+                    &instance,
+                    &mut management,
+                    &mut deadline,
+                    started,
+                    &mut status,
+                    &dir,
+                    &mut stop,
+                )
+                .await;
+                gate.store(0, Ordering::Release);
+                executor.invalidate_computer();
+                executor
+                    .close_streams(
+                        ExecutorCloseReason::Shutdown,
+                        "management connection unavailable",
+                    )
+                    .await;
+                auth.sessions.lock().unwrap().clear();
+                status.state = "offline".into();
+                let _ = status.write(&dir);
+                result
             }
+            Err(error) => Err(error),
         };
-        let result = connection_loop(
-            &options,
-            &executor,
-            &auth,
-            &mut socket,
-            &instance,
-            &mut resume_token,
-            &mut deadline,
-            started,
-            &mut status,
-            &dir,
-            &mut stop,
-        )
-        .await;
-        gate.store(0, Ordering::Release);
-        executor.invalidate_computer();
-        executor
-            .close_streams(
-                ExecutorCloseReason::Shutdown,
-                "management connection unavailable",
-            )
-            .await;
-        auth.sessions.lock().unwrap().clear();
-        status.state = "offline".into();
-        let _ = status.write(&dir);
-        match result {
+        let reason = match result {
             Ok(()) => break,
-            Err(error) if error.starts_with("terminal:") => {
-                final_error = Some(error.trim_start_matches("terminal:").into());
+            Err(Disconnect::Refused(error)) => {
+                final_error = Some(DaemonError::Refused(error));
                 break;
             }
-            Err(error) => {
-                retry += 1;
-                if retry >= 8 || deadline.expired() {
-                    final_error = Some(error);
-                    break;
-                }
-                eprintln!("management connection lost; reconnecting ({retry}/8)");
+            Err(Disconnect::Occupied) if management.resume_token.is_none() => {
+                final_error = Some(DaemonError::Failed(
+                    "this access URL is already in use by another running daemon".into(),
+                ));
+                break;
             }
+            Err(Disconnect::Occupied) => "the previous connection has not run out yet".into(),
+            Err(Disconnect::Retry(error)) => error,
+        };
+        if management
+            .online_since
+            .is_some_and(|since| since.elapsed() >= STABLE_ONLINE)
+        {
+            retry = 0;
+        }
+        retry = retry.saturating_add(1);
+        if !*stop.borrow() && !deadline.expired() {
+            eprintln!("{reason}; reconnecting (attempt {retry})");
         }
         if !retry_wait(retry, &mut stop, &deadline).await {
             break;
@@ -487,11 +565,11 @@ pub async fn run(options: DaemonOptions, mut stop: watch::Receiver<bool>) -> Res
     }
     .into();
     status.write(&dir)?;
-    if deadline.expired() {
-        eprintln!("access URL expired; daemon stopped");
-    }
     match final_error {
         Some(error) => Err(error),
+        None if deadline.expired() && !*stop.borrow() => {
+            Err(DaemonError::Refused("access URL expired".into()))
+        }
         None => Ok(()),
     }
 }
@@ -503,13 +581,13 @@ async fn connection_loop(
     auth: &Arc<Authorization>,
     socket: &mut Socket,
     instance: &str,
-    resume: &mut Option<String>,
+    management: &mut Management,
     deadline: &mut Deadline,
     started: u64,
     status: &mut Status,
     dir: &std::path::Path,
     stop: &mut watch::Receiver<bool>,
-) -> Result<(), String> {
+) -> Result<(), Disconnect> {
     let handshake = async {
         send(
             socket,
@@ -517,7 +595,7 @@ async fn connection_loop(
                 protocol_version: AGENT_DAEMON_PROTOCOL_VERSION,
                 executor_id: options.access.executor_id.clone(),
                 instance_id: instance.into(),
-                resume_token: resume.clone(),
+                resume_token: management.resume_token.clone(),
             },
         )
         .await?;
@@ -530,6 +608,9 @@ async fn connection_loop(
         _ = wait_deadline(deadline) => return Ok(()),
         welcome = handshake => welcome?,
     };
+    if let AgentDaemonServerMessage::Closing { reason } = &welcome {
+        return Err(closed(reason));
+    }
     let AgentDaemonServerMessage::Welcome {
         protocol_version,
         executor_id,
@@ -542,21 +623,20 @@ async fn connection_loop(
         config,
     } = welcome
     else {
-        return Err("terminal:access refused before readiness".into());
+        return Err("unexpected management message".into());
     };
     if protocol_version != AGENT_DAEMON_PROTOCOL_VERSION
         || executor_id != options.access.executor_id
         || heartbeat_interval_ms != AGENT_DAEMON_HEARTBEAT_MS
         || lease_timeout_ms != AGENT_DAEMON_LEASE_MS
     {
-        return Err("terminal:unsupported access protocol".into());
+        return Err(Disconnect::Refused("unsupported access protocol".into()));
     }
     deadline
         .observe(server_time_ms, expires_at_ms, started)
-        .map_err(|e| format!("terminal:{e}"))?;
+        .map_err(Disconnect::Refused)?;
     let observed_server_ms = server_time_ms.saturating_add(boot_ms().saturating_sub(started));
-    let config = local_config(config, observed_server_ms, expires_at_ms)
-        .map_err(|e| format!("terminal:{e}"))?;
+    let config = local_config(config, observed_server_ms, expires_at_ms)?;
     *auth.config.write().unwrap() = Some(config.clone());
     executor.set_computer_generation(generation);
     executor.apply_config(Some(config)).await;
@@ -564,9 +644,9 @@ async fn connection_loop(
         .store(deadline.gate_until(lease_timeout_ms), Ordering::Release);
     executor.resume();
     if !executor.is_open() {
-        return Err("terminal:executor configuration is not ready".into());
+        return Err("executor configuration is not ready".into());
     }
-    *resume = Some(resume_token);
+    management.resume_token = Some(resume_token);
     status.capabilities = capabilities(&options.shell, executor);
     send(
         socket,
@@ -581,6 +661,7 @@ async fn connection_loop(
     status.generation = Some(generation);
     status.expires_at_ms = expires_at_ms;
     status.write(dir)?;
+    management.online_since = Some(Instant::now());
     eprintln!(
         "executor {} online (generation {generation}); Ctrl-C to stop",
         executor_id
@@ -620,9 +701,9 @@ async fn connection_loop(
             }
             result = receive(socket) => match result? {
                 AgentDaemonServerMessage::Snapshot { generation: incoming, server_time_ms, expires_at_ms, config } => {
-                    if incoming != generation { return Err("terminal:unexpected connection generation".into()); }
-                    deadline.observe(server_time_ms, expires_at_ms, boot_ms()).map_err(|e| format!("terminal:{e}"))?;
-                    let config = local_config(config, server_time_ms, expires_at_ms).map_err(|e| format!("terminal:{e}"))?;
+                    if incoming != generation { return Err("unexpected connection generation".into()); }
+                    deadline.observe(server_time_ms, expires_at_ms, boot_ms()).map_err(Disconnect::Refused)?;
+                    let config = local_config(config, server_time_ms, expires_at_ms)?;
                     if auth.config.read().unwrap().as_ref().is_some_and(|previous| previous.revision != config.revision) {
                         executor.invalidate_computer();
                     }
@@ -645,15 +726,9 @@ async fn connection_loop(
                 AgentDaemonServerMessage::Closing { reason } => {
                     auth.gate.store(0, Ordering::Release);
                     executor.pause();
-                    match reason.as_str() {
-                        "heartbeat_timeout" | "disconnected" | "authorization_unavailable" =>
-                            return Err("management connection temporarily unavailable".into()),
-                        "expired" => return Err("terminal:access URL expired".into()),
-                        "revoked" | "revoked_or_replaced" => return Err("terminal:access URL revoked".into()),
-                        _ => return Err("terminal:access closed by Zone".into()),
-                    }
+                    return Err(closed(&reason));
                 }
-                _ => return Err("terminal:unexpected management message".into()),
+                _ => return Err("unexpected management message".into()),
             },
             _ = heartbeats.tick() => {
                 let current = capabilities(&options.shell, executor);

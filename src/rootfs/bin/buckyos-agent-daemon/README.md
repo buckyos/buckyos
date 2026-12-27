@@ -42,7 +42,7 @@ sh start-buckyos-agent-daemon.sh run --url-stdin
 sh start-buckyos-agent-daemon.sh --download-only   # 只下载到 ~/.cache/buckyos-agent-daemon
 ```
 
-`BUCKYOS_AGENT_VERSION` 固定版本，`BUCKYOS_AGENT_RELEASE_URL` 指向私有 HTTPS 镜像目录。归档内 `service.sh` 可把 daemon 安装为显式的 systemd user service（`service.sh install --binary FILE --sha256 HASH --url-file FILE`，另有 `upgrade`/`stop`/`uninstall`），不启用 lingering，不自动重启。macOS 与 Windows 解压归档后直接运行。所有产物仅有 SHA-256 校验，没有代码签名或公证。
+`BUCKYOS_AGENT_VERSION` 固定版本，`BUCKYOS_AGENT_RELEASE_URL` 指向私有 HTTPS 镜像目录。归档内 `service.sh` 可把 daemon 安装为显式的 systemd user service（`service.sh install --binary FILE --sha256 HASH --url-file FILE`，另有 `upgrade`/`stop`/`uninstall`），崩溃后 5 秒自动重启，URL 到期或撤销（退出码 3）不重启；stop 和 upgrade 会取消 daemon 正在执行的命令，但保留经它启动的 tmux、`nohup` 任务。脚本不启用 lingering，退出登录后服务随用户会话结束，要一直运行就执行 `loginctl enable-linger`。macOS 与 Windows 解压归档后直接运行。所有产物仅有 SHA-256 校验，没有代码签名或公证。
 
 在仓库根执行 `uv run src/tools/package_agent_daemon.py --target x86_64-pc-windows-msvc --output dist/agent-daemon` 打包 Windows ZIP；ARM64 target 为 `aarch64-pc-windows-msvc`，需对应 MSVC/Windows SDK 与 Rust target。macOS 使用 `--target aarch64-apple-darwin`（Intel 为 `x86_64-apple-darwin`），输出 tar.gz。核对归档 `.sha256` 与 `manifest.json` 内二进制摘要后解压运行。构建与完整协议见 [Agent Daemon](https://github.com/buckyos/buckyos/blob/main/design/arch/agent_daemon.md)。SDK 的 `ExecutorCommandStream.computer` 可使用桌面协议；草案中的 `buckyos computer` CLI 和 `--present` 模型图片桥接尚未交付。
 

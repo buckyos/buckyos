@@ -66,7 +66,7 @@ ver0 的数据在 0.7.1 上读得出的变化，不用转换：
 - 做过：12-18 在一个 ver0 正式版的 Windows Zone 上直接覆盖安装 0.7.1+build261219，迁移和验收清单都通过。那个包还没有 doc 8、run.json、桶索引 1、filedb 2 这几处转换。桶索引和 filedb 的转换 12-26 在本机的开发 Zone 上跑过。
 - 没做：用含全部转换的包再覆盖安装一次 ver0；把 ver0 的备份恢复到 0.7.1；deb、Linux 在线安装、macOS 的覆盖安装。
 
-还没登记的（格式自 ver0 没有变过，这次不挡发布；登记之前它们改了格式不会被发现。spider 桶的 records.ts、store.ts 动过，改的是清理条件和读取）：工作区目录里的 .opendan-workspace.json；AgentRoot 的 state/artifacts/、state/deliveries.jsonl、state/browser/visits.json、sync/<task>/task.json、runtime_ops/、state/sessions/.ids/；spider 桶（_data/*、_read/）。
+还没登记的（格式自 ver0 没有变过，这次不挡发布；登记之前它们改了格式不会被发现。spider 桶的 records.ts、store.ts 动过，改的是清理条件和读取）：工作区目录里的 .opendan-workspace.json；AgentRoot 的 state/artifacts/、state/deliveries.jsonl、state/browser/visits.json、sync/<task>/task.json、runtime_ops/、state/sessions/.ids/；会话 state/ 和 Run 目录里的 runtime_operations/（远端操作的记录，version 1；会话 state/ 下的这个目录 ver0 没有）；spider 桶（_data/*、_read/）。
 """
 
 [audited_sources]

@@ -389,24 +389,33 @@ impl ExecutorInner {
         }
     }
 
-    async fn revoke_all(&self, reason: ExecutorCloseReason, cancel: CancelReason, message: &str) {
+    fn close_all(&self, reason: ExecutorCloseReason, message: &str) {
         let ids: Vec<u64> = self.streams.lock().unwrap().keys().copied().collect();
         for id in ids {
             self.close_stream(id, reason, message);
         }
+    }
+
+    async fn revoke_all(&self, reason: ExecutorCloseReason, cancel: CancelReason, message: &str) {
+        self.close_all(reason, message);
         self.ops.cancel_where(cancel, |_| true).await;
+    }
+
+    /// The lease ran out: nothing new gets in, accepted commands and file
+    /// operations run on. ComputerUse stops: it holds the user's desktop.
+    async fn expire(&self) {
+        self.expired_handled.store(true, Ordering::SeqCst);
+        self.close_all(ExecutorCloseReason::AuthExpired, "authorization snapshot expired");
+        self.ops.cancel_where(CancelReason::AuthExpired, |op| op.is_computer()).await;
     }
 
     async fn check_expiry(&self) {
         if self.auth.has_snapshot() && self.auth.current().is_none() {
-            if !self.expired_handled.swap(true, Ordering::SeqCst) {
+            if !self.expired_handled.load(Ordering::SeqCst) {
                 let _lock = self.reconcile_lock.lock().await;
-                self.revoke_all(
-                    ExecutorCloseReason::AuthExpired,
-                    CancelReason::AuthExpired,
-                    "authorization snapshot expired",
-                )
-                .await;
+                if self.auth.current().is_none() {
+                    self.expire().await;
+                }
             }
         } else if self.auth.current().is_some() {
             self.expired_handled.store(false, Ordering::SeqCst);
@@ -417,43 +426,20 @@ impl ExecutorInner {
     /// then cancel active operations outside it.
     async fn reconcile(&self) {
         let _lock = self.reconcile_lock.lock().await;
-        let Some(config) = self.auth.current() else {
+        let Some(config) = self.auth.latest() else {
             self.revoke_all(
                 ExecutorCloseReason::Disabled,
                 CancelReason::Revoked,
-                "executor is disabled or has no valid authorization",
+                "executor is disabled or has no authorization",
             )
             .await;
             return;
         };
-        self.expired_handled.store(false, Ordering::SeqCst);
-        let streams: Vec<(u64, VerifiedSession, Grant)> = self
-            .streams
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(id, e)| (*id, e.session.clone(), e.grant.clone()))
-            .collect();
-        for (id, session, old) in streams {
-            let new = match auth::map_login(&session, &config, &old.profile_id, &self.host_caps, self.identity.mode) {
-                Ok(mut g) => {
-                    auth::apply_rbac(self.rbac.as_ref(), &self.node_id, self.admission, &session, &mut g).await;
-                    Some(g)
-                }
-                Err(_) => None,
-            };
-            match new {
-                Some(g)
-                    if g.same_target(&old)
-                        && g.caps.contains(&ExecutorOp::OpenStream)
-                        && g.caps.is_superset(&old.caps) =>
-                {
-                    if let Some(entry) = self.streams.lock().unwrap().get_mut(&id) {
-                        entry.grant = g;
-                    }
-                }
-                _ => self.close_stream(id, ExecutorCloseReason::Revoked, "authorization changed"),
-            }
+        if self.auth.current().is_some() {
+            self.expired_handled.store(false, Ordering::SeqCst);
+            self.reconcile_streams(&config).await;
+        } else {
+            self.expire().await;
         }
         let host_caps = self.host_caps.clone();
         self.ops
@@ -477,5 +463,36 @@ impl ExecutorInner {
                     && host_caps.contains(&op.kind.op()))
             })
             .await;
+    }
+
+    async fn reconcile_streams(&self, config: &ExecutorConfig) {
+        let streams: Vec<(u64, VerifiedSession, Grant)> = self
+            .streams
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(id, e)| (*id, e.session.clone(), e.grant.clone()))
+            .collect();
+        for (id, session, old) in streams {
+            let new = match auth::map_login(&session, config, &old.profile_id, &self.host_caps, self.identity.mode) {
+                Ok(mut g) => {
+                    auth::apply_rbac(self.rbac.as_ref(), &self.node_id, self.admission, &session, &mut g).await;
+                    Some(g)
+                }
+                Err(_) => None,
+            };
+            match new {
+                Some(g)
+                    if g.same_target(&old)
+                        && g.caps.contains(&ExecutorOp::OpenStream)
+                        && g.caps.is_superset(&old.caps) =>
+                {
+                    if let Some(entry) = self.streams.lock().unwrap().get_mut(&id) {
+                        entry.grant = g;
+                    }
+                }
+                _ => self.close_stream(id, ExecutorCloseReason::Revoked, "authorization changed"),
+            }
+        }
     }
 }
