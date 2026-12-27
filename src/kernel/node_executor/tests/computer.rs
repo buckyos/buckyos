@@ -474,6 +474,24 @@ async fn completed_input_is_preserved_when_feedback_fails() {
 }
 
 #[tokio::test]
+async fn an_expired_lease_stops_desktop_input() {
+    let mut fixture = Fixture::new(Behavior::Cancel, ExecutorOp::ALL.to_vec()).await;
+    let mut lease = fixture.config.clone();
+    lease.generation = 2;
+    lease.auth_valid_until_ms = now_ms() + 1_000;
+    assert_eq!(fixture.executor.apply_config(Some(lease)).await, ApplyResult::Replaced);
+    fixture.submit("click", click(ComputerFeedback::None)).await;
+    tokio::time::sleep(Duration::from_millis(1_800)).await;
+    assert_eq!(fixture.executor.active_operations(), 0);
+    let mut renewed = fixture.config.clone();
+    renewed.generation = 3;
+    renewed.auth_valid_until_ms = now_ms() + 30_000;
+    fixture.executor.apply_config(Some(renewed)).await;
+    fixture.client = connect(&fixture.executor, "test").await;
+    assert_eq!(fixture.result("click").await.state, ExecutorOpState::Cancelled);
+}
+
+#[tokio::test]
 async fn cancellation_does_not_erase_partial_input() {
     let mut fixture = Fixture::new(Behavior::Cancel, ExecutorOp::ALL.to_vec()).await;
     fixture.submit("click", click(ComputerFeedback::None)).await;

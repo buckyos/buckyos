@@ -6,7 +6,10 @@
 //! `expected_size` guard, the whole file is verified by its hash on both
 //! ends, and a rename commits it. Every copy has a record in the session
 //! (`<state>/transfers/<transfer_id>.json`): a retry of the same call finds
-//! it, checks the target and never copies over a committed result blindly.
+//! it, checks the target and never copies over a committed result blindly. A
+//! copy that stopped (the network, a killed command) leaves its temporary
+//! file; the next copy of the same source to the same target goes on from
+//! that file's actual size.
 //!
 //! One regular file per copy; directories, links and metadata (modes,
 //! times) are not copied and are refused as such.
@@ -18,6 +21,7 @@ use buckyos_api::{ExecutorError, ExecutorErrorCode};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{OpenDanError, Result};
+use crate::lock::FileLock;
 use crate::protocol::*;
 use crate::session::SessionDir;
 use crate::state::AgentStateClient;
@@ -180,14 +184,34 @@ fn cancel_mark(sd: &SessionDir, id: &str) -> Result<PathBuf> {
     Ok(record_path(sd, id)?.with_extension("cancel"))
 }
 
+/// Held by the process that carries a copy out.
+fn try_lock(sd: &SessionDir, id: &str) -> Result<Option<FileLock>> {
+    FileLock::try_acquire(&record_path(sd, id)?.with_extension("lock"))
+}
+
 /// Ask a running copy to stop: it stops before its next chunk and removes
-/// its temporary file. A finished copy is returned as it is.
-pub fn request_cancel(sd: &SessionDir, id: &str) -> Result<TransferRecord> {
-    let r = status(sd, id)?;
-    if matches!(r.state, TransferState::Transferring | TransferState::Verifying) {
+/// its temporary file. What a stopped copy left is removed here. A committed
+/// copy is returned as it is.
+pub async fn request_cancel(agent: &dyn AgentStateClient, sd: &SessionDir, id: &str) -> Result<TransferRecord> {
+    let mut r = status(sd, id)?;
+    if r.state == TransferState::Committed {
+        return Ok(r);
+    }
+    let Some(_lock) = try_lock(sd, id)? else {
         let mark = cancel_mark(sd, id)?;
         std::fs::write(&mark, b"").map_err(|e| OpenDanError::io(&mark, e))?;
-    }
+        return Ok(r);
+    };
+    let to = Endpoint { runtime: r.to.name.clone(), path: r.to.path.clone() };
+    let dst = open_side(agent, sd, &sd.config()?, &to, true).await?;
+    dst.files
+        .remove(&r.temp_path)
+        .await
+        .map_err(|e| OpenDanError::Bind(format!("{} is still there: {}", r.temp_path, exec_err(e))))?;
+    r.state = TransferState::Cancelled;
+    r.bytes_done = 0;
+    r.finished_at_ms = Some(crate::now_ms());
+    save(sd, &r)?;
     Ok(r)
 }
 
@@ -371,11 +395,10 @@ fn transfer_id(sid: &str, req: &CopyRequest) -> String {
 /// Copy one file between two runtimes of session `sd` and return its
 /// record. The record is `committed` only after the target's hash matched
 /// the source's and the rename succeeded; a failure leaves the target as
-/// it was and says at which step it stopped.
+/// it was, says at which step it stopped and how much is kept for the next
+/// copy of the same source to the same target.
 pub async fn copy(agent: &dyn AgentStateClient, sd: &SessionDir, req: &CopyRequest) -> Result<TransferRecord> {
     let cfg = sd.config()?;
-    let id = transfer_id(sd.sid(), req);
-    let previous = load(sd, &id)?;
     let src = open_side(agent, sd, &cfg, &req.from, false).await?;
     let dst = open_side(agent, sd, &cfg, &req.to, true).await?;
     let source = src
@@ -405,27 +428,44 @@ pub async fn copy(agent: &dyn AgentStateClient, sd: &SessionDir, req: &CopyReque
             src.end.resolved, source.size
         )));
     }
-    // A retry of the same call: a committed copy is checked, not redone.
-    if let Some(prev) = previous.as_ref().filter(|p| p.from.resolved == src.end.resolved && p.to.resolved == to.resolved) {
-        let landed = dst.files.stat(&to.resolved, true).await.ok().and_then(|s| s.hash);
-        if prev.hash.is_some() && landed == prev.hash {
-            let mut done = prev.clone();
-            if done.state != TransferState::Committed {
-                // The commit happened; the record did not say so yet.
-                done.state = TransferState::Committed;
-                done.bytes_done = done.size;
-                done.finished_at_ms = Some(crate::now_ms());
-                done.step = None;
-                done.error = None;
-                save(sd, &done)?;
+    let same_call = |r: &TransferRecord| req.call_id.is_some() && r.call_id == req.call_id;
+    let previous = load(sd, &transfer_id(sd.sid(), req))?
+        .into_iter()
+        .chain(list(sd)?.into_iter().filter(|r| same_call(r) || r.state != TransferState::Committed))
+        .find(|r| same_ends(r, &src.end, &source.path, &to));
+    let id = previous.as_ref().map(|r| r.transfer_id.clone()).unwrap_or_else(|| transfer_id(sd.sid(), req));
+    let Some(_lock) = try_lock(sd, &id)? else {
+        return Err(OpenDanError::InvalidArgument(format!("this copy is already running: `copy status {id}`")));
+    };
+    let temp_path = crate::runtime::target_join(parent_of(&to.resolved), &[&format!(".{}.{id}.part", base_name(&to.resolved))]);
+    let mut kept = 0;
+    if let Some(prev) = &previous {
+        // It may have been committed already: checked, not redone.
+        if prev.hash.is_some() && dst.files.stat(&to.resolved, true).await.ok().and_then(|s| s.hash) == prev.hash {
+            let current = same_call(prev) || src.files.stat(&source.path, true).await.ok().and_then(|s| s.hash) == prev.hash;
+            if current {
+                let mut done = prev.clone();
+                if done.state != TransferState::Committed {
+                    done.state = TransferState::Committed;
+                    done.bytes_done = done.size;
+                    done.finished_at_ms = Some(crate::now_ms());
+                    done.step = None;
+                    done.error = None;
+                    done.call_id = req.call_id.clone();
+                    let _ = dst.files.remove(&temp_path).await;
+                    save(sd, &done)?;
+                }
+                return Ok(done);
             }
-            return Ok(done);
         }
-        if prev.state != TransferState::Committed {
-            let _ = dst.files.remove(&prev.temp_path).await;
+        let target_err = |e| OpenDanError::Bind(format!("target {temp_path}: {}", exec_err(e)));
+        let part = dst.files.stat(&temp_path, false).await.map_err(target_err)?;
+        if part.path_type == PathType::File && part.size > 0 && prev.size == source.size && part.size <= source.size {
+            kept = part.size;
+        } else if part.path_type != PathType::Missing {
+            dst.files.remove(&temp_path).await.map_err(target_err)?;
         }
     }
-    let temp_path = crate::runtime::target_join(parent_of(&to.resolved), &[&format!(".{}.{id}.part", base_name(&to.resolved))]);
     let mut record = TransferRecord {
         transfer_id: id.clone(),
         from: TransferEnd {
@@ -436,7 +476,7 @@ pub async fn copy(agent: &dyn AgentStateClient, sd: &SessionDir, req: &CopyReque
         temp_path,
         replace: req.replace,
         size: source.size,
-        bytes_done: 0,
+        bytes_done: kept,
         hash: None,
         state: TransferState::Transferring,
         step: None,
@@ -451,10 +491,20 @@ pub async fn copy(agent: &dyn AgentStateClient, sd: &SessionDir, req: &CopyReque
     let mark = cancel_mark(sd, &id)?;
     let cancelled = mark.exists();
     let _ = std::fs::remove_file(&mark);
-    if let Err((step, error)) = result {
-        let _ = dst.files.remove(&record.temp_path).await;
+    if let Err(stop) = result {
+        let mut error = stop.error;
+        if stop.discard || cancelled {
+            if let Err(e) = dst.files.remove(&record.temp_path).await {
+                error.push_str(&format!("; {} is still there ({}): `copy cancel {id}` removes it", record.temp_path, exec_err(e)));
+            }
+        } else if record.bytes_done > 0 {
+            error.push_str(&format!(
+                "; {} of {} bytes are kept: run the same copy again to go on from there, or `copy cancel {id}` to drop them",
+                record.bytes_done, record.size
+            ));
+        }
         record.state = if cancelled { TransferState::Cancelled } else { TransferState::Failed };
-        record.step = Some(step.to_string());
+        record.step = Some(stop.step.to_string());
         record.error = Some(error);
     } else {
         record.state = TransferState::Committed;
@@ -464,25 +514,83 @@ pub async fn copy(agent: &dyn AgentStateClient, sd: &SessionDir, req: &CopyReque
     Ok(record)
 }
 
-/// Move, verify, commit. `Err((step, why))`; the caller removes the
-/// temporary file.
-async fn run(
+/// Whether `r` is a copy of the same file to the same place.
+fn same_ends(r: &TransferRecord, from: &TransferEnd, source: &str, to: &TransferEnd) -> bool {
+    r.from.runtime_id == from.runtime_id && r.from.resolved == source && r.to.runtime_id == to.runtime_id && r.to.resolved == to.resolved
+}
+
+/// Where a copy stopped; `discard`: its temporary file is of no use to the
+/// next one.
+struct Stop {
+    step: &'static str,
+    error: String,
+    discard: bool,
+}
+
+fn stop(step: &'static str, e: ExecutorError) -> Stop {
+    Stop { step, error: exec_err(e), discard: false }
+}
+
+fn discard(step: &'static str, error: impl Into<String>) -> Stop {
+    Stop { step, error: error.into(), discard: true }
+}
+
+/// Move the rest of the file after `bytes_done`, verify, commit.
+async fn run(sd: &SessionDir, src: &Side, dst: &Side, record: &mut TransferRecord) -> std::result::Result<(), Stop> {
+    let mark = cancel_mark(sd, &record.transfer_id).map_err(|e| discard("resolve", e.to_string()))?;
+    loop {
+        let resumed = record.bytes_done > 0;
+        move_bytes(sd, src, dst, record, &mark).await?;
+        record.state = TransferState::Verifying;
+        let _ = save(sd, record);
+        let source = src.files.stat(&record.from.resolved, true).await.map_err(|e| stop("verify", e))?;
+        let landed = dst.files.stat(&record.temp_path, true).await.map_err(|e| stop("verify", e))?;
+        if source.size == record.size && source.hash.is_some() && source.hash == landed.hash {
+            record.hash = source.hash;
+            break;
+        }
+        if !resumed {
+            return Err(discard("verify", format!(
+                "the copy does not match the source (source {} {:?}, copy {} {:?}): the source may have changed",
+                source.size, source.hash, landed.size, landed.hash
+            )));
+        }
+        // What an earlier copy left is not of this source: once from the start.
+        dst.files.remove(&record.temp_path).await.map_err(|e| stop("write", e))?;
+        record.bytes_done = 0;
+        record.state = TransferState::Transferring;
+    }
+    if mark.exists() {
+        return Err(discard("commit", "cancelled"));
+    }
+    dst.files
+        .rename(&record.temp_path, &record.to.resolved, record.replace)
+        .await
+        .map_err(|e| match e.code {
+            ExecutorErrorCode::Conflict => {
+                discard("commit", format!("{} exists; pass --replace to overwrite it", record.to.resolved))
+            }
+            _ => stop("commit", e),
+        })
+}
+
+async fn move_bytes(
     sd: &SessionDir,
     src: &Side,
     dst: &Side,
     record: &mut TransferRecord,
-) -> std::result::Result<(), (&'static str, String)> {
+    mark: &Path,
+) -> std::result::Result<(), Stop> {
     let chunk = src
         .files
         .limits()
         .max_chunk_bytes
         .min(dst.files.limits().max_chunk_bytes)
         .max(1);
-    let mark = cancel_mark(sd, &record.transfer_id).map_err(|e| ("resolve", e.to_string()))?;
-    let mut offset = 0u64;
-    loop {
+    let mut offset = record.bytes_done;
+    while offset < record.size || offset == 0 {
         if mark.exists() {
-            return Err(("write", "cancelled".into()));
+            return Err(discard("write", "cancelled"));
         }
         let want = chunk.min(record.size - offset);
         let data = if want == 0 {
@@ -492,9 +600,9 @@ async fn run(
                 .files
                 .read_range(&record.from.resolved, offset, want)
                 .await
-                .map_err(|e| ("read", exec_err(e)))?;
+                .map_err(|e| Stop { discard: e.code == ExecutorErrorCode::NotFound, ..stop("read", e) })?;
             if read.file_size != record.size || read.data.len() as u64 != want {
-                return Err(("read", format!(
+                return Err(discard("read", format!(
                     "the source changed during the copy ({} bytes, then {})",
                     record.size, read.file_size
                 )));
@@ -517,47 +625,14 @@ async fn run(
                 },
             )
             .await
-            .map_err(|e| ("write", exec_err(e)))?;
+            .map_err(|e| stop("write", e))?;
         offset += data.len() as u64;
         record.bytes_done = offset;
         let _ = save(sd, record);
-        if offset >= record.size {
+        if record.size == 0 {
             break;
         }
     }
-    record.state = TransferState::Verifying;
-    let _ = save(sd, record);
-    let source = src
-        .files
-        .stat(&record.from.resolved, true)
-        .await
-        .map_err(|e| ("verify", exec_err(e)))?;
-    let landed = dst
-        .files
-        .stat(&record.temp_path, true)
-        .await
-        .map_err(|e| ("verify", exec_err(e)))?;
-    if source.size != record.size || source.hash.is_none() || source.hash != landed.hash {
-        return Err(("verify", format!(
-            "the copy does not match the source (source {} {:?}, copy {} {:?}): the source may have changed",
-            source.size, source.hash, landed.size, landed.hash
-        )));
-    }
-    record.hash = source.hash;
-    if mark.exists() {
-        return Err(("commit", "cancelled".into()));
-    }
-    dst.files
-        .rename(&record.temp_path, &record.to.resolved, record.replace)
-        .await
-        .map_err(|e| match e.code {
-            ExecutorErrorCode::Conflict => (
-                "commit",
-                format!("{} exists; pass --replace to overwrite it", record.to.resolved),
-            ),
-            _ => ("commit", exec_err(e)),
-        })?;
-    record.bytes_done = record.size;
     Ok(())
 }
 

@@ -38,6 +38,11 @@ NODE_EXTRA_CA_CERTS=/path/to/test-ca.crt node --experimental-strip-types \
 python3 -m unittest discover -s test/agent_daemon -p 'test_*.py'
 ```
 
+Both tests switch the test device on for the Agent of `agent_did`
+(`agent.update`); deleting the device at the end switches it off again. A
+privileged systemd container can stand in for the VM, with a `qm` in `PATH` that
+passes `qm guest exec <id> -- <command>` to `docker exec`.
+
 Build `buckyos-websdk` with `pnpm build` first. The private configuration must have
 mode 0600 and supplies `control_url`, `owner_token`, `agent_token`, `agent_did`,
 `ssh_key`, `known_hosts`, `vm_ip`, `remote_binary`, and `report_file`.
@@ -45,11 +50,15 @@ mode 0600 and supplies `control_url`, `owner_token`, `agent_token`, `agent_did`,
 its verified SHA-256; URLs go through stdin. Optional `platform` and `vm_id` label
 the report. `reconnect_check: true` uses PVE guest-agent `ss -K` only inside that
 test VM to interrupt its WSS sockets and verify same-process reconnection without
-replaying an accepted action. Do not enable that option for an existing machine.
+replaying an accepted action. It then drops the VM's traffic to the Zone for 40
+seconds (`iptables` in the VM) and checks that commands which end during and after
+the outage keep their exit codes and output. Do not enable that option for an
+existing machine.
 
-The service test additionally checks install, stop, verified upgrade, a failed
-upgrade rollback, URL expiry without automatic restart, and uninstall preserving
-user files. Test-created management records and saved access URLs are removed in
+The service test additionally checks install with restart on failure, stop and
+verified upgrade that both keep a tmux session started through the executor, a
+failed upgrade rollback, URL expiry (exit code 3) without a restart, and
+uninstall preserving user files. The VM needs `tmux`. Test-created management records and saved access URLs are removed in
 `finally`; business files and ledgers remain available for inspection. Delete
 temporary session-token configuration after testing and stop the isolated fixture,
 TLS proxy and VMs. Retain images and signed-out VM disks for reproducibility.

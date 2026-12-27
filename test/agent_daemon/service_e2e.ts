@@ -3,7 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { spawn, execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 // @deno-types="../../../buckyos-websdk/dist/node.d.ts"
-import { ExecutorClient } from '../../../buckyos-websdk/dist/node.mjs'
+import { ExecutorClient, buckyos } from '../../../buckyos-websdk/dist/node.mjs'
 import type { ExecutorAccess } from '../../../buckyos-websdk/dist/executor_client.d.ts'
 
 const config = JSON.parse(await readFile(process.argv[2], 'utf8')) as {
@@ -28,6 +28,12 @@ async function until(fn: () => Promise<boolean>, timeout = 20000) {
   throw new Error('Service lifecycle condition timed out')
 }
 async function online() { return (await agent.listOnline()).executors.find(item => item.executor_id === created?.device.executor_id) }
+/** Switch the device on for the Agent, as the owner does in Settings. */
+async function assign(id: string) {
+  await new buckyos.kRPCClient(config.control_url, config.owner_token).call('agent.update', {
+    agent_id: config.agent_did.replace('did:web:', ''), runtimes: { [`exec-${id}`]: { enabled: true } },
+  })
+}
 async function saveUrl(url: string) {
   await new Promise<void>((resolve, reject) => {
     const child = spawn('ssh', [...args, 'umask 077; cat > /home/agenttester/e2e-service-url'], { stdio: ['pipe', 'ignore', 'ignore'] })
@@ -44,20 +50,30 @@ try {
   created = await admin.createDevice({ name: `PVE user service E2E ${Date.now()}`, profiles: { user: {
     workdir_roots: ['/home/agenttester'], principals: [config.agent_did], ops: ['open_stream', 'describe', 'exec', 'read', 'write', 'edit', 'query', 'cancel'],
   } } })
+  await assign(created.device.executor_id)
   await saveUrl(created.access_url)
   await run(`sh ${quote(script)} install ${binaryArgs} --url-file /home/agenttester/e2e-service-url`)
   await until(async () => !!await online())
   const initial = await online()
   assert.equal(await run('stat -c %a ~/.config/buckyos-agent-daemon/access-url'), '600')
-  assert.equal(await run('systemctl --user show buckyos-agent-daemon.service -p Restart --value'), 'no')
-  record('explicit user service installation, private credential and no restart policy')
+  assert.equal(await run('systemctl --user show buckyos-agent-daemon.service -p Restart --value'), 'on-failure')
+  record('explicit user service installation, private credential and restart on failure')
+  assert.ok(initial)
+  const target = { executor_id: initial.executor_id, generation: initial.generation, profile_id: 'user', store_id: initial.store_id }
+  const stream = await agent.connect(target, config.agent_token, 'service-e2e', 'service-e2e')
+  await stream.exec({ ...target, op_id: crypto.randomUUID(), run_id: 'service-e2e', call_id: 'tmux' }, 'tmux new-session -d -s service-e2e "sleep 600"', '/home/agenttester')
+  const session = () => run('tmux has-session -t service-e2e && echo kept').catch(() => '')
+  await until(async () => await session() === 'kept')
+  stream.close()
   await run(`sh ${quote(script)} stop`)
   await until(async () => !await online())
-  record('service stop removes route')
+  assert.equal(await session(), 'kept')
+  record('service stop removes route and keeps the tmux session a command started')
   await run(`sh ${quote(script)} upgrade ${binaryArgs}`)
   await until(async () => !!await online())
-  assert.equal((await online())?.store_id, initial?.store_id)
-  record('verified upgrade preserves executor ledger')
+  assert.equal((await online())?.store_id, initial.store_id)
+  assert.equal(await session(), 'kept')
+  record('verified upgrade preserves executor ledger and the tmux session')
   const invalid = '/home/agenttester/e2e-broken-daemon'
   await run(`printf '%s\n' '#!/bin/sh' 'if [ "$1" = --version ]; then echo 0.0.0; exit 0; fi' 'exit 1' > ${quote(invalid)}; chmod 700 ${quote(invalid)}`)
   const invalidHash = (await run(`sha256sum ${quote(invalid)}`)).split(' ')[0]
@@ -70,7 +86,8 @@ try {
   await run(`sh ${quote(script)} install ${binaryArgs} --url-file /home/agenttester/e2e-service-url`)
   await until(async () => !!await online())
   await until(async () => !await online(), 15000)
-  await until(async () => await run('systemctl --user show buckyos-agent-daemon.service -p ActiveState --value') === 'inactive')
+  await until(async () => await run('systemctl --user show buckyos-agent-daemon.service -p ActiveState --value') === 'failed')
+  assert.equal(await run('systemctl --user show buckyos-agent-daemon.service -p ExecMainStatus --value'), '3')
   assert.equal(await run('systemctl --user show buckyos-agent-daemon.service -p NRestarts --value'), '0')
   record('URL expiry stops installed service without a restart loop')
   await run(`sh ${quote(script)} uninstall`)
@@ -78,6 +95,7 @@ try {
   record('uninstall removes service and credentials while preserving user files')
 } finally {
   await run(`sh ${quote(script)} uninstall`).catch(() => {})
+  await run('tmux kill-session -t service-e2e').catch(() => {})
   await run('rm -f /home/agenttester/e2e-service-url /home/agenttester/e2e-broken-daemon').catch(() => {})
   if (created) await admin.deleteDevice(created.device.executor_id).catch(() => {})
   await writeFile(config.report_file.replace(/\.json$/, '-service.json'), JSON.stringify({ vm_ip: config.vm_ip, results }, null, 2) + '\n')

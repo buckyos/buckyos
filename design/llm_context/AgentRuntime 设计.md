@@ -108,7 +108,7 @@ native 的 Windows 实现使用 PowerShell；不能将公共 Runtime 契约限�
 
 ### 与 executor 工具组的区别
 
-`group:executor` 已提供 `executor_list / executor_call`，用于选择在线 Agent Daemon 的具体目标并执行一次操作。目标包含 `executor_id / generation / profile_id / store_id`，通过 control-panel 取得流路由后连接；这不是第四种 Runtime kind，也不会改变当前 Session 的 Runtime binding。它与 `remote_node` 复用部分 Node 客户端和持久操作定位机制，但连接、目标和断线重试约束不同。
+`group:executor` 已提供 `executor_list / executor_call`，用于选择在线 Agent Daemon 的具体目标并执行一次操作，或一次投递最多 8 条互相独立的命令。目标是 `executor_id / profile_id / store_id`，当前连接（generation）由客户端向 control-panel 查得，再取流路由连接；这不是第四种 Runtime kind，也不会改变当前 Session 的 Runtime binding。它与 `remote_node` 复用部分 Node 客户端和持久操作定位机制，断线时用同一个 `op_id` 重发的规则也相同，区别在连接、目标和记录位置。
 
 源码入口：[runtime/node.rs](../../src/frame/agent_tool/src/runtime/node.rs)、[runtime/executor.rs](../../src/frame/agent_tool/src/runtime/executor.rs)、[run_local_llm.rs](../../src/frame/agent_tool/src/run_local_llm.rs)。节点服务设计另见 [Node Executor 设计](../arch/node_exector.md)。
 
@@ -323,7 +323,7 @@ Node 客户端在提交前把操作身份、目标约束与请求摘要写入当
 
 当前 `NodeRecovery` 的 `read_locator` 将文件缺失、读取失败和解析失败都视为无 locator，并给出“发送前退出、未在节点运行”的说明。这依赖 locator 完整保留的前提，不是对损坏或丢失记录的强校验保证；`executor_call` 路线另使用严格读取检查，不能混为同一恢复契约。
 
-正常派发期间，Node Command Stream 断线后的有限重试使用相同操作 ID，由节点持久去重；这与恢复时“按 call_id 先找、不重做非幂等调用”是不同阶段。`executor_call` 对在线 Agent Daemon 目标采取更严格的未知结果不重发规则，不能把 Node 的重试策略直接套给它。两条路线均不承诺外部副作用 exactly-once。
+正常派发期间，Node Command Stream 断线后的有限重试使用相同操作 ID，由节点持久去重；这与恢复时“按 call_id 先找、不重做非幂等调用”是不同阶段。`executor_call` 用同一套重试：同一个 `op_id` 在约 60 秒内重发，仍不确定才返回投递结果未知，由 Agent 查询；它的 locator 写在 Agent Session 目录，跨 Run 可查。两条路线均不承诺外部副作用 exactly-once。
 
 task 恢复同样优先读当时状态或执行事实。没有可达 resolver 的外部 task 不能假装恢复成功，进程内 task 丢失也不能自动创建一个同名任务重跑。
 

@@ -789,33 +789,36 @@ impl SshCommand {
         })
     }
 
+    /// The size of a stream's file on the first line, then its start and end
+    /// (all of it when it fits).
+    async fn excerpt(&self, stream: &str) -> ToolResult<super::Excerpt> {
+        let file = format!("{}/{stream}", shell_quote(&self.dir));
+        let max = self.max_output;
+        let (head, tail) = super::Excerpt::parts(max + 1, max);
+        let bytes = self
+            .transport
+            .script(
+                &format!(
+                    "if [ -f {file} ]; then n=$(wc -c < {file}); echo \"$n\"; if [ \"$n\" -le {max} ]; then cat -- {file}; else head -c {head} -- {file}; tail -c {tail} -- {file}; fi; fi\n"
+                ),
+                true,
+            )
+            .await?;
+        let line = bytes.iter().position(|b| *b == b'\n').unwrap_or(bytes.len());
+        let total = String::from_utf8_lossy(&bytes[..line]).trim().parse::<usize>().unwrap_or(0);
+        let rest = bytes.get(line + 1..).unwrap_or_default();
+        let (head, tail) = rest.split_at(if total <= max { rest.len() } else { head.min(rest.len()) });
+        Ok(super::Excerpt { head: head.to_vec(), tail: tail.to_vec(), total: total.max(rest.len()) })
+    }
+
     async fn collect(&self, exit_code: i32, timed_out: bool) -> ToolResult<BashRunOutput> {
-        let qdir = shell_quote(&self.dir);
-        let stdout = self
-            .transport
-            .script(
-                &format!(
-                    "if [ -f {qdir}/stdout ]; then head -c {} -- {qdir}/stdout; fi\n",
-                    self.max_output.saturating_add(1)
-                ),
-                true,
-            )
-            .await?;
-        let stderr = self
-            .transport
-            .script(
-                &format!(
-                    "if [ -f {qdir}/stderr ]; then head -c {} -- {qdir}/stderr; fi\n",
-                    self.max_output.saturating_add(1)
-                ),
-                true,
-            )
-            .await?;
+        let stdout = self.excerpt("stdout").await?;
+        let stderr = self.excerpt("stderr").await?;
         let (out_path, err_path) = (format!("{}/stdout", self.dir), format!("{}/stderr", self.dir));
         Ok(super::output(
             exit_code,
-            &stdout,
-            &stderr,
+            stdout,
+            stderr,
             self.max_output,
             timed_out,
             self.started.elapsed(),

@@ -2,7 +2,8 @@
 //! terminal publication (doc §7.3–7.5).
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::io::SeekFrom;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
@@ -14,7 +15,7 @@ use buckyos_api::{
     ExecutorOpSpec, ExecutorOpState, ExecutorOpStatus, ExecutorOutputSummary, ExecutorProfile,
     ExecutorRunAs, EXECUTOR_MAX_QUERY_BYTES, EXECUTOR_MAX_QUERY_WAIT_MS,
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::{broadcast, watch};
 
 use crate::now_ms;
@@ -121,6 +122,10 @@ pub struct ActiveOp {
 impl ActiveOp {
     fn bump(&self) {
         self.progress.send_modify(|v| *v += 1);
+    }
+
+    pub fn is_computer(&self) -> bool {
+        matches!(self.kind, ExecutorOpKind::ComputerInspect | ExecutorOpKind::ComputerObserve | ExecutorOpKind::ComputerAct)
     }
 }
 
@@ -594,7 +599,7 @@ impl OpsManager {
                 None
             }
         };
-        if result.is_none() && matches!(op.kind, ExecutorOpKind::ComputerInspect | ExecutorOpKind::ComputerObserve | ExecutorOpKind::ComputerAct) {
+        if result.is_none() && op.is_computer() {
             if let Some(driver) = &self.computer {
                 driver.set_paused(true);
                 driver.invalidate();
@@ -921,6 +926,7 @@ impl OpsManager {
             collectors.push(tokio::spawn(collect(
                 pipe,
                 dir.join(channel.as_str()),
+                self.store.tmp_dir(),
                 limit,
                 channel,
                 op.clone(),
@@ -1262,11 +1268,92 @@ impl Pipe {
     }
 }
 
-/// Keep the first `limit` bytes, keep draining the rest, fsync at the end.
+/// The latest `size` bytes past the limit, on disk as a ring.
+struct TailRing {
+    file: tokio::fs::File,
+    path: PathBuf,
+    size: u64,
+    written: u64,
+}
+
+impl TailRing {
+    async fn create(dir: &Path, size: u64) -> std::io::Result<Self> {
+        let path = dir.join(format!("tail-{}", uuid::Uuid::new_v4().simple()));
+        Ok(Self {
+            file: tokio::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path).await?,
+            path,
+            size,
+            written: 0,
+        })
+    }
+
+    async fn push(&mut self, mut data: &[u8]) -> std::io::Result<()> {
+        while !data.is_empty() {
+            let at = self.written % self.size;
+            if at == 0 {
+                self.file.seek(SeekFrom::Start(0)).await?;
+            }
+            let n = ((self.size - at) as usize).min(data.len());
+            self.file.write_all(&data[..n]).await?;
+            self.written += n as u64;
+            data = &data[n..];
+        }
+        Ok(())
+    }
+
+    /// Replace `path`, which holds the first `limit` bytes, with the start,
+    /// a line saying how much is left out, and the end. A crash before the
+    /// rename leaves the first `limit` bytes.
+    async fn finish(mut self, path: &Path, limit: u64) -> std::io::Result<()> {
+        self.file.flush().await?;
+        let mut ring = self.file.into_std().await;
+        let path = path.to_path_buf();
+        let staged = self.path.with_extension("out");
+        let (size, written) = (self.size, self.written);
+        let replaced = tokio::task::spawn_blocking(move || {
+            let mut build = || -> std::io::Result<()> {
+                use std::io::{copy, Read, Seek, Write};
+                let head = limit - size;
+                let mut first = std::fs::File::open(&path)?;
+                let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(&staged)?;
+                copy(&mut (&mut first).take(head), &mut out)?;
+                write!(out, "\n[... {written} bytes omitted ...]\n")?;
+                let from_first = size.saturating_sub(written);
+                first.seek(SeekFrom::Start(limit - from_first))?;
+                copy(&mut first.take(from_first), &mut out)?;
+                if written > size {
+                    ring.seek(SeekFrom::Start(written % size))?;
+                    copy(&mut (&mut ring).take(size - written % size), &mut out)?;
+                }
+                ring.seek(SeekFrom::Start(0))?;
+                let rest = if written > size { written % size } else { written };
+                copy(&mut (&mut ring).take(rest), &mut out)?;
+                out.sync_all()?;
+                drop(out);
+                std::fs::rename(&staged, &path)?;
+                crate::fsutil::fsync_dir(path.parent().unwrap_or_else(|| Path::new(".")))
+            };
+            let result = build();
+            if result.is_err() {
+                let _ = std::fs::remove_file(&staged);
+            }
+            result
+        })
+        .await
+        .map_err(std::io::Error::other)
+        .and_then(|r| r);
+        let _ = tokio::fs::remove_file(&self.path).await;
+        replaced
+    }
+}
+
+/// Keep the first `limit` bytes; of a longer output keep the start (1/8 of
+/// `limit`) and the end (7/8) instead.
 #[allow(clippy::too_many_arguments)]
 async fn collect(
     mut pipe: Pipe,
     path: PathBuf,
+    tmp_dir: PathBuf,
     limit: u64,
     channel: ExecutorChannel,
     op: Arc<ActiveOp>,
@@ -1282,7 +1369,8 @@ async fn collect(
         }
     };
     let mut total = 0u64;
-    let mut retained = 0u64;
+    let mut first = 0u64;
+    let mut tail: Option<std::io::Result<TailRing>> = None;
     let mut buf = vec![0u8; PUSH_CHUNK];
     loop {
         let n = tokio::select! {
@@ -1290,8 +1378,8 @@ async fn collect(
             _ = stop.changed() => break,
         };
         total += n as u64;
-        if retained < limit {
-            let keep = ((limit - retained) as usize).min(n);
+        let keep = ((limit - first) as usize).min(n);
+        if keep > 0 {
             let chunk = &buf[..keep];
             if let Some(f) = file.as_mut() {
                 if f.write_all(chunk).await.is_err() {
@@ -1311,19 +1399,46 @@ async fn collect(
                 key: op.key.clone(),
                 op_id: op.identity.op_id.clone(),
                 channel,
-                offset: retained,
+                offset: first,
                 data: Arc::new(chunk.to_vec()),
             });
-            retained += keep as u64;
+            first += keep as u64;
             op.bump();
+        }
+        if keep < n && file.is_some() {
+            if tail.is_none() {
+                tail = Some(TailRing::create(&tmp_dir, limit - limit / 8).await);
+            }
+            if let Some(Ok(ring)) = tail.as_mut() {
+                if let Err(e) = ring.push(&buf[keep..n]).await {
+                    let _ = tokio::fs::remove_file(&ring.path).await;
+                    tail = Some(Err(e));
+                }
+            }
         }
     }
     let mut hash = None;
-    if let Some(f) = file.as_mut() {
+    let mut retained = first;
+    if let Some(mut f) = file {
         if f.flush().await.is_err() || f.sync_all().await.is_err() {
             *storage_failed.lock().unwrap() = true;
-        } else if let Ok(data) = tokio::fs::read(&path).await {
-            hash = Some(executor_content_hash(&data));
+            if let Some(Ok(ring)) = tail {
+                let _ = tokio::fs::remove_file(&ring.path).await;
+            }
+        } else {
+            drop(f);
+            let kept = match tail {
+                Some(Ok(ring)) => ring.finish(&path, limit).await,
+                Some(Err(e)) => Err(e),
+                None => Ok(()),
+            };
+            if let Err(e) = kept {
+                log::warn!("executor: {} keeps only the first {limit} bytes of {}: {e}", op.key, channel.as_str());
+            }
+            if let Ok(data) = tokio::fs::read(&path).await {
+                retained = data.len() as u64;
+                hash = Some(executor_content_hash(&data));
+            }
         }
     }
     (
@@ -1331,7 +1446,7 @@ async fn collect(
         ExecutorOutputSummary {
             total_bytes: total,
             retained_bytes: retained,
-            truncated: total > retained,
+            truncated: total > first,
             hash,
         },
     )

@@ -983,14 +983,48 @@ impl ValueLoader for RuntimeValueLoader {
     }
 }
 
-/// A remote command's result from the head of each stream (`stdout` /
-/// `stderr` hold at most `max + 1` bytes of it): `max` bytes of both
-/// together are shown, a cut stream says where it was cut and, with
-/// `sources`, which remote files hold it all.
+/// What was fetched of a remote stream of `total` bytes: its start and its
+/// end, or all of it in `head`.
+#[derive(Default)]
+pub(crate) struct Excerpt {
+    pub head: Vec<u8>,
+    pub tail: Vec<u8>,
+    pub total: usize,
+}
+
+impl Excerpt {
+    /// How many bytes to fetch from the start and from the end of a stream
+    /// of `size` bytes to show `max` of it.
+    pub(crate) fn parts(size: usize, max: usize) -> (usize, usize) {
+        if size <= max {
+            (size, 0)
+        } else {
+            (max / 4, max - max / 4)
+        }
+    }
+
+    pub(crate) fn append(&mut self, text: &str) {
+        let end = if self.tail.is_empty() { &mut self.head } else { &mut self.tail };
+        end.extend_from_slice(text.as_bytes());
+        self.total += text.len();
+    }
+
+    fn shown(&self, max: usize, source: Option<&str>) -> (String, bool) {
+        let mut c = crate::llm_bash::OutputCollector::new(max.max(16));
+        c.push(&self.head);
+        c.skip(self.total.saturating_sub(self.head.len() + self.tail.len()));
+        c.push(&self.tail);
+        (c.render(source), c.is_truncated())
+    }
+}
+
+/// A remote command's result: `max` bytes of both streams together are
+/// shown, a cut stream says how much was left out and, with `sources`,
+/// which remote files hold it all.
 pub(crate) fn output(
     exit_code: i32,
-    stdout: &[u8],
-    stderr: &[u8],
+    stdout: Excerpt,
+    stderr: Excerpt,
     max: usize,
     timed_out: bool,
     elapsed: std::time::Duration,
@@ -998,20 +1032,9 @@ pub(crate) fn output(
     cwd: PathBuf,
     sources: Option<(&str, &str)>,
 ) -> BashRunOutput {
-    let (out_max, err_max) = crate::llm_bash::stream_shares(stdout.len(), stderr.len(), max);
-    let cut = |bytes: &[u8], keep: usize, source: Option<&str>| -> (String, bool) {
-        if bytes.len() <= keep {
-            return (String::from_utf8_lossy(bytes).to_string(), false);
-        }
-        let mut text = String::from_utf8_lossy(&bytes[..keep]).to_string();
-        text.push_str(&match source {
-            Some(path) => format!("\n…[output cut at {keep} bytes; full output: {path}]…"),
-            None => format!("\n…[output cut at {keep} bytes]…"),
-        });
-        (text, true)
-    };
-    let (out, out_cut) = cut(stdout, out_max, sources.map(|s| s.0));
-    let (err, err_cut) = cut(stderr, err_max, sources.map(|s| s.1));
+    let (out_max, err_max) = crate::llm_bash::stream_shares(stdout.total, stderr.total, max);
+    let (out, out_cut) = stdout.shown(out_max, sources.map(|s| s.0));
+    let (err, err_cut) = stderr.shown(err_max, sources.map(|s| s.1));
     let mut combined = out.clone();
     if !err.is_empty() {
         if !combined.is_empty() && !combined.ends_with('\n') {

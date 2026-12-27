@@ -105,6 +105,7 @@ async fn xllm_deps_for(
     x.runtime_env = env.env.iter().cloned().collect();
     x.runtime_path_prefix = env.path_layers.clone();
     x.skip_workdir_lock = true;
+    x.executor_records = Some(sh.dir.state_dir());
     // Hints shown once per session, dedup keys of this drive.
     x.hint_ledger = Some(sh.hints.clone());
     if x.host_protocol == agent_tool::xllm::HostProtocolFlavor::OneShot {

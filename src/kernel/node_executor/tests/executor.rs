@@ -948,7 +948,7 @@ async fn expired_snapshot_closes_streams_and_token_expiry_only_closes_the_stream
         .await;
     let mut c = Client::connect(&env).await;
     c.login().await;
-    accepted(&c.exec("t2", "ct2", "sleep 60", &env.work).await);
+    accepted(&c.exec("t2", "ct2", "sleep 3; echo finished", &env.work).await);
     let mut reason = None;
     while let Some(msg) = c.recv().await {
         if let ExecutorServerMessage::Closing(cl) = msg {
@@ -965,8 +965,9 @@ async fn expired_snapshot_closes_streams_and_token_expiry_only_closes_the_stream
         .await;
     let mut c = Client::connect(&env).await;
     c.login().await;
-    let (status, _) = c.wait_done("t2").await;
-    assert_eq!(status.state, ExecutorOpState::Cancelled);
+    let (status, out) = c.wait_done("t2").await;
+    assert_eq!(status.state, ExecutorOpState::Succeeded);
+    assert_eq!(out, b"finished\n");
     let _ = HashMap::<u8, u8>::new();
 }
 
@@ -1015,6 +1016,13 @@ async fn interrupted_upload_never_touches_the_target() {
     assert_eq!(std::fs::read(&target).unwrap(), content);
 }
 
+fn current_user_config(work: &Path, generation: u64, valid_ms: u64) -> ExecutorConfig {
+    let mut config = config(work, generation, AgentPermissionMode::ReadWrite, valid_ms);
+    config.allowed_devices.clear();
+    config.profiles.get_mut("dev").unwrap().run_as = None;
+    config
+}
+
 async fn setup_current_user() -> Env {
     setup_current_user_on(Vec::new(), None).await
 }
@@ -1042,9 +1050,7 @@ async fn setup_current_user_on(path_prefix: Vec<std::path::PathBuf>, buckyos_roo
         path_prefix,
         buckyos_root,
     }).unwrap();
-    let mut authorization = config(&work, 1, AgentPermissionMode::ReadWrite, 30_000);
-    authorization.allowed_devices.clear();
-    authorization.profiles.get_mut("dev").unwrap().run_as = None;
+    let authorization = current_user_config(&work, 1, 30_000);
     assert!(authorization.validate().is_err());
     authorization.validate_execution().unwrap();
     assert_eq!(exec.apply_config(Some(authorization)).await, node_executor::ApplyResult::Replaced);
@@ -1289,4 +1295,90 @@ async fn terminal_diagnostics_reconnect_to_the_ledger_and_start_each_command_in_
     assert_eq!(rows[1].stdout, "x");
     assert!(rows[2].state == DiagnosticState::Unknown);
     assert_eq!(std::fs::read_to_string(env.work.join("times")).unwrap(), "x");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_expired_lease_admits_nothing_and_lets_accepted_work_finish() {
+    let env = setup_current_user().await;
+    env.exec.apply_config(Some(current_user_config(&env.work, 2, 3000))).await;
+    let mut c = Client::connect(&env).await;
+    c.login().await;
+    accepted(&c.exec("build", "cbuild", "sleep 5; echo built", &env.work).await);
+    let mut reason = None;
+    while let Some(msg) = c.recv().await {
+        if let ExecutorServerMessage::Closing(closing) = msg {
+            reason = Some(closing.reason);
+        }
+    }
+    assert_eq!(reason, Some(ExecutorCloseReason::AuthExpired));
+    let mut c = Client::connect(&env).await;
+    assert_eq!(error_code(&c.login_with(app_token(60_000), "run1").await), Some(ExecutorErrorCode::Unavailable));
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(env.exec.active_operations(), 1);
+
+    env.exec.apply_config(Some(current_user_config(&env.work, 3, 30_000))).await;
+    let mut c = Client::connect(&env).await;
+    c.login().await;
+    let (status, out) = c.wait_done("build").await;
+    assert_eq!(status.state, ExecutorOpState::Succeeded);
+    assert_eq!(out, b"built\n");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_explicit_revocation_cancels_even_after_the_lease_expired() {
+    let env = setup_current_user().await;
+    let mut c = Client::connect(&env).await;
+    c.login().await;
+    accepted(&c.exec("removed", "cremoved", "sleep 60", &env.work).await);
+    env.exec.apply_config(Some(current_user_config(&env.work, 2, 0))).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(env.exec.active_operations(), 1, "an already expired snapshot with the same grants cancels nothing");
+    let mut revoked = current_user_config(&env.work, 3, 0);
+    revoked.profiles.get_mut("dev").unwrap().principals = vec![agent_did("helper.test.buckyos.io")];
+    env.exec.apply_config(Some(revoked)).await;
+    env.exec.apply_config(Some(current_user_config(&env.work, 4, 30_000))).await;
+    let mut c = Client::connect(&env).await;
+    c.login().await;
+    assert_eq!(c.wait_done("removed").await.0.state, ExecutorOpState::Cancelled);
+
+    for (op, config) in [("disabled", Some(ExecutorConfig { enabled: false, ..current_user_config(&env.work, 5, 30_000) })), ("deleted", None)] {
+        accepted(&c.exec(op, &format!("c{op}"), "sleep 60", &env.work).await);
+        env.exec.apply_config(config).await;
+        env.exec.apply_config(Some(current_user_config(&env.work, 6, 30_000))).await;
+        c = Client::connect(&env).await;
+        c.login().await;
+        assert_eq!(c.wait_done(op).await.0.state, ExecutorOpState::Cancelled, "{op}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_long_output_keeps_its_start_and_its_end() {
+    const LIMIT: usize = 64 * 1024;
+    let env = setup_current_user().await;
+    let mut c = Client::connect(&env).await;
+    c.login().await;
+    for (n, size) in [LIMIT - 1, LIMIT, LIMIT + 1, LIMIT + 100, LIMIT * 15 / 8, LIMIT * 15 / 8 + 1, LIMIT * 5].into_iter().enumerate() {
+        let bytes: Vec<u8> = (0..size).map(|i| b'a' + ((i / 7) % 26) as u8).collect();
+        let source = env.work.join(format!("source-{n}"));
+        std::fs::write(&source, &bytes).unwrap();
+        let op = format!("out-{n}");
+        accepted(&c.exec(&op, &format!("c{op}"), &format!("cat {}", source.display()), &env.work).await);
+        let (status, out) = c.wait_done(&op).await;
+        assert_eq!(status.state, ExecutorOpState::Succeeded);
+        let summary = status.result.unwrap().stdout.unwrap();
+        assert_eq!(summary.total_bytes, size as u64);
+        assert_eq!(summary.retained_bytes, out.len() as u64);
+        assert_eq!(summary.hash.as_deref(), Some(executor_content_hash(&out).as_str()));
+        assert_eq!(summary.truncated, size > LIMIT);
+        let expected = if size <= LIMIT {
+            bytes
+        } else {
+            let mut kept = bytes[..LIMIT / 8].to_vec();
+            kept.extend_from_slice(format!("\n[... {} bytes omitted ...]\n", size - LIMIT).as_bytes());
+            kept.extend_from_slice(&bytes[size - LIMIT * 7 / 8..]);
+            kept
+        };
+        assert!(out == expected, "{size} bytes");
+    }
+    assert_eq!(std::fs::read_dir(env.root.join("ledger/tmp")).unwrap().count(), 0);
 }

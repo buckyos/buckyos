@@ -87,7 +87,6 @@ impl ExecutorResolver for BuckyosExecutorResolver {
                 profile_id: profile.clone(),
                 store_id: target.store_id.clone(),
             })
-            .await
             .map_err(OpenDanError::Bind)?;
         Ok(ExecutorRoute { connector, profile_id: profile, expires_at_ms: target.expires_at_ms })
     }

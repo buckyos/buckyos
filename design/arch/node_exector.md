@@ -227,7 +227,7 @@ Scheduler 是正常体系的最高配置来源；Owner 是正常体系之外的�
       "env": {}, "ops": [], "computer": "control"
     },
     "limits": {
-      "max_streams": 4, "max_concurrency": 2,
+      "max_streams": 4, "max_concurrency": 8,
       "max_execution_ms": 3600000, "max_output_bytes_per_stream": 8388608,
       "max_file_bytes": 1048576, "max_computer_image_bytes": 8388608,
       "result_retention_secs": 604800, "max_records": 100000,
@@ -261,7 +261,7 @@ Executor 是系统服务时可具有被授予的系统能力；嵌入普通 App 
 - 任一依赖变化都触发重新派生；revision 是规范化授权输入的摘要，generation 是持久、单调的授权版本。续租不改变这两个值，hash 不用于比较版本新旧。管理员先提交 settings；scheduler 按一致的权威输入版本构造 config.executor、gateway 配置与派生 RBAC，检查输入版本未变后在同一 system-config 事务发布，不回写 settings。消费者不能接受旧 generation 的迟到更新覆盖新授权。
 - 同一快照分别产生 gateway process-chain 的设备准入规则和 Executor 的主体/profile 规则；二者带同一 revision，独立完成各自的拒绝与撤销。更新期间不承诺跨组件原子切换，必须满足下面的传播上限；控制面能区分两侧是否已应用。
 - P0 的工程默认值：scheduler 和节点消费者均以变更通知加最多 5 秒一次的权威读取兜底，读取绕过旧缓存；控制面可用时，从授权变更提交到两侧应用的端到端上限为 15 秒。scheduler 只在成功核对全部授权输入后续期，快照最长有效 30 秒，以 auth_valid_until_ms 表达。同 generation/revision 的权威快照允许更新截止时间，不能因内容版本未变而忽略续租；相同或更早截止时间的重复/迟到快照及本地缓存不延长有效期。重启须取得有效快照后开放入口；接收端使用剩余有效期和单调计时，时钟异常不能延长租期。这些数值是首期实现与验收默认值，不是现有代码保证。
-- Executor 应用收紧后的快照时，先阻止受影响主体的新操作和尚未启动的操作，再关闭其 Stream、请求取消活跃操作。终态按实际退出证据提交，不能把取消请求视为已经停止。快照过期同样关闭入口与 Stream 并请求取消活跃操作；历史结果保留，取得新鲜授权后才能再次读取。过期不自动进入 Frozen/Recovery。
+- Executor 应用收紧后的快照时，先阻止受影响主体的新操作和尚未启动的操作，再关闭其 Stream、请求取消活跃操作。终态按实际退出证据提交，不能把取消请求视为已经停止。快照过期只关闭入口与 Stream：不接新操作，已接受的命令和文件操作继续到结束或超时；桌面操作（ComputerUse）除外，过期即请求取消，因为它占着用户的桌面。历史结果保留，取得新鲜授权后才能再次读取。过期之后收到的撤权、停用照常取消。过期不自动进入 Frozen/Recovery。
 - gateway 应用设备 ACL 撤销时，拒绝新的 executor Stream，并关闭受影响设备已有的 executor 转发连接；仅替换新连接 handler 不满足验收。快照过期时关闭全部 executor 转发入口及连接。设备 ACL 撤销在 Executor 看来是普通断线，已启动操作按 §7.4 继续；它不等同于 Agent/profile 撤权，不要求 Executor 按设备取消操作。
 - token 自然到期时关闭对应登录流，客户端取得新 token 后重新登录；单纯 token 到期不取消已启动操作。新操作、query/cancel 均需有效登录和当前授权；主体撤权、快照过期与 token 到期分别按上述规则处理。
 
@@ -425,10 +425,10 @@ Stream 上是长度前缀的 JSON 控制帧 + 二进制数据帧（单帧 ≤ 16
 ### 7.4 长命令、断线与恢复
 
 - 沿用 agent_tool 的 auto/wait 与 `local:shell:<call_id>` 语义；`wait_ms` 只控制客户端等待，不停止命令；`max_execution_ms` 是节点硬上限。
-- Stream 断开 ≠ 取消：已经 accepted 的操作继续到结束或超时，包括 read/write/edit。gateway 因设备 ACL 撤销而关流同样遵循此规则；Agent/profile 撤权与授权快照过期则按 §5.6 主动取消。
+- Stream 断开 ≠ 取消：已经 accepted 的操作继续到结束或超时，包括 read/write/edit。gateway 因设备 ACL 撤销而关流、授权快照过期同样遵循此规则；Agent/profile 撤权按 §5.6 主动取消。
 - 操作状态为 `starting → running → succeeded / failed / timed_out / cancelled / unknown`。starting 表示唯一启动机会已消费，必须在 spawn 前持久化；能证明未执行的启动失败记 failed。重启发现 starting/running，若没有匹配操作键/摘要的持久结果则记 unknown，不恢复派发；已有不可变 result 时据此恢复终态。所有终态（含 unknown/cancelled）不可改写；终态发布顺序为 fsync 已保留输出/文件结果、原子持久发布 result、更新 state、发送终态。没有 accepted 响应不证明服务端未接受，客户端丢响应后先 query。
 - 活跃 handle 归 Executor 的操作管理器。新 Stream 重新登录的原主体在当前仍有权限时可 query/cancel 旧操作；spawn、登记 handle、取消和撤权通过同一串行控制门。取消先持久记录 cancel_requested，确认受管执行退出后才发布终态；自然完成的既有终态不改写。daemon 重启后没有可信 handle 的 unknown 不支持按历史 PID 取消；取消不回滚已经发生的副作用或文件替换。
-- stdout/stderr 各保留前 max_output_bytes_per_stream 字节，超限继续 drain 并标记 truncated；offset 是原输出的绝对字节位置，不循环复用。read 的数据和其他文件工具结果同样有界持久化，query 读取原结果，不再读一次可能已变化的目标文件。结果过期返回 ResultExpired 和墓碑终态；查询不能被输出背压或执行槽耗尽阻塞。
+- stdout/stderr 各保留 max_output_bytes_per_stream 字节：没超过时全部保留；超过后保留开头 1/8 和结尾 7/8（默认 1 MB + 7 MB），中间换成一行 `[... N bytes omitted ...]`，继续 drain 并标记 truncated。运行中只能读到前 max_output_bytes_per_stream 字节，命令结束时换成头尾；offset 是保留内容里的位置，没有截断时就是原输出的位置。中途崩溃时留下的是前 max_output_bytes_per_stream 字节。read 的数据和其他文件工具结果同样有界持久化，query 读取原结果，不再读一次可能已变化的目标文件。结果过期返回 ResultExpired 和墓碑终态；查询不能被输出背压或执行槽耗尽阻塞。
 - 客户端在 `<run_dir>/runtime_operations/<call-key>.json` 原子保存规范请求、摘要和绑定 Node/profile/runtime/run/call/op/store 的 locator，write 内容或不可变内容引用一起保存，fsync 后才发请求。`describe_interrupted` 只查询，不重放、不杀旧 PID；NotFound、unknown 或 StoreMismatch 都不能触发自动换 ID 重跑。
 - 不做离线队列：目标离线时 open_stream 直接失败；离线持久交接走 Task Dispatch Center。本地执行日志与去重墓碑仍须保留，无队列不等于无持久账本。
 
@@ -661,7 +661,7 @@ Command Stream、轻量客户端与恢复通道的验收场景（随各自阶段
 | 密集短命令 + daemon reaper | 无 ECHILD、退出码丢失 |
 | Agent/profile 撤权 / 禁用 / 改 run_as 或 binding | 节点应用快照时先阻止新启动，再关流/取消；控制面正常时提交后 15 秒内应用；保留结果 |
 | 设备 ACL 撤销 | gateway 关闭该设备已有的 executor 转发且拒绝新流；Executor 不获知设备身份，已启动命令按断线契约继续 |
-| 控制面失联 / 重读旧快照 / token 自然过期 | 租期不因缓存续命，30 秒有效期内到期关闭并取消；token 自然到期只关登录流，重新登录后恢复查询 |
+| 控制面失联 / 重读旧快照 / token 自然过期 | 租期不因缓存续命，30 秒有效期内到期关流、停接新操作，已接受的命令和文件操作继续；token 自然到期只关登录流。取得新授权、重新登录后恢复查询 |
 | remote_node 的模板 PromptExec | 在命令或模型请求发出前返回 Capability，不能临时构造 call_id 执行 |
 | 旧 seq 有效签名再次提供 | 拒绝执行 |
 | 服务器给未授权的大 seq | 本地进度不推进 |
@@ -716,7 +716,7 @@ cargo check --workspace
 | D-12 | Frozen 是否也响应"Zone 可达但权限被盗" | a. 只在不可达时；b. 在线设备也响应止损声明 | a（v1）；b 另立设计 | 待定 |
 | D-13 | 私钥泄露后的撤销/替换 | 依赖 BNS/OwnerDocument 轮换（Reset & Unbind §8.2） | 不在本文解决，只留接口：恢复信任根可被新 OwnerDocument 替换 | 待定 |
 | D-14 | 轻量客户端的 Gateway 复用 | 已有独立 gateway 的设备如何复用；多隔离 App 的协议栈实例与设备身份如何协调 | 一台设备一个设备身份；多 App 共享本机 gateway，嵌入式仅在无 gateway 时启用 | 待定 |
-| D-15 | 已登录 Stream 遇到撤权/执行态变化 | a. 关流并取消；b. 允许收尾 | 主体/profile 撤权、快照过期或执行态收紧用 a；设备 ACL 由 gateway 关流，token 自然到期也只关流，二者按断线契约允许已接受操作收尾 | 已定 |
+| D-15 | 已登录 Stream 遇到撤权/执行态变化 | a. 关流并取消；b. 允许收尾 | 主体/profile 撤权或执行态收紧用 a；快照过期、设备 ACL 撤销（由 gateway 关流）和 token 自然到期只关流，按断线契约允许已接受操作收尾（快照过期一项 2026-12-26 由 a 改为 b，桌面操作仍取消） | 已定 |
 | D-16 | `Script` 的执行环境 | 复用 Command Stream worker、aios 容器或独立环境 | 先定义语言、依赖与权限契约，再比较；原 aios 方案仅作候选 | 后置待定 |
 | D-17 | Operator 类型 | 暂不支持 | 维持 | 已定 |
 | D-18 | 授权刷新与失联 | 无期限旧配置 / 有效期内快照 | 统一授权快照、hash + 单调 generation；5 秒权威轮询、15 秒正常传播上限、30 秒租期为 P0 工程默认值（§5.6） | 已定 |

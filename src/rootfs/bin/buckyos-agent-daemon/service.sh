@@ -6,7 +6,7 @@ usage() {
     printf '%s\n' 'Usage: service.sh install --binary FILE --sha256 HASH --url-file FILE'
     printf '%s\n' '       service.sh upgrade --binary FILE --sha256 HASH'
     printf '%s\n' '       service.sh stop|uninstall'
-    printf '%s\n' 'Explicit Linux user service. Saves the URL privately; never enables lingering or automatic restart.'
+    printf '%s\n' 'Explicit Linux user service. Saves the URL privately; never enables lingering.'
 }
 
 [ "$(uname -s)" = Linux ] || exit 2
@@ -59,16 +59,6 @@ trap 'rm -f "$temporary"' EXIT HUP INT TERM
 cp "$binary" "$temporary"
 chmod 700 "$temporary"
 "$temporary" --version >/dev/null
-if [ -f "$units/$unit" ]; then systemctl --user stop "$unit"; fi
-if [ -f "$product/buckyos_agent_daemon" ]; then
-    cp "$product/buckyos_agent_daemon" "$product/buckyos_agent_daemon.previous"
-fi
-mv "$temporary" "$product/buckyos_agent_daemon"
-trap - EXIT HUP INT TERM
-if [ "$action" = install ]; then
-    cp "$url_file" "$config/access-url"
-    chmod 600 "$config/access-url"
-fi
 escape() {
     case "$1" in *'
 '*) printf '%s\n' 'Newlines in installation paths are unsupported.' >&2; exit 2 ;; esac
@@ -82,15 +72,27 @@ After=network-online.target
 [Service]
 Type=simple
 ExecStart="$(escape "$product/buckyos_agent_daemon")" --data-dir "$(escape "$data")" run --url-file "$(escape "$config/access-url")"
-Restart=no
+Restart=on-failure
+RestartSec=5
+RestartPreventExitStatus=3
 TimeoutStopSec=10
-KillMode=mixed
+KillMode=process
 UMask=0077
 
 [Install]
 WantedBy=default.target
 EOF
 systemctl --user daemon-reload
+systemctl --user stop "$unit"
+if [ -f "$product/buckyos_agent_daemon" ]; then
+    cp "$product/buckyos_agent_daemon" "$product/buckyos_agent_daemon.previous"
+fi
+mv "$temporary" "$product/buckyos_agent_daemon"
+trap - EXIT HUP INT TERM
+if [ "$action" = install ]; then
+    cp "$url_file" "$config/access-url"
+    chmod 600 "$config/access-url"
+fi
 systemctl --user enable --now "$unit"
 sleep 2
 if ! systemctl --user is-active --quiet "$unit"; then
@@ -100,8 +102,12 @@ if ! systemctl --user is-active --quiet "$unit"; then
         systemctl --user start "$unit"
         printf '%s\n' 'Upgrade did not stay active; restored the previous binary. Check doctor and URL validity.' >&2
     else
-        printf '%s\n' 'Service exited. Check doctor and URL validity; automatic restart is disabled.' >&2
+        systemctl --user disable --now "$unit"
+        printf '%s\n' "Service exited and was disabled. See: journalctl --user -u $unit" >&2
     fi
     exit 1
 fi
 printf '%s\n' 'User service running. URL expiry or revocation stops it without restart.'
+if [ "$(loginctl show-user "$(id -u)" -p Linger --value 2>/dev/null)" != yes ]; then
+    printf '%s\n' 'It ends when you log out. To keep it running, run: loginctl enable-linger'
+fi

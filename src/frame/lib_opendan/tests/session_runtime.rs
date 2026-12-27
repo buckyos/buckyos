@@ -711,7 +711,7 @@ async fn files_are_copied_between_the_session_and_its_workspace() {
     let ro = env.create_work(readonly).await;
     let err = copy(agent.as_ref(), &ro, &req("session:x", "workspace:y", false, None)).await.unwrap_err();
     assert!(err.to_string().contains("read-only"), "{err}");
-    assert!(request_cancel(&sd, &got.transfer_id).unwrap().state == TransferState::Committed);
+    assert!(request_cancel(agent.as_ref(), &sd, &got.transfer_id).await.unwrap().state == TransferState::Committed);
 }
 
 #[tokio::test]

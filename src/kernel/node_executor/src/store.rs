@@ -7,7 +7,8 @@
 //!                                  result.json (write-once), stdout, stderr,
 //!                                  content, upload
 //! <root>/tombstones/<key-hash>.json
-//! <root>/tmp/                      unaccepted uploads and records being published
+//! <root>/tmp/                      unaccepted uploads, records being published
+//!                                  and the ends of long outputs
 //! ```
 
 use std::collections::HashMap;
@@ -482,7 +483,9 @@ impl Store {
     pub fn reservation_for(spec: &ExecutorOpSpec, budget: &OpBudget) -> u64 {
         let body = match spec {
             ExecutorOpSpec::Computer { request } => budget.max_file_bytes + serde_json::to_vec(request).map_or(0, |v| v.len() as u64),
-            ExecutorOpSpec::Exec { cmd, .. } => cmd.len() as u64 + 2 * budget.max_output_bytes,
+            // Per stream: the first bytes, the ring of the latest ones, and
+            // the file that replaces the first.
+            ExecutorOpSpec::Exec { cmd, .. } => cmd.len() as u64 + 2 * 3 * budget.max_output_bytes,
             ExecutorOpSpec::Read { .. } => budget.max_file_bytes,
             ExecutorOpSpec::Write { content_length, .. } => *content_length,
             ExecutorOpSpec::Edit { edits, .. } => {

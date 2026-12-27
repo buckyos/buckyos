@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use buckyos_agent_daemon::{
     access::AccessUrl,
-    daemon::{run, DaemonOptions},
+    daemon::{run, DaemonError, DaemonOptions},
     local,
 };
 use buckyos_kit::get_version;
@@ -118,11 +118,11 @@ fn main() {
         .expect("Tokio runtime");
     if let Err(error) = runtime.block_on(main_async(args)) {
         eprintln!("buckyos_agent_daemon: {error}");
-        std::process::exit(1);
+        std::process::exit(error.exit_code());
     }
 }
 
-async fn main_async(args: Args) -> Result<(), String> {
+async fn main_async(args: Args) -> Result<(), DaemonError> {
     let data_dir = match args.data_dir {
         Some(path) => path,
         None => local::default_data_dir()?,
@@ -213,12 +213,12 @@ async fn main_async(args: Args) -> Result<(), String> {
             }
             Ok(())
         }
-        Command::Stop { executor } => local::stop(&data_dir, executor.as_deref()).await,
+        Command::Stop { executor } => Ok(local::stop(&data_dir, executor.as_deref()).await?),
         Command::Pause { executor } => {
-            local::set_computer_paused(&data_dir, executor.as_deref(), true)
+            Ok(local::set_computer_paused(&data_dir, executor.as_deref(), true)?)
         }
         Command::Resume { executor } => {
-            local::set_computer_paused(&data_dir, executor.as_deref(), false)
+            Ok(local::set_computer_paused(&data_dir, executor.as_deref(), false)?)
         }
     }
 }

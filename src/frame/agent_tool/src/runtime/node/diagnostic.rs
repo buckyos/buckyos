@@ -14,7 +14,6 @@ pub async fn run(task: DiagnosticTask) -> DiagnosticReply {
     };
     let connector = ExecutorDirectory::from_buckyos_runtime()
         .connector(target)
-        .await
         .map_err(|_| ExecutorErrorCode::Unavailable)?;
     on_executor(connector, &task.revision, task.action).await
 }
@@ -35,7 +34,8 @@ pub async fn on_executor(
         crate::llm_bash::new_run_binding_slot(),
         "diagnostic",
         Some(target.store_id),
-    );
+    )
+    .without_resend();
     dispatch(&client, revision, action).await
 }
 
@@ -207,7 +207,8 @@ mod tests {
             crate::llm_bash::new_run_binding_slot(),
             "diagnostic",
             Some("ledger".into()),
-        );
+        )
+        .without_resend();
         (node, server)
     }
 
