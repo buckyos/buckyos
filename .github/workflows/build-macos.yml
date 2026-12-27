@@ -31,7 +31,9 @@ env:
 jobs:
   build:
     name: macOS ${{ inputs.arch }}
-    runs-on: ${{ inputs.arch == 'aarch64' && 'macos-15' || 'macos-15-intel' }}
+    # Both architectures build on Apple silicon: the hosted Intel runners take about twice as long. The x86_64
+    # payload is cross-compiled, and the steps that run its programs run them under Rosetta.
+    runs-on: macos-15
     steps:
     - name: Checkout
       uses: actions/checkout@v6
@@ -51,6 +53,15 @@ jobs:
       uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
       with:
         deno-version: ${{ env.DENO_VERSION }}
+    - name: Use the x86_64 Deno for the x86_64 payload
+      # The payload carries the Deno it was packaged with; the one set up above is arm64.
+      if: ${{ inputs.arch == 'x86_64' }}
+      run: |
+        set -euo pipefail
+        curl --fail --location --retry 3 --output "$RUNNER_TEMP/deno-x86_64.zip" \
+          "https://github.com/denoland/deno/releases/download/$DENO_VERSION/deno-x86_64-apple-darwin.zip"
+        unzip -q "$RUNNER_TEMP/deno-x86_64.zip" -d "$RUNNER_TEMP/deno-x86_64"
+        echo "BUCKYOS_SDK_TOOL_DENO=$RUNNER_TEMP/deno-x86_64/deno" >> "$GITHUB_ENV"
     - name: Setup Rust
       uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable on 2026-12-04
       with:
@@ -79,6 +90,18 @@ jobs:
         mkdir -p "$STAGE_ROOT/buckyos"
         buckyos-install --app=buckyos --all --target-rootfs="$STAGE_ROOT/buckyos"
         test -n "$(find "$STAGE_ROOT/buckyos" -mindepth 1 -print -quit)"
+    - name: Check the architecture of every staged program
+      env:
+        STAGE_ROOT: ${{ runner.temp }}/staged
+        WANT: ${{ inputs.arch == 'x86_64' && 'x86_64' || 'arm64' }}
+      run: |
+        set -euo pipefail
+        find "$STAGE_ROOT/buckyos" -type f -print0 | xargs -0 file | grep 'Mach-O' > "$RUNNER_TEMP/programs.txt"
+        cat "$RUNNER_TEMP/programs.txt"
+        if grep -v "Mach-O.*$WANT" "$RUNNER_TEMP/programs.txt"; then
+          echo "::error::the programs above are not $WANT" >&2
+          exit 1
+        fi
     - name: Download paios_images.json
       if: ${{ inputs.paios_images }}
       uses: actions/download-artifact@v6
