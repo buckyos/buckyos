@@ -23,6 +23,9 @@ use tokio_tungstenite::{
 
 use crate::{ControlPanelServer, RpcAuthPrincipal};
 
+#[path = "terminal/remote.rs"]
+pub(crate) mod remote;
+
 type Socket = WebSocketStream<TokioIo<hyper::upgrade::Upgraded>>;
 
 fn now_ms() -> u64 {
@@ -126,6 +129,7 @@ pub(crate) struct AgentDaemonHub {
     connections: Mutex<HashMap<String, Connection>>,
     streams: Mutex<HashMap<String, PendingStream>>,
     mutations: Mutex<()>,
+    diagnostics: remote::Tickets,
 }
 
 async fn config_client() -> Result<Arc<SystemConfigClient>, RPCErrors> {
@@ -425,6 +429,7 @@ impl ControlPanelServer {
     ) -> Result<RPCResponse, RPCErrors> {
         let principal = Self::require_rpc_principal(principal)?;
         let result = match req.method.as_str() {
+            buckyos_api::terminal_diagnostic::CLAIM => remote::claim(self, &req).await?,
             "executor.online.list" => {
                 let token = Self::extract_rpc_session_token(&req).ok_or_else(forbidden)?;
                 let session = verified_session(&token).await?;
@@ -1137,7 +1142,7 @@ mod tests {
         assert_eq!(config_generation(None, "sha256:test", u64::MAX, 5), u64::MAX);
     }
 
-    fn connection(generation: u64) -> Connection {
+    pub(super) fn connection(generation: u64) -> Connection {
         let (sender, _) = mpsc::channel(4);
         let (cancel, _) = watch::channel(false);
         Connection {

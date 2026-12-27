@@ -863,6 +863,9 @@ impl ControlPanelServer {
         Ok(RPCResponse::new(
             RPCResult::Success(json!({
                 "user_id": user_id,
+                "is_zone_owner": crate::terminal::owner_session(principal)
+                    && principal.username == user_id
+                    && client.get_zone_owner_user_id().await.ok().as_deref() == Some(user_id.as_str()),
                 "total": apps.len(),
                 "apps": apps,
             })),

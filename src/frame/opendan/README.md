@@ -123,6 +123,10 @@ WebUI 通过同源 `/api/opendan` 访问托管本页面的 Agent，由 zone 网�
 
 以上路径均使用标准 kRPC（`POST`，`{"method","params","sys":[seq, session_token]}`）。调用方身份 `who` 来自 session token（verify-hub 签发）：Agent 的 owner（经任何 app）与 zone root 可访问；`--dev` 形态不校验。错误的 `error` 字段里带 JSON 文本 `{"kind","message",…}`（kRPC 会加前缀 `Failed due to reason: `，从第一个 `{` 起解析）（`kind` 取值同 `OpenDanError::to_json`，如 `not_found`、`invalid_argument`、`input_full`、`queue_missing`）。
 
+### 终端诊断的内部入口
+
+Zone 模式下，`terminal.diagnostic` 只接受空参数对象和 control-panel 发给当前应用的单次票据。OpenDAN 使用自己的 App 身份向 control-panel 领取并校验操作，直接通过已有的 Agent Daemon 执行流提交一次命令或查询结果。外部调用方无法在此方法中指定设备、命令或操作标识。开发模式与 `--trust-loopback` 都不能绕过票据校验。详见 [终端命令诊断协议](../../../design/arch/agent_daemon.md#desktop-终端的命令诊断)。
+
 ### Agent State（与 `AgentStateClient` 一一对应）
 
 实现在 `libopendan::state::krpc`，客户端是 `KrpcAgentStateClient`（`state::connect` 的 `Krpc` 分支，`$OPENDAN_AGENT_STATE_URL`）。只提供读与带署名的写；驱动者在 lease 下的写入（`report_state`、`perception.append`、`commit_cursor`、`register_version`）与 Agent 级锁依赖 flock，不上 kRPC。

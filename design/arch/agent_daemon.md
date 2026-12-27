@@ -77,6 +77,16 @@ Windows 独立打包入口默认为 Cargo 构建追加 `-C target-feature=+crt-s
 
 profile 和 Agent binding 复用 `ExecutorConfig`，WSS 配置使用 `validate_execution()`，完整 Node 的 `validate()` 仍要求 RTCP Device ACL。RBAC 资源分别为 `obj://executor/<id>/<profile>` 和原有 Node 资源。独立宿主只信任已认证 WSS 下发的授权快照，不初始化全局 BuckyOS runtime。
 
+## Desktop 终端的命令诊断
+
+Zone Owner 在「终端」里选择设备时，control-panel 从本人签发的设备记录取 `executor_id`，核对接入凭据代次、Agent 绑定、权限快照和在线连接。设备要已绑定且启用，Agent 应用已安装，命令能力就绪。同一 profile 需要同时允许 `open_stream`、`exec` 和 `query`。有多个可用 profile 时按 profile ID 排序取第一个，每条命令都从该 profile 的第一个工作目录启动，超时、输出大小和保留时间由原执行器控制。
+
+control-panel 先保存操作标识，再经本节点网关向已绑定 Agent 服务的 `/kapi/<agent_id>` 调用 `terminal.diagnostic`。请求参数为空对象，kRPC token 字段携带只在内存中有效的随机单次票据，有效期 10 秒。Agent 用自己的 App 会话调用 control-panel 的 `executor.diagnostic.claim {ticket}`，只有已绑定的 AppInstanceId 可以领取。control-panel 重新校验目标授权和当前连接代次，再返回本次操作。调用结束或超时会丢弃未领取的票据。浏览器无需持有 Agent 凭据，控制面板也无需向 Agent 发送 Owner 或系统服务的会话令牌。
+
+Agent 直接调用现有 `executor.stream.open` 和 Command Stream，按 `DiagnosticAction` 提交一次原文 `exec` 或查询指定的 `op_id`。共享类型在 `src/kernel/buckyos-api/src/terminal_diagnostic.rs`。命令不进入模型、会话、Agent 工作日志或控制面板的布局记录。断开或响应丢失后只查询。查不到操作时显示「结果未知」，有过期标记或 `result_expired` 时显示「结果已过期」。连接代次改变时可以重新开流，但须保持相同的凭据代次、授权快照和账本。撤权、重签、改变绑定或更换账本后，旧标签停止收发。
+
+部署这项功能需同时更新 Desktop、control-panel 和托管 Agent 的 OpenDAN 服务。已安装的远程 Agent Daemon 可以继续使用现有版本，WSS 与 Command Stream 协议均未改变。
+
 ## WSS 与 Command Stream
 
 共享类型位于 `src/kernel/buckyos-api/src/agent_daemon.rs`，接入协议版本为 1。

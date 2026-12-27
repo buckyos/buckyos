@@ -64,6 +64,21 @@ Agent 删除走同一卸载任务（`retain`）：Agent App 的 `artifacts`（do
 
 ## 4. Schema Definitions
 
+### 终端布局
+
+Control Panel 在 system-config 的 `services/control_panel/terminal_layouts/<scope>` 中按键读取一份布局。`scope` 是 Zone DID、Owner 账号、Owner DID 的 JSON 数组的 SHA-256 十六进制摘要。布局由服务校验后按键版本条件更新。普通 Desktop 状态 API 不能写入该键。
+
+| 字段 | 格式和约束 |
+| --- | --- |
+| schema_version、revision | 初始格式 1，revision 每次变更递增 |
+| tabs、selected | 最多 32 个有序标签，ID 为 UUID。仅空列表可不选中 |
+| 标签 id、kind、device_id、name、title | 唯一 ID、本机或诊断类型、设备标识、设备名、自定义标题 |
+| binding、status | OOD1 节点身份或远端授权指纹，以及正常、创建失败、待结束或已阻断状态 |
+| operations | 每个诊断标签最近 8 个操作 UUID，按提交顺序排列 |
+| closed | 最近移除的 32 个标签 ID，用于去重迟到的创建请求 |
+
+旧版没有此键。只有读取成功并确认无标签时才能自动创建。字段含义和版本固定，未来格式变化由 Node Updater 在升级时迁移，未知版本或损坏数据中止恢复。查询只需读当前作用域，无全表扫描。进程、回显、控制权与诊断提交中的临时数据只保存在内存中。服务重启后原本机进程不可接回时，已保存的标签显示会话丢失。
+
 ### System-config: `users/{owner}/agent_templates/{app_id}`
 
 | 字段 | 类型 | 说明 |

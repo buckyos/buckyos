@@ -443,3 +443,16 @@ pub(super) fn invoke_handlers(ctx: &mut Context) -> Result<(), Failure> {
     }
     Ok(())
 }
+
+pub(super) fn terminal_layouts(ctx: &mut Context) -> Result<(), Failure> {
+    for (k, v) in &ctx.snapshot {
+        let Ok(key) = std::str::from_utf8(k) else {
+            continue;
+        };
+        if key.starts_with(terminal_layout::PREFIX) {
+            terminal_layout::Layout::parse(key, text(ctx, key, v)?)
+                .map_err(|e| ctx.unsupported(key, e))?;
+        }
+    }
+    Ok(())
+}

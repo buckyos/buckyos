@@ -421,6 +421,7 @@ export class DesktopUIStore {
   private defaultPayload: DesktopPayload | null = null
   private layoutUserId?: string
   private agentGuideAllowed = false
+  private zoneOwner = false
   private agentGuidePresentation: AgentGuidePresentation = {}
 
   /** The Desktop folder's entries (models/desktopFolder.ts); the layout shows the ones this account can open. */
@@ -749,7 +750,7 @@ export class DesktopUIStore {
         const { fetchDesktopPayload } = await loadDesktopMock()
         const payload = await fetchDesktopPayload({ formFactor, scenario })
         if (this.isStaleInit(seq)) return
-        const catalog = withAccountBuiltins(payload.apps, { agentGuide: this.agentGuideAllowed })
+        const catalog = withAccountBuiltins(payload.apps, { agentGuide: this.agentGuideAllowed, zoneOwner: this.zoneOwner })
         this.defaultPayload = { ...payload, apps: catalog }
         this.publishApps(catalog)
       } else {
@@ -777,17 +778,19 @@ export class DesktopUIStore {
 
     try {
       const { fetchDesktopPayload } = await loadDesktopMock()
-      const [rawPayload, account, folder] = await Promise.all([
+      const [rawPayload, account, folder, { mockZoneOwner }] = await Promise.all([
         fetchDesktopPayload({ formFactor, scenario }),
         desktopAccount(),
         scenario === 'normal' ? this.listFolder() : Promise.resolve(null),
+        import('../api/control_panel_mock'),
       ])
       if (this.isStaleInit(seq)) return
       this.layoutUserId = account.userId
+      this.zoneOwner = account.userId === mockZoneOwner()
       this.agentGuideAllowed = account.agentGuideAllowed
       await this.openSession(true)
       if (this.isStaleInit(seq)) return
-      const payload = { ...rawPayload, apps: withAccountBuiltins(rawPayload.apps, { agentGuide: this.agentGuideAllowed }) }
+      const payload = { ...rawPayload, apps: withAccountBuiltins(rawPayload.apps, { agentGuide: this.agentGuideAllowed, zoneOwner: this.zoneOwner }) }
       this.defaultPayload = payload
       const apps = this.resolveApps(payload.apps, formFactor)
       this.acceptFolder(this.keptFolderFor(folder))
@@ -856,13 +859,14 @@ export class DesktopUIStore {
       }
 
       this.layoutUserId = identity.user_id
+      this.zoneOwner = appsResult.data.is_zone_owner === true
       this.agentGuideAllowed = userTypeCanCreateAgents(identity.user_type)
       await this.openSession(true)
       if (this.isStaleInit(seq)) return
       stage = 'desktop.init'
       const authorizedDefinitions = withAccountBuiltins(
         buildAuthorizedAppDefinitions(payload.apps, appsResult.data.apps, this.backendAppMapperOptions()),
-        { agentGuide: this.agentGuideAllowed },
+        { agentGuide: this.agentGuideAllowed, zoneOwner: this.zoneOwner },
       )
       this.defaultPayload = payload
       const apps = this.resolveApps(authorizedDefinitions, formFactor)
@@ -1552,9 +1556,10 @@ export class DesktopUIStore {
     }
     try {
       if (!result.data?.user_id || !Array.isArray(result.data.apps)) throw result.error ?? new Error('apps.list unavailable')
+      if (active) this.zoneOwner = result.data.is_zone_owner === true
       const definitions = withAccountBuiltins(
         buildAuthorizedAppDefinitions(this.defaultPayload?.apps ?? [], result.data.apps, this.backendAppMapperOptions()),
-        { agentGuide: this.agentGuideAllowed },
+        { agentGuide: this.agentGuideAllowed, zoneOwner: this.zoneOwner },
       )
       this.publishApps(definitions, active)
     } catch (cause) {

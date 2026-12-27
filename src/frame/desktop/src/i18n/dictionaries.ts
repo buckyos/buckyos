@@ -1,4 +1,5 @@
 import { appUiEn, appUiZh } from './app-ui'
+import { terminalEn, terminalZh } from './terminal'
 import { workflowEn, workflowZh } from './workflow'
 import { aiCenterPlaygroundEn, aiCenterPlaygroundZh } from './ai-center-playground'
 import { modelCatalogEn, modelCatalogZh } from './model-catalog'
@@ -57,6 +58,7 @@ const en: Dictionary = {
   'shell.appMenu': "App menu",
   'shell.systemInfo': "System info",
   'shell.offline': "Zone unreachable",
+  ...terminalEn,
   ...modelCatalogEn,
   ...aiCenterEn,
   ...aiCenterPlaygroundEn,
@@ -864,6 +866,7 @@ const zhCN: Dictionary = {
   'shell.appMenu': "应用菜单",
   'shell.systemInfo': "系统信息",
   'shell.offline': "Zone 连不上",
+  ...terminalZh,
   ...modelCatalogZh,
   ...aiCenterZh,
   ...aiCenterPlaygroundZh,

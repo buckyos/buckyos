@@ -45,6 +45,7 @@ const appLoaders: Record<string, AppContentLoader> = {
   settings: lazyPanel(() => import('./settings/SettingsAppPanel'), (m) => m.SettingsAppPanel),
   studio: lazyPanel(() => import('./studio/StudioAppPanel'), (m) => m.StudioAppPanel),
   market: lazyPanel(() => import('./market/MarketAppPanel'), (m) => m.MarketAppPanel),
+  terminal: lazyPanel(() => import('./terminal/TerminalAppPanel'), (m) => m.TerminalAppPanel),
   diagnostics: lazyPanel(() => import('./diagnostics/DiagnosticsAppPanel'), (m) => m.DiagnosticsAppPanel),
   demos: lazyPanel(() => import('./demos/DemosAppPanel'), (m) => m.DemosAppPanel),
   files: lazyPanel(() => import('./filebrowser/FileBrowserAppPanel'), (m) => m.FileBrowserAppPanel),

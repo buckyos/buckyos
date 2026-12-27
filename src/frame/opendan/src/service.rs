@@ -34,6 +34,7 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use buckyos_api::terminal_diagnostic::{DiagnosticTask, CLAIM, DISPATCH};
 use buckyos_api::{
     load_agent_permission_mode, validate_verify_hub_token_claims, AgentId, AgentPermissionMode,
     AppInstanceId, AuthTarget, TokenPrincipalKind, TokenUse, AIWORKSPACE_SERVICE_NAME,
@@ -1023,9 +1024,28 @@ impl StateService {
     }
 }
 
+async fn dispatch_diagnostic(access: &Access, req: RPCRequest) -> Result<RPCResponse, RPCErrors> {
+    let denied = || RPCErrors::NoPermission("invalid diagnostic ticket".into());
+    let ticket = req.token.as_deref()
+        .filter(|value| value.len() == 64 && value.bytes().all(|c| c.is_ascii_hexdigit()))
+        .ok_or_else(denied)?;
+    if !matches!(access, Access::Zone { .. }) || req.params != json!({}) {
+        return Err(denied());
+    }
+    let client = buckyos_api::get_buckyos_api_runtime()?
+        .get_zone_service_krpc_client(CONTROL_PANEL_SERVICE_NAME).await?;
+    let task = client.call(CLAIM, json!({"ticket": ticket})).await.map_err(|_| denied())?;
+    let task: DiagnosticTask = serde_json::from_value(task).map_err(|_| denied())?;
+    let result = agent_tool::runtime::node::diagnostic::run(task).await;
+    Ok(RPCResponse::new(RPCResult::Success(json!(result)), req.seq))
+}
+
 #[async_trait]
 impl RPCHandler for StateService {
     async fn handle_rpc_call(&self, req: RPCRequest, ip_from: IpAddr) -> Result<RPCResponse, RPCErrors> {
+        if req.method == DISPATCH {
+            return dispatch_diagnostic(&self.access, req).await;
+        }
         if let Some(token) = req.token.as_deref().filter(|t| is_session_token(t)) {
             return self.session_call(&req, token).await;
         }
@@ -1138,6 +1158,24 @@ mod permission_tests {
 
     const OWN_APP: &str = "reader.test.buckyos.io";
     const OTHER_APP: &str = "helper.test.buckyos.io";
+
+    #[tokio::test]
+    async fn diagnostic_requires_a_ticket_and_never_accepts_a_command_from_the_caller() {
+        let zone = Access::Zone {
+            owner: "alice".into(), app_id: OWN_APP.into(), trust_loopback: true, zone_host: None,
+        };
+        let open = Access::Open { who: "alice".into() };
+        for (access, token, params) in [
+            (&zone, None, json!({})),
+            (&zone, Some("owner.session".into()), json!({})),
+            (&zone, Some("a".repeat(64)), json!({"command":"hostname"})),
+            (&open, Some("a".repeat(64)), json!({})),
+        ] {
+            let mut request = RPCRequest::new(DISPATCH, params);
+            request.token = token;
+            assert!(matches!(dispatch_diagnostic(access, request).await, Err(RPCErrors::NoPermission(_))));
+        }
+    }
 
     fn authorize(mode: Option<AgentPermissionMode>, method: &str, target: &str) -> bool {
         let caller = format!("{OWN_APP}@alice").parse::<AppInstanceId>().unwrap();

@@ -47,6 +47,7 @@ use crate::{AgentToolError, SessionRuntimeContext};
 use crate::task_model::{TaskResult, TaskState};
 
 pub const REMOTE_NODE_KIND: &str = "remote_node";
+pub mod diagnostic;
 const LOCATOR_VERSION: u32 = 1;
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(15);
 const REQUEST_SLACK: Duration = Duration::from_secs(30);

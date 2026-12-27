@@ -59,5 +59,13 @@ buckyos-api = { path = "../../kernel/buckyos-api" }
 config_feed = { path = "../../kernel/config_feed" }
 local_models = { path = "../local_models" }
 
+vt100 = "0.16"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_Threading", "Win32_System_RemoteDesktop", "Win32_System_JobObjects", "Win32_System_LibraryLoader"] }
+
 [dev-dependencies]
 openssl = { workspace = true }

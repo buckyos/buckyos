@@ -49,6 +49,7 @@ mod sso_settings;
 mod sys_auth_backend;
 mod sys_log_mgr;
 mod task_ops;
+mod terminal;
 #[cfg(test)]
 mod test_system_config;
 mod ui_session_mgr;
@@ -510,6 +511,7 @@ struct DockerOverviewCacheEntry {
 #[derive(Clone)]
 struct ControlPanelServer {
     agent_daemon: Arc<agent_daemon::AgentDaemonHub>,
+    terminal: Arc<terminal::Hub>,
     log_downloads: Arc<Mutex<HashMap<String, LogDownloadEntry>>>,
     diagnostic_bundles: Arc<Mutex<HashMap<String, DiagnosticBundleEntry>>>,
     running_diagnostic_tasks: Arc<Mutex<HashSet<String>>>,
@@ -553,6 +555,7 @@ impl ControlPanelServer {
         let install_runner = app_install_runner::InstallRunner::new(install_engine.clone());
         ControlPanelServer {
             agent_daemon: Arc::new(agent_daemon::AgentDaemonHub::default()),
+            terminal: Arc::default(),
             log_downloads: Arc::new(Mutex::new(HashMap::new())),
             diagnostic_bundles: Arc::new(Mutex::new(HashMap::new())),
             running_diagnostic_tasks: Arc::new(Mutex::new(HashSet::new())),
@@ -1194,9 +1197,18 @@ impl ControlPanelServer {
         share_session::attach_proofs(&mut rpc_request,proof_cookies.as_deref());
         let req_seq = rpc_request.seq;
         let req_trace_id = rpc_request.trace_id.clone();
-        let carries_credentials = rpc_request.method.starts_with("auth.");
+        let terminal_call = rpc_request.method.starts_with("terminal.");
+        let carries_credentials = rpc_request.method.starts_with("auth.")
+            || terminal_call
+            || rpc_request.method == "executor.diagnostic.claim";
         let (response, detail) = match self.handle_rpc_call(rpc_request, client_ip).await {
             Ok(response) => (response, None),
+            Err(RPCErrors::InvalidToken(_) | RPCErrors::TokenExpired(_) | RPCErrors::NoPermission(_))
+                if terminal_call => Self::failed_rpc_response(
+                    RPCErrors::Detailed(RPCErrorDetail::new("access_denied", "Zone Owner session required", None)),
+                    req_seq,
+                    req_trace_id,
+                ),
             Err(error) => Self::failed_rpc_response(error, req_seq, req_trace_id),
         };
         let wire = response.to_wire_value(detail.as_ref()).map_err(|error| {
@@ -1280,6 +1292,7 @@ impl ControlPanelServer {
         principal: Option<&'a RpcAuthPrincipal>,
     ) -> Result<futures::future::BoxFuture<'a, Result<RPCResponse, RPCErrors>>, RPCErrors> {
         Ok(match req.method.as_str() {
+            method if method.starts_with("terminal.") => Box::pin(self.handle_terminal(req, principal)),
             method if method.starts_with("executor.") => Box::pin(self.handle_agent_daemon_rpc(req, principal)),
             method if method.starts_with("owner.") => Box::pin(self.handle_owner(req, principal)),
             // UI bootstrap

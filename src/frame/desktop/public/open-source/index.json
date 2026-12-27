@@ -3156,6 +3156,36 @@
       "licenseFileCount": 1
     },
     {
+      "id": "5c87e060bbae247be84c",
+      "name": "@xterm/addon-fit",
+      "version": "0.11.0",
+      "ecosystem": "npm",
+      "description": "",
+      "homepage": "",
+      "repository": "https://github.com/xtermjs/xterm.js/tree/master/addons/addon-fit",
+      "revision": "",
+      "license": "MIT",
+      "scopes": [
+        "desktop"
+      ],
+      "licenseFileCount": 1
+    },
+    {
+      "id": "3c7a7fb1ac5b650bf22f",
+      "name": "@xterm/xterm",
+      "version": "6.0.0",
+      "ecosystem": "npm",
+      "description": "Full xterm terminal, in your browser",
+      "homepage": "",
+      "repository": "https://github.com/xtermjs/xterm.js",
+      "revision": "",
+      "license": "MIT",
+      "scopes": [
+        "desktop"
+      ],
+      "licenseFileCount": 1
+    },
+    {
       "id": "165df96fa479dd822837",
       "name": "@xyflow/react",
       "version": "12.12.1",
@@ -24405,6 +24435,36 @@
         "node-active"
       ],
       "licenseFileCount": 1
+    },
+    {
+      "id": "fee5e8f8783f999fdef3",
+      "name": "vt100",
+      "version": "0.16.2",
+      "ecosystem": "cargo",
+      "description": "Library for parsing terminal data",
+      "homepage": "https://github.com/doy/vt100-rust",
+      "repository": "https://github.com/doy/vt100-rust",
+      "revision": "",
+      "license": "MIT",
+      "scopes": [
+        "rust"
+      ],
+      "licenseFileCount": 1
+    },
+    {
+      "id": "f322fd42bd62d94dd85e",
+      "name": "vte",
+      "version": "0.15.0",
+      "ecosystem": "cargo",
+      "description": "Parser for implementing terminal emulators",
+      "homepage": "",
+      "repository": "https://github.com/alacritty/vte",
+      "revision": "",
+      "license": "Apache-2.0 OR MIT",
+      "scopes": [
+        "rust"
+      ],
+      "licenseFileCount": 2
     },
     {
       "id": "d6d7d37416ffe60559ed",

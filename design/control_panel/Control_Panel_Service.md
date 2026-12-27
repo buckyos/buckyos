@@ -283,6 +283,24 @@ Task Center 和另存为确认页发起的下载由 control-panel 自己执行�
 
 Desktop 只将登记的业务参数附到该 App 页面。配置的处理页同样需要登录、权限校验和用户确认。固定对话框的 `#direct` 与 Zone 内部的任务、选项入口不做意图解析。
 
+### 4.9 Desktop 终端
+
+`apps.list` 返回 `is_zone_owner` 供 Desktop 决定是否显示入口。所有 `terminal.*` 方法都经过 Control Panel 用户会话验证，再核对当前 `system/zone_owner_user_id`。受限用户、其他管理员、App 和 Agent 会话无权调用。每个窗口创建随机 `client_id`，每个标签使用独立的 UUID。HTTP 响应禁止缓存。
+
+| kRPC 方法 | 主要参数 | 行为 |
+| --- | --- | --- |
+| `terminal.open`、`terminal.layout` | `client_id` | 读取跨设备的同一份布局并返回 `revision, tabs, selected`。只有 open 在成功读到空布局后创建一个 OOD1 标签 |
+| `terminal.devices` | 同上 | OOD1 置顶，其他设备按 `executor_id` 绑定，不可用原因见 `reason` |
+| `terminal.create`、`terminal.retry` | `id, device_id`，重试只带 `id` | 同一次创建沿用 ID。仅创建失败的本机标签可重试。会话丢失须另建标签 |
+| `terminal.select`、`terminal.rename`、`terminal.reorder` | `id`、`id, title`、完整的 `ids` | 改动立即按键版本条件写入 [终端布局](Control%20Panel%20Durable%20Data%20Schema.md#终端布局) |
+| `terminal.read` | `id, after?, wait?, known?` | 本机按输出游标返回 Base64 字节、尺寸和退出信息，`reset` 要求先重置模拟器，`wait` 最多等一秒。远端复核授权后按原操作查询，已显示的完成记录可通过 `known` 省去重复传输 |
+| `terminal.takeover`、`terminal.detach` | 接管指定 `id`，离开窗口只带 `client_id` | 每个标签仅一个窗口可输入。读取自动续租 5 秒，接管会替换控制令牌。释放控制权后进程继续运行 |
+| `terminal.input`、`terminal.resize` | `id, lease` 和 UTF-8 `data` 或 `cols, rows` | 只处理当前控制窗口发给原会话的按键和尺寸，单次输入最多 64 KiB。未确认输入不重放 |
+| `terminal.exec` | `id, lease, operation_id, command` | 保存引用后通过[已绑定的 Agent 服务](../arch/agent_daemon.md#desktop-终端的命令诊断)执行一次。命令不进入模型。执行期间不能再提交 |
+| `terminal.close` | `id`，结束运行中的本机会话还需 `lease` | 本机先持久化待结束状态，确认退出后移除。诊断标签移除后不取消已提交的命令 |
+
+本机指 Zone 文档中的首个 OOD。仅当当前服务所在设备与之匹配时才能创建本地进程。Windows 桌面使用当前登录会话的 ConPTY，依次查找 pwsh.exe 和系统 PowerShell。macOS 使用当前普通账号，Linux 要求激活时授权的宿主账号，Unix PTY 使用账号的默认 Shell。服务不自动提权或切换到其他设备。每个 Owner 最多 32 个标签、8 个运行中的本机进程。每个进程保留近期 5000 行或 2 MiB 输出和恢复画面所需的屏幕状态。进程与屏幕随 Control Panel 进程存活，浏览器关闭不触发清理。
+
 ---
 
 ## 5. App 安装协议 (App Installer Protocol)

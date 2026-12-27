@@ -1217,3 +1217,76 @@ async fn current_user_aborted_streams_release_admission_slots() {
     accepted(&c.exec("still-available", "still-available-call", "true", &env.work).await);
     assert_eq!(c.wait_done("still-available").await.0.state, ExecutorOpState::Succeeded);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn terminal_diagnostics_reconnect_to_the_ledger_and_start_each_command_in_a_new_shell() {
+    use agent_tool::runtime::executor::ExecutorTarget;
+    use agent_tool::runtime::node::{diagnostic::on_executor, NodeExecutorConnector, NodeIo};
+    use buckyos_api::terminal_diagnostic::{DiagnosticAction, DiagnosticState};
+
+    struct Device(NodeExecutor);
+
+    #[async_trait]
+    impl NodeExecutorConnector for Device {
+        async fn connect(&self, executor_id: &str) -> std::io::Result<Box<dyn NodeIo>> {
+            assert_eq!(executor_id, "executor-current-user");
+            let (client, server) = tokio::io::duplex(1 << 20);
+            let executor = self.0.clone();
+            tokio::spawn(async move { executor.serve(server).await });
+            Ok(Box::new(client))
+        }
+
+        async fn session_token(&self) -> Result<String, String> {
+            Ok(app_token(60_000))
+        }
+
+        fn executor_target(&self) -> Option<ExecutorTarget> {
+            Some(ExecutorTarget {
+                executor_id: "executor-current-user".into(),
+                generation: 2,
+                profile_id: "dev".into(),
+                store_id: self.0.store_id(),
+            })
+        }
+    }
+
+    let env = setup_current_user().await;
+    let device = Arc::new(Device(env.exec.clone()));
+    let exec = |id: &str, command: &str| DiagnosticAction::Exec {
+        id: id.into(), command: command.into(), cwd: env.work.to_string_lossy().into_owned(),
+    };
+    let query = |ids: &[&str]| DiagnosticAction::Query {
+        ids: ids.iter().map(|id| id.to_string()).collect(),
+    };
+    let rev = "sha256:rev1";
+    let first = "0102030405060708090a0b0c0d0e0f10";
+    let second = "0102030405060708090a0b0c0d0e0f11";
+    let command = "printf x >> times; export TERM_DIAGNOSTIC_TEST=one; printf 编译; printf err >&2; exit 3";
+    assert!(matches!(
+        on_executor(device.clone(), "other", exec(first, command)).await,
+        Err(ExecutorErrorCode::Unavailable)
+    ));
+
+    for (id, cmd) in [(first, command), (second, "cat times; printf \"$TERM_DIAGNOSTIC_TEST\"")] {
+        on_executor(device.clone(), rev, exec(id, cmd)).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let data = on_executor(device.clone(), rev, query(&[id])).await.unwrap();
+                if data[0].state != DiagnosticState::Running {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }).await.unwrap();
+    }
+
+    let rows = on_executor(device, rev, query(&[first, second, "never-submitted"])).await.unwrap();
+    assert!(rows[0].state == DiagnosticState::Failed);
+    assert_eq!(rows[0].stdout, "编译");
+    assert_eq!(rows[0].stderr, "err");
+    assert_eq!(rows[0].exit_code, Some(3));
+    assert!(rows[1].state == DiagnosticState::Completed);
+    assert_eq!(rows[1].stdout, "x");
+    assert!(rows[2].state == DiagnosticState::Unknown);
+    assert_eq!(std::fs::read_to_string(env.work.join("times")).unwrap(), "x");
+}

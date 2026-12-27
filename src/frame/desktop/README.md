@@ -141,6 +141,14 @@ AI Workspace 仍是列表入口。桌面另外从 `ws.list` 和已加入的外�
 
 浏览器回归用例位于 [system-info-widget.spec.ts](tests/e2e/pages/system-info-widget.spec.ts)，覆盖添加、重载、移除、移除尚在保存时恢复、跨页移动、同名文件、写入失败、多用户、部分服务失败、复制字段、详情选字与右键操作、标题拖动、中英文及窄屏/深色布局。它使用 Mock 数据；真实 Zone 试用时仍需核对管理员和普通用户的读取权限、版本与 Settings → General 一致、刷新后描述文件保留及另一台 Zone 显示自身信息。
 
+## 终端
+
+Zone Owner 可以从「所有应用」打开「终端」，也可以用应用菜单将快捷方式添加到桌面。每个桌面复用一个窗口。第一次打开会连接 OOD1，即使使用手机，命令也在 OOD1 的已授权宿主账号下执行。手机通过系统标题下拉切换标签，通过更多菜单重命名或关闭标签。
+
+点 ＋ 可新建本机终端，或选择已绑定 Agent、允许执行命令的设备进行命令诊断。每条远端命令独立执行，可能修改目标设备。关闭窗口和刷新页面保留标签和会话。关闭本机标签需要确认结束进程，关闭诊断标签不会取消已提交的命令。多窗口下，只有持有控制权的窗口能输入，点「在此接管」可以转移控制权。
+
+前端入口在 [TerminalAppPanel.tsx](src/app/terminal/TerminalAppPanel.tsx)。模拟桌面不会向真实设备发送终端请求。运行 `pnpm exec playwright test tests/e2e/pages/terminal.spec.ts` 可使用模拟的 Control Panel 响应核对 Desktop 和 xterm.js 交互。真实连接需要部署对应的 control-panel 与 Desktop，远端诊断还需更新被绑定的 Agent 服务。
+
 ## E2E 入口
 
 `pnpm run test:e2e` 仅使用默认配置、运行 `tests/e2e`。不同后台与环境需要明确选择配置：

@@ -3239,3 +3239,18 @@ fn intent_handlers_are_app_pages() {
     let err = run(root.path(), tempdir().unwrap().path()).unwrap_err();
     assert!(err.unsupported && err.module == "invoke-handlers", "{err}");
 }
+
+#[test]
+fn terminal_layouts_require_the_current_schema_and_a_real_selected_tab() {
+    use buckyos_api::terminal_layout::{Layout, PREFIX};
+    let key = format!("{PREFIX}{}", "0".repeat(64));
+    let mut layout = Layout::default();
+    let valid = serde_json::to_string(&layout).unwrap();
+    layout.schema_version = 2;
+    let future = serde_json::to_string(&layout).unwrap();
+    layout.schema_version = 1;
+    layout.selected = Some(uuid::Uuid::new_v4().to_string());
+    check_record("terminal-layouts", &[], &key, &valid, &[
+        future, serde_json::to_string(&layout).unwrap(), "{}".into(),
+    ]);
+}

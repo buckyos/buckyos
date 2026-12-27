@@ -6,7 +6,7 @@ import { AGENT_GUIDE_APP_ID, AGENT_SETUP_APP_ID } from '../agent-setup/model'
 import { DESKTOP_BUILTIN_APP_IDS } from '../backend-apps'
 
 /** Diagnostics shows the desktop's own layout and activity: without a desktop there is nothing to show. */
-const DESKTOP_ONLY = new Set(['diagnostics'])
+const DESKTOP_ONLY = new Set(['diagnostics', 'terminal'])
 
 /** Who the desktop offers the app to: Agents are created by some kinds of users only. */
 export type SystemAppAudience = 'all' | 'agent_user'

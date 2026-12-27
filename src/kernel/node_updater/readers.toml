@@ -20,6 +20,7 @@ ver0 → 0.7.1 变了的格式，覆盖安装由 reader 转换，恢复 ver0 的
 - config-feed 的 areas 扩到整个 config_feed 目录（b49f56b93：按兼容版本分目录，基础版本的目录名不变），schema 不变。
 
 ver0 之后补登记的：
+- terminal-layouts：Owner 的终端标签和操作引用，schema_version 1。ver0 没有这个键。
 - aiworkspace-trash：回收站 data/aiworkspace/trash 里的工作区单独成一类（Q3，owner：当成不同分类来看），1.0 的同样转换成 1.4。不转换的话，到期清理时打不开，对象不会释放。
 - resolver-cache：resolver/cache/<did>/<doc_type>/{doc,state,metadata}。群 DID 的 ver0 就在写，App DID 的是 23a5d77f8 新加的。丢了没有谁会重写，不算可重建。state 没有版本标记。
 - invoke-handlers：users/*/invoke/* 和 system/invoke/*，schema_version 1，目前只有读取点。
@@ -112,6 +113,16 @@ owner = "control-panel"
 areas = ["kv/users/*/invoke", "kv/system/invoke"]
 schema = "1"
 audit = ["kernel/buckyos-api/src/content_handler.rs", "frame/control_panel/src/invoke.rs"]
+depends = ["system-config"]
+
+[[reader]]
+id = "terminal-layouts"
+library = "node_updater"
+rust = "config::terminal_layouts"
+owner = "control-panel"
+areas = ["kv/services/control_panel/terminal_layouts"]
+schema = "1"
+audit = ["kernel/buckyos-api/src/terminal_layout.rs", "frame/control_panel/src/terminal/mod.rs"]
 depends = ["system-config"]
 
 # 用户在手机、Pad、PC 上各自摆的桌面，ver0 没有。值由 Desktop 读写，control-panel 只存取；格式版本在值的 v 字段（model.ts 的 SESSION_FORMAT）。

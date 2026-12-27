@@ -112,6 +112,10 @@ Zone 的 SSO 设置保存在 `system/sso/settings`：可以登记 OAuth 来源�
 
 现在需要 sudo 的例子：在 Control Panel 里安装、升级、回滚、卸载应用（还要求是 Zone 管理员）；修改密码（改自己的；管理员替别人重设也要 sudo，但谁都不能改所有者账号的口令，只有所有者自己能改）；修改 Zone 域名；在 Files 里访问“这台电脑”的宿主机文件或挂载本机目录（只对 Zone 所有者开放）；写入 `system/buckyos_dev_config`。
 
+Desktop 的「终端」仅向 Zone 所有者本人开放。Control Panel 逐次校验用户会话和当前所有者账号。Windows 桌面版在运行 BuckyOS 的交互账号下打开 PowerShell，Linux 使用激活时选定的宿主账号，macOS 使用运行服务的普通账号。终端里的命令能以该账号的权限修改宿主机。关闭窗口保留进程，要结束本机 Shell 请关闭对应标签。
+
+通过 Agent Daemon 接入的设备只提供逐条命令诊断。Control Panel 复核设备授权，由已绑定且有执行权限的 Agent 服务直接提交命令。浏览器拿不到 Agent 凭据。标签布局保存最近的操作标识，执行器按原有保留规则管理命令结果。设备撤权、接入凭据重签或绑定失效后，须重新选择设备新建标签。
+
 ### 受限会话
 
 Limited 账号和 External 的会话带 `restricted: true` 和一组 `scopes`。服务默认拒绝受限会话（`session_kind_not_allowed`），只有显式开放的方法才接受，开放时要求对应的 scope：
@@ -374,6 +378,7 @@ BuckyOS 的出发点是用户自己拥有存放数据的设备。隐私边界因
 - `src/frame/control_panel/src/app_install_frontdoor.rs`：安装应用需要管理员
 - `src/frame/control_panel/src/sso_entry.rs`、`sso_settings.rs`、`oauth.rs`、`federation.rs`、`exclusive_invite.rs`、`app_login.rs`、`resource_share.rs`：自助注册、SSO 设置、外部 OAuth、DID 联合、专属邀请、应用代登录、资源分享
 - `src/frame/desktop/src/sso/SharePage.tsx`、`src/frame/desktop/src/auth/LoginPage.tsx`、`src/frame/control_panel/src/share_session.rs`：资源邀请的登录入口、身份确认和会话签发
+- `src/frame/control_panel/src/terminal/`、`src/frame/opendan/src/service.rs` 和 `src/frame/agent_tool/src/runtime/node/diagnostic.rs` 实现终端的所有者校验、宿主账号约束与远端命令诊断
 - `src/frame/control_panel/src/agent_mgr.rs`：Agent 创建时的权限模式
 - `src/frame/nfs_server/src/acl.rs`、`auth.rs`、`access.rs`：文件的路径 ACL 与主体识别
 - `src/frame/nfs_server/src/share/`：分享链接与公开目录
