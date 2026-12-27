@@ -10,7 +10,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::Mutex;
 use std::time::Duration;
 use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
-use windows_sys::Win32::System::Console::{COORD, HPCON};
+use windows_sys::Win32::System::Console::{SetConsoleCtrlHandler, COORD, HPCON};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject,
 };
@@ -21,7 +21,7 @@ use windows_sys::Win32::System::Threading::{
     InitializeProcThreadAttributeList, ResumeThread, TerminateProcess, UpdateProcThreadAttribute,
     WaitForSingleObject, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
     EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
-    STARTUPINFOEXW,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 
 type Proc = unsafe extern "system" fn() -> isize;
@@ -175,8 +175,10 @@ fn create_process(console: HPCON, home: &Path, job: &Job) -> io::Result<OwnedHan
         }
         let mut startup = STARTUPINFOEXW::default();
         startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
         startup.lpAttributeList = attrs;
         let mut process = PROCESS_INFORMATION::default();
+        SetConsoleCtrlHandler(None, 0);
         let env = environment();
         let dir = wide(home.as_os_str());
         let launched = UpdateProcThreadAttribute(
@@ -335,10 +337,16 @@ mod tests {
     use super::*;
     use base64::{engine::general_purpose::STANDARD, Engine};
     use std::time::Instant;
+    use windows_sys::Win32::System::Console::{SetStdHandle, STD_INPUT_HANDLE};
 
     #[tokio::test]
     #[ignore = "requires Windows Desktop running as an interactive user"]
     async fn conpty_keeps_powershell_and_exits_with_status() {
+        let nul = std::fs::File::open("NUL").unwrap();
+        unsafe {
+            assert_ne!(SetStdHandle(STD_INPUT_HANDLE, nul.as_raw_handle()), 0);
+            assert_ne!(SetConsoleCtrlHandler(None, 1), 0);
+        }
         let shell = Local::spawn(100, 30).unwrap();
         let start = Instant::now();
         let wait = async |marker: &str| loop {
@@ -350,11 +358,17 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(30));
             tokio::time::sleep(Duration::from_millis(100)).await;
         };
-        wait("> ").await;
+        wait("PS ").await;
         shell
             .input(b"$old=$PID; Write-Host ('started-' + 'ok')\r")
             .unwrap();
         wait("started-ok").await;
+        shell
+            .input(b"Write-Host ('sleep' + 'ing'); Start-Sleep 60\r")
+            .unwrap();
+        wait("sleeping").await;
+        shell.input(b"\x03").unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
         shell.resize(110, 40).unwrap();
         shell
             .input(b"Write-Host ('same-' + ($old -eq $PID)); exit 7\r")
