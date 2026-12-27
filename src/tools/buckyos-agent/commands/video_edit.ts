@@ -9,7 +9,7 @@ import type { JsonValue } from "../lib/types.ts";
 import { coveredBy, findings } from "@video/analysis.ts";
 import { revisionOf } from "@video/manifest.ts";
 import { problemsOf, timelineOf } from "@video/timeline.ts";
-import { ANALYSIS, CLIPS, clock, JOBS, type Level, parseClock, type Request, type Row, STORIES, type Story } from "../lib/video_edit/types.ts";
+import { ANALYSIS, CLIPS, clock, DEFAULT_PHOTO_MS, JOBS, JOINS, type Level, MAX_CAPTION_CHARS, MAX_CAPTIONS, MOTIONS, parseClock, type Request, type Row, STORIES, type Story } from "../lib/video_edit/types.ts";
 import { look, type Material, materialsOf } from "../lib/video_edit/look.ts";
 import { current, exact, facts, fromFile, labels, type StoryFile, toFile, unlooked, write } from "../lib/video_edit/story.ts";
 import { makeFilm } from "../lib/video_edit/film.ts";
@@ -28,7 +28,7 @@ it goes on where it was.
   requests                     requests that are not finished
   take <request>               take it for this work session; prints what the person asked, the material (m1, m2, …)
                                and what it may use. Refused while another session has it.
-  look <request>               look through its footage: stills, speech, usable stretches. Only what nobody looked at yet.
+  look <request>               examine each photo once, and videos for stills, speech and usable stretches.
       --material m1,m3           these only
       --time 0:08-0:15           closely at a stretch (with one --material)
       --story <file.json>        closely at every stretch a story file uses, its new ones first
@@ -42,13 +42,15 @@ it goes on where it was.
   film <request>               make the film of a film request: generate what is missing (if allowed), cut, file it
   report <request> --state waiting|failed --detail <text>
                                why it cannot go on, for the person to read
-  check <file.json> …          a story file's times without a Workspace: needs materials as {label: length} in --lengths
-      --lengths '{"m1":"0:20"}'
+  check <file.json> …          check a story file's times offline; give video lengths and identify photos with --lengths
+      --lengths '{"m1":"photo","m2":"0:20"}'
 
 Story file:
   { "title", "summary", "why", "overview"?: Markdown, "output"?: {"shape": portrait|landscape|square, "fade_out"},
     "shots": [{ "title", "material": "m2", "in": "0:08", "out": "0:13", "text": what is seen, "reason": why it is here,
-                "join"?: "cut" | "dissolve 800ms" | "fade_black 800ms" | "fade_white 800ms" (how it comes in),
+                "join"?: "cut" or a transition with duration, e.g. "wipe_left 600ms" (${JOINS.slice(1).join(", ")}),
+                "motion"?: ${MOTIONS.join("|")} (move within the original picture),
+                "captions"?: [{ "text": "At last", "start": "0:00.5", "end": "0:03" }],
                 "sound"?: "keep" | "under" | "mute" (+ " -6dB"), "sound_note"?, "still_at"?, "fit"?: contain|cover,
                 "reveal"?: true (nothing before it may let it through), "id": keep it when changing a story,
                 "generate"?: { "prompt", "length", "purpose": missing|bridge, "motion"?, "instead"?, "refs"? } }],
@@ -61,6 +63,9 @@ Story file:
                                  "turns"?: [{ "shot", "offset"?, "change": enter|lift|open|soften|stop|close }] } }],
     "events"?: [{ "shot", "offset", "target": {"entity_id"} }] }
   Give shots that a track or an event points at an "id". Times: 0:08, 1:02.5, 62.5 or 8100ms, from the start of the original.
+  A photo uses "duration" (default ${exact(DEFAULT_PHOTO_MS)}) in place of "in" and "out". It is silent and has no "still_at".
+  Captions are burned into the film. Start/end count from this shot's first frame. Up to ${MAX_CAPTIONS} per shot, one line of
+  ${MAX_CAPTION_CHARS} characters at most. Avoid overlaps, including during a dissolve, wipe or slide.
   If instrumental music generation fails, film uses the local CC0 library and reports music_fallback with the track title and reason.
 `;
 
@@ -118,7 +123,9 @@ async function describe(zone: Zone, r: Row, request: Request): Promise<string> {
     for (const m of materialsOf(request)) {
       const seen = analysed.filter((x) => x.values.object === m.file.object_id);
       const media = seen.find((x) => x.values.media)?.values.media as { duration_ms: number; width: number; height: number } | undefined;
-      lines.push(`  ${m.label} ${m.title} [${m.role}]${media ? ` ${clock(media.duration_ms)} ${media.width}x${media.height}` : ""} ${seen.length ? "looked through" : "not looked at"}`);
+      const kind = m.photo ? `${m.role}, photo` : m.role;
+      const duration = media && !m.photo ? ` ${clock(media.duration_ms)}` : "";
+      lines.push(`  ${m.label} ${m.title} [${kind}]${duration}${media ? ` ${media.width}x${media.height}` : ""} ${seen.length ? "looked through" : "not looked at"}`);
     }
   }
   if (r.values.kind === "story") {
@@ -128,7 +135,7 @@ async function describe(zone: Zone, r: Row, request: Request): Promise<string> {
     for (const x of told) {
       const { story } = await current(zone, x.record_id);
       const material = labels(request, story);
-      const cuts = story.shots.map((k) => `${k.title} (${k.source ? `${material.find((m) => m.file.object_id === k.source!.object_id)?.label} ${exact(k.in_ms)}-${exact(k.out_ms)}` : "generated"})`);
+      const cuts = story.shots.map((k) => `${k.title} (${k.source ? `${material.find((m) => m.file.object_id === k.source!.object_id)?.label} ${k.photo ? "photo " : exact(k.in_ms) + "-"}${exact(k.out_ms)}` : "generated"})`);
       lines.push(`  ${story.id} “${story.title}” ${clock(timelineOf(story).duration_ms)}: ${cuts.join(" → ")}`);
     }
   }
@@ -139,6 +146,10 @@ async function describe(zone: Zone, r: Row, request: Request): Promise<string> {
 async function clipText(zone: Zone, material: Material[], within: { from_ms: number; to_ms: number } | undefined, page: number): Promise<string> {
   const [all, analysis] = [await rows(zone, CLIPS), await rows(zone, ANALYSIS)];
   const lines = material.flatMap((m) => {
+    if (m.photo) {
+      const found = findings(all, m.file.object_id);
+      return [`${m.label} ${m.title} [${m.role}, photo] ${found.length ? 'set "duration" for the hold' : "nothing found yet"}`, ...found.map((f) => `  ${f.certainty === "seen" ? "" : `[${f.certainty}] `}${f.text}`)];
+    }
     const found = findings(all, m.file.object_id, within);
     const close = coveredBy(analysis, m.file.object_id, "close").map((w) => `${exact(w.from_ms)}-${exact(w.to_ms)}`);
     return [`${m.label} ${m.title} [${m.role}]${found.length ? "" : ": nothing found yet"}${close.length ? ` looked at closely: ${close.join(", ")}` : ""}`, ...found.map((f) => f.kind === "line"
@@ -184,6 +195,7 @@ export async function act(zone: Zone, verb: string, id: string | undefined, flag
       let windows: Map<string, { from_ms: number; to_ms: number }[]> | undefined;
       if (time) {
         if (material.length !== 1) throw new ArgError("--time goes with one --material");
+        if (material[0].photo) throw new ArgError("--time is for videos; look at a photo with --material alone");
         [level, windows] = ["close", new Map([[material[0].file.object_id, [windowOf(time)]]])];
       } else if (path) {
         const now = request.story ? await current(zone, request.story) : null;
@@ -268,13 +280,16 @@ async function check(path: string, flags: Map<string, string | true>): Promise<{
   const file = await readJson(path) as StoryFile;
   const names = [...new Set([...(file.shots ?? []).map((s) => s.material), ...(file.tracks ?? []).map((t) => t.material)].filter((m): m is string => !!m))];
   const music = new Set((file.tracks ?? []).map((t) => t.material));
-  const material = names.map((label) => ({ label, title: label, role: music.has(label) ? "music" : "footage", file: { entity_id: "vs-raw", member: label, object_id: `cyfile:${label}` } }));
-  const known = new Map(Object.entries(lengths).map(([k, v]) => [`cyfile:${k}`, parseClock(v) ?? 0]));
+  const material = names.map((label): Material => {
+    const photo = lengths[label] === "photo" || (lengths[label] === undefined && file.shots.some((s) => s.material === label && s.duration !== undefined));
+    return { label, title: label, role: music.has(label) ? "music" : "footage", file: { entity_id: "vs-raw", member: label, object_id: `cyfile:${label}` }, ...(photo ? { photo } : {}) };
+  });
+  const known = new Map(Object.entries(lengths).filter(([, v]) => v !== "photo").map(([k, v]) => [`cyfile:${k}`, parseClock(v) ?? 0]));
   const read = fromFile(file, { material, limits: { footage_only: false, local_only: false, music_generation: true, ...file.limits }, lengths: known, base: null, id: "check", newId: (n) => file.shots[n - 1].id ?? `n${n}` });
   const problems = [...read.problems, ...problemsOf(read.story, known)];
   const line = timelineOf(read.story);
   const output = [
-    ...read.story.shots.map((s, i) => `${clock(line.shots[i].start_ms)}-${clock(line.shots[i].end_ms)}  ${s.id}  ${clock(s.in_ms)}-${clock(s.out_ms)} of ${s.source?.member ?? "(generated)"}  ${s.title}`),
+    ...read.story.shots.map((s, i) => `${clock(line.shots[i].start_ms)}-${clock(line.shots[i].end_ms)}  ${s.id}  ${s.photo ? "photo " : clock(s.in_ms) + "-"}${clock(s.out_ms)} of ${s.source?.member ?? "(generated)"}  ${s.title}`),
     ...line.tracks.map((t) => `${clock(t.start_ms)}-${clock(t.end_ms)}  track ${t.track}`), ...problems.map((p) => `! ${p.shot ?? p.track ?? p.event ?? ""} ${p.message}`),
   ].join("\n");
   return { summary: `${clock(line.duration_ms)}, revision ${revisionOf(read.story)}, ${problems.length} problems`, output, detail: { duration_ms: line.duration_ms, problems: problems as unknown as JsonValue } };

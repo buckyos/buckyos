@@ -3,7 +3,7 @@
  * something in. */
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { AlertCircle, Bot, CheckCircle2, CircleDashed, Download, FolderDown, Loader2, Play, RotateCcw, Send, Square } from 'lucide-react'
+import { AlertCircle, Bot, CheckCircle2, CircleDashed, Download, Expand, FolderDown, Loader2, Play, RotateCcw, Send, Square } from 'lucide-react'
 import { canSendCopy, prepareSendCopy, sendPreparedCopy, useSendCopyState } from '../../../../components/delivery'
 import { VoiceRecorder } from '../../../../components/conversation/input/VoiceRecorder'
 import { getAgentPanelSource } from '../../../messagehub/agentpanel/source'
@@ -20,12 +20,13 @@ import { again, isEnded, isWorking, NoAgent, stop, tell, type Film, type Job } f
 
 export const seconds = (ms: number) => clock(ms)
 
-export function Still({ objectId, alt, video, onPlay, label }: { objectId?: string; alt: string; video?: boolean; onPlay?: () => void; label?: string }) {
-  const picture = objectId ? <AssetBlobImage objectId={objectId} mediaType={video ? 'video/mp4' : 'image/jpeg'} alt={alt} fit="cover" /> : <span className="aiws-video-blank" />
+export function Still({ objectId, alt, video, photoType, onPlay, label }: { objectId?: string; alt: string; video?: boolean; photoType?: string; onPlay?: () => void; label?: string }) {
+  const picture = objectId ? <AssetBlobImage objectId={objectId} mediaType={video ? 'video/mp4' : photoType ?? 'image/jpeg'} alt={alt} fit="cover" /> : <span className="aiws-video-blank" />
   if (!onPlay) return <span className="aiws-video-still">{picture}</span>
+  const Icon = photoType ? Expand : Play
   return (
     <button type="button" className="aiws-video-still" aria-label={label ?? alt} onClick={onPlay} data-testid="aiws-video-play">
-      {picture}<span className="aiws-video-mark" aria-hidden="true"><Play size={16} fill="currentColor" /></span>
+      {picture}<span className="aiws-video-mark" aria-hidden="true"><Icon size={16} fill={photoType ? 'none' : 'currentColor'} /></span>
     </button>
   )
 }
@@ -137,12 +138,13 @@ async function download(store: WorkspaceStore, objectId: string, name: string) {
 
 /** Saying something in one's own words, written or spoken (`voice`): what is spoken goes with the same request, and when
  * the microphone is refused the field is still there. */
-export function Say({ label, placeholder, submit, busy, onSay, children, testId, optional, voice }: { label: string; placeholder: string; submit: string; busy: boolean; onSay: (words: string, voice?: File) => Promise<boolean>; children?: ReactNode; testId: string; optional?: boolean; voice?: boolean }) {
-  const [words, setWords] = useState('')
+export function Say({ label, placeholder, submit, busy, onSay, children, testId, optional, voice, draft }: { label: string; placeholder: string; submit: string; busy: boolean; onSay: (words: string, voice?: File) => Promise<boolean>; children?: ReactNode; testId: string; optional?: boolean; voice?: boolean; draft?: { value: string; change: (words: string) => void } }) {
+  const [local, setWords] = useState('')
+  const words = draft?.value ?? local
   const [recording, setRecording] = useState(false)
   return (
     <form className="aiws-video-say" onSubmit={(e) => { e.preventDefault(); if (words.trim() || optional) void onSay(words).then((ok) => { if (ok) setWords('') }) }}>
-      <textarea aria-label={label} placeholder={placeholder} rows={2} value={words} data-testid={testId} onChange={(e) => setWords(e.target.value)} />
+      <textarea aria-label={label} placeholder={placeholder} rows={2} value={words} data-testid={testId} onChange={(e) => (draft?.change ?? setWords)(e.target.value)} />
       {children}
       {voice && <VoiceRecorder onActiveChange={setRecording} onSend={(file) => void onSay(words, file).then((ok) => { if (ok) setWords('') })} />}
       <button type="submit" className="is-primary" hidden={recording} disabled={busy || (!optional && !words.trim())} data-testid={`${testId}-send`}>{submit}</button>

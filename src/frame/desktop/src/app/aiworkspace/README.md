@@ -1002,12 +1002,20 @@ path editor.
 
 ## Smart video editing (notepads/smart-video-editing-todo.md; the shared rules: `src/frame/aiworkspace/video-edit/README.md`)
 
-Somebody picks videos on a phone, reads the story an Agent proposes, changes it, and has it cut. Everything it keeps is
+Somebody picks videos and photos, reads the story an Agent proposes, changes it, and has it cut. Everything it keeps is
 ordinary content of the Workspace (tables and directories named `vs-…`, one flow canvas per story); the Agent's side is
 the command `video_edit`. `@video/` is the pure module both sides use: edit list, checks, timeline, rows.
 
-- **Ways in** (`ui/video/start.ts`): “New Workspace” and “New canvas” offer it, and videos ticked in a directory or a
-  phone album (`MobileAlbum`, `DirectoryEditor`) become the material of a new request.
+- **Ways in** (`ui/video/start.ts`) include “New Workspace”, “New canvas”, a directory and the phone album
+  (`MobileAlbum`, `DirectoryEditor`). Videos and JPEG, PNG or WebP photos can be selected together or separately.
+- **Choose media from Zone** uses the system picker (`ui/video/MaterialPicker.tsx`) with a device option. The
+  directory upload queue puts the selection in `vs-raw`. People without access to Zone browsing use a local picker.
+  **Media library** opens the standard directory block on `vs-library`, created on first use for an older board.
+  Choose **Make a video** on a selection to return to the draft. The draft keeps the topic and file order across
+  canvases. A file chosen from another workspace directory stays in its original directory.
+- **Adjust** on a shot changes a photo's hold or a video's clip range. Choose the camera move and incoming transition,
+  then **Add subtitle** to enter text and start and end times in seconds relative to this shot. The story shows the
+  resulting film times. The player opens the original. The finished MP4 includes all effects and subtitles.
 - **Blocks** (`ui/video/videoBlocks.tsx`, loaded when one is shown): `BoardBlock` on `vs-home` (material, subject,
   limits, requests with their state, stories, films), `StoryBlock` on a story's canvas (shots in playing order, edits,
   the film), `FilmBlock` on a page made for viewers (the film; when it is paused, the events of that moment).
@@ -1016,7 +1024,7 @@ the command `video_edit`. `@video/` is the pure module both sides use: edit list
   device or a lost message changes nothing. A spoken request is a voice file named by the row.
 - **An original that is gone** (deleted, moved, no longer readable) is said at the shots taken from it, and no film is
   asked for until it is back. It is known by its object, never by its file name: found in another directory of the
-  Workspace it is taken from there on a tap, or the same file is chosen again on this device (`data.ts`: `useAstray`,
+  Workspace it is taken from there on a tap, or the same file is chosen again from the Zone or this device (`data.ts`: `useAstray`,
   `relink`, `bringBack`). On a phone, which has no toolbar beside the canvas, the last change by hand has its own undo.
 - **A viewer's page** asks `media.moments`, which leaves out what this viewer may not read; nothing of the story, the
   originals or the other films is on that page.

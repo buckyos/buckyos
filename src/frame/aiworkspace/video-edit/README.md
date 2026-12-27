@@ -6,7 +6,7 @@ network, no DOM. The requirements are in `notepads/smart-video-editing-todo.md`.
 
 | File | What is in it |
 | --- | --- |
-| `model.ts` | A story: shots (stretches `[in_ms, out_ms)` of originals), joins, sound, tracks, linked events; clock times |
+| `model.ts` | A story with video cuts, photo holds, joins, motion, timed captions, sound, tracks, linked events and clock times |
 | `timeline.ts` | When each shot, track and event plays in the film, and what is wrong with a story |
 | `edits.ts` | A person's change to one shot; an Agent's proposal laid over what changed meanwhile |
 | `manifest.ts` | The frozen edit list a film is made from, and the input of Workflow `media.montage` |
@@ -21,6 +21,17 @@ Rules that hold across the files:
   truth. `media.montage` computes the same times in Rust; `video_edit_test.ts` and the Workflow tests share the samples of
   `fixtures/pyramid.ts`.
 - Analysis belongs to the original's object id, not to a story: a second story pays for nothing twice.
+- The media library (`vs-library`) shows the workspace's originals in a standard directory block (`vs-library-files`)
+  bound to `vs-raw`. Imports from the Zone or device use this directory. Picks from other workspace directories
+  retain their own file references and access checks. Each project's selection and roles live in `vs-materials`.
+- Both photos and video are `footage`. A photo uses `photo: true`, starts at zero, holds for `out_ms` and is silent.
+  `media.shots` returns one preview for analysis. Its 3000 ms window sets the default hold and puts no limit on display time.
+- The existing shot table stores the photo flag in the `source` JSON cell and visual decisions (`motion`, `captions`)
+  alongside the transition in the `join` JSON cell. `shotOf` and `shotValues` map them to independent shot properties.
+  The manifest and `media.montage` take these as shot properties, with only `type` and `ms` in the join.
+- Dissolves, wipes and slides overlap both shots. Fades keep the running time. Each subtitle's `start_ms` and `end_ms`
+  are relative to the shot's first frame. Check for clashes in film time after placing the shots. The renderer applies
+  the camera move to the original before joining and burns the subtitles into the joined film.
 - A film is made from the manifest frozen when it was asked for. Later changes to the story make another film.
 - A story says what its music does (where it enters, turns, steps back and ends); the notes and the sound come with the
   film. Both are kept on the track, so a cut that moves only places the same sound anew. If instrumental generation

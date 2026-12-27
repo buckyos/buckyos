@@ -38,6 +38,11 @@ canvas、不连 LibreOffice：裁剪保留整图、图表 / EMF 等成占位框�
 `vendor/frame/aiworkspace/`）。截图、切段和剪片都是 Workflow 的系统定义（`media.shots`、`media.speech`、`media.piece`、
 `media.montage`），容器里不跑 ffmpeg；看图经 AICC `helperLlmChat`。每一步先看做过没有，中断后重跑同一个 verb 接着做。
 
+照片和视频都可以作为原片。照片走 `media.shots` 的 `photo` 模式，只分析一张预览图，跳过语音识别。故事文件用
+`duration` 指定照片停留时间，默认 3 秒。镜头上的 `join` 指定进入方式，`motion` 控制原画面的推拉或平移。
+`captions` 中每条字幕的 `start`、`end` 从本镜头开头算起。离线检查可用
+`video_edit check s.json --lengths '{"m1":"photo","m2":"0:20"}'`。完整例子见 `cmd_skills/video_edit/references/story.md`。
+
 台本里只写配乐的要求，点出片才产生音乐。先用 `llm.compose` 写乐谱，在本地演奏成 WAV；没有作曲模型时用 `audio.music`。乐谱格式、校验和
 渲染器在 `lib/music/`：纯计算、离线，同一份乐谱得到同样的字节。改了合成结果要加 `RENDERER_VERSION`，已有的声音不重做。乐谱、声音和模型任务都
 记在 `vs-jobs.tasks`，下订单只发生一次。

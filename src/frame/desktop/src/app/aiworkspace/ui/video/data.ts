@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { FilmRecord, JobKind, Moment, JobState, Request, Role, Row } from '@video/studio.ts'
 import { ANALYSIS, asList, change, ENDED, FILM_LIST, FILMS, fileOf, insert, JOBS, limitsOf, listOf, MADE, MATERIALS, MOMENTS, pageOps, PAGES, pageVideo, repageOps, PROJECTS, RAW, requestOf, requestText, setFile, STILLS, STORIES, storyOf, WORKING } from '@video/studio.ts'
-import type { FileRef, Limits, Story } from '@video/model.ts'
+import { isPhoto, type FileRef, type Limits, type Story } from '@video/model.ts'
 import { manifestDigest, manifestOf, manifestText, revisionOf } from '@video/manifest.ts'
 import { REQUEST_HEADER, requestMessage } from '@video/message.ts'
 import { writeStory } from '@video/edits.ts'
@@ -28,7 +28,7 @@ const NONE: readonly Row[] = []
 const text = (v: unknown) => (typeof v === 'string' ? v : '')
 
 export interface Project { id: string; title: string; topic: string; limits: Limits; chosen: string; at: string }
-export interface Material { id: string; title: string; role: Role; file: FileRef; order: number }
+export interface Material extends Picked { id: string; order: number }
 export interface Job { row: Row; id: string; kind: JobKind; state: JobState; project: string; story: string; detail: string; agent: string; session: string; film: string; at: number; updated: number; attempt: number; request: Request | null }
 /** A page a film is shown on to others. */
 export interface Page { row: Row; id: string; title: string; project: string; film: string }
@@ -49,7 +49,7 @@ export function useStudio(more: readonly string[] = []) {
       projects: rows(PROJECTS).map((r): Project => ({ id: r.record_id, title: text(r.values.title), topic: text(r.values.topic), limits: limitsOf(r.values.limits), chosen: text(r.values.chosen_film), at: text(r.values.created_at) })).sort((a, b) => b.at.localeCompare(a.at)),
       materials: (project: string) => rows(MATERIALS).filter((r) => r.values.project === project).flatMap((r): Material[] => {
         const file = fileOf(r.values.file)
-        return file ? [{ id: r.record_id, title: text(r.values.title), role: (r.values.role as Role) ?? 'footage', file, order: Number(r.values.order ?? 0) }] : []
+        return file ? [{ id: r.record_id, title: text(r.values.title), role: (r.values.role as Role) ?? 'footage', file, media_type: text(r.values.media_type), order: Number(r.values.order ?? 0) }] : []
       }).sort((a, b) => a.order - b.order),
       jobs: rows(JOBS).map(jobOf).sort((a, b) => b.at - a.at),
       films: rows(FILM_LIST).flatMap(filmOf).sort((a, b) => b.at.localeCompare(a.at)),
@@ -103,14 +103,28 @@ export async function save(store: WorkspaceStore, editId: string, label: string,
 const now = () => new Date().toISOString()
 const me = (store: WorkspaceStore) => store.session.principal
 const jobRow = (store: WorkspaceStore, id: string, values: Record<string, unknown>) => insert(JOBS, [{ record_id: id, values: { state: 'saved', author: me(store), created_at: now(), updated_at: now(), ...values } }])
+const requested = ({ title, role, file, media_type }: Picked) => ({ title, role, file, ...(isPhoto(title, media_type) ? { photo: true as const } : {}) })
+
+async function resolveLibraryPicks(store: WorkspaceStore, selected: readonly Picked[]): Promise<readonly Picked[]> {
+  if (!selected.some((p) => p.file.entity_id === RAW)) return selected
+  const { members } = (await store.session.read<DirectoryContent>(RAW)).content.payload
+  const names = new Map(Object.entries(members ?? {}).flatMap(([name, m]) => m.kind === 'file' ? [[m.object_id, name] as const] : []))
+  return selected.map((pick) => {
+    if (pick.file.entity_id !== RAW) return pick
+    const member = names.get(pick.file.object_id)
+    if (!member) throw new VideoError(aiwsT('aiworkspace.video.missingPick', { name: pick.title }))
+    return member === pick.file.member ? pick : { ...pick, title: member.split('/').pop()!, file: { ...pick.file, member } }
+  })
+}
 
 /** A batch and the request for its story, in one Commit: from here on it can be found again, whoever was told. */
-export async function startProject(store: WorkspaceStore, picks: readonly Picked[], words: string, limits: Limits): Promise<string> {
+export async function startProject(store: WorkspaceStore, selected: readonly Picked[], words: string, limits: Limits): Promise<string> {
   await ensureStudio(store)
+  const picks = await resolveLibraryPicks(store, selected)
   const project = `p-${randomId().slice(0, 12).toLowerCase()}`
   const job = `j-${randomId().slice(0, 12).toLowerCase()}`
   const title = words.trim().split('\n')[0].slice(0, 60) || aiwsT('aiworkspace.video.untitledBatch', { date: new Date().toLocaleDateString(currentAiwsLocale()) })
-  const request: Request = { words: words.trim(), limits, language: currentAiwsLocale(), materials: picks.map((p) => ({ title: p.title, role: p.role, file: p.file })) }
+  const request: Request = { words: words.trim(), limits, language: currentAiwsLocale(), materials: picks.map(requested) }
   await save(store, `video:${project}`, aiwsT('aiworkspace.video.generate'), [
     insert(PROJECTS, [{ record_id: project, values: { title, topic: words.trim(), limits, language: currentAiwsLocale(), author: me(store), created_at: now() } }]),
     insert(MATERIALS, picks.map((p, i) => ({ record_id: `${project}-${i + 1}`, values: { title: p.title, project, order: i + 1, role: p.role, file: p.file, size: p.size, media_type: p.media_type } }))),
@@ -134,7 +148,7 @@ export async function askStory(store: WorkspaceStore, project: Project, material
   const job = `j-${randomId().slice(0, 12).toLowerCase()}`
   const { voice, operations } = await spoken(store, job, recording)
   const request: Request = {
-    words: words.trim(), ...(voice ? { voice } : {}), limits: project.limits, language: currentAiwsLocale(), materials: materials.map((m) => ({ title: m.title, role: m.role, file: m.file })),
+    words: words.trim(), ...(voice ? { voice } : {}), limits: project.limits, language: currentAiwsLocale(), materials: materials.map(requested),
     ...(from.length ? { from: from.map((s) => ({ story: s.id, revision: revisionOf(s) })) } : {}),
   }
   await save(store, `video:${job}`, aiwsT('aiworkspace.video.another'), [...operations, jobRow(store, job, { title: words.trim().slice(0, 60) || project.title, kind: 'story', project: project.id, request: requestText(request) })])

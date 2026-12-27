@@ -1763,6 +1763,60 @@ mod editing {
     }
 
     #[test]
+    fn slides_and_wipes_share_picture_and_sound_but_never_two_captions() {
+        for join in ["wipe_left", "wipe_right", "slide_left", "slide_right"] {
+            let mut shots = vec![shot("a", "s1", 0, 1000), shot("b", "s2", 8000, 9000)];
+            shots[1]["join"] = json!({"type": join, "ms": 300});
+            shots[0]["captions"] = json!([{"start_ms": 300, "end_ms": 800, "text": "前一段"}]);
+            shots[1]["captions"] = json!([{"start_ms": 100, "end_ms": 900, "text": "后一段"}]);
+            let mut params = list(shots, vec![]);
+            let edit = EditList::parse(&params).unwrap();
+            let placed = edit.placed();
+            assert_eq!(placed[1].start_ms, 700);
+            assert_eq!(montage::shared_frames(&edit, &placed), [0, 9]);
+            let sound = montage::shot_sounds(&edit, &placed);
+            assert_eq!((sound[0].as_ref().unwrap().fade_out_ms, sound[1].as_ref().unwrap().fade_in_ms), (300.0, 300.0));
+            params["shots"][1]["captions"][0]["start_ms"] = json!(99);
+            assert!(EditList::parse(&params).unwrap_err().message.contains("captions overlap"));
+        }
+    }
+
+    #[test]
+    fn a_change_of_fonts_invalidates_the_captioned_film() {
+        let mut env = ToolEnvironment::default();
+        let before = Montage.fingerprint(&env);
+        env.fonts = Some("new font set".into());
+        assert_ne!(before, Montage.fingerprint(&env));
+    }
+
+    #[test]
+    fn photo_motion_and_caption_parameters_are_bounded() {
+        let mut params = list(vec![shot("photo", "s1", 0, 2500)], vec![]);
+        params["shots"][0]["photo"] = json!(true);
+        assert!(EditList::parse(&params).is_err());
+        params["shots"][0]["sound"]["mode"] = json!("mute");
+        params["shots"][0]["motion"] = json!("zoom_in");
+        params["shots"][0]["captions"] = json!([{"start_ms": 0, "end_ms": 2500, "text": "字".repeat(120)}]);
+        montage::function_object().validate_params(&params).unwrap();
+        EditList::parse(&params).unwrap();
+        let mut mixed = params.clone();
+        mixed["shots"].as_array_mut().unwrap().push(shot("video", "s1", 0, 1000));
+        assert!(EditList::parse(&mixed).unwrap_err().message.contains("both a photo and a video"));
+        for (at, bad) in [
+            ("/in_ms", json!(1)), ("/motion", json!("pan_left,scale=200:200")),
+            ("/join", json!({"type": "slide_left", "ms": 100})),
+            ("/captions/0/text", json!("hello\nDialogue: evil")), ("/captions/0/text", json!("   ")),
+            ("/captions/0/text", json!("字".repeat(121))), ("/captions/0/end_ms", json!(2501)),
+            ("/captions/0/end_ms", json!(0)), ("/captions/0/end_ms", json!(1)),
+            ("/captions", json!(vec![params["shots"][0]["captions"][0].clone(); 17])),
+        ] {
+            let mut input = params.clone();
+            *input["shots"][0].pointer_mut(at).unwrap() = bad;
+            assert!(EditList::parse(&input).is_err(), "{at}");
+        }
+    }
+
+    #[test]
     fn film_frames_are_counted_from_the_start_and_never_drift() {
         // 333 ms at 30 fps is 9.99 frames: cut one by one they would lose a frame every hundred shots.
         let shots: Vec<Value> = (0..300u64).map(|i| shot(&format!("n{i}"), "s1", 1000, 1333)).collect();
@@ -1828,7 +1882,7 @@ mod editing {
         assert_eq!(at(2).at_ms, 7000.0);
         assert!(at(2).fade_out_ms > 0.0 && at(2).fade_out_ms < 20.0, "a hard cut only loses its click");
         assert!(sounds[3].is_none());
-        assert_eq!(montage::shared_frames(&edit, &edit.placed()), vec![0, 0, u64::from(edit.output.fps), 0], "only a dissolve is of two shots");
+        assert_eq!(montage::shared_frames(&edit, &edit.placed()), vec![0, 0, u64::from(edit.output.fps), 0], "only the third shot overlaps");
     }
 
     #[test]
@@ -2002,6 +2056,79 @@ mod editing {
 
     fn music(start_ms: u64, end_ms: u64) -> Value {
         json!({"id": "music", "kind": "music", "source": "s4", "in_ms": 0, "start_ms": start_ms, "end_ms": end_ms, "gain_db": 0, "fade_in_ms": 0, "fade_out_ms": 1000})
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn ffmpeg_reads_phone_orientation_on_the_first_jpeg_frame() {
+        let Some(e) = ready() else { return };
+        let mut portrait = jpeg(320, 180);
+        let exif = b"\xff\xe1\x00\x22Exif\0\0II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+        portrait.splice(2..2, exif.iter().copied());
+        let id = e.io.add_file("phone.jpg", &portrait).await.1;
+        let input = e.ctx.open_tool_input(&id, "phone").await.unwrap();
+        let facts = montage::photo_facts_of(&e.ctx, &input).await.unwrap();
+        assert_eq!((facts.width, facts.height, facts.rotation), (180, 320, -90));
+        assert_eq!((facts.duration_ms, facts.fps), (0, 0.0));
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn ffmpeg_moves_originals_and_burns_timed_captions_after_joining() {
+        let Some(mut e) = ready() else { return };
+        e.ctx.temp_dir = e.ctx.temp_dir.join("film's [captions], 汉字");
+        tokio::fs::create_dir(&e.ctx.temp_dir).await.unwrap();
+        let mut webp = Vec::new();
+        let gradient = ::image::RgbImage::from_fn(180, 320, |x, _| ::image::Rgb([x as u8; 3]));
+        gradient.write_with_encoder(::image::codecs::webp::WebPEncoder::new_lossless(&mut webp)).unwrap();
+        let ids = [
+            e.io.add_file("a.webp", &webp).await.1,
+            e.io.add_file("b.jpg", &jpeg(210, 150)).await.1,
+            e.io.add_file("c.png", &png(180, 320, false)).await.1,
+            original(&e, "video.mp4", &Made { base: 75, tone: Some(600), seconds: 3, size: "320x180", rotate: false }).await,
+        ];
+        let mut shots = vec![];
+        for (i, (source, motion, join)) in [
+            ("s1", "pan_right", "cut"), ("s2", "zoom_in", "wipe_left"), ("s3", "pan_up", "slide_right"),
+            ("s4", "zoom_out", "slide_left"), ("s1", "pan_left", "wipe_right"), ("s2", "pan_down", "cut"),
+        ].into_iter().enumerate() {
+            let mut s = shot(&format!("n{i}"), source, 0, 1000);
+            if source != "s4" {
+                s["photo"] = json!(true);
+                s["sound"]["mode"] = json!("mute");
+            }
+            s["motion"] = json!(motion);
+            if join != "cut" {
+                s["join"] = json!({"type": join, "ms": 200});
+            }
+            shots.push(s);
+        }
+        shots[0]["captions"] = json!([{"start_ms": 100, "end_ms": 400, "text": r"原片 {\fs90}\N%"}]);
+        shots[1]["captions"] = json!([{"start_ms": 0, "end_ms": 500, "text": "转场字幕"}]);
+        shots[2]["fit"] = json!("cover");
+        let params = sourced(list(shots, vec![]), &ids);
+        let (result, path) = film(&e, &params).await;
+        assert_eq!(result["frames"], 156);
+        let values = greys(&e, &path).await;
+        assert!(values[22] > values[0] + 8.0, "pan right over the photo: {:?}", &values[..23]);
+        let ffmpeg = e.ctx.tool_path(tools::FFMPEG).unwrap();
+        let args = ["-v", "error", "-i", path.to_str().unwrap(), "-vf", "crop=140:48:20:260,signalstats,metadata=mode=print:key=lavfi.signalstats.YMAX:file=-", "-f", "null", "-"].map(String::from);
+        let out = e.ctx.run_tool(&ffmpeg, &args, 64 * 1024).await.unwrap();
+        assert!(out.success, "{}", out.stderr_tail);
+        let bottom = shots::parse_levels(&out.stdout_string());
+        for (i, (_, peak)) in bottom[..48].iter().enumerate() {
+            assert_eq!(*peak > 170.0, (3..12).contains(&i) || (24..39).contains(&i), "caption at frame {i}, peak {peak}");
+        }
+        let written = tokio::fs::read_to_string(e.ctx.temp_dir.join("captions.ass")).await.unwrap();
+        assert!(written.contains("原片 \\{\\\u{2060}fs90\\}\\\u{2060}N%"));
+        assert!(!written.contains(r"{\fs90}"));
+        let mut photos = params;
+        photos["shots"] = json!([photos["shots"][0]]);
+        photos["shots"][0].as_object_mut().unwrap().remove("motion");
+        photos["sources"] = json!([photos["sources"][0]]);
+        photos["output"]["fps"] = json!(10);
+        let (photo, _) = film(&e, &photos).await;
+        assert_eq!(photo["frames"], 10);
     }
 
     #[tokio::test]
@@ -2186,6 +2313,34 @@ mod editing {
         let args = ["-v", "error", "-y", "-f", "lavfi", "-i", &picture, "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", path.to_str().unwrap()].map(String::from);
         assert!(e.ctx.run_tool(&ffmpeg, &args, 1024).await.unwrap().success);
         e.io.add_file(name, &tokio::fs::read(&path).await.unwrap()).await.1
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn ffmpeg_samples_one_photo_without_speech_or_time_windows() {
+        let Some(e) = ready() else { return };
+        let mut webp = Vec::new();
+        ::image::codecs::webp::WebPEncoder::new_lossless(&mut webp)
+            .write_image(&vec![42; 320 * 160 * 3], 320, 160, ::image::ExtendedColorType::Rgb8).unwrap();
+        for (name, bytes) in [("a.jpg", jpeg(320, 160)), ("b.png", png(320, 160, true)), ("c.webp", webp)] {
+            let id = e.io.add_file(name, &bytes).await.1;
+            let params = json!({"content_id": id, "mode": "photo", "interval_ms": 2000, "max_frames": 1, "frame_max_edge": 128, "max_duration_ms": 60_000});
+            shots::sample_frames_function_object().validate_params(&params).unwrap();
+            let out = invoke(&SampleFrames, &e, params).await.unwrap();
+            shots::sample_frames_function_object().validate_result(&out.result).unwrap();
+            let media = &out.result["media"];
+            assert_eq!((media["photo"].as_bool(), media["has_audio"].as_bool()), (Some(true), Some(false)));
+            assert_eq!(media["duration_ms"], 3000);
+            assert_eq!(out.result["covered"], json!([{"from_ms": 0, "to_ms": 3000}]));
+            let frames = out.result["frames"].as_array().unwrap();
+            assert_eq!(frames.len(), 1);
+            let frame = &frames[0];
+            assert_eq!((frame["reason"].as_str(), frame["time_ms"].as_u64()), (Some("photo"), Some(0)));
+            let preview = e.io.artifact_bytes(frame["image_obj_id"].as_str().unwrap()).unwrap();
+            assert_eq!(::image::guess_format(&preview).unwrap(), ::image::ImageFormat::Jpeg);
+            let image = ::image::load_from_memory(&preview).unwrap();
+            assert_eq!((image.width(), image.height()), (128, 64));
+        }
     }
 
     #[tokio::test]

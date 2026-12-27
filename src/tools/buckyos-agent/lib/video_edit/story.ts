@@ -9,7 +9,7 @@ import { blocking, problemsOf, timelineOf } from "@video/timeline.ts";
 import { INSTRUMENTS } from "../music/score.ts";
 import { type Material, materialsOf, stillsOf } from "./look.ts";
 import {
-  ANALYSIS, canvasOf, CLIPS, clock, CUT, DEFAULT_OUTPUT, type EventLink, type FileRef, type Json, JOBS, JOINS, type Join, type Limits, MATERIALS, type MusicSpec, type Op, parseClock, type Problem,
+  ANALYSIS, canvasOf, CLIPS, clock, CUT, DEFAULT_OUTPUT, DEFAULT_PHOTO_MS, type EventLink, type FileRef, isPhoto, type Json, JOBS, JOINS, type Join, type Limits, MATERIALS, type Motion, MOTIONS, type MusicSpec, type Op, parseClock, type Problem,
   type Request, type Row, SHAPES, type Shot, SOUND_MODES, STORIES, type Story, storyOf, storyOps, setFile, STILLS, type Track, TURNS, change,
 } from "./types.ts";
 import { bring, commit, EditError, nowText, row, rows, run, storyRows, type Zone } from "./zone.ts";
@@ -36,6 +36,9 @@ interface ShotFile {
   material?: string;
   in?: string;
   out?: string;
+  duration?: string;
+  motion?: string;
+  captions?: { text: string; start: string; end: string }[];
   text: string;
   reason: string;
   join?: string;
@@ -73,10 +76,14 @@ export const joinText = (j: Join) => (j.type === "cut" ? "cut" : `${j.type} ${j.
 /** The material of a request, and any further file a story already uses. */
 export function labels(request: Request, story?: Story): Material[] {
   const list = materialsOf(request);
-  const add = (file: FileRef | undefined, role: string) => {
-    if (file && !list.some((m) => m.file.object_id === file.object_id && m.file.entity_id === file.entity_id)) list.push({ label: `x${list.length + 1}`, title: file.member, role, file });
+  const add = (file: FileRef | undefined, role: string, photo?: true) => {
+    if (!file) return;
+    const present = list.find((m) => m.file.object_id === file.object_id && m.file.entity_id === file.entity_id);
+    if (present) {
+      if (photo) present.photo = true;
+    } else list.push({ label: `x${list.length + 1}`, title: file.member, role, file, ...(photo ? { photo } : {}) });
   };
-  for (const s of story?.shots ?? []) if (s.kind === "footage") add(s.source, "footage");
+  for (const s of story?.shots ?? []) if (s.kind === "footage") add(s.source, "footage", s.photo);
   for (const t of story?.tracks ?? []) add(t.file, t.kind);
   return list;
 }
@@ -89,8 +96,10 @@ export function toFile(story: Story, material: Material[], why = ""): StoryFile 
     title: story.title, summary: story.summary, ...(why ? { why } : {}), revision: revisionOf(story),
     output: { shape: story.output.shape, fade_out: exact(story.output.fade_out_ms) },
     shots: story.shots.map((s) => ({
-      id: s.id, title: s.title, ...(s.kind === "footage" ? { material: label(s.source), in: exact(s.in_ms), out: exact(s.out_ms) } : {}), text: s.text, reason: s.reason, join: joinText(s.join),
-      sound: s.sound.gain_db ? `${s.sound.mode} ${s.sound.gain_db}dB` : s.sound.mode, ...(s.sound_note ? { sound_note: s.sound_note } : {}), ...(s.still ? { still_at: exact(s.still.at_ms) } : {}), ...(s.fit ? { fit: s.fit } : {}), ...(s.reveal ? { reveal: true } : {}),
+      id: s.id, title: s.title, ...(s.kind === "footage" ? { material: label(s.source), ...(s.photo ? { duration: exact(s.out_ms) } : { in: exact(s.in_ms), out: exact(s.out_ms) }) } : {}), text: s.text, reason: s.reason, join: joinText(s.join),
+      sound: s.sound.gain_db ? `${s.sound.mode} ${s.sound.gain_db}dB` : s.sound.mode, ...(s.sound_note ? { sound_note: s.sound_note } : {}), ...(s.still && !s.photo ? { still_at: exact(s.still.at_ms) } : {}), ...(s.fit ? { fit: s.fit } : {}), ...(s.reveal ? { reveal: true } : {}),
+      ...(s.motion ? { motion: s.motion } : {}),
+      ...(s.captions?.length ? { captions: s.captions.map((c) => ({ text: c.text, start: exact(c.start_ms), end: exact(c.end_ms) })) } : {}),
       ...(s.generate ? { generate: { prompt: s.generate.prompt, length: exact(s.out_ms - s.in_ms), purpose: s.generate.purpose, motion: s.generate.motion, instead: s.generate.instead, refs: s.generate.refs?.map((r) => ({ material: material.find((m) => m.file.object_id === r.source)?.label ?? r.source, in: exact(r.in_ms), out: exact(r.out_ms), as: r.as, keep_sound: r.keep_sound })) } } : {}),
     })),
     tracks: story.tracks.map((t) => ({
@@ -148,29 +157,50 @@ export function fromFile(input: unknown, ctx: ReadContext): { story: Story; prob
     }
     const at = s.id ?? `#${i + 1}`;
     if (!s.title?.trim() || !s.text?.trim() || !s.reason?.trim()) say(`shot ${i + 1}: title, text (what is seen) and reason (why it is here) are for the reader and none may be left out`, at);
-    const [kind = "cut", length] = (s.join ?? "cut").trim().split(/\s+/);
+    const [kind = "cut", length, extra] = (s.join ?? "cut").trim().split(/\s+/);
     if (!JOINS.includes(kind as Join["type"])) say(`join: "${kind}" is none of ${JOINS.join(", ")}`, at);
+    if (extra || (kind === "cut" && length)) say('join: use "cut" alone or a transition with one duration, such as "wipe_left 600ms"', at);
     const join: Join = kind === "cut" || !JOINS.includes(kind as Join["type"]) ? CUT : { type: kind as Join["type"], ms: time(length, "join", at, 800) };
-    const sound = /^(\w+)(?:\s+(-?\d+(?:\.\d+)?)\s*dB)?$/.exec((s.sound ?? "keep").trim());
+    const m = s.generate ? undefined : find(s.material, `shot ${i + 1}`, ["footage"], at);
+    if (m?.photo) {
+      if (s.in !== undefined || s.out !== undefined || s.still_at !== undefined) say("a photo takes duration, without in, out or still_at", at);
+      if (s.sound !== undefined && s.sound !== "mute") say("a photo has no sound; leave sound out or set it to mute", at);
+    } else if (s.duration !== undefined) say("duration is for a photo; give in and out for a video, or generate.length for a generated shot", at);
+    const sound = /^(\w+)(?:\s+(-?\d+(?:\.\d+)?)\s*dB)?$/.exec((s.sound ?? (m?.photo ? "mute" : "keep")).trim());
     if (!sound || !SOUND_MODES.includes(sound[1] as never)) say(`sound: "${s.sound}" is none of ${SOUND_MODES.join(", ")} (with a gain: "keep -6dB")`, at);
-    const still = known ? kept.get(known)?.still : undefined;
+    if (s.motion !== undefined && !MOTIONS.includes(s.motion as Motion)) say(`motion: choose ${MOTIONS.join(", ")} or leave it out`, at);
+    if (s.captions !== undefined && !Array.isArray(s.captions)) say("captions: give a list of { text, start, end }", at);
+    const captions = Array.isArray(s.captions) ? s.captions.flatMap((c, n) => {
+      const name = `caption ${n + 1}`;
+      if (!OBJECT(c) || typeof c.text !== "string" || typeof c.start !== "string" || !c.start.trim() || typeof c.end !== "string" || !c.end.trim()) {
+        say(`${name}: give text, start and end, timed from the start of this shot`, at);
+        return [];
+      }
+      return [{ text: c.text, start_ms: time(c.start, `${name} start`, at), end_ms: time(c.end, `${name} end`, at) }];
+    }) : [];
+    const old = known ? kept.get(known) : undefined;
+    const still = old?.source?.object_id === m?.file.object_id ? old?.still : undefined;
     const wish = s.still_at ? time(s.still_at, "still_at", at) : undefined;
     if (wish !== undefined && wish !== still?.at_ms) stillAt.set(id, wish);
     const shared = {
       id, title: s.title ?? "", text: s.text ?? "", reason: s.reason ?? "", join, sound: { mode: (SOUND_MODES.includes(sound?.[1] as never) ? sound![1] : "keep") as Shot["sound"]["mode"], ...(sound?.[2] ? { gain_db: Number(sound[2]) } : {}) },
       ...(s.sound_note ? { sound_note: s.sound_note } : {}), ...(s.fit === "cover" ? { fit: "cover" as const } : {}), ...(s.reveal ? { reveal: true } : {}),
+      ...(s.motion ? { motion: s.motion as Motion } : {}), ...(captions.length ? { captions } : {}),
       ...(still && !stillAt.has(id) ? { still } : {}),
     };
     if (s.generate) {
       const length = time(s.generate.length, "generate.length", at);
-      const refs = s.generate.refs?.map((r) => ({ source: find(r.material, "generate.refs", ["footage"], at)?.file.object_id ?? "", in_ms: time(r.in, "refs.in", at), out_ms: time(r.out, "refs.out", at), as: r.as, ...(r.keep_sound ? { keep_sound: true } : {}) }));
-      const old = known ? kept.get(known) : undefined;
+      const refs = s.generate.refs?.map((r) => {
+        const ref = find(r.material, "generate.refs", ["footage"], at);
+        if (ref?.photo) say("generate.refs takes a stretch of video; use a photo directly as a shot", at);
+        return { source: ref?.file.object_id ?? "", in_ms: time(r.in, "refs.in", at), out_ms: time(r.out, "refs.out", at), as: r.as, ...(r.keep_sound ? { keep_sound: true } : {}) };
+      });
       const generate = { prompt: s.generate.prompt, duration_ms: length, purpose: s.generate.purpose, ...(s.generate.motion ? { motion: s.generate.motion } : {}), ...(refs?.length ? { refs } : {}), ...(s.generate.instead ? { instead: s.generate.instead } : {}) };
       // what was made for exactly this stays with it, however the rest of the story changes
       const made = old?.made && old.made.key === generationKey(generate) ? { made: old.made } : {};
       return { ...shared, kind: "generated", in_ms: 0, out_ms: length, generate, ...made };
     }
-    const m = find(s.material, `shot ${i + 1}`, ["footage"], at);
+    if (m?.photo) return { ...shared, kind: "footage", photo: true, source: m.file, in_ms: 0, out_ms: time(s.duration, "duration", at, DEFAULT_PHOTO_MS) };
     return { ...shared, kind: "footage", ...(m ? { source: m.file } : {}), in_ms: time(s.in, "in", at), out_ms: time(s.out, "out", at) };
   });
   const anchor = (at: TrackFile["from"] | undefined, what: string): Track["from"] => {
@@ -273,8 +303,10 @@ export async function facts(zone: Zone): Promise<{ analysis: Row[]; clips: Row[]
 /** The stretches of `story` nobody has looked at closely yet, by material. */
 export function unlooked(story: Story, analysis: Row[], only?: Story | null): Map<string, a.Window[]> {
   const out = new Map<string, a.Window[]>();
-  const stretches = only ? newStretches(only, story) : story.shots.flatMap((s) => (s.source ? [{ file: s.source, from_ms: s.in_ms, to_ms: s.out_ms, shot: s.id }] : []));
-  for (const s of stretches) {
+  for (const { photo, source } of story.shots) {
+    if (photo && source && !analysis.some((r) => r.values.object === source.object_id && (r.values.media as a.MediaFacts)?.photo)) out.set(source.object_id, []);
+  }
+  for (const s of newStretches(only ?? null, story)) {
     const left = a.missing({ from_ms: s.from_ms, to_ms: s.to_ms }, a.coveredBy(analysis, s.file.object_id, "close"));
     if (left.length) out.set(s.file.object_id, a.mergeWindows([...(out.get(s.file.object_id) ?? []), ...left]));
   }
@@ -310,7 +342,7 @@ export async function write(zone: Zone, jobRow: Row, request: Request, input: un
     const shape = usualShape(mine.shots, known.media);
     mine = { ...mine, output: { ...mine.output, shape, height: shape === "portrait" ? 1920 : 1080 } };
   }
-  const unknown = material.filter((m) => mine.shots.some((s) => s.source?.object_id === m.file.object_id) && !known.lengths.has(m.file.object_id));
+  const unknown = material.filter((m) => mine.shots.some((s) => s.source?.object_id === m.file.object_id) && (m.photo ? !known.media.get(m.file.object_id)?.photo : !known.lengths.has(m.file.object_id)));
   const problems = [
     ...read.problems, ...(read.problems.length ? [] : blocking(problemsOf(mine, known.lengths))),
     ...mine.tracks.flatMap((t): Problem[] => {
@@ -412,6 +444,10 @@ async function withStills(zone: Zone, story: Story, wish: Map<string, number>): 
   const stills = new Map<string, Shot["still"]>();
   for (const s of story.shots) {
     if (s.kind !== "footage" || !s.source) continue;
+    if (s.photo) {
+      stills.set(s.id, held.get(stillsOf(s.source.object_id))?.find((f) => f.at_ms === 0) ?? { file: s.source, at_ms: 0 });
+      continue;
+    }
     const inside = (ms: number) => ms >= s.in_ms && ms < s.out_ms;
     const asked = wish.get(s.id);
     const at = asked !== undefined && inside(asked) ? asked : undefined;
@@ -448,6 +484,7 @@ export async function projectMaterials(zone: Zone, project: string): Promise<Non
   const list = await rows(zone, MATERIALS, "project = ?", [project]);
   return list.sort((x, y) => Number(x.values.order ?? 0) - Number(y.values.order ?? 0)).flatMap((r) => {
     const f = r.values.file as FileRef | undefined;
-    return f ? [{ title: String(r.values.title), role: (r.values.role ?? "footage") as NonNullable<Request["materials"]>[number]["role"], file: f }] : [];
+    return f ? [{ title: String(r.values.title), role: (r.values.role ?? "footage") as NonNullable<Request["materials"]>[number]["role"], file: f,
+      ...(isPhoto(f.member, String(r.values.media_type ?? "")) ? { photo: true as const } : {}) }] : [];
   });
 }

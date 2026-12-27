@@ -9,11 +9,25 @@
 export interface FileRef { entity_id: string; member: string; object_id: string }
 
 export type ShotKind = 'footage' | 'generated'
-export const JOINS = ['cut', 'dissolve', 'fade_black', 'fade_white'] as const
+export const JOINS = ['cut', 'dissolve', 'fade_black', 'fade_white', 'wipe_left', 'wipe_right', 'slide_left', 'slide_right'] as const
 /** How a shot comes in after the one before it. `dissolve` overlaps the two by `ms`; the fades go through a colour
  * inside the two shots and change no time. On the first shot a fade opens the film. */
 export interface Join { type: typeof JOINS[number]; ms: number }
 export const CUT: Join = { type: 'cut', ms: 0 }
+export const overlaps = (type: Join['type']) => type !== 'cut' && type !== 'fade_black' && type !== 'fade_white'
+
+export const DEFAULT_PHOTO_MS = 3000
+export function isPhoto(name: string, mediaType = ''): boolean {
+  const type = mediaType.split(';')[0].trim().toLowerCase()
+  if (type && type !== 'application/octet-stream' && type !== 'binary/octet-stream') return /^image\/(?:jpe?g|png|webp)$/.test(type)
+  return /\.(?:jpe?g|png|webp)$/i.test(name)
+}
+
+export const MOTIONS = ['zoom_in', 'zoom_out', 'pan_left', 'pan_right', 'pan_up', 'pan_down'] as const
+export type Motion = typeof MOTIONS[number]
+export const MAX_CAPTIONS = 16
+export const MAX_CAPTION_CHARS = 120
+export interface Caption { text: string; start_ms: number; end_ms: number }
 
 export const SOUND_MODES = ['keep', 'under', 'mute'] as const
 /** The shot's own sound: kept, kept low under music and voice, or left out. */
@@ -41,6 +55,9 @@ export interface Shot {
   kind: ShotKind
   /** The original, for footage. */
   source?: FileRef
+  photo?: true
+  motion?: Motion
+  captions?: Caption[]
   in_ms: number
   out_ms: number
   /** For the reader: what is seen, and why it is here. */

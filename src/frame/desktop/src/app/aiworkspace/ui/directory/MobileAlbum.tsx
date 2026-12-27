@@ -14,6 +14,7 @@ import { hueStyle, initial } from '../framework/faces'
 import { assetMediaType, formatDuration } from '../media/kinds'
 import type { AssetReader } from '../media/previewGrant'
 import { usePicture } from '../notes/usePicture'
+import { roleOf } from '../video/start'
 import { AlbumDetail } from './AlbumDetail'
 import type { DirectoryListing } from './listing'
 import { DirMenu, Thumb, UploadList } from './parts'
@@ -48,6 +49,7 @@ type Props = {
 const emptyView: AlbumPreferences = {}
 const emptyHearts: string[] = []
 const isVideo = (p: Photo) => assetMediaType(p.member.media_type, p.name).startsWith('video/')
+const isFootage = (p: Photo) => roleOf(p.member.media_type ?? '', p.name) === 'footage'
 const groupId = (key: string) => 'group-' + key
 type Position = { id: string; offset: number }
 
@@ -280,7 +282,7 @@ export function MobileAlbum({ directory, cellId, config, wall, reader, listing, 
           })}
         </div> : <div className="aiws-album-tiles">
           {shown.map(p => <button type="button" key={p.key} data-name={p.name} data-member={p.key} data-testid="aiws-directory-member"
-            aria-label={p.name} aria-pressed={footage ? footage.includes(p.key) : undefined} disabled={!!footage && !isVideo(p)}
+            aria-label={p.name} aria-pressed={footage ? footage.includes(p.key) : undefined} disabled={!!footage && !isFootage(p)}
             onClick={() => footage ? setFootage(footage.includes(p.key) ? footage.filter(k => k !== p.key) : [...footage, p.key]) : open(p)}>{image(p)}
             {footage?.includes(p.key) && <b className="aiws-album-tick">{footage.indexOf(p.key) + 1}</b>}
             {favorites.has(p.member.object_id) && <Heart className="aiws-album-hearted" size={15} fill="currentColor"/>}
@@ -302,7 +304,7 @@ export function MobileAlbum({ directory, cellId, config, wall, reader, listing, 
         {isWall ? <Grid2X2 size={17}/> : <Images size={17}/>}<span>{isWall ? allLabel : wallLabel}</span>
       </button>}
     </div>
-    {makeVideo && !footage && !isWall && files.some(isVideo) && <button type="button" className="aiws-album-upload is-video" data-testid="aiws-album-video"
+    {makeVideo && !footage && !isWall && files.some(isFootage) && <button type="button" className="aiws-album-upload is-video" data-testid="aiws-album-video"
       aria-label={t('aiworkspace.video.startTitle')} title={t('aiworkspace.video.startTitle')} onClick={() => setFootage([])}><Clapperboard size={22} aria-hidden="true"/></button>}
     {footage && <div className="aiws-album-choosing" role="toolbar" aria-label={t('aiworkspace.video.startTitle')} data-testid="aiws-album-choosing">
       <button type="button" onClick={() => setFootage(null)}>{t('aiworkspace.common.cancel')}</button>

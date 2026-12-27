@@ -24,7 +24,7 @@ import type { Made } from '@video/model.ts'
 import { timelineOf } from '@video/timeline.ts'
 import type { Operation, WorkspaceInfo, WorkspaceSummary } from '../../src/app/aiworkspace/api/types'
 import { sampleScore } from '../../../../tools/buckyos-agent/lib/music/testing.ts'
-import { expect, screenshot, test, workspaceOrigin, type Actor } from './aiworkspace.fixtures'
+import { chooseFromDevice, expect, screenshot, test, workspaceOrigin, type Actor } from './aiworkspace.fixtures'
 
 const FOOTAGE = process.env.AIWS_DV_FOOTAGE_DIR
 const TOOLS = process.env.AIWS_DV_FFMPEG ?? '/opt/buckyos/tools/bin'
@@ -102,7 +102,7 @@ async function newBoard({ client }: Actor): Promise<Ws> {
 async function start(owner: Actor, ws: Ws, files: string[], topic: string, uploaded: () => Promise<void> | void = () => {}) {
   await openOnPhone(owner, ws)
   const board = owner.page.getByTestId('aiws-video-board')
-  await board.getByTestId('aiws-video-files').setInputFiles(files)
+  await chooseFromDevice(owner.page, () => board.getByTestId('aiws-video-pick').tap(), files)
   await expect(board.locator('[data-testid="aiws-video-pick-row"][data-state="here"]')).toHaveCount(files.length, { timeout: 10 * 60_000 })
   await uploaded()
   if (topic) await board.getByTestId('aiws-video-topic').fill(topic)

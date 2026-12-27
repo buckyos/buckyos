@@ -8,6 +8,7 @@ import { RotateCcw, X } from 'lucide-react'
 import { useMobileBackHandler } from '../../../../desktop/windows/MobileNavContext'
 import { useStore } from '../../state/hooks'
 import { useAiwsText } from '../../useAiwsText'
+import { AssetBlobImage } from '../extensions/AssetBlobImage'
 import { useOverlayMounted } from '../shell/popover'
 import { useWorkspaceRoot } from '../window'
 
@@ -27,7 +28,7 @@ export function useFilmUrl(objectId: string | null): { url: string | null; faile
 }
 
 /** `at_ms`: where it stands to begin with (a page come back to). */
-export interface Playing { objectId: string; title: string; from_ms?: number; to_ms?: number; at_ms?: number }
+export interface Playing { objectId: string; title: string; from_ms?: number; to_ms?: number; at_ms?: number; photoType?: string }
 
 export function Player({ of, onClose }: { of: Playing; onClose: () => void }) {
   const { t } = useAiwsText()
@@ -47,7 +48,9 @@ export function Player({ of, onClose }: { of: Playing; onClose: () => void }) {
         <strong>{of.title}</strong>
         <button type="button" className="aiws-video-round" aria-label={t('aiworkspace.common.close')} data-testid="aiws-video-player-close" onClick={onClose}><X size={20} aria-hidden="true" /></button>
       </header>
-      <Stretch of={of} video={video} onEnd={setEnded} />
+      {of.photoType
+        ? <div className="aiws-video-stage" data-testid="aiws-video-photo"><AssetBlobImage objectId={of.objectId} mediaType={of.photoType} alt={of.title} /></div>
+        : <Stretch of={of} video={video} onEnd={setEnded} />}
       {ended && of.to_ms !== undefined && (
         <button type="button" className="aiws-video-again" onClick={() => { const v = video.current; if (v) { v.currentTime = (of.from_ms ?? 0) / 1000; setEnded(false); void v.play() } }}>
           <RotateCcw size={18} aria-hidden="true" />{t('aiworkspace.video.playAgain')}

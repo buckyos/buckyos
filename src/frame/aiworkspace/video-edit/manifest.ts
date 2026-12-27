@@ -8,10 +8,16 @@ import { blocking, placeShots, problemsOf, timelineOf, type PlacedQuiet, type Pl
 
 export const MANIFEST_SCHEMA = 'buckyos.video-edit@1'
 /** Raised when the same edit list would be rendered into another film. */
-export const RENDER_RULES = 2
+export const RENDER_RULES = 3
 
 export interface ManifestSource { id: string; file: FileRef; role: 'footage' | 'generated' | 'music' | 'voice' }
-export interface ManifestShot {
+type Visual = Pick<Shot, 'photo' | 'motion' | 'captions'>
+const visualOf = ({ photo, motion, captions }: Visual): Visual => ({
+  ...(photo ? { photo } : {}), ...(motion ? { motion } : {}),
+  ...(captions?.length ? { captions: captions.map(({ text, start_ms, end_ms }) => ({ text, start_ms, end_ms })) } : {}),
+})
+
+export interface ManifestShot extends Visual {
   id: string; title: string; kind: Shot['kind']; source: string | null; in_ms: number; out_ms: number
   join: Join; sound: Sound; fit: 'contain' | 'cover'; generate?: Shot['generate']
 }
@@ -39,7 +45,7 @@ export interface Manifest {
  * its usual value). Two equal shots exchanged give another one. */
 export function revisionOf(story: Story): string {
   const { id: _, shots, ...rest } = story
-  return digestOf({ ...rest, shots: shots.map((s) => ({ ...s, fit: s.fit ?? 'contain', reveal: s.reveal ?? false, sound_note: s.sound_note ?? '' })) }).slice(0, 16)
+  return digestOf({ ...rest, shots: shots.map((s) => ({ ...s, captions: s.captions?.length ? s.captions : undefined, fit: s.fit ?? 'contain', reveal: s.reveal ?? false, sound_note: s.sound_note ?? '' })) }).slice(0, 16)
 }
 
 export class EditRefused extends Error {
@@ -64,7 +70,7 @@ export function manifestOf(story: Story, lengths?: ReadonlyMap<string, number>):
   const shots = story.shots.map((s): ManifestShot => ({
     id: s.id, title: s.title, kind: s.kind,
     source: s.kind === 'footage' ? use(s.source, 'footage') : use(s.made?.file, 'generated'),
-    in_ms: s.in_ms, out_ms: s.out_ms, join: s.join, sound: s.sound, fit: s.fit ?? 'contain',
+    in_ms: s.in_ms, out_ms: s.out_ms, join: s.join, sound: s.sound, fit: s.fit ?? 'contain', ...visualOf(s),
     ...(s.kind === 'generated' ? { generate: s.generate } : {}),
   }))
   const timeline = timelineOf(story)
@@ -114,7 +120,7 @@ export function missingOf(m: Manifest): { shots: ManifestShot[]; tracks: Manifes
  * address or a filter; the renderer builds its own command. */
 export interface MontageInput {
   sources: { id: string; obj_id: string }[]
-  shots: { id: string; source: string; in_ms: number; out_ms: number; join: Join; sound: Sound; fit: 'contain' | 'cover' }[]
+  shots: (Omit<ManifestShot, 'kind' | 'title' | 'generate' | 'source'> & { source: string })[]
   tracks: { id: string; kind: Track['kind']; source: string; in_ms: number; start_ms: number; end_ms: number; gain_db: number; fade_in_ms: number; fade_out_ms: number; quiet?: PlacedQuiet[] }[]
   output: Manifest['output']
   name: string
@@ -136,7 +142,7 @@ export function montageInput(m: Manifest, made: ReadonlyMap<string, string> = ne
   const at = new Map(m.timeline.tracks.map((t) => [t.track, t]))
   const shots = m.shots.map((s) => ({
     id: s.id, source: of(s.id, s.source), in_ms: s.in_ms, out_ms: s.out_ms, join: s.join,
-    sound: { mode: s.sound.mode, gain_db: s.sound.gain_db ?? 0 }, fit: s.fit,
+    sound: { mode: s.sound.mode, gain_db: s.sound.gain_db ?? 0 }, fit: s.fit, ...visualOf(s),
   }))
   const tracks = m.tracks.flatMap((t) => {
     const p = at.get(t.id)

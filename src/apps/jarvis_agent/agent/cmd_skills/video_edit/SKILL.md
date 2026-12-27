@@ -1,12 +1,14 @@
 ---
 name: video_edit
-description: Edit the owner's own videos in an AI Workspace — take a `[video_edit request]`, look through the footage once, write a story as a canvas of shots, change one from what the owner says, and cut the film (originals only, or with generated shots and music where the owner allowed it).
+description: Edit the owner's videos and photos in an AI Workspace. Take a `[video_edit request]`, inspect the originals, write or revise a story with transitions, camera moves and timed subtitles, then cut the film. Generate shots or music only when allowed.
 requires: the standard command video_edit on PATH, a read_write Agent, an AI Workspace with a video studio (its `vs-…` tables), the Zone's Workflow service with ext-core's ffmpeg, and a model for `llm.vision`; speech recognition, video models, and for new music `llm.compose` or `audio.music`, only for what needs them
 commands: video_edit
 ---
 #### What this is
 
-The owner picks videos in AI Workspace, says what they want to remember, and reads a story before anything is made. The Workspace keeps everything: the request (a row of `vs-jobs`), what was found in the footage, each story as a canvas of its own, the films. You write the story and answer changes. `video_edit` looks, checks, stores and cuts. `video_edit --help` has every option and the story file's fields.
+The owner picks videos, photos or a mix in AI Workspace, says what they want to remember, and reads a story before anything is made. The Workspace keeps the request (a row of `vs-jobs`), findings, stories and films. You write the story and answer changes. `video_edit` looks, checks, stores and cuts. `video_edit --help` has every option and the story file's fields.
+
+The system picker starts in the Zone. Zone and device imports appear on the **Media library** canvas, a standard directory view of `vs-raw`. Files chosen from other workspace directories stay there. Use the materials named by the request. Other files visible in the library may belong to a different story.
 
 A request arrives as a message starting with `[video_edit request] <id>`. One work session handles one request, `--key video-edit-<id>`, manual `video_edit`, `--model llm.write` for a story or a change, `llm.chat` for a film. The message is only the pointer: the row says what was asked and allowed, and a second message about the same id is the same request. Whoever starts the work session passes on the id and nothing about which models or tools there are; where an order says more, `take` counts.
 
@@ -21,9 +23,9 @@ video_edit take $R --workspace $WS     # what was asked, the material (m1, m2, �
 
 #### Write a story (kind `story`)
 
-1. `video_edit look $R` — each original once: stills, speech, stretches. Known ones cost nothing. A file that failed is named; go on with the others and say which one is missing.
+1. `video_edit look $R` examines stills and speech for videos and one preview per photo. Known ones cost nothing. If a file fails, go on with the others and say which one is missing.
 2. `video_edit clips $R` — read all of it, page by page, before you decide. Times are of the original. `(from afar)` stills are seconds apart, `[inferred]` and `[unsure]` are guesses, speech marked `somewhere in it` has no usable times. What it says of a picture was seen by a model already: do not go through the stills again. Only where a choice hangs on something it leaves open, look closer at that stretch, `look --material m2 --time 0:08-0:15`, or ask about one still, `llm_understand_media <cyfile id> --goal …`. The originals are not on this machine.
-3. Decide the story, then write the file: `$OPENDAN_AGENT_ROOT/cmd_skills/video_edit/references/story.md` says how, with the example. Read it first.
+3. Read `$OPENDAN_AGENT_ROOT/cmd_skills/video_edit/references/story.md` and its example first. Plan how the last image or sound of each section leads into the next. Choose a hold or a camera move based on the framing. Put requested subtitles in the shots' `captions` and describe the choices in the story.
 4. `video_edit look $R --story story.json` — a close look at every stretch you use. Read what it finds: does the shot show what you wrote, from its first frame to its last? Change the story where it does not.
 5. `video_edit write $R --story story.json`. A refusal stores nothing and lists every reason; correct them and write again. Notes are for you to act on: a line cut in the middle, a sound nobody could check.
 
@@ -35,7 +37,7 @@ Decide about music here too: `take` says whether new music is allowed and by whi
 video_edit story <story id> --workspace $WS --out s.json     # its times, and the file to change
 ```
 
-Change only what was asked, of the story as it is now: words that were asked before and are asked again are meant again. Keep every `id`; leave the other shots as they are, word for word. Then steps 4 and 5. “Two seconds longer” needs two more seconds of the same thing in the original: a close look at the added stretch decides. When they are not there, do not stretch, repeat or generate: `report --state waiting` with what is missing and one or two shots that could do instead. When it is unclear which place is meant, ask about that place only. `changed_meanwhile`: the owner changed the same cut; print the story again and tell them both versions, do not decide for them.
+Keep every `id` and change only what the owner asked for. Preserve other shots, transitions, motions and captions. Then follow steps 4 and 5. To hold a photo longer, increase `duration`. For a longer video shot, check the added stretch first. When the original runs out, `report --state waiting` with what is missing and one or two shots that could do instead. Recheck subtitle timings when shortening shots or changing joins. If the owner asks how to add subtitles by hand, explain **Adjust → Add subtitle** on a shot, the text and times in seconds from the shot's start, **Save**, then **Make the film**. For `changed_meanwhile`, print the story again and show the owner both versions.
 
 A new telling or a blend (“the opening of A, the middle of B”) is a `story` request with `starts from`: print those stories, write a new file, and make the parts lead into each other. Without one, `take` lists what was told already: tell it another way, not the same cuts under another title. The old ones stay.
 

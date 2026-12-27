@@ -131,10 +131,13 @@ task_manager task tree
 - `media.understand` 是 `llm_understand_media` 的入口：按输入和目标模型的媒体画像分流，返回一个模型能收的文件或一个文件夹；输入输出约定、路径和节点见 [media understand entry.md](media%20understand%20entry.md)。它取代了原来的 `media.image`、`media.pdf`、`media.video`、`media.document`。
 - `media.page`（系统渲染）把一份 HTML 对象（或带 `index.html` 的 zip）输出成 PDF 或 PNG：`capabilities` 之后按输入的 `output`（`pdf` / `png`，默认 `pdf`）走 `page_to_pdf` 或 `page_snapshot` 其中一条分支，另一条保持 `pending`。输入只接受 `obj_id`，读权限按调用者自己的令牌检查；网址不是它的输入（不带 `obj_id` 的输入没有鉴权，令牌也不能进函数参数）。页面在没有网络、不带服务凭据的隔离进程里渲染，见 [media tool baseline.md §3.1](media%20tool%20baseline.md)。
 - 视频剪辑用四个定义（[智能视频剪辑 TODO](../../notepads/smart-video-editing-todo.md)），调用方是 `video_edit` 命令和 `llm_understand_media --detail`：
-  - `media.shots`：按时间取截图。`survey` 覆盖全长并在画面、声音变化处加密，`windows` 在给定的时间段里密集取；每张带请求时间、实际时间和原因，张数不够覆盖的部分列在 `gaps`。
+  - `media.shots` 在 `photo` 模式下读一张 JPEG、PNG 或 WebP（最多 67,108,864 像素），只在零点生成一张 JPEG 预览。返回的 3000 毫秒是默认展示时长，故事可以另定。视频按时间取截图。`survey` 覆盖全长并在画面、声音变化处加密，`windows` 在给定的时间段里密集取；每张带请求时间、实际时间和原因，张数不够覆盖的部分列在 `gaps`。
   - `media.speech`：把整段或给定时间段的声音切段送 AICC `audio.asr`，返回落在原片时间线上的句子，`precision` 说明时间有多准。
   - `media.piece`：量时长，或切出要交给外部服务的那一段（首帧、尾帧、片段），不带元数据，默认不带声音。
-  - `media.montage`：按编辑清单（`sources`、`shots`、`tracks`、`output`，都是 id、整数毫秒和枚举）剪成 H.264 / AAC 的 MP4。`sources` 的每个 `obj_id` 都按调用者自己的令牌检查读权限；清单里没有路径、网址和滤镜参数，ffmpeg 的参数全部由服务构造。音轨可带 `quiet`（成片时间里的区间和降低的分贝，0 到 -60）：配乐在区间前 0.4 秒内减弱，区间后 0.8 秒内恢复，给原片里的对白和现场声让位；独立的旁白轨仍自动压低配乐。成片交出前整段解码一遍，并核对帧数。
+  - `media.montage` 按编辑清单（`sources`、`shots`、`tracks`、`output`）剪成 H.264 / AAC 的 MP4。`sources` 的每个 `obj_id` 都按调用者自己的令牌检查读权限；清单里没有路径、网址和滤镜参数，ffmpeg 的参数全部由服务构造。音轨可带 `quiet`（成片时间里的区间和降低的分贝，0 到 -60）：配乐在区间前 0.4 秒内减弱，区间后 0.8 秒内恢复，给原片里的对白和现场声让位；独立的旁白轨仍自动压低配乐。成片交出前整段解码一遍，并核对帧数。
+    - 照片镜头设 `photo: true`、`in_ms: 0`，用 `out_ms` 指定展示时长，原声静音。照片和视频都能用 `motion` 在原画面内推拉或向四个方向平移。
+    - 后一镜头的 `join` 决定如何进入。叠化、左右擦除、左右滑动让两镜头重叠一次，直接切换和经黑场或白场过渡不缩短成片。
+    - `captions` 中每条的 `start_ms` 和 `end_ms` 相对本镜头起点，合成后各条时间不能重叠，每条至少显示一帧。每个镜头最多 16 条，每条 `text` 最多 120 个字符。服务把文本转义，单独写入 ASS 文件，在转场合成后把字幕烧录到画面下方。
 - `revision` 是不可变的定义身份：Run 固定绑定创建时的 `revision`（`WorkflowRun.definition_revision`）和 compiled 快照；`plan_version` 只是 Run 内 amendment 版本。
 - `trigger.input_schema` 声明 `create_run` 输入及默认值，`trigger.output_schema`（缺省同 input）是步骤可引用的 `${trigger.output.*}`。
 

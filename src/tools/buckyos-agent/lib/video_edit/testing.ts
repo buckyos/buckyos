@@ -3,7 +3,7 @@
 
 import { AiwsFailure } from "buckyos";
 import type { Content } from "@video/analysis.ts";
-import { type Op, studioOps } from "./types.ts";
+import { DEFAULT_PHOTO_MS, type Join, type Op, overlaps, studioOps } from "./types.ts";
 import { readWav } from "../music/render.ts";
 import { sampleScore } from "../music/testing.ts";
 import type { Asked, Composed, ComposeRequest, MadeFile, MakeRequest, MusicWays, Question, RunOutput, Zone } from "./zone.ts";
@@ -132,6 +132,14 @@ export async function bench(service: Service): Promise<Bench> {
     const duration_ms = script.duration.get(object) ?? 60_000;
     switch (workflow) {
       case "media.shots": {
+        if (input.mode === "photo") {
+          const image_obj_id = await upload("at-0.jpg", `photo ${object}`);
+          return { frames: {
+            frames: [{ index: 0, asked_ms: 0, time_ms: 0, reason: "photo", image_obj_id, width: 640, height: 360 }],
+            media: { duration_ms: DEFAULT_PHOTO_MS, width: 1920, height: 1080, has_audio: false, photo: true },
+            covered: [{ from_ms: 0, to_ms: DEFAULT_PHOTO_MS }], gaps: [],
+          } };
+        }
         const windows = input.mode === "survey" ? [{ from_ms: 0, to_ms: duration_ms }] : input.windows as { from_ms: number; to_ms: number }[];
         const step = Number(input.interval_ms);
         const times = windows.flatMap((w) => Array.from({ length: Math.max(1, Math.ceil((w.to_ms - w.from_ms) / step)) }, (_, i) => w.from_ms + i * step));
@@ -143,10 +151,10 @@ export async function bench(service: Service): Promise<Bench> {
       case "media.piece":
         return { piece: { duration_ms, media: {}, ...(input.as === "length" ? {} : { obj_id: await upload("piece.mp4", `piece ${object} ${input.from_ms}-${input.to_ms} ${input.keep_sound}`) }) } };
       case "media.montage": {
-        const shots = input.shots as { id: string; in_ms: number; out_ms: number; join: { type: string; ms: number } }[];
+        const shots = input.shots as { id: string; in_ms: number; out_ms: number; join: Join }[];
         let end = 0;
         const placed = shots.map((s, i) => {
-          const start_ms = end - (i > 0 && s.join.type === "dissolve" ? s.join.ms : 0);
+          const start_ms = end - (i > 0 && overlaps(s.join.type) ? s.join.ms : 0);
           end = start_ms + s.out_ms - s.in_ms;
           return { id: s.id, start_ms, end_ms: end };
         });

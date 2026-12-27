@@ -3,7 +3,7 @@ import { ARRIVAL, CAR, dissolved, first, LENGTHS, longerLook } from './fixtures/
 import * as analysis from './analysis.ts'
 import { differences, editShots, looseEnds, mergeStory, moveShot, newStretches, numbersFor, subtract, writeStory } from './edits.ts'
 import { manifestDigest, manifestOf, manifestText, missingOf, montageInput, parseManifest, revisionOf, EditRefused, fileName } from './manifest.ts'
-import { clock, parseClock, sizeOf, type Shot, type Story } from './model.ts'
+import { clock, isPhoto, parseClock, sizeOf, type Shot, type Story } from './model.ts'
 import { asList, inOrder, shotOf, shotValues, storyOf, STORIES, type Op, type Row } from './studio.ts'
 import { blocking, eventsAt, problemsOf, timelineOf } from './timeline.ts'
 
@@ -123,6 +123,70 @@ Deno.test('a story is the same after it was stored, whatever order the rows come
   const back = storyOf(rowOf(s), rowsOf(s).reverse())
   equal(revisionOf(back), revisionOf(s))
   equal(shotOf(rowsOf(dissolved())[2]).join, { type: 'dissolve', ms: 1000 })
+})
+
+Deno.test('a photograph is looked at once and held for as long as its shot needs', () => {
+  equal(['a.jpg', 'b.JPEG', 'c.png', 'd.WebP', 'e.mov', 'f.svg', 'g.png.mp4'].map((n) => isPhoto(n)), [true, true, true, true, false, false, false])
+  equal([isPhoto('scan', 'image/png; charset=binary'), isPhoto('scan.JPG', 'application/octet-stream'), isPhoto('video.jpg', 'video/mp4')], [true, true, false])
+  const source = { ...CAR, member: '合影.jpg' }
+  const frame = { index: 0, time_ms: 0, reason: 'photo', image_obj_id: 'preview' }
+  const prompt = analysis.question([frame], [], 'zh', 'close', 'absent')
+  equal('text' in prompt[0] && prompt[0].text.includes('photograph'), true)
+  equal(analysis.readAnswer(JSON.stringify({ clips: [{ first: 0, last: 0, key: 0, text: '合影', certainty: 'seen' }] }), [frame], 3000)?.clips[0].certainty, 'seen')
+  const s = patched(first(), 'car', { source, photo: true, in_ms: 0, out_ms: 24000, motion: 'zoom_in', sound: { mode: 'mute' }, captions: [{ text: '出发前的合影', start_ms: 500, end_ms: 3000 }] })
+  equal(codes(s), [])
+  equal(newStretches(first(), s), [])
+  equal(codes(patched(s, 'car', { sound: { mode: 'keep' } })), [['bad_photo', 'car']])
+  equal(codes(patched(s, 'car', { in_ms: 10 })), [['bad_photo', 'car']])
+  const back = storyOf(rowOf(s), rowsOf(s))
+  equal(revisionOf(back), revisionOf(s))
+  const rows = rowsOf(s)
+  const join = rows[0].values.join as Record<string, unknown>
+  rows[0].values.join = { captions: join.captions, motion: 'zoom_in', ms: 0, type: 'cut' }
+  equal(writeStory(rowOf(s), rows, 't', back), [])
+  rows[0].values.join = { ms: 0, type: 'cut', captions: [null] }
+  equal(codes(storyOf(rowOf(s), rows)), [['bad_caption', 'car']])
+  const manifest = manifestOf(back, LENGTHS)
+  equal(missingOf(manifest), { shots: [], tracks: [] })
+  equal(manifest.sources[0].file, source)
+  const shot = montageInput(parseManifest(manifestText(manifest))).shots[0]
+  equal([shot.photo, shot.motion, shot.captions, shot.in_ms, shot.out_ms, shot.sound.mode], [true, 'zoom_in', s.shots[0].captions, 0, 24000, 'mute'])
+  equal(shot.join, { ms: 0, type: 'cut' })
+})
+
+Deno.test('wipes and slides overlap like a dissolve and cannot open the film or spoil a reveal', () => {
+  for (const type of ['wipe_left', 'wipe_right', 'slide_left', 'slide_right'] as const) {
+    const join = { type, ms: 1000 }
+    const s = patched(first(), 'view', { join, motion: 'pan_right' })
+    equal(timelineOf(s), timelineOf(dissolved()))
+    equal(montageInput(manifestOf(s)).shots[2].join, join)
+    equal(codes(patched(s, 'view', { reveal: true })), [['reveals_early', 'view']])
+    equal(codes(patched(first(), 'car', { join })), [['first_dissolve', 'car']])
+    equal(codes(patched(s, 'look', { join: { type, ms: 4500 } })), [['join_too_long', 'car'], ['join_too_long', 'look']])
+    equal(moveShot(s, 'view', -2).shots[0].join.type, 'cut')
+    equal(editShots(s, { car: null, look: null }).shots[0].join.type, 'cut')
+  }
+})
+
+Deno.test('caption times follow each shot, with one readable line at a time even during a transition', () => {
+  const cue = { text: '看那边！', start_ms: 0, end_ms: 2000 }
+  const s = patched(dissolved(), 'view', { captions: [cue] })
+  equal(codes(patched(s, 'look', { captions: [{ ...cue, start_ms: 3000, end_ms: 4000 }] })), [])
+  equal(codes(patched(s, 'look', { captions: [{ ...cue, start_ms: 3000, end_ms: 4001 }] })), [['caption_overlap', 'view']])
+  equal(codes(patched(s, 'view', { captions: [cue, cue] })), [['caption_overlap', 'view']])
+  for (const change of [{ text: ' ' }, { text: 'a\nb' }, { text: '字'.repeat(121) }, { start_ms: -1 }, { start_ms: 2000 }, { end_ms: 7001 }, { end_ms: 5 }]) {
+    equal(codes(patched(s, 'view', { captions: [{ ...cue, ...change }] })), [['bad_caption', 'view']])
+  }
+  equal(codes(patched(s, 'view', { captions: Array(17).fill(cue) })), [['bad_caption', 'view']])
+  equal(codes(patched(s, 'view', { motion: 'other' as Shot['motion'] })), [['bad_motion', 'view']])
+  const moved = patched(dissolved(), 'view', { motion: 'zoom_out' })
+  const combined = mergeStory(dissolved(), moved, s)
+  equal(combined.conflicts, [])
+  equal(differences(dissolved(), combined.story).map((d) => d.keys), [['motion', 'captions']])
+  equal(revisionOf(storyOf(rowOf(s), rowsOf(s))) === revisionOf(dissolved()), false)
+  const snapshot = manifestOf(combined.story)
+  cue.text = '修改'
+  equal(montageInput(snapshot).shots[2].captions?.[0].text, '看那边！')
 })
 
 const written = (ops: Op[]) => ops.flatMap((o) => (o.values as { record_id: string; field_id: string }[] | undefined ?? o.records as { record_id: string }[] | undefined ?? []).map((v) => `${o.op.split('.')[1]} ${o.source_id === STORIES ? 'story' : 'shots'} ${v.record_id}${'field_id' in v ? '.' + v.field_id : ''}`))

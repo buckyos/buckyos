@@ -2,7 +2,7 @@
  * (notepads/smart-video-editing-todo.md §3.1). The renderer (Workflow `media.montage`) computes the same; what a person
  * reads, what is rendered and what a viewer's page shows all come from here. */
 
-import { isMs, SILENT_DB, type Anchor, type EventLink, type Problem, type Quiet, type Shot, type Story, type Track } from './model.ts'
+import { isMs, MAX_CAPTIONS, MAX_CAPTION_CHARS, MOTIONS, overlaps, SILENT_DB, type Anchor, type EventLink, type Problem, type Quiet, type Shot, type Story, type Track } from './model.ts'
 
 export interface Placed { shot: string; start_ms: number; end_ms: number }
 export interface PlacedQuiet { start_ms: number; end_ms: number; gain_db: number }
@@ -15,13 +15,13 @@ export function lengthOf(shot: Pick<Shot, 'kind' | 'in_ms' | 'out_ms'>): number 
 
 /** How far a shot lies over the end of the one before it. */
 export function overlapOf(shot: Pick<Shot, 'join'>, index: number): number {
-  return index > 0 && shot.join.type === 'dissolve' ? shot.join.ms : 0
+  return index > 0 && overlaps(shot.join.type) ? shot.join.ms : 0
 }
 
 /** How much of a shot a join uses up: a dissolve all of its length in both shots, a fade through a colour half of it in
  * each, and the fade that opens the film all of it in the first. */
 export function joinTakes(join: Shot['join'], end: 'opening' | 'in' | 'out'): number {
-  return join.type === 'cut' ? 0 : join.type === 'dissolve' || end === 'opening' ? join.ms : Math.ceil(join.ms / 2)
+  return join.type === 'cut' ? 0 : overlaps(join.type) || end === 'opening' ? join.ms : Math.ceil(join.ms / 2)
 }
 
 export function placeShots(shots: readonly Pick<Shot, 'id' | 'kind' | 'in_ms' | 'out_ms' | 'join'>[]): Placed[] {
@@ -82,6 +82,9 @@ export function problemsOf(story: Pick<Story, 'shots' | 'tracks' | 'events' | 'l
   const { shots } = story
   if (shots.length === 0) out.push({ code: 'no_shots', message: 'the story has no shots' })
   const ids = new Set<string>()
+  const placed = placeShots(shots)
+  const frame = (ms: number) => Math.round(ms * story.output.fps / 1000)
+  const captions: Placed[] = []
   shots.forEach((shot, i) => {
     const say = (code: string, message: string, data?: Record<string, unknown>) => out.push({ code, message, shot: shot.id, ...(data ? { data } : {}) })
     if (ids.has(shot.id)) say('duplicate_shot', `two shots are named ${shot.id}`)
@@ -91,6 +94,30 @@ export function problemsOf(story: Pick<Story, 'shots' | 'tracks' | 'events' | 'l
     if (length <= 0) return say('empty_range', 'the shot ends where it starts, or before')
     const file = shot.kind === 'footage' ? shot.source : shot.made?.file
     const known = shot.kind === 'footage' ? (file && lengths.get(file.object_id)) : shot.made?.duration_ms
+    if (shot.photo && (shot.kind !== 'footage' || shot.in_ms !== 0 || shot.sound.mode !== 'mute')) {
+      say('bad_photo', 'a photo starts at zero, holds to its end and has no sound')
+    }
+    if (shot.motion !== undefined && !MOTIONS.includes(shot.motion)) say('bad_motion', 'unknown camera movement')
+    if (shot.captions !== undefined) {
+      if (!Array.isArray(shot.captions) || shot.captions.length > MAX_CAPTIONS) say('bad_caption', `give at most ${MAX_CAPTIONS} captions per shot`)
+      else for (const cue of shot.captions) {
+        if (typeof cue?.text !== 'string' || !cue.text.trim() || [...cue.text].length > MAX_CAPTION_CHARS || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(cue.text)) {
+          say('bad_caption', `a caption is one line of 1–${MAX_CAPTION_CHARS} characters`)
+          break
+        }
+        if (!isMs(cue.start_ms) || !isMs(cue.end_ms) || cue.start_ms >= cue.end_ms || cue.end_ms > length) {
+          say('bad_caption', `caption times must lie within the shot (0–${length} ms)`)
+          break
+        }
+        const start_ms = placed[i].start_ms + cue.start_ms
+        const end_ms = placed[i].start_ms + cue.end_ms
+        if (frame(start_ms) === frame(end_ms)) {
+          say('bad_caption', 'a caption must last at least one output frame')
+          break
+        }
+        captions.push({ shot: shot.id, start_ms, end_ms })
+      }
+    }
     if (shot.kind === 'footage') {
       if (!file) say('no_source', 'the shot names no original')
       if (shot.generate || shot.made) say('mixed_source', 'a shot is either footage or generated')
@@ -98,21 +125,27 @@ export function problemsOf(story: Pick<Story, 'shots' | 'tracks' | 'events' | 'l
       if (story.limits.footage_only) say('footage_only', 'only pictures the person took may be used, and this shot is generated')
       if (!shot.generate) say('no_prompt', 'a generated shot says what is to be made')
     }
-    if (known !== undefined && shot.out_ms > known) {
+    if (!shot.photo && known !== undefined && shot.out_ms > known) {
       say('beyond_source', `the original is ${known} ms long, the shot ends at ${shot.out_ms}`, { length_ms: known, out_ms: shot.out_ms })
     }
     const join = shot.join
-    if (!isMs(join.ms) || (join.type === 'cut') !== (join.ms === 0)) say('bad_join', 'a cut has no length, every other join has one')
-    if (join.type === 'dissolve') {
-      if (i === 0) say('first_dissolve', 'the first shot has nothing to dissolve from')
-      if (shot.reveal) say('reveals_early', 'a dissolve would show this shot before its moment: cut to it')
+    if (!isMs(join.ms) || join.ms > 10000 || (join.type === 'cut') !== (join.ms === 0)) say('bad_join', 'a cut has no length, every other join takes 1–10000 ms')
+    if (overlaps(join.type)) {
+      if (i === 0) say('first_dissolve', 'the first shot has no previous shot to overlap')
+      if (shot.reveal) say('reveals_early', 'overlapping this shot would show it early, cut to it')
     }
     // the joins at both ends of a shot have to fit in it, or a neighbour would be swallowed
     const next = shots[i + 1]
     const taken = joinTakes(join, i === 0 ? 'opening' : 'in') + (next ? joinTakes(next.join, 'out') : 0)
     if (taken > length) say('join_too_long', `the joins of the shot take ${taken} ms of its ${length}`, { taken_ms: taken, length_ms: length })
   })
-  const placed = placeShots(shots)
+  let previous: Placed | undefined
+  for (const cue of captions.sort((a, b) => a.start_ms - b.start_ms)) {
+    if (previous && cue.start_ms < previous.end_ms) {
+      out.push({ code: 'caption_overlap', shot: cue.shot, data: { other_shot: previous.shot }, message: 'captions overlap on the film timeline, check the join and cue times' })
+    }
+    if (!previous || cue.end_ms > previous.end_ms) previous = cue
+  }
   const duration = placed.at(-1)?.end_ms ?? 0
   if (!isMs(story.output.fade_out_ms) || story.output.fade_out_ms > duration) out.push({ code: 'bad_fade_out', message: 'the film is shorter than its closing fade' })
   for (const track of story.tracks) {

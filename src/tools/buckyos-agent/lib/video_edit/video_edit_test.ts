@@ -11,7 +11,7 @@ import { sampleScore } from "../music/testing.ts";
 import { composeScore, musicWays, picturesPerAsk } from "./connect.ts";
 import { addFootage, type Bench, bench, haveService, type Service, startService } from "./testing.ts";
 import { change, FILM_LIST, insert, JOBS, MATERIALS, PROJECTS, type Request, requestText, STORIES, type Story } from "./types.ts";
-import { current, type StoryFile } from "./story.ts";
+import { current, fromFile, labels, type StoryFile, toFile } from "./story.ts";
 import { commit, EditError, job, mark, row, rows } from "./zone.ts";
 
 let service: Service | undefined;
@@ -70,6 +70,80 @@ async function askFilm(b: Bench, id: string, story: string, lengths = new Map<st
   await commit(b.zone, [insert(JOBS, [{ record_id: id, values: { title: m.story.title, kind: "film", state: "sent", project: "p1", story, manifest: manifestText(m), digest: manifestDigest(m), created_at: new Date(b.zone.now()).toISOString() } }])], "film");
   return m;
 }
+
+const photograph = { title: "合影", material: "m1", text: "人群站在塔前", reason: "交代同行的人" };
+
+Deno.test("a photo holds for three seconds by default and a story file round-trips local cues and motion", () => {
+  const material = labels({ words: "", limits: LIMITS, language: "zh-CN", materials: [
+    { title: "合影", role: "footage", file: { entity_id: "vs-raw", member: "photo.WEBP", object_id: "a" } },
+    { title: "返程", role: "footage", file: { entity_id: "vs-raw", member: "back.mp4", object_id: "b" } },
+  ] });
+  const ctx = { material, limits: LIMITS, lengths: new Map(), id: "photos", newId: (i: number) => "s" + i, base: null };
+  const read = fromFile({ title: "一家人", summary: "", shots: [
+    { ...photograph, motion: "zoom_out", captions: [{ text: "我们到了", start: "300ms", end: "2167ms" }] },
+    shot("last", "返程", "m2", "0:03", "0:06", { join: "slide_right 400ms", motion: "pan_left" }),
+  ] }, ctx);
+  assert.deepEqual(read.problems, []);
+  const [photo, video] = read.story.shots;
+  assert.deepEqual([photo.photo, photo.in_ms, photo.out_ms, photo.sound.mode], [true, 0, 3000, "mute"]);
+  assert.equal(video.photo, undefined);
+  const printed = toFile(read.story, material);
+  assert.equal(printed.shots[0].duration, "0:03");
+  assert.equal(printed.shots[0].in, undefined);
+  assert.equal(printed.shots[0].out, undefined);
+  assert.deepEqual(fromFile(printed, { ...ctx, base: read.story }).story, read.story);
+  for (const wrong of [{ in: "1" }, { sound: "keep" }, { motion: "spin" }, { captions: "text" }, { captions: [null] }, { captions: [{ text: "ok", end: "2" }] }, { material: "m2", duration: "3" }]) {
+    assert.ok(fromFile({ title: "错误", shots: [{ ...photograph, ...wrong }] }, ctx).problems.length, JSON.stringify(wrong));
+  }
+});
+
+scenario("a single photo is analysed once without speech or video windows, reused alone and mixed with a video through film", async (b) => {
+  const { ask, car } = await batch(b);
+  const [photo] = await addFootage(b, [{ name: "合影.JPG", ms: 0 }]);
+  const materials = [photo, car].map((file) => ({ title: file.member, role: "footage" as const, file }));
+  await ask("photos", { materials, limits: { ...LIMITS, local_only: true } });
+  assert.match((await run(b, "take photos")).output, /m1 合影.JPG \[footage, photo\]/);
+  const first: StoryFile = { title: "一家人", summary: "", shots: [{ ...photograph, duration: "4.2", motion: "zoom_in", captions: [{ text: "到齐了", start: "0.2", end: "2" }] }] };
+  const path = await file(first);
+  await refused("story_refused", run(b, "write photos", { story: path }));
+  const askModel = b.zone.ask;
+  b.zone.ask = (q) => {
+    assert.equal(q.localOnly, true);
+    assert.equal(q.content.filter((x) => "image" in x).length, 1);
+    assert.match(JSON.stringify(q.content), /one still photograph/);
+    assert.ok(!JSON.stringify(q.content).includes(photo.object_id));
+    return askModel(q);
+  };
+  await run(b, "look photos", { story: path });
+  await run(b, "look photos", { material: "m1" });
+  assert.match((await run(b, "clips photos", { material: "m1" })).output, /photo.*duration.*\n\s+一段画面/);
+  const story = String(((await run(b, "write photos", { story: path })).detail as { story: string }).story);
+  const original = (await current(b.zone, story)).story;
+  assert.equal(original.output.shape, "landscape");
+  assert.equal(original.shots[0].still?.at_ms, 0);
+  assert.deepEqual(b.script.runs.map(({ workflow, input }) => [workflow, input.mode]), [["media.shots", "photo"]]);
+  assert.equal(b.script.asked.length, 1);
+  b.zone.ask = askModel;
+  await ask("mix", { materials, story }, "revise");
+  await run(b, `story ${story}`, { out: path });
+  const next = JSON.parse(await Deno.readTextFile(path)) as StoryFile;
+  next.shots[0].duration = "6";
+  next.shots.push(shot("car", "车上", "m2", "0:02", "0:04", { join: "wipe_left 500ms", motion: "pan_down" }));
+  await Deno.writeTextFile(path, JSON.stringify(next));
+  await run(b, "look mix", { story: path });
+  await run(b, "write mix", { story: path });
+  assert.equal(b.script.runs.filter((r) => r.input.obj_id === photo.object_id).length, 1);
+  const manifest = await askFilm(b, "render", story, new Map([[photo.object_id, 0]]));
+  assert.equal(manifest.timeline.duration_ms, 7500);
+  await run(b, "film render");
+  const output = b.script.runs.at(-1)!;
+  assert.equal(output.workflow, "media.montage");
+  const [still, carShot] = output.input.shots as Story["shots"];
+  assert.deepEqual([still.photo, still.out_ms, still.sound.mode, still.motion, carShot.motion, carShot.join.type], [true, 6000, "mute", "zoom_in", "pan_down", "wipe_left"]);
+  assert.deepEqual(still.captions, [{ text: "到齐了", start_ms: 200, end_ms: 2000 }]);
+  assert.equal(b.script.lent.size, 0);
+  assert.equal(b.script.made.length, 0);
+});
 
 scenario("two stories are written from footage looked through once", async (b) => {
   await batch(b, "孩子第一次看到金字塔");

@@ -3,7 +3,7 @@
 
 import * as a from "@video/analysis.ts";
 import { digestOf } from "@video/digest.ts";
-import { ANALYSIS, asList, CLIPS, type FileRef, insert, type Level, type Op, type Request, type Row, setFile, STILLS } from "./types.ts";
+import { ANALYSIS, asList, CLIPS, DEFAULT_PHOTO_MS, type FileRef, insert, isPhoto, type Level, type Op, type Request, type Row, setFile, STILLS } from "./types.ts";
 import { bring, commit, EditError, isConflict, nowText, rows, run, type Zone } from "./zone.ts";
 
 export const VISION = "llm.vision";
@@ -12,10 +12,13 @@ export interface Material {
   label: string;
   title: string;
   role: string;
+  photo?: true;
   file: { entity_id: string; member: string; object_id: string };
 }
 /** The files of a request, by the names the Agent calls them: m1, m2, … in the person's order. */
-export const materialsOf = (request: Request): Material[] => (request.materials ?? []).map((m, i) => ({ label: `m${i + 1}`, ...m }));
+export const materialsOf = (request: Request): Material[] => (request.materials ?? []).map((m, i) => ({
+  label: `m${i + 1}`, ...m, ...(isPhoto(m.file.member) ? { photo: true as const } : {}),
+}));
 
 export interface LookOptions {
   level: Level;
@@ -63,7 +66,7 @@ export async function look(zone: Zone, materials: Material[], options: LookOptio
 }
 
 async function one(zone: Zone, m: Material, options: LookOptions, asked?: a.Window[]): Promise<Looked> {
-  const { level } = options;
+  const level = m.photo ? "close" : options.level;
   const object = m.file.object_id;
   const rules = a.rulesOf(level, VISION);
   const before = await rows(zone, ANALYSIS, "object = ?", [object]);
@@ -72,7 +75,8 @@ async function one(zone: Zone, m: Material, options: LookOptions, asked?: a.Wind
   const result: Looked = { label: m.label, title: m.title, state: "known", media: facts, speech: speechOf(before), clips: 0, tokens: 0 };
 
   let todo: a.Window[];
-  if (level === "survey") todo = covered.length && facts && a.missing({ from_ms: 0, to_ms: facts.duration_ms }, covered).length === 0 ? [] : [{ from_ms: 0, to_ms: facts?.duration_ms ?? 0 }];
+  if (m.photo) todo = facts?.photo && covered.length ? [] : [{ from_ms: 0, to_ms: DEFAULT_PHOTO_MS }];
+  else if (level === "survey") todo = covered.length && facts && a.missing({ from_ms: 0, to_ms: facts.duration_ms }, covered).length === 0 ? [] : [{ from_ms: 0, to_ms: facts?.duration_ms ?? 0 }];
   else {
     const end = facts?.duration_ms ?? Number.MAX_SAFE_INTEGER;
     const wide = a.mergeWindows((asked ?? [{ from_ms: 0, to_ms: end }]).map((w) => ({ from_ms: Math.max(0, w.from_ms - a.MARGIN_MS), to_ms: Math.min(end, w.to_ms + a.MARGIN_MS) })));
@@ -80,7 +84,9 @@ async function one(zone: Zone, m: Material, options: LookOptions, asked?: a.Wind
   }
 
   // speech is a run of its own: without it the pictures still count, and it can be had later by itself
-  const speech = result.speech === undefined || result.speech === "unavailable" ? await hear(zone, m, options, before) : null;
+  const speech: Speech | null = result.speech === undefined || result.speech === "unavailable"
+    ? m.photo ? { status: "absent", lines: [] } : await hear(zone, m, options, before)
+    : null;
   if (speech) result.speech = speech.status;
   const lines = speech?.lines ?? (await rows(zone, CLIPS, "object = ? AND \"kind#raw\" = 'line'", [object])).map((r) => {
     const f = a.foundOf(r);
@@ -90,13 +96,13 @@ async function one(zone: Zone, m: Material, options: LookOptions, asked?: a.Wind
   let first = true;
   while (todo.length > 0) {
     if (await options.stopped()) throw new EditError("stopped", "stopped");
-    zone.say(`${m.label} ${m.title}: ${level === "survey" ? "looking it through" : `a close look at ${todo.map((w) => `${w.from_ms}-${w.to_ms} ms`).join(", ")}`}`);
+    zone.say(`${m.label} ${m.title}: ${m.photo ? "looking at the photo" : level === "survey" ? "looking it through" : `a close look at ${todo.map((w) => `${w.from_ms}-${w.to_ms} ms`).join(", ")}`}`);
     const sampling = level === "survey" ? a.SURVEY : a.CLOSE;
     const shots = await run<a.Shots>(zone, "media.shots", {
-      obj_id: object, mode: level === "survey" ? "survey" : "windows", ...sampling, ...(level === "close" ? { windows: todo.slice(0, 64) } : {}),
+      obj_id: object, ...sampling, ...(m.photo ? { mode: "photo", max_frames: 1 } : level === "survey" ? { mode: "survey" } : { mode: "windows", windows: todo.slice(0, 64) }),
     }, ["frames"], { files: [m.file], stopped: options.stopped });
     result.media = shots.media;
-    const size = Math.min(a.FRAMES_PER_ASK, await zone.picturesPerAsk(options.localOnly));
+    const size = m.photo ? 1 : Math.min(a.FRAMES_PER_ASK, await zone.picturesPerAsk(options.localOnly));
     const clips: a.Clip[] = [];
     let tokens = 0, model = VISION, dropped = 0;
     for (const span of shots.covered) {
@@ -117,7 +123,7 @@ async function one(zone: Zone, m: Material, options: LookOptions, asked?: a.Wind
     result.clips += clips.length;
     result.tokens += tokens;
     first = false;
-    if (level === "survey") break;
+    if (m.photo || level === "survey") break;
     todo = [...shots.gaps, ...todo.slice(64)].filter((w) => w.to_ms - w.from_ms > 40);
   }
   if (first && speech) await keepSpeech(zone, m, before, speech);

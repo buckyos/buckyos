@@ -1,6 +1,6 @@
 /* The words for what the tables hold as codes. Written out: a text key is never put together from pieces. */
 
-import { SILENT_DB, type Shot, type Story, type Turn } from '@video/model.ts'
+import { SILENT_DB, type Motion, type Shot, type Story, type Turn } from '@video/model.ts'
 import type { JobKind, JobState, Role } from '@video/studio.ts'
 import type { Timeline } from '@video/timeline.ts'
 
@@ -17,6 +17,11 @@ export const STATE_TEXT: Record<JobState | 'lost' | 'stuck', string> = {
 }
 export const JOIN_TEXT: Record<Shot['join']['type'], string> = {
   cut: 'aiworkspace.video.join.cut', dissolve: 'aiworkspace.video.join.dissolve', fade_black: 'aiworkspace.video.join.fade_black', fade_white: 'aiworkspace.video.join.fade_white',
+  wipe_left: 'aiworkspace.video.join.wipe_left', wipe_right: 'aiworkspace.video.join.wipe_right', slide_left: 'aiworkspace.video.join.slide_left', slide_right: 'aiworkspace.video.join.slide_right',
+}
+export const MOTION_TEXT: Record<Motion, string> = {
+  zoom_in: 'aiworkspace.video.motion.zoom_in', zoom_out: 'aiworkspace.video.motion.zoom_out', pan_left: 'aiworkspace.video.motion.pan_left', pan_right: 'aiworkspace.video.motion.pan_right',
+  pan_up: 'aiworkspace.video.motion.pan_up', pan_down: 'aiworkspace.video.motion.pan_down',
 }
 export const SOUND_TEXT: Record<Shot['sound']['mode'], string> = { keep: 'aiworkspace.video.sound.keep', under: 'aiworkspace.video.sound.under', mute: 'aiworkspace.video.sound.mute' }
 /** What a person can do something about; the rest is `problem.other` with the message of the check. */
@@ -24,6 +29,7 @@ export const PROBLEM_TEXT: Record<string, string | undefined> = {
   beyond_source: 'aiworkspace.video.problem.beyond_source', join_too_long: 'aiworkspace.video.problem.join_too_long', reveals_early: 'aiworkspace.video.problem.reveals_early',
   footage_only: 'aiworkspace.video.problem.footage_only', not_made: 'aiworkspace.video.problem.not_made', anchor_missing: 'aiworkspace.video.problem.anchor', anchor_outside: 'aiworkspace.video.problem.anchor',
   track_short: 'aiworkspace.video.problem.track_short', music_not_allowed: 'aiworkspace.video.problem.music_not_allowed', no_shots: 'aiworkspace.video.problem.no_shots',
+  bad_photo: 'aiworkspace.video.problem.bad_photo', bad_motion: 'aiworkspace.video.problem.bad_motion', bad_caption: 'aiworkspace.video.problem.bad_caption', caption_overlap: 'aiworkspace.video.problem.caption_overlap',
 }
 /** Why a film came without its music; any other reason is `noMusic`. */
 export const NO_MUSIC_TEXT: Record<string, string | undefined> = {

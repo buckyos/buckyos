@@ -7,11 +7,12 @@ import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { devices, type Page } from '@playwright/test'
-import { canvasOf, change, filmOps, FILMS, insert, JOBS, MATERIALS, PROJECTS, RAW, setFile, shotsOf, STILLS, STORIES, storyOf, storyOps, studioOps, type Request, type Row } from '@video/studio.ts'
+import { canvasOf, change, filmOps, FILMS, insert, JOBS, LIBRARY, LIBRARY_FILES, libraryOps, MATERIALS, PROJECTS, RAW, setFile, shotsOf, STILLS, STORIES, storyOf, storyOps, studioOps, type Request, type Row } from '@video/studio.ts'
 import { DEFAULT_LIMITS, DEFAULT_OUTPUT, type Shot, type Story } from '@video/model.ts'
 import { manifestDigest, manifestText, parseManifest, revisionOf } from '@video/manifest.ts'
 import { timelineOf } from '@video/timeline.ts'
-import { asUser, expect, openWorkspacePage, test, type Api } from './fixtures'
+import { asUser, chooseFromDevice, chooseFromZone, expect, openedPicker, openWorkspacePage, test, type Api } from './fixtures'
+import { pickLocal } from '../e2e/fixtures/selectDialog'
 
 const ALICE = 'tok-alice'
 const BOB = 'tok-bob'
@@ -82,6 +83,87 @@ const messages = (page: Page) => page.evaluate(async () => {
 test.describe('on a phone', () => {
   test.use({ ...phone, actionTimeout: 15_000 })
 
+  test('Zone files arrive in the standard media library, where another photo can be added and selected for the same draft', async ({ page, api }) => {
+    const made = await api.rpc(ALICE, 'ws.create', { title: '旅途' })
+    const ws: Ws = { workspace_id: made.workspace_id, epoch: made.epoch }
+    await commit(api, ws, studioOps('zh-CN'))
+    await openWorkspacePage(page, ALICE, ws.workspace_id, 'vs-home')
+    const board = page.getByTestId('aiws-video-board')
+    const pick = board.getByTestId('aiws-video-pick')
+    await expect(pick).toBeEnabled()
+    await expect(pick).toContainText('Zone')
+    await page.screenshot({ path: test.info().outputPath('zone-start.png') })
+    await pick.tap()
+    const { dialog } = await openedPicker(page)
+    await dialog.press('Escape')
+    await expect(dialog).toBeHidden()
+    await expect(board.getByTestId('aiws-video-pick-row')).toHaveCount(0)
+    await chooseFromZone(page, () => pick.tap(), [
+      { name: '旅途.webm', mimeType: 'video/webm', buffer: walk },
+      { name: '日落.jpg', mimeType: 'image/jpeg', buffer: still('sunset.jpg', 'orange') },
+    ])
+    const ready = board.locator('[data-testid="aiws-video-pick-row"][data-state="here"]')
+    await expect(ready).toHaveCount(2, { timeout: 30_000 })
+    await board.getByTestId('aiws-video-topic').fill('从清晨到日落')
+    await board.getByTestId('aiws-video-library').tap()
+    const library = page.getByTestId(`aiws-cell-frame-${LIBRARY_FILES}`)
+    const member = (name: string) => library.locator(`[data-testid="aiws-directory-member"][data-name="${name}"]`)
+    await expect(member('旅途.webm')).toBeVisible()
+    await expect(member('日落.jpg')).toBeVisible()
+    await library.getByTestId('aiws-directory-upload').tap()
+    await chooseFromZone(page, () => page.getByTestId('aiws-directory-add-zone').tap(), { name: 'IMG_01.png', mimeType: 'image/png', buffer: still('morning.png', 'yellow') })
+    await member('IMG_01.png').getByTestId('aiws-directory-row-menu').tap()
+    await page.getByTestId('aiws-directory-rename').tap()
+    await page.getByTestId('aiws-directory-name').fill('清晨.png')
+    await page.getByTestId('aiws-directory-save').tap()
+    await expect(member('清晨.png')).toBeVisible()
+    await page.screenshot({ path: test.info().outputPath('media-library.png') })
+    await member('清晨.png').getByTestId('aiws-directory-row-menu').tap()
+    await page.getByTestId('aiws-directory-select').tap()
+    await library.getByTestId('aiws-directory-bulk-all').tap()
+    await library.getByTestId('aiws-directory-bulk-video').tap()
+    await expect(ready).toHaveCount(3)
+    await expect(ready.last()).toContainText('清晨.png')
+    await expect(board.getByTestId('aiws-video-topic')).toHaveValue('从清晨到日落')
+    await board.getByTestId('aiws-video-topic-send').tap()
+    await expect.poll(async () => (await rows(api, ws, JOBS)).length).toBe(1)
+    const request = JSON.parse(String((await rows(api, ws, JOBS))[0].values.request)) as Request
+    const members = (await api.rpc(ALICE, 'dir.list', { workspace_id: ws.workspace_id, entity_id: RAW })).members
+    expect(Object.keys(members)).toHaveLength(3)
+    expect(request.words).toBe('从清晨到日落')
+    for (const { file } of request.materials!) expect(file).toEqual({ entity_id: RAW, member: file.member, object_id: members[file.member].object_id })
+    expect(request.materials?.filter((m) => m.photo)).toHaveLength(2)
+  })
+
+  test('only the selected file can go into a request, even when two Zone files have the same name and size', async ({ page, api }) => {
+    const made = await api.rpc(ALICE, 'ws.create', { title: '同名文件' })
+    const ws: Ws = { workspace_id: made.workspace_id, epoch: made.epoch }
+    await commit(api, ws, studioOps('zh-CN'))
+    await openWorkspacePage(page, ALICE, ws.workspace_id, 'vs-home')
+    const board = page.getByTestId('aiws-video-board')
+    const ready = board.locator('[data-testid="aiws-video-pick-row"][data-state="here"]')
+    const add = async (n: number) => {
+      await chooseFromZone(page, () => board.getByTestId('aiws-video-pick').tap(), {
+        name: 'IMG.webm', mimeType: 'video/webm', buffer: Buffer.concat([walk, Buffer.from([n])]),
+      }, `/home/Documents/footage-${n}`)
+      await expect(ready).toHaveCount(n, { timeout: 30_000 })
+    }
+    await add(1)
+    await add(2)
+    const members = (await api.rpc(ALICE, 'dir.list', { workspace_id: ws.workspace_id, entity_id: RAW })).members
+    expect(Object.keys(members)).toHaveLength(2)
+    await commit(api, ws, [{ op: 'dir.remove_member', entity_id: RAW, name: 'IMG.webm', expect: { rev: members['IMG.webm'].rev } }])
+    await board.getByTestId('aiws-video-topic-send').tap()
+    await expect(board.getByTestId('aiws-video-error')).toContainText('IMG.webm')
+    expect(await rows(api, ws, JOBS)).toHaveLength(0)
+    await ready.first().getByTestId('aiws-video-drop').tap()
+    await board.getByTestId('aiws-video-topic-send').tap()
+    await expect.poll(async () => (await rows(api, ws, JOBS)).length).toBe(1)
+    const request = JSON.parse(String((await rows(api, ws, JOBS))[0].values.request)) as Request
+    expect(request.materials).toHaveLength(1)
+    expect(request.materials![0].file.object_id).not.toBe(members['IMG.webm'].object_id)
+  })
+
   test('choosing footage: uploads, what cannot be used, no topic — and the request reaches the Agent once', async ({ page, api }) => {
     const made = await api.rpc(ALICE, 'ws.create', { title: '新片子' })
     const ws: Ws = { workspace_id: made.workspace_id, epoch: made.epoch }
@@ -89,14 +171,19 @@ test.describe('on a phone', () => {
     await openWorkspacePage(page, ALICE, ws.workspace_id, 'vs-home')
     const board = page.getByTestId('aiws-video-board')
     await expect(board.getByTestId('aiws-video-start')).toBeVisible()
-    await board.getByTestId('aiws-video-files').setInputFiles([
-      { name: '走路.webm', mimeType: 'video/webm', buffer: walk }, { name: '说明.txt', mimeType: 'text/plain', buffer: Buffer.from('x') }, { name: '金字塔.webm', mimeType: 'video/webm', buffer: pyramid },
-    ])
-    await expect(board.getByTestId('aiws-video-refused')).toContainText('说明.txt')
+    await board.getByTestId('aiws-video-pick').tap()
+    const { dialog } = await openedPicker(page)
+    await expect(dialog.getByTestId('select-locations')).toBeVisible()
+    await pickLocal(page, { name: '说明.txt', mimeType: 'text/plain', buffer: Buffer.from('x') }, dialog)
+    await expect(dialog.getByTestId('select-notice')).toBeVisible()
+    await expect(board.getByTestId('aiws-video-pick-row')).toHaveCount(0)
+    await pickLocal(page, [
+      { name: '走路.webm', mimeType: 'video/webm', buffer: walk }, { name: '金字塔.webm', mimeType: 'video/webm', buffer: pyramid },
+    ], dialog)
     await expect(board.locator('[data-testid="aiws-video-pick-row"][data-state="here"]')).toHaveCount(2, { timeout: 30_000 })
     await expect(board.getByTestId('aiws-video-count')).toContainText('2 个文件')
     // the same file again is said, not added twice
-    await board.getByTestId('aiws-video-files').setInputFiles([{ name: '走路.webm', mimeType: 'video/webm', buffer: walk }])
+    await chooseFromDevice(page, () => board.getByTestId('aiws-video-pick').tap(), { name: '走路.webm', mimeType: 'video/webm', buffer: walk })
     await expect(board.getByTestId('aiws-video-refused')).toContainText('已经选过')
     await expect(board.getByTestId('aiws-video-pick-row')).toHaveCount(2)
     await expect(board.getByTestId('aiws-video-footage-only')).toBeChecked()
@@ -146,6 +233,88 @@ test.describe('on a phone', () => {
     }
   })
 
+  test('photos alone make a story with adjustable holds, camera moves, transitions and timed subtitles', async ({ page, api }) => {
+    const made = await api.rpc(ALICE, 'ws.create', { title: '相册' })
+    const ws: Ws = { workspace_id: made.workspace_id, epoch: made.epoch }
+    await commit(api, ws, studioOps('zh-CN'))
+    await openWorkspacePage(page, ALICE, ws.workspace_id, 'vs-home')
+    await page.getByTestId('aiws-video-pick').tap()
+    const { dialog: picker } = await openedPicker(page)
+    await expect(picker.getByTestId('select-local-input')).toHaveAttribute('accept', /image\/webp/)
+    await pickLocal(page, { name: '图标.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('<svg/>') }, picker)
+    await expect(picker.getByTestId('select-notice')).toBeVisible()
+    await pickLocal(page, [
+      { name: '早晨.JPG', mimeType: 'image/jpeg', buffer: still('morning.jpg', 'yellow') },
+      { name: '下午.png', mimeType: 'image/png', buffer: still('noon.png', 'green') },
+      { name: '傍晚.webp', mimeType: 'image/webp', buffer: still('evening.webp', 'navy') },
+    ], picker)
+    await expect(page.locator('[data-testid="aiws-video-pick-row"][data-state="here"]')).toHaveCount(3, { timeout: 30_000 })
+    await page.getByTestId('aiws-video-topic-send').tap()
+    await expect(page.getByTestId('aiws-video-job')).toHaveAttribute('data-state', 'sent', { timeout: 30_000 })
+    const [job] = await rows(api, ws, JOBS)
+    const request = JSON.parse(String(job.values.request)) as Request
+    const materials = request.materials!
+    expect(materials.map((m) => m.title)).toEqual(['早晨.JPG', '下午.png', '傍晚.webp'])
+    expect(materials.every((m) => m.photo && m.role === 'footage')).toBeTruthy()
+    const story: Story = {
+      id: 's-photos', title: '一天', summary: '从清晨到傍晚', limits: DEFAULT_LIMITS, output: DEFAULT_OUTPUT, tracks: [], events: [],
+      shots: materials.map((m, i) => ({ id: `photo-${i}`, title: m.title, kind: 'footage', photo: true, source: m.file, in_ms: 0, out_ms: 3000, text: m.title, reason: '', join: { type: 'cut', ms: 0 }, sound: { mode: 'mute' } })),
+    }
+    const thumbnail = (await api.uploadAsset(ALICE, ws.workspace_id, still('noon-thumb.jpg', 'green'))).object_id as string
+    story.shots[1].still = { file: { entity_id: STILLS, member: 'noon-thumb.jpg', object_id: thumbnail }, at_ms: 0 }
+    await commit(api, ws, [setFile(STILLS, 'noon-thumb.jpg', thumbnail), ...storyOps({ story, project: String(job.values.project), why: '', at: '2026-12-21T08:01:00Z', overview: [{ type: 'paragraph', attrs: { block_id: 'today' }, content: [{ type: 'text', text: story.summary }] }] }, 'zh-CN', 'n')])
+    await openWorkspacePage(page, ALICE, ws.workspace_id, canvasOf(story.id))
+    const shots = page.getByTestId('aiws-video-shot')
+    await expect(shots.nth(1).locator('img')).toHaveAttribute('data-object-id', thumbnail)
+    await shots.nth(1).getByTestId('aiws-video-play').tap()
+    await expect(page.getByTestId('aiws-video-photo').locator('img')).toHaveAttribute('data-object-id', materials[1].file.object_id)
+    await expect(page.getByTestId('aiws-video-element')).toHaveCount(0)
+    await page.getByTestId('aiws-video-player-close').tap()
+    const first = shots.first()
+    await first.getByTestId('aiws-video-adjust').tap()
+    await expect(first.getByTestId('aiws-video-sound')).toHaveCount(0)
+    await expect(first.getByTestId('aiws-video-in_ms-more')).toHaveCount(0)
+    await expect(first.getByTestId('aiws-video-join').locator('option')).toHaveCount(3)
+    await first.getByTestId('aiws-video-out_ms-more').tap()
+    await expect(first.getByTestId('aiws-video-time')).toHaveText('0:00–0:03.5')
+    await first.getByTestId('aiws-video-motion').selectOption('zoom_in')
+    await expect(first.locator('.aiws-video-facts')).toContainText('缓慢推近')
+    await first.getByTestId('aiws-video-captions').tap()
+    const dialog = page.getByTestId('aiws-video-caption-dialog')
+    await dialog.getByTestId('aiws-video-caption-text').fill('早上好')
+    await dialog.getByTestId('aiws-video-caption-end').fill('1.75')
+    await dialog.getByTestId('aiws-video-caption-add').tap()
+    await dialog.getByTestId('aiws-video-caption-text').last().fill('第一天')
+    await dialog.getByTestId('aiws-video-caption-start').last().fill('1.5')
+    await dialog.getByTestId('aiws-video-caption-save').tap()
+    await expect(dialog.getByRole('alert')).toContainText('字幕时间重叠')
+    await dialog.getByTestId('aiws-video-caption-start').last().fill('1.75')
+    await page.screenshot({ path: test.info().outputPath('photo-captions.png') })
+    await dialog.getByTestId('aiws-video-caption-save').tap()
+    await expect(first.getByTestId('aiws-video-caption')).toHaveCount(2)
+    await first.getByTestId('aiws-video-captions').tap()
+    await dialog.getByTestId('aiws-video-caption-delete').last().tap()
+    await dialog.getByTestId('aiws-video-caption-text').fill('早安')
+    await dialog.getByTestId('aiws-video-caption-save').tap()
+    await expect(first.getByTestId('aiws-video-caption')).toHaveCount(1)
+    await expect(first.getByTestId('aiws-video-caption')).toContainText('0:00–0:01.75 早安')
+    const second = shots.nth(1)
+    await second.getByTestId('aiws-video-adjust').tap()
+    await second.getByTestId('aiws-video-join').selectOption('slide_left')
+    await expect(second.getByTestId('aiws-video-time')).toHaveText('0:02.7–0:05.7')
+    await second.getByTestId('aiws-video-join-less').tap()
+    await expect(second.getByTestId('aiws-video-time')).toHaveText('0:02.8–0:05.8')
+    await page.screenshot({ path: test.info().outputPath('photo-adjust.png') })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    await page.getByTestId('aiws-video-make').tap()
+    await expect.poll(async () => (await rows(api, ws, JOBS)).length).toBe(2)
+    const film = (await rows(api, ws, JOBS)).find((r) => r.values.kind === 'film')!
+    const manifest = parseManifest(String(film.values.manifest))
+    expect(manifest.shots[0]).toMatchObject({ photo: true, motion: 'zoom_in', in_ms: 0, out_ms: 3500, captions: [{ text: '早安', start_ms: 0, end_ms: 1750 }] })
+    expect(manifest.shots[1].join).toEqual({ type: 'slide_left', ms: 700 })
+    expect(manifest.timeline.duration_ms).toBe(8800)
+  })
+
   test('a story: its shots in order, changed by hand and by words, and a film of exactly what is shown', async ({ page, api }) => {
     const { ws, story, objects } = await told(api)
     await openWorkspacePage(page, ALICE, ws.workspace_id, canvasOf(story.id))
@@ -183,7 +352,9 @@ test.describe('on a phone', () => {
     await expect(shots.first()).toHaveAttribute('data-shot', 'steps')
     // the reveal may not dissolve in
     await shots.nth(1).getByTestId('aiws-video-adjust').tap()
-    expect(await shots.nth(1).getByTestId('aiws-video-join').locator('option').allTextContents()).not.toContain('叠化')
+    await expect(shots.nth(1).getByTestId('aiws-video-join').locator('option')).toHaveCount(3)
+    await shots.nth(1).getByTestId('aiws-video-motion').selectOption('pan_left')
+    await expect(shots.nth(1).locator('.aiws-video-facts')).toContainText('向左平移')
 
     // in words, about the shot pointed at
     await shots.nth(1).getByTestId('aiws-video-point').tap()
@@ -290,7 +461,7 @@ test.describe('on a phone', () => {
   test('an original that is gone is said at its shots, and only the same content brings it back', async ({ page, api }) => {
     const { ws, story, objects } = await told(api, async (ws) => { // as it comes in from the phone
       await openWorkspacePage(page, ALICE, ws.workspace_id, 'vs-home')
-      await page.getByTestId('aiws-video-files').setInputFiles({ name: '走路.webm', mimeType: 'video/webm', buffer: walk })
+      await chooseFromDevice(page, () => page.getByTestId('aiws-video-pick').tap(), { name: '走路.webm', mimeType: 'video/webm', buffer: walk })
       await expect(page.locator('[data-testid="aiws-video-pick-row"][data-state="here"]')).toHaveCount(1, { timeout: 30_000 })
       return (await api.rpc(ALICE, 'dir.list', { workspace_id: ws.workspace_id, entity_id: RAW })).members['走路.webm'].object_id
     })
@@ -311,12 +482,12 @@ test.describe('on a phone', () => {
     await expect(view.locator('[data-shot="reveal"]').getByTestId('aiws-video-lost')).toHaveCount(0)
     await expect(make).toBeDisabled()
     await page.screenshot({ path: test.info().outputPath('lost.png') })
-    await lost.first().getByTestId('aiws-video-again-file').setInputFiles({ name: '走路.webm', mimeType: 'video/webm', buffer: pyramid })
+    await chooseFromDevice(page, () => lost.first().getByTestId('aiws-video-choose-again').tap(), { name: '走路.webm', mimeType: 'video/webm', buffer: pyramid })
     await expect(lost.first()).toContainText('不是这份故事用的那个文件')
     expect(Object.keys(await members()).sort(), 'and it is not left among the footage').toEqual(['走路.webm', '金字塔.webm'])
     await expect(make).toBeDisabled()
     // the same file again, whatever it is called now
-    await lost.first().getByTestId('aiws-video-again-file').setInputFiles({ name: 'IMG_0007.webm', mimeType: 'video/webm', buffer: walk })
+    await chooseFromZone(page, () => lost.first().getByTestId('aiws-video-choose-again').tap(), { name: 'IMG_0007.webm', mimeType: 'video/webm', buffer: walk })
     await expect(lost).toHaveCount(0)
     await expect(make).toBeEnabled()
     const [name] = Object.entries(await members()).find(([, m]) => m.object_id === objects.a)!
@@ -340,7 +511,7 @@ test.describe('on a phone', () => {
     await openWorkspacePage(page, ALICE, ws.workspace_id, 'vs-home')
     const board = page.getByTestId('aiws-video-board')
     const files = Array.from({ length: 22 }, (_, i) => ({ name: `片段${i + 1}.webm`, mimeType: 'video/webm', buffer: Buffer.concat([walk, Buffer.from([i])]) }))
-    await board.getByTestId('aiws-video-files').setInputFiles(files)
+    await chooseFromDevice(page, () => board.getByTestId('aiws-video-pick').tap(), files)
     await expect(board.locator('[data-testid="aiws-video-pick-row"][data-state="here"]')).toHaveCount(22, { timeout: 60_000 })
     await board.getByTestId('aiws-video-topic-send').tap()
     await expect(board.getByTestId('aiws-video-job')).toHaveAttribute('data-state', 'sent', { timeout: 30_000 })
@@ -402,6 +573,21 @@ test.describe('on a phone', () => {
     await expect(view.getByTestId('aiws-video-error')).toContainText('刚刚被改过')
     expect(await rows(api, ws, JOBS)).toHaveLength(0)
   })
+})
+
+test('opening the media library on an earlier video board reuses the existing originals directory', async ({ page, api }) => {
+  const made = await api.rpc(ALICE, 'ws.create', { title: '旧项目' })
+  const ws: Ws = { workspace_id: made.workspace_id, epoch: made.epoch }
+  const libraryIds = new Set(libraryOps('zh-CN').map((op) => op.entity_id))
+  const file = await api.uploadAsset(ALICE, ws.workspace_id, walk)
+  await commit(api, ws, [...studioOps('zh-CN').filter((op) => !libraryIds.has(op.entity_id)), setFile(RAW, '首日.webm', file.object_id)])
+  for (let n = 0; n < 2; n++) {
+    await openWorkspacePage(page, ALICE, ws.workspace_id, 'vs-home')
+    await page.getByTestId('aiws-video-library').click()
+    await expect(page.getByTestId(`aiws-cell-frame-${LIBRARY_FILES}`).getByTestId('aiws-directory-member')).toHaveAttribute('data-name', '首日.webm')
+  }
+  expect((await api.outline(ALICE, ws.workspace_id)).filter((e) => e.entity_id === LIBRARY)).toHaveLength(1)
+  expect(await rows(api, ws, JOBS)).toHaveLength(0)
 })
 
 test('from an album: chosen videos wait on the board; a reader without rights sees films but starts nothing', async ({ page, browser, api }) => {
@@ -467,14 +653,16 @@ test('ways in: a new Workspace for a video, videos ticked in a phone album, and 
   const tile = (name: string) => small.getByTestId('aiws-mobile-album').locator(`[data-testid="aiws-directory-member"][data-name="${name}"]`)
   await expect(tile('a.webm')).toBeVisible({ timeout: 30_000 })
   await small.getByTestId('aiws-album-video').tap()
-  await expect(tile('c.jpg')).toBeDisabled()
+  await expect(tile('c.jpg')).toBeEnabled()
   await tile('b.webm').tap()
+  await tile('c.jpg').tap()
   await tile('a.webm').tap()
   await small.screenshot({ path: test.info().outputPath('album-choosing.png') })
   await small.getByTestId('aiws-album-make-video').tap()
   const picked = small.getByTestId('aiws-video-pick-row')
-  await expect(picked).toHaveCount(2, { timeout: 30_000 })
+  await expect(picked).toHaveCount(3, { timeout: 30_000 })
   await expect(picked.first()).toContainText('b.webm')
+  await expect(picked.nth(1)).toContainText('c.jpg')
   await context.close()
 
   // the draft follows the person to another device; a file chosen again is not added twice
@@ -484,7 +672,11 @@ test('ways in: a new Workspace for a video, videos ticked in a phone album, and 
   await page.getByTestId('aiws-directory-select').click()
   await page.getByTestId('aiws-directory-bulk-all').click()
   await page.getByTestId('aiws-directory-bulk-video').click()
-  await expect(page.getByTestId('aiws-video-pick-row')).toHaveCount(2, { timeout: 30_000 })
+  await expect(page.getByTestId('aiws-video-pick-row')).toHaveCount(3, { timeout: 30_000 })
+  await page.getByTestId('aiws-video-topic-send').click()
+  await expect.poll(async () => (await rows(api, ws, JOBS)).length).toBe(1)
+  const mixed = JSON.parse(String((await rows(api, ws, JOBS))[0].values.request)) as Request
+  expect(mixed.materials?.map((m) => m.photo)).toEqual([undefined, true, undefined])
 })
 
 /** A film of `seconds` seconds: what the cut of the story below comes to. */

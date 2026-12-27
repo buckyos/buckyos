@@ -10,8 +10,8 @@
 //! Pictures and speech are two runs (`media.shots`, `media.speech`): a Zone without speech recognition still sees.
 
 use super::audio::{parse_segment_list, segment_phrases, SEGMENT_MIME};
-use super::montage::{facts_of, graph_file, Facts};
-use super::video::{input_args, scale_filter};
+use super::montage::{facts_of, graph_file, photo_facts_of, Facts};
+use super::video::{input_args, photo_input_args, scale_filter};
 use super::{function, resource_limit, tool_output_error, tools, CUT_AUDIO, HEARD, PIECE, SAMPLE_FRAMES, STDOUT_LIMIT};
 use crate::native::{internal_error, invalid_params, param_str, param_u64, ExecutionLane, NativeContext, NativeFunction, NativeOutcome, ToolInput};
 use async_trait::async_trait;
@@ -78,7 +78,7 @@ pub fn sample_frames_function_object() -> FunctionObject {
             "additionalProperties": false,
             "properties": {
                 "content_id": {"type": "string"},
-                "mode": {"type": "string", "enum": ["survey", "windows"]},
+                "mode": {"type": "string", "enum": ["survey", "windows", "photo"]},
                 "interval_ms": {"type": "integer", "minimum": 100},
                 "windows": windows_schema(),
                 "max_frames": {"type": "integer", "minimum": 1},
@@ -101,7 +101,7 @@ pub fn sample_frames_result_schema() -> Value {
                 "required": ["index", "asked_ms", "time_ms", "reason", "image_obj_id", "width", "height"],
                 "properties": {
                     "index": {"type": "integer"}, "asked_ms": {"type": "integer"}, "time_ms": {"type": "integer"},
-                    "reason": {"type": "string", "enum": ["cover", "change", "sound", "window"]},
+                    "reason": {"type": "string", "enum": ["cover", "change", "sound", "window", "photo"]},
                     "image_obj_id": {"type": "string"}, "width": {"type": "integer"}, "height": {"type": "integer"}
                 }
             }},
@@ -283,8 +283,13 @@ async fn take(ctx: &NativeContext, input: &ToolInput, span: Window, targets: &[T
     let times: Vec<u64> = targets.iter().map(|t| t.at_ms - start).collect();
     let filter = format!("select='{}',{},signalstats,metadata=mode=print:key=lavfi.signalstats.YAVG:file=-", pick_expression(&times), scale_filter(edge));
     let mut args: Vec<String> = ["-v", "error", "-nostdin", "-y"].map(String::from).to_vec();
-    args.extend(["-ss".into(), format!("{:.3}", start as f64 / 1000.0), "-t".into(), format!("{:.3}", (span.to_ms - start) as f64 / 1000.0 + 0.2)]);
-    args.extend(input_args(input));
+    if targets.first().is_some_and(|t| t.reason == "photo") {
+        args.extend(photo_input_args(input));
+        args.extend(["-frames:v", "1", "-map_metadata", "-1"].map(String::from));
+    } else {
+        args.extend(["-ss".into(), format!("{:.3}", start as f64 / 1000.0), "-t".into(), format!("{:.3}", (span.to_ms - start) as f64 / 1000.0 + 0.2)]);
+        args.extend(input_args(input));
+    }
     args.extend(["-map", "0:v:0", "-an", "-sn", "-dn"].map(String::from));
     args.extend(graph_file(ctx, "filter:v", &format!("pick-{group}.txt"), &filter).await?);
     let pattern = ctx.temp_dir.join(format!("still-{group}-%05d.jpg"));
@@ -338,13 +343,20 @@ impl NativeFunction for SampleFrames {
     async fn invoke(&self, ctx: &NativeContext, params: &Value) -> Result<NativeOutcome, ThunkExecutionError> {
         ctx.require_tools(Self::TOOLS)?;
         let content_id = param_str(params, "content_id")?;
-        let survey = param_str(params, "mode")? == "survey";
+        let mode = param_str(params, "mode")?;
+        let photo = mode == "photo";
         let interval_ms = param_u64(params, "interval_ms")?;
         let max = (param_u64(params, "max_frames")? as usize).min(ctx.limits.max_frames as usize).max(1);
         let edge = u32::try_from(param_u64(params, "frame_max_edge")?).unwrap_or(u32::MAX);
         let max_duration_ms = param_u64(params, "max_duration_ms")?;
-        let input = ctx.open_tool_input(content_id, "input.video").await?;
-        let facts = facts_of(ctx, &input, false).await?;
+        let input = ctx.open_tool_input(content_id, if photo { "photo" } else { "input.video" }).await?;
+        let facts = if photo {
+            let mut facts = photo_facts_of(ctx, &input).await?;
+            facts.duration_ms = 3000;
+            facts
+        } else {
+            facts_of(ctx, &input, false).await?
+        };
         if !facts.video {
             return Err(ThunkExecutionError::new(super::UNSUPPORTED_MEDIA, "the file has no picture").with_details(json!({"media": media_facts(&facts)})));
         }
@@ -355,7 +367,9 @@ impl NativeFunction for SampleFrames {
             ));
         }
         let whole = Window { from_ms: 0, to_ms: facts.duration_ms };
-        let (groups, covered, gaps): (Vec<(Window, Vec<Target>)>, Vec<Window>, Vec<Window>) = if survey {
+        let (groups, covered, gaps): (Vec<(Window, Vec<Target>)>, Vec<Window>, Vec<Window>) = if photo {
+            (vec![(whole, vec![Target { at_ms: 0, reason: "photo" }])], vec![whole], Vec::new())
+        } else if mode == "survey" {
             let changes = standouts(&picture_changes(ctx, &input).await?, 1.5, 1000);
             // a video whose sound cannot be read is still looked at
             let sounds = if facts.audio { loudness(ctx, &input).await.map(|l| standouts(&l, 10.0, 2000)).unwrap_or_default() } else { Vec::new() };
@@ -391,7 +405,11 @@ impl NativeFunction for SampleFrames {
         if frames.is_empty() {
             return Err(ThunkExecutionError::new(error_codes::TOOL_FAILED, "no picture could be taken of the video").with_details(json!({"media": media_facts(&facts)})));
         }
-        Ok(NativeOutcome::new(json!({"frames": frames, "media": media_facts(&facts), "covered": covered, "gaps": gaps})).with_artifacts(refs))
+        let mut media = media_facts(&facts);
+        if photo {
+            media["photo"] = json!(true);
+        }
+        Ok(NativeOutcome::new(json!({"frames": frames, "media": media, "covered": covered, "gaps": gaps})).with_artifacts(refs))
     }
 }
 

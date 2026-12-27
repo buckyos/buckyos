@@ -1333,4 +1333,31 @@ async fn ffmpeg_a_montage_run_hands_over_the_film_and_nothing_else() {
     let graph = wait_status(&f, &again, ALICE, 60).await;
     assert_eq!(graph["node_sources"]["montage"], "cache");
     assert_eq!(graph["output"]["montage"]["film_obj_id"], film);
+
+    let mut bytes = Vec::new();
+    image::DynamicImage::new_rgb8(180, 320).write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
+    let (photo, _) = f.io.add_file("photo.png", &bytes).await;
+    let sample = json!({"workflow_id": "media.shots", "auto_start": true, "wait_ms": 0,
+        "input": {"obj_id": photo, "mode": "photo", "max_frames": 1}});
+    let run = ok(&f, "create_run", sample, ALICE).await;
+    let graph = wait_status(&f, run["run_id"].as_str().unwrap(), ALICE, 60).await;
+    assert_eq!(graph["status"], "completed", "{graph}");
+    let sample = &graph["output"]["frames"];
+    assert_eq!(sample["media"]["photo"], true, "{graph}");
+    assert_eq!(sample["frames"].as_array().unwrap().len(), 1);
+    assert_eq!(sample["frames"][0]["time_ms"], 0);
+    assert!(sample["frames"][0]["image_obj_id"].is_string());
+
+    let mut edit = edit_of(&[("video", &ids[0]), ("picture", &photo)]);
+    let shot = &mut edit["shots"][1];
+    shot["photo"] = json!(true);
+    shot["sound"]["mode"] = json!("mute");
+    shot["motion"] = json!("zoom_in");
+    shot["join"] = json!({"type": "wipe_left", "ms": 200});
+    shot["captions"] = json!([{"text": "第一张照片", "start_ms": 0, "end_ms": 800}]);
+    let mixed = json!({"workflow_id": "media.montage", "auto_start": true, "wait_ms": 0, "input": edit});
+    let run = ok(&f, "create_run", mixed, ALICE).await;
+    let graph = wait_status(&f, run["run_id"].as_str().unwrap(), ALICE, 60).await;
+    assert_eq!(graph["status"], "completed", "{graph}");
+    assert_eq!(graph["output"]["montage"]["frames"], 54);
 }

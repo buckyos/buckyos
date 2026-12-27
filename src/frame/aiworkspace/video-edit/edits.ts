@@ -3,14 +3,14 @@
  * what plays later follows from the time line, never from rewritten times. */
 
 import { canonical } from './digest.ts'
-import type { FileRef, Shot, Story, Track } from './model.ts'
+import { CUT, overlaps, type FileRef, type Shot, type Story, type Track } from './model.ts'
 import { lengthOf } from './timeline.ts'
 import { asList, change, insert, inOrder, orderOf, remove, shotValues, STORIES, type Op, type Row } from './studio.ts'
 
 const same = (a: unknown, b: unknown) => canonical(a ?? null) === canonical(b ?? null)
 
 /** The parts of a shot that decide the film; the others are what it is called and why it is there. */
-export const CUT_KEYS = ['kind', 'source', 'in_ms', 'out_ms', 'join', 'sound', 'fit', 'reveal', 'generate', 'made'] as const
+export const CUT_KEYS = ['kind', 'source', 'photo', 'in_ms', 'out_ms', 'join', 'motion', 'captions', 'sound', 'fit', 'reveal', 'generate', 'made'] as const
 const SHOT_KEYS = ['title', 'text', 'reason', 'sound_note', 'still', ...CUT_KEYS] as const
 const STORY_KEYS = ['title', 'summary', 'tracks', 'events', 'output', 'limits'] as const
 
@@ -138,7 +138,11 @@ export function numbersFor(ids: readonly string[], rows: readonly Row[]): Map<st
 
 /** The next version of a story with some shots changed by hand. */
 export function editShots(story: Story, patch: Record<string, Partial<Shot> | null>): Story {
-  return { ...story, shots: story.shots.flatMap((s) => (patch[s.id] === null ? [] : [{ ...s, ...patch[s.id] }])) }
+  return reordered(story, story.shots.flatMap((s) => (patch[s.id] === null ? [] : [{ ...s, ...patch[s.id] }])))
+}
+function reordered(story: Story, shots: Shot[]): Story {
+  if (shots[0] && shots[0].id !== story.shots[0]?.id && overlaps(shots[0].join.type)) shots[0] = { ...shots[0], join: CUT }
+  return { ...story, shots }
 }
 export function moveShot(story: Story, id: string, by: number): Story {
   const from = story.shots.findIndex((s) => s.id === id)
@@ -146,9 +150,7 @@ export function moveShot(story: Story, id: string, by: number): Story {
   if (from < 0 || to === from) return story
   const shots = [...story.shots]
   shots.splice(to, 0, ...shots.splice(from, 1))
-  // the first shot has nothing to dissolve from
-  if (shots[0].join.type === 'dissolve') shots[0] = { ...shots[0], join: { type: 'cut', ms: 0 } }
-  return { ...story, shots }
+  return reordered(story, shots)
 }
 
 /** Anchors that lost their shot, for the person to settle: nothing is tied to another shot by itself. */
@@ -161,8 +163,8 @@ export function looseEnds(story: Story): { tracks: Track[]; events: Story['event
 /** The stretches of originals `next` uses that `before` did not: what has to be looked at before it is promised. */
 export function newStretches(before: Story | null, next: Story): { file: FileRef; from_ms: number; to_ms: number; shot: string }[] {
   const had = new Map<string, [number, number][]>()
-  for (const s of before?.shots ?? []) if (s.source) had.set(s.source.object_id, [...(had.get(s.source.object_id) ?? []), [s.in_ms, s.out_ms]])
-  return next.shots.flatMap((s) => (s.source ? subtract([s.in_ms, s.out_ms], had.get(s.source.object_id) ?? []).map(([from_ms, to_ms]) => ({ file: s.source!, from_ms, to_ms, shot: s.id })) : []))
+  for (const s of before?.shots ?? []) if (s.source && !s.photo) had.set(s.source.object_id, [...(had.get(s.source.object_id) ?? []), [s.in_ms, s.out_ms]])
+  return next.shots.flatMap((s) => (s.source && !s.photo ? subtract([s.in_ms, s.out_ms], had.get(s.source.object_id) ?? []).map(([from_ms, to_ms]) => ({ file: s.source!, from_ms, to_ms, shot: s.id })) : []))
 }
 
 /** `[from, to)` less what `cover` covers. */

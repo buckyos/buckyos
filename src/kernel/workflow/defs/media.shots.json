@@ -2,7 +2,7 @@
   "schema_version": "0.2.0",
   "id": "media.shots",
   "name": "media.shots",
-  "description": "Take stills of a video for editing: over its whole length and where picture or sound change (`survey`), or closely over given stretches (`windows`). No model is called.",
+  "description": "Make one JPEG preview of a JPEG, PNG or WebP photo (`photo`), survey a video for changes (`survey`) or sample stretches of a video (`windows`). No model is called.",
   "trigger": {
     "type": "manual",
     "input_schema": {
@@ -19,7 +19,8 @@
           "type": "string",
           "enum": [
             "survey",
-            "windows"
+            "windows",
+            "photo"
           ],
           "default": "survey"
         },
@@ -87,7 +88,8 @@
           "type": "string",
           "enum": [
             "survey",
-            "windows"
+            "windows",
+            "photo"
           ],
           "default": "survey"
         },

@@ -76,9 +76,21 @@ pub(crate) const VIDEO_REVISION: &str = "impl-4";
 /// How ffmpeg and ffprobe open an input: only the demuxers and protocols the media
 /// functions need, so what a file says cannot make the tool reach anything else.
 pub(crate) fn input_args(input: &ToolInput) -> Vec<String> {
+    input_formats(input, MEDIA_FORMAT_WHITELIST)
+}
+
+pub(crate) const MAX_PHOTO_PIXELS: u64 = 8192 * 8192;
+
+pub(crate) fn photo_input_args(input: &ToolInput) -> Vec<String> {
+    let mut args = vec!["-max_pixels".into(), MAX_PHOTO_PIXELS.to_string()];
+    args.extend(input_formats(input, "jpeg_pipe,png_pipe,webp_pipe"));
+    args
+}
+
+fn input_formats(input: &ToolInput, formats: &str) -> Vec<String> {
     vec![
         "-format_whitelist".to_string(),
-        MEDIA_FORMAT_WHITELIST.to_string(),
+        formats.to_string(),
         "-protocol_whitelist".to_string(),
         input.protocols.to_string(),
         "-i".to_string(),

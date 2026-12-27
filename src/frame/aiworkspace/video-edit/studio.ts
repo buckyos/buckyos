@@ -14,9 +14,10 @@
  * number `order` says where it plays. Nobody's own sorting of rows, nor the tree, decides an order. */
 
 import {
-  CUT, DEFAULT_LIMITS, DEFAULT_OUTPUT, JOINS, SOUND_MODES,
-  type EventLink, type FileRef, type Limits, type Made, type Output, type Shot, type Story, type Track,
+  CUT, DEFAULT_LIMITS, DEFAULT_OUTPUT, JOINS, MOTIONS, SOUND_MODES,
+  type Caption, type EventLink, type FileRef, type Limits, type Made, type Output, type Shot, type Story, type Track,
 } from './model.ts'
+import { canonical } from './digest.ts'
 import type { Manifest } from './manifest.ts'
 import type { Timeline } from './timeline.ts'
 
@@ -38,6 +39,8 @@ export const JOBS = 'vs-jobs'
 export const FILM_LIST = 'vs-list'
 export const HOME = 'vs-home'
 export const BOARD = 'vs-board'
+export const LIBRARY = 'vs-library'
+export const LIBRARY_FILES = 'vs-library-files'
 export const DIRECTORIES = [RAW, STILLS, MADE, FILMS]
 
 /** The Desktop's own Blocks (`view.type`): the board, a story's shots, and a film with what belongs to it (M3). */
@@ -50,10 +53,12 @@ export const PAGES = 'vs-pages'
 export const MOMENTS = 'vs-moments'
 
 const ZH = {
+  library: '素材库',
   folder: '视频剪辑', raw: '原片', stills: '取帧', made: '配乐与生成片段', films: '成片', projects: '素材批次', materials: '素材', analysis: '素材分析', clips: '可用片段',
   stories: '故事', jobs: '制作请求', list: '成片记录', pages: '给别人看的页面', moments: '片中事件', home: '视频剪辑', shots: '分镜', overview: '故事',
 }
 const EN: typeof ZH = {
+  library: 'Media library',
   folder: 'Video editing', raw: 'Footage', stills: 'Stills', made: 'Music and generated clips', films: 'Films', projects: 'Batches', materials: 'Material', analysis: 'Analysis', clips: 'Clips',
   stories: 'Stories', jobs: 'Requests', list: 'Film records', pages: 'Pages for others', moments: 'Moments', home: 'Video editing', shots: 'Shots', overview: 'Story',
 }
@@ -111,6 +116,16 @@ export function canvasOps(id: string, title: string, order_key: string, config?:
   ]
 }
 
+export function libraryOps(locale: string): Op[] {
+  const title = namesOf(locale).library
+  return [
+    ...canvasOps(LIBRARY, title, 'v1'),
+    { op: 'entity.create', entity_id: LIBRARY_FILES, type_id: 'buckyos.cell', parent_id: LIBRARY, order_key: 'a', payload: {
+      title, view: { type: 'directory' }, source_ref: { entity_id: RAW }, config: { layout: 'grid' },
+    } },
+  ]
+}
+
 /** What makes a Workspace one to edit videos in. All of it in one Commit, once. */
 export function studioOps(locale: string): Op[] {
   const n = namesOf(locale)
@@ -125,6 +140,7 @@ export function studioOps(locale: string): Op[] {
       view: { type: BOARD_VIEW }, title: n.home, source_ref: { entity_id: STORIES },
       bindings: Object.fromEntries([['projects', PROJECTS], ['materials', MATERIALS], ['analysis', ANALYSIS], ['clips', CLIPS], ['jobs', JOBS], ['films', FILM_LIST], ['raw', RAW], ['stills', STILLS], ['made', MADE], ['film_files', FILMS]].map(([k, id]) => [k, { entity_id: id }])),
     } },
+    ...libraryOps(locale),
   ]
 }
 
@@ -135,7 +151,7 @@ export const insert = (source_id: string, records: { record_id: string; values: 
 
 /** Values of a row that change, each guarded by the version it was read at. */
 export function change(source_id: string, row: Row, values: Record<string, unknown>): Op[] {
-  const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
+  const same = (a: unknown, b: unknown) => canonical(a ?? null) === canonical(b ?? null)
   const set: unknown[] = []
   const unset: unknown[] = []
   for (const [field_id, value] of Object.entries(values)) {
@@ -162,23 +178,38 @@ export const orderOf = (row: Row): number => (Number.isFinite(num(row.values.ord
 /** The one order shots play in: their number, then their id. */
 export const inOrder = (rows: readonly Row[]): Row[] => [...rows].sort((a, b) => orderOf(a) - orderOf(b) || (a.record_id < b.record_id ? -1 : 1))
 
+function captionsOf(value: unknown): Caption[] {
+  if (value === undefined) return []
+  return (Array.isArray(value) ? value : [null]).map((item) => {
+    const c = isObject(item) ? item : {}
+    return { text: str(c.text), start_ms: num(c.start_ms), end_ms: num(c.end_ms) }
+  })
+}
+
 export function shotOf(row: Row): Shot {
   const v = row.values
-  const join = isObject(v.join) && JOINS.includes(v.join.type as never) ? { type: v.join.type as Shot['join']['type'], ms: num(v.join.ms) } : CUT
+  const visual = isObject(v.join) ? v.join : {}
+  const join = JOINS.includes(visual.type as never) ? { type: visual.type as Shot['join']['type'], ms: num(visual.ms) } : CUT
+  const captions = captionsOf(visual.captions)
   const sound = isObject(v.sound) && SOUND_MODES.includes(v.sound.mode as never) ? { mode: v.sound.mode as Shot['sound']['mode'], ...(Number.isFinite(num(v.sound.gain_db)) ? { gain_db: num(v.sound.gain_db) } : {}) } : { mode: 'keep' as const }
   const still = isObject(v.still) ? { file: fileOf(v.still.file), at_ms: num(v.still.at_ms) } : undefined
   return {
     id: row.record_id, title: str(v.title), kind: v.kind === 'generated' ? 'generated' : 'footage', source: fileOf(v.source), in_ms: num(v.in_ms), out_ms: num(v.out_ms),
     text: str(v.text), reason: str(v.reason), join, sound, ...(str(v.sound_note) ? { sound_note: str(v.sound_note) } : {}),
+    ...(isObject(v.source) && v.source.photo === true ? { photo: true } : {}),
+    ...(MOTIONS.includes(visual.motion as never) ? { motion: visual.motion as Shot['motion'] } : {}),
+    ...(captions.length ? { captions } : {}),
     ...(still?.file ? { still: { file: still.file, at_ms: still.at_ms } } : {}), ...(v.fit === 'cover' ? { fit: 'cover' as const } : {}), ...(v.reveal === true ? { reveal: true } : {}),
     ...(isObject(v.generate) ? { generate: v.generate as unknown as Shot['generate'] } : {}), ...(isObject(v.made) ? { made: v.made as unknown as Made } : {}),
   }
 }
 
 export function shotValues(shot: Shot, order?: number): Record<string, unknown> {
+  const source = shot.photo ? { ...shot.source, photo: true } : shot.source
+  const join = { ...shot.join, ...(shot.motion ? { motion: shot.motion } : {}), ...(shot.captions?.length ? { captions: shot.captions } : {}) }
   return {
-    title: shot.title || shot.id, ...(order === undefined ? {} : { order }), kind: shot.kind, source: shot.source ?? null, in_ms: shot.in_ms, out_ms: shot.out_ms, text: shot.text, reason: shot.reason,
-    join: shot.join, sound: shot.sound, sound_note: shot.sound_note ?? null, still: shot.still ?? null, fit: shot.fit === 'cover' ? 'cover' : null, reveal: shot.reveal ? true : null,
+    title: shot.title || shot.id, ...(order === undefined ? {} : { order }), kind: shot.kind, source: source ?? null, in_ms: shot.in_ms, out_ms: shot.out_ms, text: shot.text, reason: shot.reason,
+    join, sound: shot.sound, sound_note: shot.sound_note ?? null, still: shot.still ?? null, fit: shot.fit === 'cover' ? 'cover' : null, reveal: shot.reveal ? true : null,
     generate: shot.generate ?? null, made: shot.made ?? null,
   }
 }
@@ -229,7 +260,7 @@ export interface Request {
   /** What they said aloud instead, still to be written down. */
   voice?: FileRef
   /** The batch as it was then, in its order: a later change of the batch does not change this request. */
-  materials?: { title: string; role: Role; file: FileRef }[]
+  materials?: { title: string; role: Role; file: FileRef; photo?: true }[]
   /** Stories it starts from (a change, another telling, a blend): which revision was on the screen, which shots. */
   from?: { story: string; revision: string; shots?: string[] }[]
   /** The story to change; absent: a new one. */

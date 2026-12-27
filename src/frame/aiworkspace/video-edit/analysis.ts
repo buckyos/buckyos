@@ -90,6 +90,10 @@ export function parts(frames: readonly Frame[], size = FRAMES_PER_ASK): Frame[][
 export type Content = { text: string } | { image: string }
 
 export function question(frames: readonly Frame[], lines: readonly Line[], language: string, level: Level, speech: string): Content[] {
+  if (frames.length === 1 && frames[0].reason === 'photo') return [
+    { text: `Language of your texts: ${language}. This is one still photograph. Return a single clip. Describe the visible subject, its position, the composition and details near the edges to keep in frame. Do not infer motion, a sequence of events or sound.` },
+    { text: `Still ${frames[0].index} at 0:00:` }, { image: frames[0].image_obj_id },
+  ]
   const [from, to] = [frames[0]?.time_ms ?? 0, frames.at(-1)?.time_ms ?? 0]
   const heard = lines.filter((l) => l.end_ms > from && l.start_ms <= to)
   const said = heard.length
@@ -119,7 +123,7 @@ export function readAnswer(text: string, frames: readonly Frame[], end_ms: numbe
     const out_ms = next === undefined ? end_ms : Math.floor((frames[last].time_ms + next) / 2)
     const in_ms = first === 0 ? frames[0].time_ms : Math.max(0, frames[first].time_ms)
     if (out_ms <= in_ms) { dropped++; continue }
-    const certainty = c.certainty === 'seen' && last === first ? 'inferred' : c.certainty === 'seen' || c.certainty === 'inferred' ? c.certainty : 'unsure'
+    const certainty = c.certainty === 'seen' && last === first && frames[first].reason !== 'photo' ? 'inferred' : c.certainty === 'seen' || c.certainty === 'inferred' ? c.certainty : 'unsure'
     clips.push({ in_ms, out_ms, text: c.text.trim(), certainty, key: frames[inside] })
   }
   return { clips: clips.sort((a, b) => a.in_ms - b.in_ms || a.out_ms - b.out_ms), dropped }
