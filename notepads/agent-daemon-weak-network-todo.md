@@ -88,7 +88,7 @@ owner 2026-12-26 裁决。
 - [x] `KillMode=mixed` 改为 `KillMode=process`。实测 `mixed` 在停止或升级 daemon 时会把用户的 tmux 一起杀掉，`process` 会保留。daemon 退出时仍会自己取消它管的命令。
 - [x] 安装结束时检查 linger，没开就提示 `loginctl enable-linger`，否则用户退出登录后 daemon 会停。只提示，不代为执行。
 - [x] 首次安装启动失败时停掉服务，不留一个不断重启的服务。
-- [ ] 三份脚本现在内容相同，要一起改（12-26：rootfs 已改；`buckyos-pack-installer` 工作区已改、未提交；`src/publish` 是它的子模块，等它提交后更新指针）：`src/publish/agent_daemon/`、`src/rootfs/bin/buckyos-agent-daemon/`、同级仓库 `buckyos-pack-installer/agent_daemon/`。
+- [x] 三份脚本现在内容相同，要一起改（`src/publish` 是 `buckyos-pack-installer` 的子模块，指向 516341a）：`src/publish/agent_daemon/`、`src/rootfs/bin/buckyos-agent-daemon/`、同级仓库 `buckyos-pack-installer/agent_daemon/`。
 - [x] `test/agent_daemon/service_e2e.ts:52` 断言 `Restart` 为 `no`，要改。`:74` 的“到期后不重启”必须继续通过，升级失败能回滚也要继续通过。
 
 **验收**
