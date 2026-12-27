@@ -258,6 +258,7 @@ impl Client {
             path: path.to_string_lossy().to_string(),
             mode: ExecutorWriteMode::Replace,
             expected_hash: expected,
+            expected_size: None,
             content_length: content.len() as u64,
             content_hash: executor_content_hash(content),
         });
