@@ -8,9 +8,10 @@
 ## URL-issued devices
 
 - Settings → Cluster Manager → Nodes/Devices issues a secret URL. Admin CP sessions manage devices, authorized Agent App sessions execute. Use `buckyos executor --help` and online discovery to select executor_id, profile_id and store_id; `buckyos executor` also takes the current generation, `executor_call` looks it up itself. A URL alone does not prove presence. Keep URL secrets private. Retain the original store/op locator for query, cancellation or uncertain input; never substitute a Node DID, silently adopt a new store or replay an uncertain action.
-- **Hand over and leave.** Hand an ordinary build or test straight to `executor_call`: the device runs it to the end whatever the network does and keeps the exit code and output for 7 days. `cmd` takes up to 8 independent commands (`["make -C a", "make -C b"]`), started together in no order; chain ordered steps in one command (`a && b`). A device keeps the `limits` it was added with: `max_concurrency` is 8 now, 2 on devices added earlier, and adding the device again raises it. Keep the returned `operation_call_id` and query it in this turn or a later one. A lost connection is not a failed command. `not_delivered` did not run and can be sent again; delivery `unknown` is queried first.
+- **From a session** use `agent-session run --runtime exec-<executor_id> --cwd <dir in its roots> --timeout <secs> -- '<command>'`; sessions have no `executor_call`. It returns the exit code and the last 16 KB of each stream when the command ends. A lost connection does not stop the command and `run` connects again by itself: give an ordinary build or test to it as it is, without detaching or polling. The timeout is 120 s unless you give one, 1800 s at most, and stops the command (exit 124); for a longer job use tmux below. Start independent commands as separate `shell` calls. `is not online`, or exit 125 at once with `executor is offline`, means nothing ran: run it again a little later. `agent-session runtime list` shows a device by its id; `buckyos executor online` gives the name that goes with it.
+- **With the `executor_call` tool** (`xllm` with `groupname: executor`), hand over and leave. Hand an ordinary build or test straight to it: the device runs it to the end whatever the network does and keeps the exit code and output for 7 days. `cmd` takes up to 8 independent commands (`["make -C a", "make -C b"]`), started together in no order; chain ordered steps in one command (`a && b`). A device keeps the `limits` it was added with: `max_concurrency` is 8 now, 2 on devices added earlier, and adding the device again raises it. Keep the returned `operation_call_id` and query it in this turn or a later one. A lost connection is not a failed command. `not_delivered` did not run and can be sent again; delivery `unknown` is queried first.
 - Every command is its own shell: `cd` and `export` do not carry over. Of longer output the first 1 MB and the last 7 MB of each stream are kept. For all of it redirect to a file (`make > ~/build1.log 2>&1`) and fetch that with `agent-session copy --from <runtime_id>:<absolute path> --to session:build1.log` (the device must be in `agent-session runtime list`); a copy the network stopped goes on when the same command runs again.
-- Use tmux only when the job takes over 1 hour, must survive a daemon restart, or someone wants to attach. These run on the device, sent as `cmd`; pick a new name per job:
+- Use tmux only when the job takes over 1 hour (30 minutes with `agent-session run`), must survive a daemon restart, or someone wants to attach. These run on the device, as the command of either; pick a new name per job:
 
 ```text
 # start
@@ -18,7 +19,7 @@ rm -f ~/build1.exit
 tmux new-session -d -s build1 \
   'make -j8 > ~/build1.log 2>&1; echo $? > ~/build1.exit; tmux wait-for -S build1'
 
-# wait: the exit file first; one wait is also limited to 1 hour, so wait again after a timeout
+# wait: the exit file first; one wait has the same limit, so wait again after a timeout
 [ -f ~/build1.exit ] || tmux wait-for build1
 cat ~/build1.exit; tail -n 50 ~/build1.log
 ```

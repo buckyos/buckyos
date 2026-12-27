@@ -44,23 +44,24 @@ pub struct ExecutorDirectory {
     generations: Mutex<HashMap<String, u64>>,
 }
 
+/// The process's BuckyOS runtime. The `agent-session` command has none until
+/// something needs the Zone.
+async fn zone_runtime() -> Result<&'static buckyos_api::BuckyOSRuntime, String> {
+    crate::xllm::ensure_buckyos_runtime().await.map_err(|e| format!("BuckyOS runtime unavailable: {e}"))?;
+    buckyos_api::get_buckyos_api_runtime().map_err(|e| e.to_string())
+}
+
 impl ExecutorDirectory {
     pub fn from_buckyos_runtime() -> Arc<Self> {
         Arc::new(Self {
-            token: Arc::new(|| {
-                Box::pin(async {
-                    let runtime =
-                        buckyos_api::get_buckyos_api_runtime().map_err(|e| e.to_string())?;
-                    Ok(runtime.get_session_token().await)
-                })
-            }),
+            token: Arc::new(|| Box::pin(async { Ok(zone_runtime().await?.get_session_token().await) })),
             generations: Mutex::new(HashMap::new()),
         })
     }
 
     async fn endpoint(&self) -> Result<String, String> {
-        buckyos_api::get_buckyos_api_runtime()
-            .map_err(|e| e.to_string())?
+        zone_runtime()
+            .await?
             .get_zone_service_url("control-panel", false)
             .await
             .map_err(|e| e.to_string())

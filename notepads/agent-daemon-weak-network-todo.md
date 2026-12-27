@@ -296,9 +296,21 @@ cat ~/build1.exit; tail -n 50 ~/build1.log
 
 e2e、`executor_call` 和延迟测速是在合入 `bcf5ff4ff` 之前的代码上跑的；那次合并没有动 daemon 和执行器的实现。两个 e2e 脚本比产品旧，补了“对 Agent 打开设备”这一步。
 
+部署到本机 Zone 之后让 Jarvis 实跑（2026-12-26）：设备 buildbox 是一个 debian 13 systemd 容器，装部署出来的 daemon；alpha 约 3 分钟、应成功，beta 约 4 分钟、第 58 个文件缺头文件；编译开始 15 秒后断网 90 秒。跑出三个问题，已修：
+
+- `agent-session run`、`copy`、`runtime check` 从来连不上按 URL 接入的设备，报 `BuckyOSRuntime is not initialized`：命令行进程没有初始化 BuckyOS runtime，会话进程才有。原有问题，`ExecutorDirectory` 改成用到时再初始化。
+- 手册第一条叫 Agent 用 `executor_call`，但 Jarvis 的 behavior 没有开工具组 `executor`，会话里没有这个工具。手册补了会话里的写法：`agent-session run --timeout`，断网不中断、自己重连，默认限时 120 秒、最多 1800 秒。
+- Jarvis 建工作会话时不会去翻 `buckyos_admin`，所以创建工作会话的规则（`work_request_rule.inc`）里也写了一句。
+
+修之前的手册，Jarvis 自己套了一层 `setsid nohup` 加轮询；修之后两条 `make` 直接交给 `agent-session run --timeout 1200`，断网期间没投出去的 beta 被认出“没有执行”，隔一会儿再投，设备上两个项目各执行一次，报告的退出码 0 和 2、报错原文都对。
+
+另外两个没有处理：
+
+- `agent-session runtime list` 只显示 `exec-<executor_id>`，不显示设备名，Agent 要靠 `buckyos executor online` 对名字。
+- 开发 Zone 的 Agent 容器里 `test.buckyos.io` 解析到 `::1`，`buckyos executor exec` 直连这个域名，报 `Unable to connect executor route`；公网域名的 Zone 没有测。
+
 没有做的：
 
 - Windows、macOS 没有实测第 1、3 项，只有共用代码的 Linux 用例。
 - 没有在装好的 node_daemon 上停 scheduler 60 秒；这条规则由 `node_executor` 的用例覆盖。
-- 没有部署到本机 Zone，也没有让真实的 Jarvis 按新手册跑一次。
 - daemon 安装包没有发布，已接入的机器要各自升级；之前添加的设备并发仍是 2，要重新添加。

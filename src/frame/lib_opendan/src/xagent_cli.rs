@@ -141,7 +141,8 @@ xagent — drive an Agent Session for one Turn (or keep driving it)
         one command on another runtime of this agent (only from a session whose working runtime is the private one);
         `workspace` runs in the session's workspace directory, a runtime id needs --cwd inside its granted roots;
         several words are a command and its arguments (-- sh -c 'a; b'), one word is a line for that shell (-- 'a | b');
-        the target's own PATH and shell; output and exit code come back as they are (exit 124: timed out)
+        the target's own PATH and shell; the exit code and the last 16 KB of each stream come back when it ends, also after
+        a lost connection, which does not stop it; --timeout is 120 s unless given, 1800 at most (exit 124: stopped by it)
   task state|cancel <task_id>   (a task of the run this command runs in, e.g. a shell command that continued as a task;
         its end comes back to the session as input on its own — nothing waits for it; exit 0 running/finished, 1 failed, 2 unknown)
   runtime list [--available] [--json] | get <id> | check <id> | workspace ...

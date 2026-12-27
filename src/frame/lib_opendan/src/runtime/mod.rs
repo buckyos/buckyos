@@ -61,7 +61,7 @@ impl ExecutorResolver for BuckyosExecutorResolver {
         let directory = ExecutorDirectory::from_buckyos_runtime();
         let online = directory.list().await.map_err(OpenDanError::Bind)?;
         let target = online.iter().find(|t| t.executor_id == executor_id).ok_or_else(|| {
-            OpenDanError::Bind(format!("executor `{executor_id}` is not online (see `executor_list`)"))
+            OpenDanError::Bind(format!("executor `{executor_id}` is not online"))
         })?;
         let profile = if profile_id.is_empty() {
             match target.profiles.as_slice() {
