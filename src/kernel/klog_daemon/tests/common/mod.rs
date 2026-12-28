@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod fault_proxy;
+
 #[path = "../../test_support/security.rs"]
 pub mod security;
 pub use security::SignedTestRequest;
@@ -478,7 +480,7 @@ pub async fn spawn_node(
         auto_bootstrap,
         join_targets,
         target_role,
-        None,
+        (None, None),
     )
     .await
 }
@@ -499,7 +501,27 @@ pub async fn spawn_node_with_raft_timing(
         auto_bootstrap,
         join_targets,
         target_role,
-        Some(raft_timing),
+        (Some(raft_timing), None),
+    )
+    .await
+}
+
+pub async fn spawn_node_with_raft_proxy(
+    node_id: u64,
+    port: u16,
+    cluster: &str,
+    bootstrap: bool,
+    targets: &[String],
+    proxy_port: u16,
+) -> Result<TestNode, String> {
+    spawn_node_with_optional_raft_timing(
+        node_id,
+        port,
+        cluster,
+        bootstrap,
+        targets,
+        "voter",
+        (None, Some(proxy_port)),
     )
     .await
 }
@@ -511,8 +533,9 @@ async fn spawn_node_with_optional_raft_timing(
     auto_bootstrap: bool,
     join_targets: &[String],
     target_role: &str,
-    raft_timing: Option<TestRaftTiming>,
+    options: (Option<TestRaftTiming>, Option<u16>),
 ) -> Result<TestNode, String> {
+    let (raft_timing, advertised_raft_port) = options;
     let data_dir = unique_tmp_path(&format!("node{}_data", node_id));
     let config_path = unique_tmp_path(&format!("node{}_config.toml", node_id));
     std::fs::create_dir_all(&data_dir)
@@ -545,6 +568,15 @@ async fn spawn_node_with_optional_raft_timing(
         target_role,
         raft_timing,
     )?;
+
+    if let Some(advertised) = advertised_raft_port {
+        let content = std::fs::read_to_string(&config_path).map_err(|e| e.to_string())?;
+        let content = content.replace(
+            &format!("advertise_port = {port}\n"),
+            &format!("advertise_port = {advertised}\n"),
+        );
+        std::fs::write(&config_path, content).map_err(|e| e.to_string())?;
+    }
 
     let mut child = spawn_daemon_child(&config_path).await?;
     register_admin_port(port, admin_port);
@@ -1249,7 +1281,7 @@ async fn spawn_three_voter_cluster_with_optional_raft_timing(
             true,
             &[],
             "voter",
-            raft_timing,
+            (raft_timing, None),
         )
         .await?,
     );
@@ -1263,7 +1295,7 @@ async fn spawn_three_voter_cluster_with_optional_raft_timing(
             false,
             &join_seed,
             "voter",
-            raft_timing,
+            (raft_timing, None),
         )
         .await?,
     );
@@ -1277,7 +1309,7 @@ async fn spawn_three_voter_cluster_with_optional_raft_timing(
             false,
             &join_seed,
             "learner",
-            raft_timing,
+            (raft_timing, None),
         )
         .await?,
     );

@@ -1,3 +1,4 @@
+mod admin;
 mod cluster;
 mod config;
 mod constants;
@@ -22,6 +23,24 @@ use std::sync::Arc;
 
 #[tokio::main]
 async fn main() {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "admin") {
+        match admin::run(args.into_iter().skip(1).collect()).await {
+            Ok(value) => println!("{}", serde_json::to_string_pretty(&value).unwrap()),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    if !args.is_empty() {
+        eprintln!(
+            "Daemon configuration uses KLOG_CONFIG_FILE or environment variables.\n{}",
+            admin::USAGE
+        );
+        std::process::exit(1);
+    }
     init_logging();
 
     let (cfg, source) = match KLogRuntimeConfig::load() {

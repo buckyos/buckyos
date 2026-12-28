@@ -37,10 +37,12 @@ daemon 的 `[security]` 是必填配置，包含 `local_did`、`private_key_file
 
 Rust 业务客户端使用 `KLogSigner::from_pem(did, pem, cluster_id, bootstrap_node_id)`，再通过 `KLogClient::with_signer(signer, recipient_node_id)` 配置；request_node_id 是业务请求 ID 的命名字段，不能用作认证身份。管理客户端使用 `auth::send_request(builder, Some(&signer), Some(node_id))`。GET cluster-state 发现节点时可传 `None`，其他请求必须指定接收 node_id。客户端禁用重定向，代理不得改写已签名的 method、path/query 或 body。
 
-`cluster-state.membership_version` 是当前 membership 的 Raft log index；`change-membership` 的 expected_membership 缺失返回 428，不匹配返回 409；应重新获取状态、评估目标再重试，不能盲目覆盖。`promote-learner?node_id=N` 是增量操作，原有 voter 保留。节点主体只能 add/promote 自己；删除和完整替换需 admin。add-learner 仅接受信任表已登记的节点 ID。端点更换需要显式成员维护流程，不能在原 ID 上覆盖。
+`cluster-state.membership_version` 是当前 membership 的 Raft log index；`change-membership` 的 expected_membership 缺失返回 428，不匹配返回 409；应重新获取状态、评估目标再重试，不能盲目覆盖。`promote-learner?node_id=N` 是增量操作，原有 voter 保留。节点主体只能 add/promote 自己；删除和完整替换需 admin。add-learner 仅接受信任表已登记的节点 ID。端点更换使用新 ID 的 learner 追平后替换，不能在原 ID 上覆盖。管理 CLI 的计划、版本检查、替换和中断续接见 [恢复运维](recovery.md)。remove-learner / promote-learner 增加可选 expected_membership，CLI 必须携带，旧 API 调用保持可读。
 
 默认 bootstrap 配置只约束可信部署中的唯一初始化者，不提供全盘丢失后的集群世代判断。集成 system-config/etcd 时须由其分配不可复用的 cluster.id、bootstrap 节点与身份；klog 自身不承担 system-config 冷启动。
 
 节点连接拒绝返回 OpenRaft Unreachable，触发默认 500 ms 退避，避免断连时的立即重试循环。
 
 运行健康、Raft Fatal 退出、readiness 与认证缓存配额见 [运行健康与控制面隔离](runtime-health.md)。
+
+恢复的自动化边界、管理员操作、旧备份回滚风险和 TCP 分区回归见 [恢复运维与故障验证](recovery.md)。

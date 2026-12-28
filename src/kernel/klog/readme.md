@@ -71,3 +71,5 @@ Leader 按轮间休息、批数和时间预算连续提交有界 Maintain 命令
 admin 的 `GET /klog/admin/capacity` 返回本节点清理进度、有界过期积压采样、磁盘和维护运行统计。此诊断无需多数派；运行统计重启归零，复制水位和删除计数保留。
 
 逻辑删除不保证立刻释放磁盘：RocksDB compaction、快照和 Raft log 也占空间。低磁盘准入不是磁盘预留，不停止副本复制，仍需为复制、compaction 和快照留足余量。
+
+恢复诊断、管理员成员操作、自动恢复与灾备边界见 [恢复运维与故障验证](../../../design/klog/recovery.md)。

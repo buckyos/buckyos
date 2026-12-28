@@ -218,7 +218,7 @@ did = "<application-device-did>"
 roles = ["read", "write"]
 ```
 
-数据目录内 identity.json（schema 1）固定逻辑集群、node_id、bootstrap_node_id 和设备 DID。不得复制目录给另一节点，也不得删除身份文件重建集群；缺失、损坏和身份不匹配会拒绝启动。正常重启恢复已有 membership，已移除的节点不会自动重新加入。全盘恢复、密钥轮换和节点换址需要后续系统运维流程。
+数据目录内 identity.json（schema 1）固定逻辑集群、node_id、bootstrap_node_id 和设备 DID。不得复制目录给另一节点，也不得删除身份文件重建集群；缺失、损坏和身份不匹配会拒绝启动。正常重启恢复已有 membership，已移除的节点不会自动重新加入。节点换址可在有 quorum 时通过新 ID 的 learner 替换；全盘灾备和密钥轮换仍需后续系统运维流程。
 
 完整替换 voter 集合时，先读 cluster-state.membership_version，再提供 expected_membership；缺失返回 428、过期返回 409。新增 voter 优先用 promote-learner，leader 要求 learner 已追上。remove-learner 不能删除 voter。
 
@@ -254,3 +254,9 @@ admin 可查询 `GET /klog/admin/capacity` 获取本节点的安全目标、清�
 checkpoint/backup 的构建和恢复工作区使用 `data_dir/state_store.rocks/.snapshot-work/stage-<UUID>/payload`，不再占用独立的系统临时盘。成功/错误时清理本次 stage；重启在数据库独占锁之后清理合法遗留 stage，保留未知名字。daemon 在节点身份锁下、监听服务前清理 `snapshots/snapshot.temp` 和未发布的 save/install 文件。已发布快照保留并继续按应用位置校验；旧版 `/tmp` 残留不自动扫描删除。
 
 状态存储和 Raft RocksDB 操作通过有界 blocking 任务执行。请求超时/取消不表示已开始的 IO 被撤销，锁和额度一直持有到完成；快照安装结束前后续 apply 等待。关闭 listener/Raft 后再限时五秒排空存储，未完成时非零退出并在下次启动恢复。容量检查是复制前的余量检查，不是磁盘预留；仍需给 WAL、compaction 和快照峰值留空间。详细边界及回归见 [快照与 IO 设计](../../../design/klog/snapshot-io.md)。
+
+## 恢复运维
+
+普通用户无需介入选主、日志重传与快照追赶；进程重启由外部 supervisor 负责，klog 尚未接入系统托管。成员替换、晋升意图确认和灾备的数据取舍由管理员或明确授权的控制面负责，不自动清库或 bootstrap。
+
+新增 admin 专用 `/klog/admin/recovery` 返回成员版本、joint quorum、复制进度及分级恢复建议；诊断返回 200 不表示业务可用。`klog_daemon admin --config operator.toml status` 查询状态，`promote`、`replace`、`remove-learner` 默认只输出计划，执行需要 `--apply --expected-membership V`。使用单独的管理员配置和私钥；请求超时先回读实际状态，不自动重发成员写入。配置例子、完整流程和备份约束见 [恢复运维与故障验证](../../../design/klog/recovery.md)。

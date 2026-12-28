@@ -12,6 +12,7 @@ pub mod error;
 pub mod health;
 pub mod logs;
 pub mod network;
+pub mod recovery;
 pub mod rpc;
 pub(crate) mod service;
 pub mod state_machine;

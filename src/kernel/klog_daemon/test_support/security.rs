@@ -134,3 +134,39 @@ impl SignedTestRequest for reqwest::RequestBuilder {
         client.execute(request).await
     }
 }
+
+#[allow(dead_code)]
+pub fn write_admin_config(
+    path: &Path,
+    endpoint: &str,
+    node: u64,
+    cluster: &str,
+    key_id: usize,
+) -> Result<(), String> {
+    let key = key(key_id);
+    let key_file = path.with_extension("pem");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    use std::io::Write;
+    options
+        .open(&key_file)
+        .and_then(|mut f| f.write_all(key.pem.as_bytes()))
+        .map_err(|e| e.to_string())?;
+    let local_did = key.did;
+    let private_key_file = key_file.to_str().unwrap();
+    let config = toml::toml! {
+        endpoint = endpoint
+        node_id = node
+        cluster_id = cluster
+        bootstrap_node_id = 1
+        local_did = local_did
+        private_key_file = private_key_file
+    };
+    std::fs::write(path, toml::to_string(&config).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())
+}

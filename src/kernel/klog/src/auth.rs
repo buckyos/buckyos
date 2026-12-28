@@ -687,8 +687,28 @@ pub async fn authenticate(
     {
         return rejection(StatusCode::SERVICE_UNAVAILABLE, &reason);
     }
+    let audit = (layer.access == KLogAccess::Admin
+        && parts.method == Method::POST
+        && [
+            "/klog/admin/add-learner",
+            "/klog/admin/promote-learner",
+            "/klog/admin/change-membership",
+            "/klog/admin/remove-learner",
+        ]
+        .contains(&parts.uri.path()))
+    .then(|| (principal.did.clone(), claims.jti.clone(), parts.uri.clone()));
+    if let Some((actor, request_id, uri)) = &audit {
+        info!("klog membership request: actor={actor:?}, request_id={request_id:?}, uri={uri:?}");
+    }
     parts.extensions.insert(principal);
-    next.run(Request::from_parts(parts, Body::from(body))).await
+    let response = next.run(Request::from_parts(parts, Body::from(body))).await;
+    if let Some((actor, request_id, uri)) = audit {
+        info!(
+            "klog membership response: actor={actor:?}, request_id={request_id:?}, uri={uri:?}, status={}",
+            response.status()
+        );
+    }
+    response
 }
 
 #[cfg(test)]

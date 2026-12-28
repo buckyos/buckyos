@@ -70,6 +70,7 @@ struct ChangeMembershipQuery {
 #[derive(Debug, Deserialize)]
 struct RemoveLearnerQuery {
     node_id: KNodeId,
+    expected_membership: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -274,6 +275,10 @@ impl KNetworkServer {
             .route_layer(auth_layer(KLogAccess::Raft, CONTROL_RPC_BODY_LIMIT_BYTES))
             .route_layer(raft_control_rpc_middleware);
         let admin_routes = Router::new()
+            .route(
+                crate::recovery::RECOVERY_PATH,
+                get(Self::handle_recovery_request),
+            )
             .route(crate::health::HEALTH_PATH, get(Self::handle_health_request))
             .route(crate::health::READY_PATH, get(Self::handle_ready_request))
             .route(
@@ -1070,6 +1075,15 @@ impl KNetworkServer {
             Ok(value) => value,
             Err(response) => return response,
         };
+        if let Some(expected) = query.expected_membership {
+            let current = metrics.membership_config.log_id().map(|id| id.index);
+            if current != Some(expected) {
+                return Self::error_response(
+                    StatusCode::CONFLICT,
+                    format!("Stale membership version: expected={expected}, current={current:?}"),
+                );
+            }
+        }
         if metrics
             .membership_config
             .membership()
@@ -1128,6 +1142,15 @@ impl KNetworkServer {
             Ok(value) => value,
             Err(response) => return response,
         };
+        if let Some(expected) = query.expected_membership {
+            let current = metrics.membership_config.log_id().map(|id| id.index);
+            if current != Some(expected) {
+                return Self::error_response(
+                    StatusCode::CONFLICT,
+                    format!("Stale membership version: expected={expected}, current={current:?}"),
+                );
+            }
+        }
         if let Err(response) = Self::check_promotion_ready(&metrics, query.node_id) {
             return response;
         }
@@ -1217,6 +1240,69 @@ impl KNetworkServer {
             ));
         }
         Ok(())
+    }
+
+    async fn handle_recovery_request(
+        State(state): State<KNetworkServerState>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    ) -> Response {
+        if let Some(response) =
+            Self::reject_non_loopback_admin_access(state.admin_local_only, peer, "recovery")
+        {
+            return response;
+        }
+        let before = state.raft.metrics().borrow().clone();
+        let probe = if before.current_leader == Some(before.id)
+            && before.state == openraft::ServerState::Leader
+        {
+            tokio::time::timeout(Duration::from_millis(800), state.raft.ensure_linearizable())
+                .await
+                .map_err(|_| "quorum_probe_timeout".to_string())
+                .and_then(|result| result.map_err(|error| format!("quorum_unavailable: {error}")))
+        } else {
+            Err("probe_current_leader".into())
+        };
+        let metrics = state.raft.metrics().borrow().clone();
+        let health = state.health.report();
+        let unchanged = metrics.current_term == before.current_term
+            && metrics.current_leader == before.current_leader
+            && metrics.membership_config.log_id() == before.membership_config.log_id()
+            && health.current_term == metrics.current_term
+            && health.current_leader == metrics.current_leader
+            && health.membership_log_id == *metrics.membership_config.log_id();
+        let quorum_error = if !unchanged {
+            Some("cluster_changed_during_probe".into())
+        } else {
+            probe.err()
+        };
+        let membership = metrics.membership_config.membership();
+        let voter_groups = membership.get_joint_config().clone();
+        let mut report = crate::recovery::KLogRecoveryReport {
+            cluster_id: state.cluster_id.clone(),
+            bootstrap_node_id: state.bootstrap_node_id,
+            membership_version: metrics.membership_config.log_id().map(|id| id.index),
+            required_quorums: voter_groups
+                .iter()
+                .map(|group| group.len() / 2 + 1)
+                .collect(),
+            membership_stable: unchanged
+                && voter_groups.len() == 1
+                && metrics.membership_config.log_id().is_some()
+                && *metrics.membership_config.log_id() <= metrics.last_applied,
+            voter_groups,
+            learners: membership.learner_ids().collect(),
+            nodes: metrics
+                .membership_config
+                .nodes()
+                .map(|(id, node)| (*id, node.clone()))
+                .collect(),
+            leader_quorum_confirmed: quorum_error.is_none() && health.local_ready,
+            quorum_error,
+            health,
+            actions: Vec::new(),
+        };
+        report.diagnose();
+        (StatusCode::OK, Json(report)).into_response()
     }
 
     async fn handle_health_request(
