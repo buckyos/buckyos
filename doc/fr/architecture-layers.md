@@ -20,7 +20,7 @@ flowchart TB
 
 | Couche | Question à laquelle elle répond | Code source | Forme à l’exécution |
 | --- | --- | --- | --- |
-| Couche protocolaire | Comment les identités, les noms, les connexions et le contenu sont exprimés et vérifiés entre Zones | Trois dépôts voisins : buckyos-base (DID, résolution de noms, kRPC), cyfs-gateway (rtcp, BNS, passerelle), cyfs-ndn (CYFS, NamedStore) | Liée sous forme de bibliothèques dans le noyau et la passerelle ; des services comme SN et BNS tournent hors de la Zone |
+| Couche protocolaire | Comment les identités, les noms, les connexions et le contenu sont exprimés et vérifiés entre Zones | Quatre dépôts voisins : buckyos-base (DID, résolution de noms, kRPC), BNS, cyfs-gateway (rtcp, passerelle), cyfs-ndn (CYFS, NamedStore) | Liée sous forme de bibliothèques dans le noyau et la passerelle ; des services comme SN et BNS tournent hors de la Zone |
 | Noyau | Comment une Zone démarre, conserve son état, ordonnance et authentifie | `src/kernel/` ; la passerelle est dans le dépôt cyfs-gateway | node-daemon et cyfs-gateway sur chaque nœud ; system-config, l’ordonnanceur, verify-hub, etc. sur l’OOD |
 | Services de cadre | Des capacités générales partagées par de nombreuses applications et de nombreux utilisateurs | `src/frame/` | Processus hôtes démarrés par node-daemon, un exemplaire par Zone |
 | Couche applicative | Ce que l’utilisateur a installé | `src/apps/` (paquets intégrés) ; les applications tierces sont dans leurs propres dépôts | Conteneurs, processus hôtes, fichiers statiques servis par la passerelle, ou paquets d’extension installés dans un service |
@@ -36,14 +36,14 @@ Il existe aujourd’hui deux exceptions, toutes deux des modules utilitaires du 
 
 ## Couche protocolaire
 
-La couche protocolaire est l’ensemble des conventions qui doivent valoir aussi entre Zones, et entre une Zone et le monde extérieur. Elle n’appartient à aucune Zone ; des services comme SN et BNS, ainsi que les autres Zones, fonctionnent tous selon ces protocoles. L’implémentation se trouve dans trois dépôts voisins, que BuckyOS utilise comme bibliothèques.
+La couche protocolaire est l’ensemble des conventions qui doivent valoir aussi entre Zones, et entre une Zone et le monde extérieur. Elle n’appartient à aucune Zone ; des services comme SN et BNS, ainsi que les autres Zones, fonctionnent tous selon ces protocoles. L’implémentation se trouve dans quatre dépôts voisins, que BuckyOS utilise comme bibliothèques.
 
 ### Les protocoles de l’Internet libre
 
 L’« Internet libre » signifie que les personnes ordinaires peuvent posséder leur identité, leurs services et leurs données sans dépendre d’une plateforme. Il faut pour cela trois choses :
 
 - DID : identifiant décentralisé. Les propriétaires, les appareils, les Zones, les Agents et les applications ont tous un DID, le plus souvent de la forme `did:web:…` ou `did:bns:…`. La résolution d’un DID donne un document DID, qui contient des clés publiques et les informations nécessaires à l’amorçage. Dans le code, la plupart des `UserConfig` et `DeviceConfig` sont des documents DID. Implémenté dans `src/name-lib/` et `src/name-client/` du dépôt buckyos-base.
-- BNS : le système de noms décentralisé de BuckyOS. Les noms et les clés publiques sont enregistrés dans un contrat sur chaîne, et les DID de la forme `did:bns:` sont résolus par son intermédiaire. Implémenté dans les composants `bns-*` du dépôt cyfs-gateway.
+- BNS : le système de noms décentralisé de BuckyOS. Les noms et les clés publiques sont enregistrés dans un contrat sur chaîne, et les DID de la forme `did:bns:` sont résolus par son intermédiaire. Implémenté dans les composants `bns-*` du dépôt BNS.
 - rtcp : un protocole de tunnel authentifié par les DID des appareils. Les deux extrémités établissent une connexion chiffrée avec leur propre DID et leur clé privée, et peuvent traverser les NAT grâce à un relais. Les services peuvent donc parler du simple HTTP et laisser au tunnel la vérification d’identité et le chiffrement. Implémenté dans `src/components/cyfs-gateway-lib/src/rtcp/` du dépôt cyfs-gateway.
 
 Voir [Couche protocolaire : l’Internet libre](protocol-open-internet.md) et [rtcp : TLS fondé sur les DID](rtcp.md).
@@ -225,7 +225,8 @@ Les journaux sont une infrastructure du système distribué, pas seulement un ou
 - `src/frame/control_panel/src/pre_install_reconciler.rs` : applications préinstallées
 - `src/frame/` : services de cadre
 - `src/apps/` : paquets d’applications intégrés
-- Dépôt cyfs-gateway : `src/apps/cyfs_gateway/` (le programme de passerelle), `src/components/cyfs-gateway-lib/src/rtcp/` (rtcp), `src/components/bns-*` (BNS), `src/components/cyfs-sn/` (SN)
+- Dépôt cyfs-gateway : `src/apps/cyfs_gateway/` (le programme de passerelle), `src/components/cyfs-gateway-lib/src/rtcp/` (rtcp), `src/components/cyfs-sn/` (SN)
+- Dépôt BNS : `src/apps/bns/`, `src/components/bns-*/`
 - Dépôt buckyos-base : `src/name-lib/`, `src/name-client/` (DID et résolution de noms), `src/kRPC/` (kRPC), `src/rbac/` (vérification des autorisations), `src/buckyos-kit/src/log_util.rs` (répertoire des journaux, rotation et niveau par défaut)
 - Dépôt cyfs-ndn : `src/ndn-lib/`, `src/named_store/`, `src/cyfs/` (CYFS et NamedStore)
 

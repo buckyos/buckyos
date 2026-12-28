@@ -19,7 +19,7 @@ flowchart TB
 
 | 层 | 回答的问题 | 源码 | 运行形态 |
 | --- | --- | --- | --- |
-| 协议层 | 身份、名字、连接和内容在 Zone 之间怎样表达和验证 | 三个同级仓库：buckyos-base（DID、名字解析、kRPC）、cyfs-gateway（rtcp、BNS、网关）、cyfs-ndn（CYFS、NamedStore） | 以库的形式链接进内核和网关；SN、BNS 等服务运行在 Zone 之外 |
+| 协议层 | 身份、名字、连接和内容在 Zone 之间怎样表达和验证 | 四个同级仓库：buckyos-base（DID、名字解析、kRPC）、BNS、cyfs-gateway（rtcp、网关）、cyfs-ndn（CYFS、NamedStore） | 以库的形式链接进内核和网关；SN、BNS 等服务运行在 Zone 之外 |
 | 内核 | Zone 怎样启动、保存状态、调度和认证 | `src/kernel/`，网关在 cyfs-gateway 仓库 | 每个节点上的 node-daemon 和 cyfs-gateway；OOD 上的 system-config、调度器、verify-hub 等 |
 | 框架服务 | 多个应用和用户共用的通用能力 | `src/frame/` | 由 node-daemon 拉起的宿主机进程，每个 Zone 一份 |
 | 应用层 | 用户装了什么 | `src/apps/`（内置包）；第三方应用在各自的仓库 | 容器、宿主机进程、网关托管的静态文件，或装进某个服务的扩展包 |
@@ -35,14 +35,14 @@ flowchart TB
 
 ## 协议层
 
-协议层是 Zone 之间、Zone 与外部世界之间也要成立的约定。它不属于某一个 Zone，SN、BNS 等服务和其他 Zone 都按这些协议工作。实现放在三个同级仓库里，BuckyOS 以库的形式使用它们。
+协议层是 Zone 之间、Zone 与外部世界之间也要成立的约定。它不属于某一个 Zone，SN、BNS 等服务和其他 Zone 都按这些协议工作。实现放在四个同级仓库里，BuckyOS 以库的形式使用它们。
 
 ### 自由互联网的协议
 
 “自由互联网”指普通人不依赖平台也能拥有自己的身份、服务和数据。这需要三样东西：
 
 - DID：去中心化身份标识。所有者、设备、Zone、Agent 和应用都有 DID，常见的形式是 `did:web:…` 和 `did:bns:…`。DID 解析得到 DID 文档，里面有公钥和启动所需的信息。代码里的 `UserConfig`、`DeviceConfig` 多数就是 DID 文档。实现在 buckyos-base 仓库的 `src/name-lib/` 和 `src/name-client/`。
-- BNS：BuckyOS 的去中心名字系统，名字和公钥记录在链上合约里，`did:bns:` 形式的 DID 通过它解析。实现在 cyfs-gateway 仓库的 `bns-*` 组件。
+- BNS：BuckyOS 的去中心名字系统，名字和公钥记录在链上合约里，`did:bns:` 形式的 DID 通过它解析。实现在 BNS 仓库的 `bns-*` 组件。
 - rtcp：基于设备 DID 认证的隧道协议。两端用各自的 DID 和私钥建立加密连接，可以经由中继穿过 NAT。服务之间因此可以只说普通 HTTP，身份校验和加密交给隧道。实现在 cyfs-gateway 仓库的 `src/components/cyfs-gateway-lib/src/rtcp/`。
 
 详见 [协议层：自由互联网](protocol-open-internet.md) 和 [rtcp：基于 DID 的 TLS](rtcp.md)。
@@ -229,7 +229,8 @@ control-panel 提供的 `buckyos log` 命令可以列出有日志的服务（`se
 - `src/frame/control_panel/src/pre_install_reconciler.rs`：预装应用
 - `src/frame/`：框架服务
 - `src/apps/`：内置应用包
-- cyfs-gateway 仓库：`src/apps/cyfs_gateway/`（网关程序）、`src/components/cyfs-gateway-lib/src/rtcp/`（rtcp）、`src/components/bns-*`（BNS）、`src/components/cyfs-sn/`（SN）
+- cyfs-gateway 仓库：`src/apps/cyfs_gateway/`（网关程序）、`src/components/cyfs-gateway-lib/src/rtcp/`（rtcp）、`src/components/cyfs-sn/`（SN）
+- BNS 仓库：`src/apps/bns/`, `src/components/bns-*/`
 - buckyos-base 仓库：`src/name-lib/`、`src/name-client/`（DID 与名字解析）、`src/kRPC/`（kRPC）、`src/rbac/`（权限检查）、`src/buckyos-kit/src/log_util.rs`（日志目录、轮转与默认级别）
 - cyfs-ndn 仓库：`src/ndn-lib/`、`src/named_store/`、`src/cyfs/`（CYFS 与 NamedStore）
 

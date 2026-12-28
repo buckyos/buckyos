@@ -7,6 +7,12 @@ This directory holds the VM-based distributed test environments driven by `bucky
 - `templates/<vm_template>.yaml`: Multipass cloud-init templates.
 - `aicc.json`, `msg_center.json`: service configuration samples, not devtest groups.
 
+For groups that run `web3-gateway`, check out the `main` branches of
+[`cyfs-gateway`](https://github.com/buckyos/cyfs-gateway) and
+[`BNS`](https://github.com/buckyos/BNS) alongside `buckyos`. If BNS is elsewhere,
+set `BNS_ROOT` to its absolute checkout path. A full build stages the contract
+sources from the BNS commit and builds `bns_dv` in the BNS workspace.
+
 Groups:
 
 - `sntest`: the most commonly used environment, 2 VMs: SN (`web3-gateway` from the sibling `cyfs-gateway` repo) + `alice-ood1` (OOD behind a simulated NAT, reached through the SN relay).

@@ -20,7 +20,7 @@ flowchart TB
 
 | Layer | Question it answers | Source code | Run-time form |
 | --- | --- | --- | --- |
-| Protocol layer | How identities, names, connections and content are expressed and verified between Zones | Three sibling repositories: buckyos-base (DID, name resolution, kRPC), cyfs-gateway (rtcp, BNS, gateway), cyfs-ndn (CYFS, NamedStore) | Linked as libraries into the kernel and the gateway; services such as SN and BNS run outside the Zone |
+| Protocol layer | How identities, names, connections and content are expressed and verified between Zones | Four sibling repositories: buckyos-base (DID, name resolution, kRPC), BNS, cyfs-gateway (rtcp, gateway), cyfs-ndn (CYFS, NamedStore) | Linked as libraries into the kernel and the gateway; services such as SN and BNS run outside the Zone |
 | Kernel | How a Zone starts, stores state, schedules and authenticates | `src/kernel/`; the gateway is in the cyfs-gateway repository | node-daemon and cyfs-gateway on each node; system-config, the scheduler, verify-hub and others on the OOD |
 | Frame services | General capabilities shared by many apps and users | `src/frame/` | Host processes started by node-daemon, one per Zone |
 | App layer | What the user has installed | `src/apps/` (built-in packages); third-party apps live in their own repositories | Containers, host processes, static files served by the gateway, or extension packages installed into a service |
@@ -36,14 +36,14 @@ There are currently two exceptions, both utility modules in the kernel directory
 
 ## Protocol layer
 
-The protocol layer is the set of conventions that must also hold between Zones, and between a Zone and the outside world. It does not belong to any one Zone; services such as SN and BNS, and other Zones, all work according to these protocols. The implementation lives in three sibling repositories, which BuckyOS uses as libraries.
+The protocol layer is the set of conventions that must also hold between Zones, and between a Zone and the outside world. It does not belong to any one Zone; services such as SN and BNS, and other Zones, all work according to these protocols. The implementation lives in four sibling repositories, which BuckyOS uses as libraries.
 
 ### Protocols of the Free Internet
 
 "Free Internet" means that ordinary people can own their identities, services and data without depending on a platform. That takes three things:
 
 - DID: decentralized identifier. Owners, devices, Zones, Agents and apps all have DIDs, commonly of the form `did:web:…` or `did:bns:…`. Resolving a DID gives a DID Document, which contains public keys and the information needed for boot. Most `UserConfig` and `DeviceConfig` in the code are DID Documents. Implemented in `src/name-lib/` and `src/name-client/` in the buckyos-base repository.
-- BNS: the decentralized name system of BuckyOS. Names and public keys are recorded in an on-chain contract, and DIDs of the form `did:bns:` are resolved through it. Implemented in the `bns-*` components of the cyfs-gateway repository.
+- BNS: the decentralized name system of BuckyOS. Names and public keys are recorded in an on-chain contract, and DIDs of the form `did:bns:` are resolved through it. Implemented in the `bns-*` components of the BNS repository.
 - rtcp: a tunnel protocol authenticated by device DIDs. The two ends set up an encrypted connection with their own DIDs and private keys, and can cross NAT through a relay. Services can therefore speak plain HTTP and leave identity checks and encryption to the tunnel. Implemented in `src/components/cyfs-gateway-lib/src/rtcp/` in the cyfs-gateway repository.
 
 See [Protocol layer: the Free Internet](protocol-open-internet.md) and [rtcp: TLS based on DIDs](rtcp.md).
@@ -225,7 +225,8 @@ Logs are infrastructure of a distributed system, not just a tool for development
 - `src/frame/control_panel/src/pre_install_reconciler.rs`: preinstalled apps
 - `src/frame/`: frame services
 - `src/apps/`: built-in app packages
-- cyfs-gateway repository: `src/apps/cyfs_gateway/` (the gateway program), `src/components/cyfs-gateway-lib/src/rtcp/` (rtcp), `src/components/bns-*` (BNS), `src/components/cyfs-sn/` (SN)
+- cyfs-gateway repository: `src/apps/cyfs_gateway/` (the gateway program), `src/components/cyfs-gateway-lib/src/rtcp/` (rtcp), `src/components/cyfs-sn/` (SN)
+- BNS repository: `src/apps/bns/`, `src/components/bns-*/`
 - buckyos-base repository: `src/name-lib/`, `src/name-client/` (DID and name resolution), `src/kRPC/` (kRPC), `src/rbac/` (permission checks), `src/buckyos-kit/src/log_util.rs` (log directory, rotation and default level)
 - cyfs-ndn repository: `src/ndn-lib/`, `src/named_store/`, `src/cyfs/` (CYFS and NamedStore)
 

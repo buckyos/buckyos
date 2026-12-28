@@ -33,7 +33,7 @@ flowchart LR
 | Couche | Question à laquelle elle répond | Implémentation principale |
 | --- | --- | --- |
 | DID et documents DID | Qui est ce sujet, quelle est sa clé publique, qui a signé le document | `name-lib` (types de DID et de documents) et `name-client` (résolution et vérification) du dépôt buckyos-base |
-| BNS | À qui appartient un nom, et quelle est la version actuelle de chaque type de document rattaché au nom | Le contrat BNS et les composants `bns-*` du dépôt cyfs-gateway ; le proxy BNS du SN |
+| BNS | À qui appartient un nom, et quelle est la version actuelle de chaque type de document rattaché au nom | Le contrat BNS et les composants `bns-*` du dépôt BNS ; le proxy BNS du SN |
 | rtcp | Le pair connecté détient-il la clé privée d’un appareil donné | L’implémentation de rtcp dans le dépôt cyfs-gateway |
 
 ## DID : l’identité
@@ -186,7 +186,7 @@ flowchart LR
     SRV -- "/1.0/identifiers/" --> NC["name-client<br/>BnsProvider"]
 ```
 
-- Le contrat (`src/apps/bns/` du dépôt cyfs-gateway) est une implémentation Solidity sur EVM, et la seule source de vérité de BNS. Les écritures sont toutes des transactions EVM signées ; le contrat décide des autorisations d’après le signataire de la transaction, et ne se fie pas à l’identité que l’appelant déclare.
+- Le contrat (`src/apps/bns/` du dépôt BNS) est une implémentation Solidity sur EVM, et la seule source de vérité de BNS. Les écritures sont toutes des transactions EVM signées ; le contrat décide des autorisations d’après le signataire de la transaction, et ne se fie pas à l’identité que l’appelant déclare.
 - `bns-indexer` écoute les événements du contrat et les organise en une projection de lecture dans SQLite. La projection peut être entièrement reconstruite à partir des données de la chaîne et ne constitue pas un état faisant autorité.
 - `bns-server` est la projection de lecture plus le relais des transactions : l’interface kRPC `/kapi/bns` fournit des requêtes en lecture seule sur l’état des noms, les authority keys, les documents, les événements, etc., ainsi que des interfaces pour préparer les transactions, relayer les transactions signées (`tx.submit_raw`) et consulter l’état des transactions. Il ne détient aucune clé privée et n’interprète pas le contenu des transactions. Il fournit aussi l’interface de résolution HTTP `/1.0/identifiers/`, et ne répond avec autorité que pour `did:bns`.
 - `bns-client` est le client Rust ; `BnsProvider` de `name-client` lit BNS par l’interface de résolution HTTP.
@@ -281,8 +281,8 @@ La voie navigateur fonctionne dès qu’il y a un DNS et un certificat, pour que
 - `src/frame/aicc/src/provider/builtin/zone_aicc.rs` : appels entre Zones quand AICC utilise l’AICC d’une autre Zone comme fournisseur
 - `src/frame/agent-did-object-lib/` : la bibliothèque d’appel des DID Object et d’abonnement à leurs événements
 - `src/kernel/scheduler/src/zone_route_builder.rs` : routes rtcp entre les nœuds d’une Zone
-- `src/apps/bns/` du dépôt cyfs-gateway : le contrat BNS
-- `src/components/bns-client/`, `bns-evm/`, `bns-indexer/`, `bns-server/` du dépôt cyfs-gateway : le client BNS (y compris la politique de controller du SN), les transactions EVM, l’indexation des événements et la projection de lecture, les services de résolution kRPC et HTTP
+- `src/apps/bns/` du dépôt BNS : le contrat BNS
+- `src/components/bns-client/`, `bns-evm/`, `bns-indexer/`, `bns-server/` du dépôt BNS : le client BNS (y compris la politique de controller du SN), les transactions EVM, l’indexation des événements et la projection de lecture, les services de résolution kRPC et HTTP
 - `src/components/cyfs-sn/` du dépôt cyfs-gateway : le SN (comptes, proxy BNS, résolution DNS, informations de présence des appareils, attribution des relais)
 - `src/components/cyfs-gateway-lib/src/rtcp/` du dépôt cyfs-gateway : rtcp
 - `cli/modules/provision.ts` du dépôt buckyos-websdk : ouverture locale sans SN ni BNS
