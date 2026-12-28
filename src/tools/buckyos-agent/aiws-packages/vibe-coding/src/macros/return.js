@@ -18,9 +18,9 @@ async function run(aiws) {
   let sent = await find()
   if (!sent) {
     await gh.write('body', body.trim() + '\n\n审查的提交 ' + review.提交 + '\n\n' + mark + '\n')
-    await must(gh, kind === 'request' ? 'request' : 'comment', at, '发送审查意见')
-    sent = await find()
-    if (!sent) throw Error('意见已发送，但没有读回，请再次运行以核对。')
+    const made = await gh.exec(kind === 'request' ? 'request' : 'comment', at)
+    if (!refused(made)) sent = await settle(find)
+    if (!sent) throw Error(made.exit_code === 0 ? '意见已发送，但没有读回，请再次运行以核对。' : '发送审查意见失败。' + why(made))
   }
   aiws.result.rows('reviews', 'reviews', [{ _id: review._id, 已发送: sent.html_url }], { fields: ['已发送'] })
   record(aiws, { subject: item.编号 + ' · ' + item.标题, need: item._id, result: kind === 'request' ? '已要求修改' : '已发送意见', device: gh.info.name, report: sent.html_url + '\n\n' + body })

@@ -142,6 +142,11 @@ Deno.test("Issues arrive once per repository and number, and keep what people wr
     await b.run("sync");
     assert.equal(b.tables.inbox.length, 2);
     assert.equal(b.find("sync", { 仓库: "app" }).上次结果, "新增 0 · 更新 0");
+    await b.github((s: Row) => s.repos[APP].issues.push(issue(4, "晚几秒才列出", "2026-01-02T23:59:55Z")));
+    await b.run("sync");
+    assert.equal(b.tables.inbox.pop()!.标题, "晚几秒才列出");
+    assert.equal(b.find("sync", { 仓库: "app" }).已同步到, "2026-01-03T00:00:00Z");
+    await b.github((s: Row) => s.repos[APP].issues.pop());
 
     await b.github((s: Row) => {
       Object.assign(s.repos[APP].issues[0], { title: "日志导出", state: "closed", updated: "2026-01-05T00:00:00Z" });
@@ -258,15 +263,23 @@ Deno.test("One requirement goes through two repositories to one Issue and two pu
     await assert.rejects(b.run("pr", { delivery: "d0" }), /没有通过/);
     assert.ok(!github(b).some((action) => writes.includes(action)));
 
-    await b.github((s: Row) => s.faults = [{ when: "before", match: "pr create -R " + SDK, times: 1, text: "HTTP 403: Resource not accessible by personal access token" }]);
+    await b.github((s: Row) =>
+      Object.assign(s, {
+        lag: 3,
+        faults: [
+          { when: "after", match: "issue create -R " + APP, times: 1, text: "error connecting to api.github.com" },
+          { when: "before", match: "pr create -R " + SDK, times: 1, text: "HTTP 403: Resource not accessible by personal access token" },
+        ],
+      })
+    );
     await b.run("pr", { delivery: "d1" });
+    assert.equal(github(b).filter((action) => action === "issue_create").length, 1);
     assert.deepEqual([b.tables.deliveries[1].交付状态, item.阶段], ["部分完成", "部分完成"]);
     assert.match(b.tables.deliveries[1].问题, /权限不足/);
     assert.deepEqual(b.tables.pulls.map((p) => [p.仓库, p.状态]), [["app", "已打开"], ["sdk", "失败"]]);
     await b.github((s: Row) => s.faults = [{ when: "after", match: "pr create -R " + SDK, times: 1, text: "error connecting to api.github.com" }]);
     await b.run("pr", { delivery: "d1" });
-    assert.equal(b.tables.deliveries[1].交付状态, "部分完成");
-    await b.run("pr", { delivery: "d1" });
+    assert.equal(b.tables.deliveries[1].交付状态, "已交付");
     await b.run("pr", { delivery: "d1" });
     assert.deepEqual([b.tables.deliveries[1].交付状态, b.tables.deliveries[1].问题, item.阶段], ["已交付", "", "已交付"]);
     const state = await b.github();

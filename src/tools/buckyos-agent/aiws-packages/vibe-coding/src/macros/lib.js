@@ -6,6 +6,16 @@ async function must(runtime, action, params, what) {
 
 const ok = async (runtime, action, params) => (await runtime.exec(action, params)).exit_code === 0
 
+const refused = (r) => r.exit_code !== 0 && /HTTP 4\d\d|GraphQL:|gh auth login/i.test(r.stderr)
+
+async function settle(read, waits = 5) {
+  for (let n = 0; ; n++) {
+    const found = await read()
+    if (found || n === waits) return found
+    await new Promise((done) => setTimeout(done, 1000 * 2 ** n))
+  }
+}
+
 function why(r) {
   const text = r.stderr + '\n' + r.stdout
   if (r.exit_code === 127 || /command not found|not recognized as/i.test(text)) return '设备上没有这个程序。'

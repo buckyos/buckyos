@@ -1,0 +1,642 @@
+const TITLE = "批准开发计划"
+
+const DECLARATION = {
+  "inputs": {
+    "repos": [
+      "仓库",
+      "GitHub URL",
+      "目标分支",
+      "主 Issue",
+      "样例"
+    ],
+    "policy": [
+      "工作区",
+      "自动同步 Issue",
+      "草稿 PR",
+      "GitHub 账号",
+      "提交署名",
+      "提交邮箱",
+      "版本"
+    ],
+    "items": [
+      "标题",
+      "编号",
+      "类型",
+      "阶段",
+      "仓库",
+      "来源",
+      "文档",
+      "PR 号",
+      "仓库 ID",
+      "标识",
+      "关闭",
+      "样例"
+    ],
+    "plan": [
+      "任务",
+      "状态",
+      "顺序",
+      "需求",
+      "仓库",
+      "分支",
+      "开发环境",
+      "命令提示词",
+      "验证方法",
+      "基线",
+      "提交",
+      "执行状态",
+      "设备",
+      "未提交",
+      "待决问题"
+    ],
+    "log": [
+      "运行"
+    ]
+  },
+  "targets": {
+    "github": {
+      "title": "OOD1（GitHub）",
+      "os": [
+        "linux"
+      ],
+      "actions": {
+        "login": {
+          "title": "检查 gh 登录",
+          "argv": [
+            "gh",
+            "auth",
+            "status",
+            "--hostname",
+            "github.com"
+          ],
+          "env": {
+            "GIT_TERMINAL_PROMPT": "0",
+            "GH_PROMPT_DISABLED": "1",
+            "GH_NO_UPDATE_NOTIFIER": "1",
+            "NO_COLOR": "1"
+          },
+          "max_calls": 1,
+          "quiet": true
+        },
+        "init": {
+          "title": "准备本地仓库",
+          "argv": [
+            "git",
+            "init",
+            "--bare",
+            "--quiet",
+            "repos/{slug}.git"
+          ],
+          "params": {
+            "slug": "id"
+          },
+          "max_calls": 20
+        },
+        "fetch_base": {
+          "title": "拉取目标分支",
+          "argv": [
+            "git",
+            "-c",
+            "credential.helper=",
+            "-c",
+            "credential.https://github.com.helper=!gh auth git-credential",
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "https://github.com/{repo}.git",
+            "+refs/heads/{branch}:refs/aiws/base/{branch}"
+          ],
+          "params": {
+            "slug": "id",
+            "repo": "github_repo",
+            "branch": "git_ref"
+          },
+          "cwd": "repos/{slug}.git",
+          "env": {
+            "GIT_TERMINAL_PROMPT": "0",
+            "GH_PROMPT_DISABLED": "1",
+            "GH_NO_UPDATE_NOTIFIER": "1",
+            "NO_COLOR": "1"
+          },
+          "timeout_secs": 1800,
+          "max_calls": 50
+        },
+        "base_sha": {
+          "title": "读取目标分支提交",
+          "argv": [
+            "git",
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "refs/aiws/base/{branch}"
+          ],
+          "params": {
+            "slug": "id",
+            "branch": "git_ref"
+          },
+          "cwd": "repos/{slug}.git",
+          "max_calls": 100
+        },
+        "head_sha": {
+          "title": "读取开发分支提交",
+          "argv": [
+            "git",
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "refs/heads/{branch}"
+          ],
+          "params": {
+            "slug": "id",
+            "branch": "git_ref"
+          },
+          "cwd": "repos/{slug}.git",
+          "max_calls": 100
+        },
+        "remote_head": {
+          "title": "查看远程分支",
+          "argv": [
+            "git",
+            "-c",
+            "credential.helper=",
+            "-c",
+            "credential.https://github.com.helper=!gh auth git-credential",
+            "ls-remote",
+            "--heads",
+            "https://github.com/{repo}.git",
+            "refs/heads/{branch}"
+          ],
+          "params": {
+            "slug": "id",
+            "repo": "github_repo",
+            "branch": "git_ref"
+          },
+          "cwd": "repos/{slug}.git",
+          "env": {
+            "GIT_TERMINAL_PROMPT": "0",
+            "GH_PROMPT_DISABLED": "1",
+            "GH_NO_UPDATE_NOTIFIER": "1",
+            "NO_COLOR": "1"
+          },
+          "timeout_secs": 1800,
+          "max_calls": 50
+        },
+        "open_branch": {
+          "title": "建立开发分支",
+          "argv": [
+            "git",
+            "update-ref",
+            "refs/heads/{branch}",
+            "{sha}"
+          ],
+          "params": {
+            "slug": "id",
+            "branch": "git_ref",
+            "sha": "git_commit"
+          },
+          "cwd": "repos/{slug}.git",
+          "max_calls": 100
+        },
+        "ancestor": {
+          "title": "核对提交的先后关系",
+          "argv": [
+            "git",
+            "merge-base",
+            "--is-ancestor",
+            "{old}",
+            "{sha}"
+          ],
+          "params": {
+            "slug": "id",
+            "old": "git_commit",
+            "sha": "git_commit"
+          },
+          "cwd": "repos/{slug}.git",
+          "max_calls": 100
+        }
+      }
+    }
+  },
+  "params": {
+    "need": {
+      "type": "record",
+      "input": "items",
+      "title": "需求",
+      "show": [
+        "编号",
+        "标题",
+        "阶段"
+      ]
+    }
+  },
+  "confirm": true,
+  "exclusive": "need"
+}
+
+export default async function main(aiws) {
+  aiws.declare(DECLARATION)
+  await run(aiws)
+}
+
+async function run(aiws) {
+  const config = configuration(aiws.input('repos').rows(), aiws.input('policy').rows(), true)
+  const item = theItem(aiws, aiws.request.params.need, '需求')
+  const all = aiws.input('plan').rows()
+  const items = readPlan(config, planOf(all, item._id), all)
+  const gh = aiws.runtime('github')
+  if (!(await ok(gh, 'login', {}))) throw Error('OOD1 上的 gh 未登录或登录已失效，请管理员处理。')
+  const bases = new Map()
+  const rows = []
+  const lines = []
+  for (const todo of items) {
+    const { repo, branch } = todo
+    if (todo.base) {
+      lines.push(todo.title + '　已准备，沿用基线 ' + todo.base.slice(0, 12))
+      continue
+    }
+    if (!bases.has(repo.slug)) {
+      await must(gh, 'init', { slug: repo.slug }, '准备受管仓库')
+      await must(gh, 'fetch_base', { slug: repo.slug, repo: repo.path, branch: repo.base }, '读取 ' + repo.path + ' 的 ' + repo.base)
+      bases.set(repo.slug, await must(gh, 'base_sha', { slug: repo.slug, branch: repo.base }, '核对基线'))
+    }
+    const base = bases.get(repo.slug)
+    const there = await must(gh, 'remote_head', { slug: repo.slug, repo: repo.path, branch }, '检查远程分支')
+    if (there) throw Error(repo.path + ' 上已经有分支 ' + branch + '。请为「' + todo.title + '」换一个分支名。')
+    const mine = await gh.exec('head_sha', { slug: repo.slug, branch })
+    const kept = mine.exit_code === 0 ? mine.stdout.trim() : ''
+    if (kept && kept !== base) {
+      const from = await gh.exec('ancestor', { slug: repo.slug, old: base, sha: kept })
+      throw Error('OOD1 上的 ' + branch + ' 已有' + (from.exit_code === 0 ? '未交付的提交' : '别的提交') + '，请换一个分支名。')
+    }
+    if (!kept) await must(gh, 'open_branch', { slug: repo.slug, branch, sha: base }, '建立开发分支')
+    rows.push({ _id: todo.id, 基线: base, 提交: '', 执行状态: '已准备' })
+    lines.push(todo.title + '　' + repo.path + ' · ' + branch + ' → ' + repo.base + '　' + base)
+  }
+  aiws.result.rows('plan', 'plan', rows, { fields: ['基线', '提交', '执行状态'] })
+  aiws.result.rows('items', 'items', [{ _id: item._id, 阶段: '开发中' }], { fields: ['阶段'] })
+  record(aiws, { subject: item.标题, need: item._id, result: '已准备 ' + items.length + ' 项', report: bullets(lines), device: gh.info.name })
+}
+
+
+async function must(runtime, action, params, what) {
+  const r = await runtime.exec(action, params)
+  if (r.exit_code !== 0) throw Error(what + '失败。' + why(r))
+  return r.stdout.trim()
+}
+
+const ok = async (runtime, action, params) => (await runtime.exec(action, params)).exit_code === 0
+
+const refused = (r) => r.exit_code !== 0 && /HTTP 4\d\d|GraphQL:|gh auth login/i.test(r.stderr)
+
+async function settle(read, waits = 5) {
+  for (let n = 0; ; n++) {
+    const found = await read()
+    if (found || n === waits) return found
+    await new Promise((done) => setTimeout(done, 1000 * 2 ** n))
+  }
+}
+
+function why(r) {
+  const text = r.stderr + '\n' + r.stdout
+  if (r.exit_code === 127 || /command not found|not recognized as/i.test(text)) return '设备上没有这个程序。'
+  if (/gh auth login|not logged in|authentication failed|bad credentials|HTTP 401|could not read Username/i.test(text)) return 'OOD1 上的 gh 未登录或登录已失效，请管理员在 OOD1 处理。'
+  if (/rate limit|HTTP 429/i.test(text)) return 'GitHub 限流，请稍后再试。'
+  if (/could not resolve host|connection (refused|reset|timed out)|no such host|network is unreachable|TLS handshake|i\/o timeout|error connecting/i.test(text)) return '网络连不上 GitHub。'
+  if (/could not resolve to a repository|repository not found|HTTP 404/i.test(text)) return '仓库、分支或条目不可见，请核对地址和 OOD1 账号的权限。'
+  if (/HTTP 403|resource not accessible|must have|permission|protected branch/i.test(text)) return '权限不足。' + clip(r.stderr || r.stdout, 300)
+  return '退出码 ' + r.exit_code + '。' + clip(r.stderr || r.stdout, 400)
+}
+
+function jsonLines(text) {
+  const rows = []
+  for (const row of text.split('\n')) {
+    if (!row.trim()) continue
+    try {
+      rows.push(JSON.parse(row))
+    } catch {
+      break
+    }
+  }
+  return rows
+}
+
+async function carry(aiws, from, to, alias, { slug, ref, branch, sha }) {
+  await must(to, 'init', { slug }, '准备设备上的仓库')
+  if (await ok(to, 'has', { slug, sha })) return
+  const seen = await to.exec('seen', { slug })
+  const have = seen.exit_code === 0 ? seen.stdout.trim() : ''
+  const since = have && (await ok(from, 'has', { slug, sha: have }))
+  await must(from, since ? 'bundle_since' : 'bundle', since ? { slug, ref, have } : { slug, ref }, '打包 ' + ref)
+  await aiws.copy('github:out', alias + ':in')
+  await must(to, 'take', { slug, ref, branch }, '在设备上接收 ' + branch)
+  if (!(await ok(to, 'has', { slug, sha }))) throw Error('设备收到的提交与核准的 ' + sha.slice(0, 12) + ' 不一致。')
+  await must(to, 'mark', { slug, sha }, '记录设备上的版本')
+}
+
+async function consult(dev, tool, prompt, params = {}) {
+  await dev.write('prompt', prompt)
+  const r = await dev.exec(tool, params)
+  let text = r.stdout
+  if (tool === 'codex' && r.exit_code === 0) text = await dev.read('answer').catch(() => r.stdout)
+  if (tool === 'claude') {
+    const outer = answerOf(r.stdout)
+    if (typeof outer?.result === 'string') text = outer.result
+    if (outer?.is_error) return { ok: false, text, answer: null, problem: clip(text, 1500) || '执行器报告失败。' }
+  }
+  if (r.exit_code !== 0) return { ok: false, text, answer: null, problem: '退出码 ' + r.exit_code + '。' + clip(r.stderr || text, 1500) }
+  return { ok: true, text, answer: answerOf(text), problem: '' }
+}
+
+const TOOL = { codex: 'Codex', claude: 'Claude Code' }
+
+function record(aiws, { subject, result, report, need = '', device = '', tool = '', prompt = '' }) {
+  aiws.result.rows(
+    'log',
+    'log',
+    [
+      {
+        运行: aiws.request.run_id,
+        操作: TITLE,
+        对象: line(subject),
+        结果: line(result),
+        报告: clip(report, 20000),
+        设备: device,
+        执行器: TOOL[tool] ?? '',
+        提示词: clip(prompt, 20000),
+        提示词版本: prompt ? stamp(prompt) : '',
+        宏版本: String(aiws.request.release?.version ?? ''),
+        关联: need,
+        时间: aiws.request.now ?? new Date().toISOString(),
+      },
+    ],
+    { key: ['运行'] },
+  )
+}
+
+function docOf(aiws, item) {
+  const doc = aiws.input('docs').members().find((member) => member.entity_id === item.文档)
+  if (!doc) throw Error('找不到「' + item.标题 + '」的需求文档。')
+  return doc.markdown()
+}
+
+function theItem(aiws, id, kind) {
+  const item = aiws.input('items').rows().find((row) => row._id === id)
+  if (!item) throw Error('找不到这张卡片，请刷新后重试。')
+  if (item.样例 === true) throw Error('这是样例。请先添加自己的仓库和需求，再运行。')
+  if (kind && item.类型 !== kind) throw Error('这张卡片不是' + kind + '。')
+  if (item.关闭 === true) throw Error('这张卡片已关闭。')
+  return item
+}
+
+const bullets = (list) => list.map((item) => '- ' + item).join('\n')
+
+
+const SYSTEMS = { linux: 'Linux', windows: 'Windows', macos: 'macOS' }
+const MARK = 'aiws:delivery'
+
+function clip(value, max) {
+  const text = String(value ?? '').trim()
+  return text.length > max ? text.slice(0, max - 1) + '…' : text
+}
+
+function line(value, max = 200) {
+  return clip(String(value ?? '').replace(/[\s\u0000-\u001f]+/g, ' '), max)
+}
+
+function stamp(value) {
+  let a = 0xdeadbeef
+  let b = 0x41c6ce57
+  for (const c of String(value ?? '').replace(/[\s*_#>`~\-\\[\]()|]/g, '')) {
+    const n = c.codePointAt(0)
+    a = Math.imul(a ^ n, 2654435761)
+    b = Math.imul(b ^ n, 1597334677)
+  }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909)
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909)
+  return (4294967296 * (2097151 & b) + (a >>> 0)).toString(16).padStart(14, '0')
+}
+
+function platform(value) {
+  const key = String(value ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s/]+/g, '')
+  if (key === '' || key === 'linux') return 'linux'
+  if (['windows', 'win', 'win32', 'win64', 'windows10', 'windows11'].includes(key)) return 'windows'
+  if (['macos', 'macosx', 'mac', 'osx', 'osxmacos', 'darwin'].includes(key)) return 'macos'
+  return null
+}
+
+function validRef(ref) {
+  return (
+    typeof ref === 'string' &&
+    ref.length <= 200 &&
+    /^[A-Za-z0-9_+][A-Za-z0-9._/+-]*$/.test(ref) &&
+    !/\.\.|\/\/|\/\.|[./]$/.test(ref) &&
+    !ref.split('/').some((part) => part.endsWith('.lock'))
+  )
+}
+
+const validSha = (value) => /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(String(value ?? ''))
+const slugOf = (path) => path.toLowerCase().replaceAll('/', '--')
+
+function repoPath(value, name = '仓库') {
+  const text = String(value ?? '').trim()
+  if (/^https?:\/\/[^/]*@/i.test(text)) throw Error(name + ' 的地址里不能带账号或令牌。')
+  const match = text.match(/^https:\/\/github\.com\/([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)\/([A-Za-z0-9_][A-Za-z0-9._-]{0,99}?)(?:\.git)?\/?$/i)
+  if (!match || match[2].includes('..')) throw Error(name + ' 的地址无效。请填写 https://github.com/组织/仓库。')
+  return match[1] + '/' + match[2]
+}
+
+function configuration(repos, policy, own = false) {
+  if (policy.length !== 1) throw Error('「同步与交付」应保留一行。')
+  const byName = new Map()
+  const byPath = new Map()
+  const rows = own ? repos.filter((row) => row.样例 !== true) : repos
+  let primary
+  if (!rows.length) throw Error('还没有自己的仓库。请在「工作区配置」添加仓库，样例仓库不会被访问。')
+  for (const row of rows) {
+    const alias = String(row.仓库 ?? '').trim()
+    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/.test(alias)) throw Error('请给每个仓库填写唯一的短名称，只用字母、数字、- 和 _。')
+    const path = repoPath(row['GitHub URL'], alias)
+    const base = String(row.目标分支 ?? '').trim()
+    if (byName.has(alias.toLowerCase()) || byPath.has(path.toLowerCase())) throw Error(alias + ' 的名称或 GitHub 地址重复。')
+    if (!validRef(base)) throw Error(alias + ' 的目标分支无效。')
+    const repo = { alias, path, base, url: 'https://github.com/' + path, slug: slugOf(path), record: row._id, sample: row.样例 === true }
+    byName.set(alias.toLowerCase(), repo)
+    byPath.set(path.toLowerCase(), repo)
+    if (row['主 Issue'] === true) {
+      if (primary) throw Error('只能指定一个主 Issue 仓库，请取消多余的勾选。')
+      primary = repo
+    }
+  }
+  if (!primary) throw Error('请在仓库列表勾选一个主 Issue 仓库。')
+  const [row] = policy
+  return {
+    byName,
+    byPath,
+    primary,
+    repos: [...byName.values()],
+    auto: row['自动同步 Issue'] === true,
+    draft: row['草稿 PR'] === true,
+    account: String(row['GitHub 账号'] ?? '').trim(),
+    author: line(row.提交署名, 80) || 'AIWS vibe coding',
+    email: line(row.提交邮箱, 120) || 'aiws@users.noreply.github.com',
+    version: line(row.版本, 40),
+  }
+}
+
+const isDone = (row) => ['done', '已完成'].includes(row.状态)
+const planOrder = (rows) =>
+  [...rows].sort((a, b) => {
+    const left = [a.顺序 || '\uffff', a._id]
+    const right = [b.顺序 || '\uffff', b._id]
+    return left[0] < right[0] ? -1 : left[0] > right[0] ? 1 : left[1] < right[1] ? -1 : 1
+  })
+const planOf = (rows, need) => planOrder(rows.filter((row) => row.需求 === need))
+const orderKeys = (last, count) =>
+  Array.from({ length: count }, (_, i) => (last ? last + 'n' : 'a') + String(i + 1).padStart(4, '0') + 'a')
+
+function readPlan(config, rows, all = rows) {
+  if (!rows.length) throw Error('计划为空，请先添加任务。')
+  const used = new Map()
+  for (const row of all) {
+    const key = String(row.仓库 ?? '').trim().toLowerCase() + ' ' + String(row.分支 ?? '').trim()
+    used.set(key, (used.get(key) ?? 0) + 1)
+  }
+  return planOrder(rows).map((row, index) => {
+    const title = line(row.任务)
+    if (!title) throw Error('第 ' + (index + 1) + ' 项缺少任务名称。')
+    const repo = config.byName.get(String(row.仓库 ?? '').trim().toLowerCase())
+    if (!repo) throw Error('「' + title + '」要填写一个已配置的仓库短名称。跨仓任务请拆成多行。')
+    const branch = String(row.分支 ?? '').trim()
+    if (!validRef(branch) || branch === repo.base)
+      throw Error('请为「' + title + '」填写独立开发分支，只用字母、数字、/ . _ -，不能使用目标分支。')
+    if (used.get(repo.alias.toLowerCase() + ' ' + branch) > 1)
+      throw Error(repo.alias + ' 的 ' + branch + ' 已被占用。每项工作使用一个独立分支。')
+    const system = platform(row.开发环境)
+    if (!system) throw Error('「' + title + '」的开发环境「' + line(row.开发环境, 40) + '」无法识别。请填写 Linux、Windows 或 macOS。')
+    return {
+      id: row._id,
+      need: row.需求,
+      repo,
+      title,
+      branch,
+      system,
+      prompt: String(row.命令提示词 ?? ''),
+      checks: line(row.验证方法, 400),
+      base: validSha(row.基线) ? row.基线 : '',
+      head: validSha(row.提交) ? row.提交 : '',
+      state: String(row.执行状态 ?? ''),
+      done: isDone(row),
+      row,
+    }
+  })
+}
+
+function nextTodo(items) {
+  const next = items.find((item) => !item.done)
+  if (!next) throw Error('已完成 ' + items.length + ' / ' + items.length + ' 项。请运行 DV 或进行需求验收。')
+  return next
+}
+
+const expand = (template, vars) =>
+  String(template ?? '').replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (whole, name) => (Object.hasOwn(vars, name) ? String(vars[name] ?? '') : whole))
+
+const todoVars = (need, item) => ({
+  需求: need,
+  任务: item.title,
+  仓库: item.repo.path,
+  分支: item.branch,
+  目标分支: item.repo.base,
+  开发环境: SYSTEMS[item.system],
+  验证方法: item.checks || '仓库自带的测试',
+})
+
+const planLines = (items) =>
+  items.map((item) => item.title + '　' + item.repo.path + ' · ' + item.branch + ' → ' + item.repo.base).join('\n')
+
+const versions = (items) =>
+  [...items]
+    .map((item) => item.repo.alias + ' ' + item.branch + ' ' + item.head)
+    .sort()
+    .join('\n')
+const accepted = (items, doc) => stamp(versions(items) + '\n' + doc)
+
+function finalCheck(items, checks, doc) {
+  if (items.some((item) => !item.done)) return { ok: false, why: '还有 ' + items.filter((item) => !item.done).length + ' 项任务没有完成。' }
+  if (items.some((item) => !item.head)) return { ok: false, why: '「' + items.find((item) => !item.head).title + '」还没有收回的提交。' }
+  const digest = accepted(items, doc)
+  const found = checks.filter((row) => row.版本摘要 === digest && row.结论 === '通过' && row.最终组合 === true)
+  if (found.length) return { ok: true, digest, check: found.at(-1) }
+  return { ok: false, digest, why: checks.length ? '提交或需求文档在上次联合验证之后改过，请重新运行 DV。' : '还没有通过联合验证，请先运行 DV。' }
+}
+
+function pullChecks(rollup) {
+  const states = (rollup ?? []).map((item) => String(item.conclusion || item.state || item.status || '').toUpperCase())
+  if (!states.length) return '无检查'
+  if (states.some((s) => ['FAILURE', 'ERROR', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE'].includes(s))) return '未通过'
+  if (states.some((s) => !['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(s))) return '进行中'
+  return '通过'
+}
+
+const deliveryMark = (id) => '<!-- ' + MARK + ' ' + id + ' -->'
+const pullMark = (id, repo, branch) => '<!-- ' + MARK + ' ' + id + ' ' + repo + ' ' + branch + ' -->'
+const PULLS = ['<!-- aiws:pulls -->', '<!-- /aiws:pulls -->']
+
+function issueText({ item, doc, sources, check, todos }) {
+  const lines = String(doc ?? '').replace(/\[([^\]]*)\]\(entity:[^)]*\)/g, '$1').trim().split('\n').filter((text) => !/^\*\*来源[\s　]*\*\*/.test(text))
+  if (lines[0]?.replace(/^#+\s*/, '').trim() === item.标题.trim()) lines.shift()
+  let code = false
+  const heads = lines.map((text) => {
+    if (/^\s*(```|~~~)/.test(text)) code = !code
+    return code ? 0 : (text.match(/^(#{1,6})\s/)?.[1].length ?? 0)
+  })
+  const top = Math.min(...heads.filter(Boolean))
+  const text = lines.map((one, i) => (heads[i] ? '#'.repeat(Math.min(6, heads[i] - top + 3)) + one.slice(heads[i]) : one)).join('\n').trim()
+  return [
+    '## 需求\n\n' + item.编号 + '　' + item.标题 + '\n\n' + clip(text, 12000),
+    ...(sources.length ? ['## 来源\n\n' + sources.map((one) => '- ' + (one.issue ? (one.issue['Issue 地址'] || one.label) + '　' + one.issue.标题 : one.label)).join('\n')] : []),
+    '## 联合验证\n\n通过，环境 ' + check.环境 + '，记录 ' + check.运行,
+    '## 提交\n\n' + todos.map((todo) => '- ' + todo.repo.path + ' `' + todo.branch + '` ' + todo.head).join('\n'),
+  ].join('\n\n')
+}
+
+function withPulls(body, lines) {
+  const block = PULLS[0] + '\n' + lines.join('\n') + '\n' + PULLS[1]
+  const from = body.indexOf(PULLS[0])
+  const to = body.indexOf(PULLS[1])
+  return from >= 0 && to > from ? body.slice(0, from) + block + body.slice(to + PULLS[1].length) : body.trimEnd() + '\n\n' + block + '\n'
+}
+
+function answerOf(text) {
+  const source = String(text ?? '')
+  for (let i = source.lastIndexOf('}'); i >= 0; i = source.lastIndexOf('}', i - 1)) {
+    let depth = 0
+    let quoted = false
+    for (let j = i; j >= 0; j--) {
+      const c = source[j]
+      if (c === '"') {
+        let slashes = 0
+        while (source[j - 1 - slashes] === '\\') slashes++
+        if (slashes % 2 === 0) quoted = !quoted
+      }
+      if (quoted) continue
+      if (c === '}') depth++
+      if (c === '{' && --depth === 0) {
+        try {
+          return JSON.parse(source.slice(j, i + 1))
+        } catch {
+          break
+        }
+      }
+    }
+  }
+  return null
+}
+
+const texts = (value, max = 20, size = 600) =>
+  (Array.isArray(value) ? value : value ? [value] : [])
+    .slice(0, max)
+    .map((item) => clip(typeof item === 'string' ? item : JSON.stringify(item), size))
+    .filter(Boolean)

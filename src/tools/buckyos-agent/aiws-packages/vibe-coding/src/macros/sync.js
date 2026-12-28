@@ -37,7 +37,7 @@ async function run(aiws) {
     }
     const cursor = cursors.get(info.id)
     const since = cursor?.已同步到 || ''
-    const got = since ? await gh.exec('issues_since', { repo: repo.path, since }) : await gh.exec('issues_open', { repo: repo.path })
+    const got = since ? await gh.exec('issues_since', { repo: repo.path, since: new Date(Date.parse(since) - 60000).toISOString().slice(0, 19) + 'Z' }) : await gh.exec('issues_open', { repo: repo.path })
     const read = jsonLines(got.stdout)
     let added = 0
     let changed = 0

@@ -115,20 +115,26 @@ async function run(aiws) {
   async function mainIssue() {
     const repo = config.primary.path
     const mark = deliveryMark(key)
-    const found = await gh.exec('issues_marked', { repo, since })
-    if (found.exit_code !== 0 || found.truncated) return stop('核对主 Issue 失败。' + why(found))
-    const mine = jsonLines(found.stdout).filter((i) => i.body.includes(mark))
-    if (mine.length > 1) return stop('找到 ' + mine.length + ' 个带同一交付标识的主 Issue，请人工核对：' + mine.map((i) => i.html_url).join(' '))
-    if (mine.length) return mine[0]
+    let trouble = ''
+    const marked = async () => {
+      const found = await gh.exec('issues_marked', { repo, since })
+      const mine = found.exit_code === 0 ? jsonLines(found.stdout).filter((i) => i.body.includes(mark)) : []
+      trouble = found.exit_code !== 0 || found.truncated ? '核对主 Issue 失败。' + why(found) : mine.length > 1 ? '找到 ' + mine.length + ' 个带同一交付标识的主 Issue，请人工核对：' + mine.map((i) => i.html_url).join(' ') : ''
+      return trouble ? null : mine[0]
+    }
+    const old = await marked()
+    if (trouble) return stop(trouble)
+    if (old) return old
     await gh.write('body', withPulls(row.正文.trimEnd() + '\n\n' + mark, ['PR 创建后列在这里。']))
     const made = await gh.exec('issue_create', { repo, title: line(row.需求标题, 200) })
-    if (made.exit_code !== 0) return stop('创建主 Issue 失败。' + why(made))
-    const url = made.stdout.trim().split('\n').at(-1).trim()
-    const number = Number(url.match(/\/issues\/(\d+)$/)?.[1])
-    if (!number) return stop('gh 没有返回主 Issue 的地址，请再次运行以核对。')
-    const read = await gh.exec('issue', { repo, number })
-    if (read.exit_code !== 0) return stop('读回主 Issue 失败。' + why(read))
-    return JSON.parse(read.stdout)
+    if (refused(made)) return stop('创建主 Issue 失败。' + why(made))
+    const number = made.exit_code === 0 && Number(made.stdout.trim().match(/\/issues\/(\d+)$/)?.[1])
+    if (number) {
+      const read = await gh.exec('issue', { repo, number })
+      if (read.exit_code === 0) return JSON.parse(read.stdout)
+    }
+    const found = await settle(marked)
+    return found ?? stop(trouble || (made.exit_code === 0 ? '主 Issue 已创建，但没有读回，请再次运行以核对。' : '创建主 Issue 失败。' + why(made)))
   }
 
   function stop(text) {
@@ -149,10 +155,12 @@ async function run(aiws) {
     if (!pull) {
       await gh.write('body', [entry.title, 'Refs ' + config.primary.path + '#' + issue.number, '提交 ' + entry.head, '### 测试', row.验证记录 || '见主 Issue', mark].join('\n\n') + '\n')
       const made = await gh.exec(row['草稿 PR'] ? 'pull_draft' : 'pull_create', { ...params, base: entry.base, title: line(entry.title, 200) })
-      if (made.exit_code !== 0) return failed(entry, entry.repo + ' · ' + entry.branch + ' 创建 PR 失败。' + why(made))
-      const again = await gh.exec('pulls_of', params)
-      pull = again.exit_code === 0 ? JSON.parse(again.stdout).find((p) => p.body.includes(mark)) : null
-      if (!pull) return failed(entry, entry.repo + ' · ' + entry.branch + ' 的 PR 已创建，但没有读回，请再次运行以核对。')
+      if (!refused(made))
+        pull = await settle(async () => {
+          const again = await gh.exec('pulls_of', params)
+          return again.exit_code === 0 && JSON.parse(again.stdout).find((p) => p.body.includes(mark))
+        })
+      if (!pull) return failed(entry, entry.repo + ' · ' + entry.branch + (made.exit_code === 0 ? ' 的 PR 已创建，但没有读回，请再次运行以核对。' : ' 创建 PR 失败。' + why(made)))
     }
     if (pull.baseRefName !== entry.base || pull.headRefOid !== entry.head) return failed(entry, pull.url + ' 的目标分支或提交与清单不一致，请人工核对。')
     if (!pull.body.includes('Refs ' + config.primary.path + '#' + issue.number)) return failed(entry, pull.url + ' 没有引用主 Issue，请人工核对。')
@@ -171,8 +179,10 @@ async function run(aiws) {
       const saved = await gh.exec('issue_edit', { repo: config.primary.path, number: issue.number })
       if (saved.exit_code !== 0) return (problem ||= '更新主 Issue 的 PR 清单失败。' + why(saved))
     }
-    const checked = await gh.exec('issue', { repo: config.primary.path, number: issue.number })
-    const text = checked.exit_code === 0 ? JSON.parse(checked.stdout).body : ''
-    if (!done.filter((d) => d.url).every((d) => text.includes(d.url))) problem ||= '主 Issue 里的 PR 清单没有核对成功，请再次运行。'
+    const listed = await settle(async () => {
+      const checked = await gh.exec('issue', { repo: config.primary.path, number: issue.number })
+      return checked.exit_code === 0 && links.every((link) => JSON.parse(checked.stdout).body.includes(link))
+    })
+    if (!listed) problem ||= '主 Issue 里的 PR 清单没有核对成功，请再次运行。'
   }
 }
