@@ -71,7 +71,14 @@ pub(super) fn upgrades(ctx: &mut Context) -> Result<(), Failure> {
         let Some(owner) = owner_dir.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if matches!(owner, "home" | "srv" | "var" | "cache" | ".fsdb") || !owner_dir.is_dir() {
+        if matches!(owner, "home" | "srv" | "var" | "cache" | ".fsdb") {
+            continue;
+        }
+        // nfs-server exports what is mounted here through a link, such as a NAS share. It holds no
+        // app data: app_upgrade_catalog_path refuses an app whose directory is behind a link. So do
+        // not follow it either, its target may be offline.
+        let meta = fs::symlink_metadata(&owner_dir).map_err(|e| ctx.error(owner_dir.display(), e))?;
+        if linked(&meta) || !meta.is_dir() {
             continue;
         }
         for dir in ctx.entries(&owner_dir)? {

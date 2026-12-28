@@ -871,6 +871,45 @@ fn app_rdb_prepare_leaves_creation_and_business_schema_to_the_app() {
     assert_eq!(fs::read(&path).unwrap(), damaged);
 }
 
+/// A directory link that needs no privilege: a junction on Windows.
+fn link_dir(target: &Path, at: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, at).unwrap();
+    #[cfg(windows)]
+    assert!(std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .args([at, target])
+        .output()
+        .unwrap()
+        .status
+        .success());
+}
+
+#[test]
+fn a_folder_mounted_in_data_through_a_link_is_not_app_data() {
+    let root = tempdir().unwrap();
+    let root = root.path();
+    let nas = tempdir().unwrap();
+    let probe = || run(root, tempdir().unwrap().path());
+    let app = "album.alice.bns.did";
+    fs::create_dir_all(nas.path().join(app).join(".buckyos-rdb")).unwrap();
+    fs::create_dir(root.join("data")).unwrap();
+    link_dir(nas.path(), &root.join("data").join("Photo"));
+    assert!(probe().unwrap().is_empty());
+
+    let gone = tempdir().unwrap();
+    link_dir(gone.path(), &root.join("data").join("offline"));
+    drop(gone);
+    assert!(fs::symlink_metadata(root.join("data/offline")).is_ok() && !root.join("data/offline").exists());
+    assert!(probe().unwrap().is_empty());
+
+    // The same content in a real directory is an app's, and is checked.
+    fs::create_dir_all(root.join("data/alice").join(app).join(".buckyos-rdb")).unwrap();
+    let err = probe().unwrap_err();
+    assert_eq!(err.module, "app-rdb-upgrade");
+    assert!(err.reason.contains("catalog is missing"), "{err}");
+}
+
 #[test]
 fn app_rdb_rejects_overlaps_orphan_sidecars_and_unknown_system_readers() {
     let root = tempdir().unwrap();
