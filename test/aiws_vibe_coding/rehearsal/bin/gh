@@ -120,7 +120,7 @@ def rest_pull(repo, p):
 
 
 def candidate(repo, r, ref):
-    r["last_run"] = r.get("last_run", 1000) + 1
+    r["last_run"] = r.get("last_run", 20000001000) + 1
     number = r["last_run"]
     platforms = json.loads(option("-f", default="platforms=" + json.dumps(["ubuntu-latest", "windows-latest", "macos-latest"])).split("=", 1)[1])
     with tempfile.TemporaryDirectory() as work:
