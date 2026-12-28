@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { expect, type FrameLocator } from '@playwright/test'
 import { openWorkspace } from './aiworkspace.fixtures'
 import {
-  acceptance, AGENTS, at, box, config, confirm, control, devicesOf, dialog, EDITOR, fault, gh, insert, keep, lastOf, mine, onSchedule, open, PACKAGE, patience, power, publish, read, repoPath, rows, run, runsOf,
+  acceptance, AGENTS, at, box, config, confirm, control, devicesOf, dialog, EDITOR, fault, gh, insert, keep, lastOf, listed, mine, onSchedule, open, PACKAGE, patience, power, publish, read, repoPath, rows, run, runsOf,
   settled, shell, started, state, tell, test, totals, write, type Alias, type Json, type Role,
 } from './aiworkspace.devices.fixtures'
 
@@ -389,6 +389,7 @@ test('V06 delivery makes one main Issue and one pull request per branch, whateve
     await confirm(page)
     return { before, panel, settle: async () => {
       await expect(panel.getByText('已交付', { exact: true }).first()).toBeVisible()
+      await listed()
       const [delivery] = (await rows(owner, 'deliveries')).filter((row) => row.需求 === need && row.验收 === '通过')
       const issues = mine('app').issues.filter((one) => one.url === delivery['主 Issue'])
       expect(issues).toHaveLength(1)
@@ -409,7 +410,8 @@ test('V06 delivery makes one main Issue and one pull request per branch, whateve
   const [policy] = await rows(owner, 'policy')
   if (!state.delivered?.first) {
     await write(owner, 'policy', policy._id, { '草稿 PR': false })
-    const first = await deliver(state.need, { heads: [line('app', 'interface'), line('sdk', 'interface')], draft: false })
+    const first = await deliver(state.need, { heads: [line('app', 'interface'), line('sdk', 'interface')], draft: false }, () => fault('next', 'after', 'issue create -R ' + repoPath(config, 'app'), 'error connecting to api.github.com'))
+    fault('clear')
     keep({ delivered: { first: await first.settle() } })
   }
   for (const { sha } of state.delivered.first.pulls) expect(Object.values(state.heads)).toContain(sha)
@@ -506,6 +508,7 @@ test('V07 a pull request has one card, one page, and a report for each head', as
     gh.git(dir, ['-c', 'user.name=AIWS acceptance', '-c', 'user.email=acceptance@example.invalid', 'commit', '--quiet', '--all', '--message', 'Quote the file name'])
     gh.push(repoPath(config, 'app'), dir, review_pull.head)
   })
+  await listed()
   await scan()
   await open(developer, canvas)
   await expect(sheet.getByText('下面的结论只对应旧提交', { exact: false })).toBeVisible()
@@ -706,6 +709,7 @@ test('second-run repeats every step that writes and adds nothing', async ({ as }
     await expect.poll(async () => (await read(owner, one.run_id)).state, { timeout: 240_000 }).toBe('succeeded')
     expect(started(await read(owner, one.run_id), 'issue_create', 'pull_create', 'pull_draft', 'push')).toEqual([])
   }
+  await listed()
   const after = { github: totals(), inbox: (await rows(owner, 'inbox')).map((row) => row.仓库 + '#' + row.编号).sort(), cards: (await rows(owner, 'items')).map((row) => row._id).sort(), agents: await starts() }
   expect(after).toEqual(before)
   keep({ again: after })

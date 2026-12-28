@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 HOME = os.environ.get("AIWS_REHEARSAL") or os.path.expanduser("~/.aiws-rehearsal")
 STATE = os.path.join(HOME, "github.json")
@@ -16,6 +17,10 @@ args = sys.argv[1:]
 
 def now():
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def listed(rows):
+    return [row for row in rows if row.get("listed", 0) <= time.time()]
 
 
 def fail(text, code=1):
@@ -157,7 +162,7 @@ if args[0] == "api":
         found = git(repo, "for-each-ref", "--format=%(refname)", "refs/heads/" + "/".join(rest[3:]).rstrip("/")).split()
         out([{"ref": ref} for ref in found])
     elif "--jq" not in args and rest in (["issues"], ["pulls"]):
-        rows = [rest_issue(repo, i) for i in r["issues"]] if rest == ["issues"] else [rest_pull(repo, p) for p in r["pulls"]]
+        rows = [rest_issue(repo, i) for i in listed(r["issues"])] if rest == ["issues"] else [rest_pull(repo, p) for p in listed(r["pulls"])]
         first = (int(params.get("page", 1)) - 1) * 100
         out(rows[first:first + 100])
     elif rest[:3] == ["git", "ref", "heads"]:
@@ -168,7 +173,7 @@ if args[0] == "api":
     elif rest == ["issues"]:
         if not r["issues_on"]:
             fail("gh: Issues are disabled for this repo (HTTP 410)")
-        rows = [i for i in r["issues"] if params.get("state") == "all" or i["state"] == "open"]
+        rows = [i for i in listed(r["issues"]) if params.get("state") == "all" or i["state"] == "open"]
         if "since" in params:
             rows = [i for i in rows if i["updated"] >= params["since"]]
         rows.sort(key=lambda i: i["updated"])
@@ -211,7 +216,7 @@ else:
         if not r["issues_on"]:
             fail("the '%s' repository has disabled issues" % repo)
         r["last"] += 1
-        i = {"number": r["last"], "title": option("--title"), "state": "open", "updated": now(), "body": body_file(), "author": state["login"]}
+        i = {"number": r["last"], "title": option("--title"), "state": "open", "updated": now(), "body": body_file(), "author": state["login"], "listed": time.time() + state.get("lag", 0)}
         r["issues"].append(i)
         save()
         injected("after")
@@ -227,7 +232,7 @@ else:
         i.update(body=body_file(), updated=now())
         out(issue_json(repo, i)["html_url"])
     elif kind == "pr" and verb == "list":
-        rows = [p for p in r["pulls"] if option("--state") == "all" or p["state"] == "OPEN"]
+        rows = [p for p in listed(r["pulls"]) if option("--state") == "all" or p["state"] == "OPEN"]
         if option("--head"):
             rows = [p for p in rows if p["head"] == option("--head")]
         out([pull_json(repo, p) for p in rows])
@@ -239,9 +244,9 @@ else:
         if any(p["head"] == head and p["base"] == target and p["state"] == "OPEN" for p in r["pulls"]):
             fail("a pull request for branch \"%s\" into branch \"%s\" already exists" % (head, target))
         r["last"] += 1
-        p = {"number": r["last"], "title": option("--title"), "state": "OPEN", "draft": "--draft" in args, "author": state["login"], "base": target, "head": head, "sha": sha, "updated": now(), "body": body_file(), "reviews": []}
+        p = {"number": r["last"], "title": option("--title"), "state": "OPEN", "draft": "--draft" in args, "author": state["login"], "base": target, "head": head, "sha": sha, "updated": now(), "body": body_file(), "reviews": [], "listed": time.time() + state.get("lag", 0)}
         r["pulls"].append(p)
-        r["issues"].append({"number": p["number"], "title": p["title"], "state": "open", "updated": now(), "body": p["body"], "author": p["author"], "pull": True})
+        r["issues"].append({"number": p["number"], "title": p["title"], "state": "open", "updated": now(), "body": p["body"], "author": p["author"], "pull": True, "listed": p["listed"]})
         git(repo, "update-ref", "refs/pull/%d/head" % p["number"], sha)
         save()
         injected("after")

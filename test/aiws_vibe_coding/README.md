@@ -19,9 +19,10 @@
 
 ## 搭建
 
-1. 在 OOD1 上以运行命令的账号（Agent 的 `host` 设备所用的系统账号）登录：`gh auth login --hostname github.com`。要演练故障时，把 `faults/gh` 和 `faults/fault` 装到 `/usr/local/bin`，它包在真正的 `gh` 外面，平时原样转交。
-2. 复制 `config.example.json` 到仓库外，填 Zone、账号的密码文件、组织和归档目录。`reviewer_config_dir` 用 `GH_CONFIG_DIR=<目录> gh auth login` 单独登录，不使用你自己的 `gh`。
-3. 登记设备。每台设备执行一次，再在设备上用生成的访问 URL 启动 Agent daemon，然后删掉 URL 文件：
+1. 在网页上建测试组织，GitHub 没有给个人账号建组织的接口。再建两个空的公开仓库。OOD1 用一个单独的 GitHub 账号，只邀请它为这两个仓库的协作者（写权限）。写测试数据可以用组织所有者的细粒度令牌，资源所有者选测试组织，只选这两个仓库，给 Contents、Issues、Pull requests、Actions 写权限。两边必须是不同账号，GitHub 不允许要求修改自己的 PR。
+2. 在 OOD1 上以运行命令的账号（Agent 的 `host` 设备所用的系统账号）登录：`gh auth login --hostname github.com`。要演练故障时，把 `faults/gh` 和 `faults/fault` 装到 `/usr/local/bin`，它包在真正的 `gh` 外面，平时原样转交。
+3. 复制 `config.example.json` 到仓库外，填 Zone、账号的密码文件、组织和归档目录。`reviewer_config_dir` 用 `GH_CONFIG_DIR=<目录> gh auth login` 单独登录，不使用你自己的 `gh`。
+4. 登记设备。每台设备执行一次，再在设备上用生成的访问 URL 启动 Agent daemon，然后删掉 URL 文件：
 
    ```sh
    cd test/aiws_vibe_coding
@@ -29,14 +30,15 @@
    ```
 
    把打印出的 `exec-…` 填进 `devices.<角色>.runtime`。OOD1 填 `host`。`stop`、`start` 是停止和启动那台设备 daemon 的命令，V04 和 V08 要用。`shell` 是进入设备工作目录、从标准输入执行脚本的命令，回收时用它删工作树。
-4. `node setup.mjs --config … --write` 把两个样例仓库的首个提交推上去，并各建一个同号 Issue。
-5. 需要独占验证机时，按 [hooks](hooks/README.md) 放占用脚本。`dv_reset` 是回滚快照的命令，整轮开始和回收时执行。
+5. `node setup.mjs --config … --write` 把两个样例仓库的首个提交推上去，并各建一个同号 Issue。
+6. 需要独占验证机时，按 [hooks](hooks/README.md) 放占用脚本。`dv_reset` 是回滚快照的命令，整轮开始和回收时执行。
 
 各系统的注意点：
 
 - Windows：设备上要有完整的 Git for Windows（宏通过 git 自带的 `sh` 跑检查脚本，MinGit 不够）。访问 URL 文件必须属于运行 daemon 的用户。
 - macOS：daemon 要在有图形登录的会话里启动。由 `launchd` 启动时，系统的“本地网络”权限会挡住同网段的连接，要在“系统设置 → 隐私与安全性 → 本地网络”放行，或让 Zone 走路由可达的地址。
-- 测试 Zone 用自签证书时，给 daemon 设 `SSL_CERT_FILE`，在配置里填 `ca_file`。`address` 是没有 DNS 时的 Zone 地址。
+- Linux：Ubuntu 24.04 默认禁止普通程序建用户命名空间，Codex 的沙箱会报 `bwrap: loopback: Failed RTM_NEWADDR`。给 Codex 自带的 `bwrap` 加一份放行 `userns` 的 AppArmor 配置，不要关掉沙箱。
+- 测试 Zone 用自签证书时，给 daemon 设 `SSL_CERT_FILE`，在配置里填 `ca_file`。执行器会继承这个变量，所以文件里要同时有系统的公共根证书，否则 Claude Code 连不上自己的服务。`address` 是没有 DNS 时的 Zone 地址。
 
 ## 执行
 

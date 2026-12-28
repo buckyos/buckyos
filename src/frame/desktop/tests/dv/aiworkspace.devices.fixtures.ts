@@ -71,6 +71,7 @@ export const power = (role: Role, way: 'stop' | 'start') => {
   expect(done.ok, done.err).toBe(true)
 }
 
+export const listed = () => new Promise((done) => setTimeout(done, config.rehearsal ? 0 : 20_000))
 export const mine = (alias: Alias) => {
   const repo = repoPath(config, alias)
   return { issues: gh.issues(repo).filter((one) => one.title.includes(run)), pulls: gh.pulls(repo).filter((one) => one.title.includes(run) || one.head.startsWith(run + '/')) }
