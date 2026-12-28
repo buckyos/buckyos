@@ -153,7 +153,7 @@ async function run(aiws) {
     if (!mine.length && found.some((p) => p.state === 'OPEN')) return failed(entry, entry.repo + ' · ' + entry.branch + ' 已有别的 PR：' + found.find((p) => p.state === 'OPEN').url)
     let pull = mine[0]
     if (!pull) {
-      await gh.write('body', [entry.title, 'Refs ' + config.primary.path + '#' + issue.number, '提交 ' + entry.head, '### 测试', row.验证记录 || '见主 Issue', mark].join('\n\n') + '\n')
+      await gh.write('body', [entry.title, 'Refs ' + config.primary.path + '#' + issue.number, '提交 ' + entry.head, '### 测试', '仓库检查和联合验证均通过，环境 ' + final.check.环境 + '，记录 ' + final.check.运行, mark].join('\n\n') + '\n')
       const made = await gh.exec(row['草稿 PR'] ? 'pull_draft' : 'pull_create', { ...params, base: entry.base, title: line(entry.title, 200) })
       if (!refused(made))
         pull = await settle(async () => {

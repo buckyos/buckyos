@@ -83,7 +83,7 @@ Deno.test("The Issue text stands on its own outside the workspace", () => {
   });
   assert.equal(
     text,
-    "## 需求\n\nREQ-1　日志带版本号\n\n见 便签。\n\n### 验收条件\n\n- 一致\n\n```sh\n# 注释\n```\n\n## 来源\n\n- 便签\n- https://github.com/acme/workbench-app/issues/7　导出日志\n\n## 联合验证\n\n通过，环境 DV，记录 run_1\n\n## 提交\n\n- acme/workbench-app `feat/x` " + "a".repeat(40),
+    "## 需求\n\nREQ-1　日志带版本号\n\n见 便签。\n\n### 验收条件\n\n- 一致\n\n```sh\n# 注释\n```\n\n## 来源\n\n- https://github.com/acme/workbench-app/issues/7　导出日志\n- 工作区里的 1 条便签\n\n## 联合验证\n\n通过，环境 DV，记录 run_1\n\n## 提交\n\n- acme/workbench-app `feat/x` " + "a".repeat(40),
   );
 });
 

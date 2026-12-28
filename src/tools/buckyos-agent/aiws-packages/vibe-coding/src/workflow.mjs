@@ -201,9 +201,11 @@ export function issueText({ item, doc, sources, check, todos }) {
   })
   const top = Math.min(...heads.filter(Boolean))
   const text = lines.map((one, i) => (heads[i] ? '#'.repeat(Math.min(6, heads[i] - top + 3)) + one.slice(heads[i]) : one)).join('\n').trim()
+  const notes = sources.filter((one) => one.note).length
+  const from = [...sources.filter((one) => !one.note).map((one) => (one.issue ? (one.issue['Issue 地址'] || one.label) + '　' + one.issue.标题 : one.label)), ...(notes ? ['工作区里的 ' + notes + ' 条便签'] : [])]
   return [
     '## 需求\n\n' + item.编号 + '　' + item.标题 + '\n\n' + clip(text, 12000),
-    ...(sources.length ? ['## 来源\n\n' + sources.map((one) => '- ' + (one.issue ? (one.issue['Issue 地址'] || one.label) + '　' + one.issue.标题 : one.label)).join('\n')] : []),
+    ...(from.length ? ['## 来源\n\n' + from.map((one) => '- ' + one).join('\n')] : []),
     '## 联合验证\n\n通过，环境 ' + check.环境 + '，记录 ' + check.运行,
     '## 提交\n\n' + todos.map((todo) => '- ' + todo.repo.path + ' `' + todo.branch + '` ' + todo.head).join('\n'),
   ].join('\n\n')
