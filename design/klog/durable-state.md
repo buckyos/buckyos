@@ -6,7 +6,7 @@ klog 是尚未随 BuckyOS 发布的 Raft 日志组件。feature/klog 已实现�
 
 ## 2. 数据分类
 
-持久数据包括 raft_log.rocks 的 vote、commit、purge 和日志，state_store.rocks 的业务日志、meta、去重结果、应用位置与 membership，以及 snapshots 中已发布的快照。临时快照文件、备份解包目录和进程内分配游标为可重建状态；临时文件不得被当作当前快照。
+持久数据包括 raft_log.rocks 的 vote、commit、purge 和日志，state_store.rocks 的业务日志、meta、去重结果、应用位置与 membership，以及 snapshots 中已发布的快照。临时快照文件、备份解包目录和进程内分配游标为可重建状态；临时文件不得被当作当前快照。RocksDB 暂存区现位于 state_store.rocks/.snapshot-work；该可丢弃目录以及阻塞任务派发、取消和重启清理规则见 [快照与 IO 设计](snapshot-io.md)，不改变格式 4 的持久结构。
 
 ## 3. 存储策略
 

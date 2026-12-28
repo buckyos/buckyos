@@ -28,7 +28,7 @@ cargo clippy -p klog -p klog_daemon --all-targets
 
 现有 GCC 15 环境编译 RocksDB 8.10 时需要补充 `CXXFLAGS='-include cstdint'`；这是构建环境参数，不改变依赖版本。
 
-快照期间 apply 会等待，恢复时可能重新生成完整快照；尚未进行大数据量的停顿和吞吐验收。
+快照取状态期间 apply 会等待，恢复时可能重新生成完整快照；尚未进行大数据量的停顿和吞吐验收。生产状态操作与 Raft RocksDB IO 已移入有界 blocking 任务，取消后保留串行锁与任务额度直到完成；安装生命周期结束前后续 apply 等待。快照工作区在 state_store.rocks/.snapshot-work，启动时取得数据库独占锁后回收合法遗留 stage 目录；接收/暂存文件由持有节点身份锁的 daemon 在启动前清理。详见 [快照与 IO 设计](../../../design/klog/snapshot-io.md)。
 
 
 ## 客户端认证

@@ -12,6 +12,8 @@ pub type KStoredMembership = StoredMembership<KNodeId, KNode>;
 pub struct KLogStateMachine {
     state_store: KLogStateStoreManagerRef,
     snapshot_manager: SnapshotManagerRef,
+    snapshot_operation: std::sync::Arc<tokio::sync::Mutex<()>>,
+    installation: std::sync::Arc<tokio::sync::RwLock<()>>,
 }
 
 fn storage_error(context: &str, error: impl std::fmt::Display) -> StorageError<KNodeId> {
@@ -34,6 +36,64 @@ impl KLogStateMachine {
         Ok(Self {
             state_store,
             snapshot_manager,
+            snapshot_operation: std::sync::Arc::new(tokio::sync::Mutex::new(())),
+            installation: std::sync::Arc::new(tokio::sync::RwLock::new(())),
+        })
+    }
+    pub async fn wait_snapshot_idle(&self) {
+        let _installation = self.installation.write().await;
+        let _operation = self.snapshot_operation.lock().await;
+    }
+
+    async fn run_snapshot<T, F, Fut>(&self, operation: F) -> StorageResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(Self) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = StorageResult<T>> + Send + 'static,
+    {
+        let guard = self.snapshot_operation.clone().lock_owned().await;
+        let this = self.clone();
+        tokio::spawn(async move {
+            let _guard = guard;
+            operation(this).await
+        })
+        .await
+        .map_err(|e| storage_error("Snapshot task failed", e))?
+    }
+
+    async fn build_consistent_snapshot(&self) -> StorageResult<Snapshot<KTypeConfig>> {
+        let (state, contents) = self
+            .state_store
+            .build_state_snapshot()
+            .await
+            .map_err(|e| storage_error("Build consistent state snapshot", e))?;
+        let meta = SnapshotMeta {
+            last_log_id: state.last_applied_log_id,
+            last_membership: state.last_membership,
+            snapshot_id: SnapshotManager::generate_snapshot_id(state.last_applied_log_id.as_ref()),
+        };
+        let snapshot = KSnapshotData::new(meta.clone(), contents.data);
+        let path = self
+            .snapshot_manager
+            .save_snapshot_to_file(snapshot)
+            .await?;
+        let file = tokio::fs::File::open(&path)
+            .await
+            .map_err(|e| storage_error("Open built snapshot", e))?;
+        if let Err(error) = self
+            .snapshot_manager
+            .clean_old_snapshots(&meta.snapshot_id)
+            .await
+        {
+            error!("Snapshot cleanup failed: {error}");
+        }
+        info!(
+            "Built consistent state snapshot: id={}, last_log_id={:?}",
+            meta.snapshot_id, meta.last_log_id
+        );
+        Ok(Snapshot {
+            meta,
+            snapshot: Box::new(file),
         })
     }
 }
@@ -56,6 +116,7 @@ impl RaftStateMachine<KTypeConfig> for KLogStateMachine {
         I: IntoIterator<Item = Entry<KTypeConfig>> + OptionalSend,
         I::IntoIter: OptionalSend,
     {
+        let _installation = self.installation.read().await;
         let mut replies = Vec::new();
         for entry in entries {
             let log_id = entry.log_id;
@@ -81,99 +142,79 @@ impl RaftStateMachine<KTypeConfig> for KLogStateMachine {
         meta: &KSnapshotMeta,
         snapshot: Box<tokio::fs::File>,
     ) -> StorageResult<()> {
-        info!(
-            "Installing state snapshot: id={}, last_log_id={:?}",
-            meta.snapshot_id, meta.last_log_id
-        );
-        let (staged, data) = self.snapshot_manager.stage_snapshot(meta, snapshot).await?;
-        let result = self
-            .state_store
-            .install_state_snapshot(
-                KLogStateSnapshot {
-                    data: data.klog_data,
-                },
-                Some(KLogStateMachineMeta {
-                    maintenance: Default::default(),
-                    last_applied_log_id: meta.last_log_id,
-                    last_membership: meta.last_membership.clone(),
-                    dedup_clock_ms: 0,
-                    meta_revision: 0,
-                }),
-            )
-            .await
-            .map_err(|e| storage_error("Install state snapshot", e));
-        if let Err(error) = result {
-            let _ = tokio::fs::remove_file(&staged).await;
-            return Err(error);
-        }
-        self.snapshot_manager
-            .publish_staged_snapshot(meta, &staged)
-            .await?;
-        info!("Installed state snapshot: id={}", meta.snapshot_id);
-        Ok(())
+        let meta = meta.clone();
+        let installation = self.installation.clone().write_owned().await;
+        self.run_snapshot(move |this| async move {
+            let _installation = installation;
+            let meta = &meta;
+
+            info!(
+                "Installing state snapshot: id={}, last_log_id={:?}",
+                meta.snapshot_id, meta.last_log_id
+            );
+            let (staged, data) = this.snapshot_manager.stage_snapshot(meta, snapshot).await?;
+            let result = this
+                .state_store
+                .install_state_snapshot(
+                    KLogStateSnapshot {
+                        data: data.klog_data,
+                    },
+                    Some(KLogStateMachineMeta {
+                        maintenance: Default::default(),
+                        last_applied_log_id: meta.last_log_id,
+                        last_membership: meta.last_membership.clone(),
+                        dedup_clock_ms: 0,
+                        meta_revision: 0,
+                    }),
+                )
+                .await
+                .map_err(|e| storage_error("Install state snapshot", e));
+            if let Err(error) = result {
+                let _ = tokio::fs::remove_file(&staged).await;
+                return Err(error);
+            }
+            this.snapshot_manager
+                .publish_staged_snapshot(meta, &staged)
+                .await?;
+            info!("Installed state snapshot: id={}", meta.snapshot_id);
+            Ok(())
+        })
+        .await
     }
 
     async fn get_current_snapshot(&mut self) -> StorageResult<Option<Snapshot<KTypeConfig>>> {
-        let applied = self.applied_state().await?.0;
-        if let Some((path, snapshot)) = self
-            .snapshot_manager
-            .load_snapshot_at_or_before(applied)
-            .await?
-            && snapshot.meta.last_log_id == applied
-        {
-            let file = tokio::fs::File::open(&path)
-                .await
-                .map_err(|e| storage_error("Open state snapshot", e))?;
-            return Ok(Some(Snapshot {
-                meta: snapshot.meta,
-                snapshot: Box::new(file),
-            }));
-        }
-        if applied.is_some() {
-            info!(
-                "Rebuilding current snapshot from applied state {:?}",
-                applied
-            );
-            return self.build_snapshot().await.map(Some);
-        }
-        Ok(None)
+        self.run_snapshot(move |mut this| async move {
+            let applied = this.applied_state().await?.0;
+            if let Some((path, snapshot)) = this
+                .snapshot_manager
+                .load_snapshot_at_or_before(applied)
+                .await?
+                && snapshot.meta.last_log_id == applied
+            {
+                let file = tokio::fs::File::open(&path)
+                    .await
+                    .map_err(|e| storage_error("Open state snapshot", e))?;
+                return Ok(Some(Snapshot {
+                    meta: snapshot.meta,
+                    snapshot: Box::new(file),
+                }));
+            }
+            if applied.is_some() {
+                info!(
+                    "Rebuilding current snapshot from applied state {:?}",
+                    applied
+                );
+                return this.build_consistent_snapshot().await.map(Some);
+            }
+            Ok(None)
+        })
+        .await
     }
 }
 
 impl RaftSnapshotBuilder<KTypeConfig> for KLogStateMachine {
     async fn build_snapshot(&mut self) -> StorageResult<Snapshot<KTypeConfig>> {
-        let (state, contents) = self
-            .state_store
-            .build_state_snapshot()
+        self.run_snapshot(|this| async move { this.build_consistent_snapshot().await })
             .await
-            .map_err(|e| storage_error("Build consistent state snapshot", e))?;
-        let meta = SnapshotMeta {
-            last_log_id: state.last_applied_log_id,
-            last_membership: state.last_membership,
-            snapshot_id: SnapshotManager::generate_snapshot_id(state.last_applied_log_id.as_ref()),
-        };
-        let snapshot = KSnapshotData::new(meta, contents.data);
-        let path = self
-            .snapshot_manager
-            .save_snapshot_to_file(&snapshot)
-            .await?;
-        let file = tokio::fs::File::open(&path)
-            .await
-            .map_err(|e| storage_error("Open built snapshot", e))?;
-        let id = snapshot.meta.snapshot_id.clone();
-        let manager = self.snapshot_manager.clone();
-        tokio::spawn(async move {
-            if let Err(error) = manager.clean_old_snapshots(&id).await {
-                error!("Snapshot cleanup failed: {}", error);
-            }
-        });
-        info!(
-            "Built consistent state snapshot: id={}, last_log_id={:?}",
-            snapshot.meta.snapshot_id, snapshot.meta.last_log_id
-        );
-        Ok(Snapshot {
-            meta: snapshot.meta,
-            snapshot: Box::new(file),
-        })
     }
 }

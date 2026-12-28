@@ -1,0 +1,140 @@
+mod common;
+
+use common::*;
+use klog::health::{HEALTH_PATH, KLogHealthReport};
+use klog::network::{KLogAppendRequest, KLogQueryRequest};
+use std::time::{Duration, Instant};
+
+fn string(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+async fn health(node: &TestNode) -> Result<KLogHealthReport, String> {
+    reqwest::Client::new()
+        .get(format!("http://127.0.0.1:{}{HEALTH_PATH}", node.admin_port))
+        .send_signed()
+        .await
+        .map_err(string)?
+        .error_for_status()
+        .map_err(string)?
+        .json()
+        .await
+        .map_err(string)
+}
+
+fn configure(node: &TestNode) -> Result<(), String> {
+    let mut config: toml::Value =
+        toml::from_str(&std::fs::read_to_string(&node.config_path).map_err(string)?)
+            .map_err(string)?;
+    let raft = config
+        .as_table_mut()
+        .unwrap()
+        .entry("raft".to_owned())
+        .or_insert_with(|| toml::Value::Table(Default::default()))
+        .as_table_mut()
+        .unwrap();
+    raft.insert("snapshot_policy".into(), "since_last:8".into());
+    raft.insert("max_in_snapshot_log_to_keep".into(), 1.into());
+    raft.insert("purge_batch_size".into(), 1.into());
+    std::fs::write(&node.config_path, toml::to_string(&config).map_err(string)?).map_err(string)
+}
+
+fn request(id: u64) -> KLogAppendRequest {
+    KLogAppendRequest {
+        message: format!("snapshot-io-{id}-{}", "payload".repeat(128)),
+        request_id: Some(format!("snapshot-io-{id}")),
+        timestamp: None,
+        node_id: None,
+        level: None,
+        source: None,
+        attrs: None,
+    }
+}
+
+#[tokio::test]
+async fn snapshot_io_reclaims_restart_scratch_and_catches_up_a_purged_follower()
+-> Result<(), String> {
+    if !can_bind_localhost() {
+        return Ok(());
+    }
+    let ports = choose_unique_ports(3)?;
+    let cluster = format!("snapshot_io_{}", ports[0]);
+    let mut nodes = spawn_three_voter_cluster(&cluster, ports[0], ports[1], ports[2]).await?;
+    for node in &mut nodes {
+        configure(node)?;
+        restart_node(node).await?;
+    }
+    let leader = wait_consistent_leader_on_ports(&ports, Duration::from_secs(30)).await?;
+    let leader_index = nodes.iter().position(|n| n.node_id == leader).unwrap();
+    let offline = nodes.iter().position(|n| n.node_id != leader).unwrap();
+    let before = health(&nodes[offline])
+        .await?
+        .last_applied
+        .map_or(0, |id| id.index);
+    nodes[offline].stop().await;
+    let rpc = security::rpc_client(&format!("127.0.0.1:{}", nodes[leader_index].rpc_port), 9001);
+    let first = rpc.append_log(request(1)).await.map_err(string)?.id;
+    for id in 2..=65 {
+        rpc.append_log(request(id)).await.map_err(string)?;
+    }
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let status = health(&nodes[leader_index]).await?;
+        if status.purged.is_some_and(|id| id.index > before) {
+            break;
+        }
+        if Instant::now() > deadline {
+            return Err(format!(
+                "Leader did not purge beyond offline follower: {status:?}"
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    let scratch = nodes[offline]
+        .data_dir
+        .join("state_store.rocks/.snapshot-work");
+    let orphan = scratch.join("stage-00000000-0000-4000-8000-000000000001");
+    std::fs::create_dir_all(&orphan).map_err(string)?;
+    std::fs::write(orphan.join("partial"), b"unfinished backup").map_err(string)?;
+    std::fs::write(scratch.join("keep"), b"unrelated").map_err(string)?;
+    let snapshots = nodes[offline].data_dir.join("snapshots");
+    let staged = snapshots.join(".snapshot_100_T1-N1_1_install_1_1");
+    std::fs::write(&staged, b"unfinished snapshot").map_err(string)?;
+    std::fs::write(snapshots.join("snapshot.temp"), b"unfinished receive").map_err(string)?;
+    std::fs::write(snapshots.join("keep"), b"unrelated").map_err(string)?;
+    restart_node(&mut nodes[offline]).await?;
+    let local = security::rpc_client(&format!("127.0.0.1:{}", nodes[offline].rpc_port), 9002);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let status = health(&nodes[offline]).await?;
+        let page = local
+            .query_log(KLogQueryRequest {
+                limit: Some(100),
+                ..Default::default()
+            })
+            .await;
+        if status.snapshot.is_some_and(|id| id.index > before)
+            && page.is_ok_and(|page| page.items.len() == 65)
+        {
+            break;
+        }
+        if Instant::now() > deadline {
+            return Err(format!(
+                "Follower did not install snapshot and catch up: {status:?}"
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!orphan.exists());
+    assert!(!staged.exists());
+    assert!(scratch.join("keep").exists());
+    assert!(snapshots.join("keep").exists());
+    assert_eq!(
+        local.append_log(request(1)).await.map_err(string)?.id,
+        first
+    );
+    for node in &mut nodes {
+        node.stop().await;
+    }
+    Ok(())
+}

@@ -340,6 +340,9 @@ async fn every_snapshot_strategy_preserves_meta_clock_and_dedup() -> anyhow::Res
 
 struct GatedStore {
     inner: MemoryStateStore,
+    commit_gate: Option<(Arc<Notify>, Arc<Notify>)>,
+    install_gate: Option<(Arc<Notify>, Arc<Notify>)>,
+    snapshot_delay: Duration,
     entered: Arc<Notify>,
     resume: Arc<Notify>,
 }
@@ -350,6 +353,10 @@ impl KLogStateStore for GatedStore {
         self.inner.expired_requests(clock_ms, limit).await
     }
     async fn commit_apply(&self, u: KLogStateUpdate) -> KResult<()> {
+        if let Some((entered, resume)) = &self.commit_gate {
+            entered.notify_one();
+            resume.notified().await;
+        }
         self.inner.commit_apply(u).await
     }
     async fn append(&self, v: Vec<KLogEntry>) -> KResult<()> {
@@ -371,6 +378,7 @@ impl KLogStateStore for GatedStore {
     }
     async fn build_snapshot(&self) -> KResult<KLogStateSnapshot> {
         self.entered.notify_one();
+        std::thread::sleep(self.snapshot_delay);
         self.resume.notified().await;
         self.inner.build_snapshot().await
     }
@@ -379,6 +387,10 @@ impl KLogStateStore for GatedStore {
         v: KLogStateSnapshot,
         e: Option<KLogStateMachineMeta>,
     ) -> KResult<()> {
+        if let Some((entered, resume)) = &self.install_gate {
+            entered.notify_one();
+            resume.notified().await;
+        }
         self.inner.install_snapshot(v, e).await
     }
     async fn load_next_log_id(&self) -> KResult<Option<u64>> {
@@ -406,6 +418,9 @@ async fn snapshot_and_concurrent_apply_share_one_state_boundary() -> anyhow::Res
     let (mut sm, manager) = machine(
         Box::new(GatedStore {
             inner: MemoryStateStore::new(),
+            commit_gate: None,
+            install_gate: None,
+            snapshot_delay: Duration::ZERO,
             entered: entered.clone(),
             resume: resume.clone(),
         }),
@@ -677,11 +692,11 @@ async fn invalid_snapshot_state_never_replaces_a_current_snapshot() -> anyhow::R
     let valid = target.build_snapshot().await?;
     let outer = SnapshotManager::new(root.join("source"));
     let incoming = KSnapshotData::new(valid.meta.clone(), vec![0, 1, 2]);
-    let incoming_path = outer.save_snapshot_to_file(&incoming).await?;
+    let incoming_path = outer.save_snapshot_to_file(incoming).await?;
     let stream = tokio::fs::File::open(incoming_path).await?;
     assert!(
         target
-            .install_snapshot(&incoming.meta, Box::new(stream))
+            .install_snapshot(&valid.meta, Box::new(stream))
             .await
             .is_err()
     );
@@ -699,6 +714,182 @@ async fn invalid_snapshot_state_never_replaces_a_current_snapshot() -> anyhow::R
     assert_eq!(
         replica_manager.get_meta_entry("key").await?.unwrap().value,
         "preserved"
+    );
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn blocking_io_cancelled_apply_keeps_transaction_lock_until_commit() -> anyhow::Result<()> {
+    let entered = Arc::new(Notify::new());
+    let resume = Arc::new(Notify::new());
+    let manager = Arc::new(
+        KLogStateStoreManager::new(Arc::new(Box::new(GatedStore {
+            inner: MemoryStateStore::new(),
+            commit_gate: Some((entered.clone(), resume.clone())),
+            install_gate: None,
+            snapshot_delay: Duration::ZERO,
+            entered: Arc::new(Notify::new()),
+            resume: Arc::new(Notify::new()),
+        })))
+        .await?,
+    );
+    let first = tokio::spawn({
+        let manager = manager.clone();
+        async move { manager.apply_entry(put(1, "first", None)).await }
+    });
+    tokio::time::timeout(Duration::from_secs(2), entered.notified()).await?;
+    first.abort();
+    assert!(first.await.unwrap_err().is_cancelled());
+    let second = tokio::spawn({
+        let manager = manager.clone();
+        async move { manager.apply_entry(put(2, "second", Some(1))).await }
+    });
+    let premature = tokio::time::timeout(Duration::from_millis(30), entered.notified())
+        .await
+        .is_ok();
+    resume.notify_one();
+    if !premature {
+        tokio::time::timeout(Duration::from_secs(2), entered.notified()).await?;
+    }
+    let committed = manager.get_meta_entry("key").await?;
+    resume.notify_one();
+    let response = tokio::time::timeout(Duration::from_secs(2), second).await???;
+    assert!(!premature);
+    assert_eq!(committed.unwrap().value, "first");
+    assert!(matches!(
+        response,
+        KLogResponse::MetaPutOk { revision: 2, .. }
+    ));
+    assert_eq!(
+        manager
+            .load_state_machine_meta()
+            .await?
+            .unwrap()
+            .last_applied_log_id
+            .unwrap()
+            .index,
+        2
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn blocking_io_cancelled_snapshot_keeps_publication_serial_and_runtime_responsive()
+-> anyhow::Result<()> {
+    let root = unique_test_path("cancelled_snapshot");
+    let entered = Arc::new(Notify::new());
+    let resume = Arc::new(Notify::new());
+    let (mut sm, manager) = machine(
+        Box::new(GatedStore {
+            inner: MemoryStateStore::new(),
+            commit_gate: None,
+            install_gate: None,
+            snapshot_delay: Duration::from_millis(250),
+            entered: entered.clone(),
+            resume: resume.clone(),
+        }),
+        &root,
+    )
+    .await?;
+    sm.apply([put(1, "stable", None)]).await?;
+    let mut builder = sm.get_snapshot_builder().await;
+    let started = std::time::Instant::now();
+    let build = tokio::spawn(async move { builder.build_snapshot().await });
+    tokio::time::timeout(Duration::from_secs(2), entered.notified()).await?;
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    let timer_delay = started.elapsed();
+    build.abort();
+    assert!(build.await.unwrap_err().is_cancelled());
+    let mut current = tokio::spawn(async move { sm.get_current_snapshot().await });
+    let prematurely_done = tokio::time::timeout(Duration::from_millis(30), &mut current)
+        .await
+        .is_ok();
+    resume.notify_one();
+    let snapshot = tokio::time::timeout(Duration::from_secs(3), current)
+        .await???
+        .unwrap();
+    assert!(!prematurely_done);
+    assert!(
+        timer_delay < Duration::from_millis(200),
+        "executor blocked for {timer_delay:?}"
+    );
+    assert_eq!(snapshot.meta.last_log_id.unwrap().index, 1);
+    let (mut target, target_manager) =
+        machine(Box::new(MemoryStateStore::new()), &root.join("target")).await?;
+    target
+        .install_snapshot(&snapshot.meta, snapshot.snapshot)
+        .await?;
+    assert_eq!(
+        target_manager.get_meta_entry("key").await?.unwrap().value,
+        "stable"
+    );
+    assert_eq!(
+        manager
+            .load_state_machine_meta()
+            .await?
+            .unwrap()
+            .last_applied_log_id
+            .unwrap()
+            .index,
+        1
+    );
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn blocking_io_cancelled_install_cannot_overwrite_a_later_apply() -> anyhow::Result<()> {
+    let root = unique_test_path("cancelled_install");
+    let (mut source, _) = machine(Box::new(MemoryStateStore::new()), &root.join("source")).await?;
+    source.apply([put(1, "snapshot", None)]).await?;
+    let snapshot = source.build_snapshot().await?;
+    let entered = Arc::new(Notify::new());
+    let resume = Arc::new(Notify::new());
+    let (mut target, manager) = machine(
+        Box::new(GatedStore {
+            inner: MemoryStateStore::new(),
+            commit_gate: None,
+            install_gate: Some((entered.clone(), resume.clone())),
+            snapshot_delay: Duration::ZERO,
+            entered: Arc::new(Notify::new()),
+            resume: Arc::new(Notify::new()),
+        }),
+        &root.join("target"),
+    )
+    .await?;
+    let mut installer = target.clone();
+    let install = tokio::spawn(async move {
+        installer
+            .install_snapshot(&snapshot.meta, snapshot.snapshot)
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(2), entered.notified()).await?;
+    install.abort();
+    assert!(install.await.unwrap_err().is_cancelled());
+    let mut apply = tokio::spawn(async move { target.apply([put(2, "later", Some(1))]).await });
+    let premature = tokio::time::timeout(Duration::from_millis(30), &mut apply)
+        .await
+        .is_ok();
+    resume.notify_one();
+    if !premature {
+        let response = tokio::time::timeout(Duration::from_secs(2), apply).await???;
+        assert!(matches!(
+            response[0],
+            KLogResponse::MetaPutOk { revision: 2, .. }
+        ));
+    }
+    assert!(!premature);
+    assert_eq!(manager.get_meta_entry("key").await?.unwrap().value, "later");
+    assert_eq!(
+        manager
+            .load_state_machine_meta()
+            .await?
+            .unwrap()
+            .last_applied_log_id
+            .unwrap()
+            .index,
+        2
     );
     std::fs::remove_dir_all(root)?;
     Ok(())

@@ -65,6 +65,8 @@ system-config 的多 OOD 复制规划直接使用 etcd，klog 不再承担其冷
 
 ## 4. 大状态运行：快照、阻塞 IO 与查询资源
 
+后续进展：已完成有界 blocking 派发、取消后的锁/额度保持、快照安装与后续 apply 排序、数据盘内暂存区和异常/重启清理，并修复真实传输的接收句柄不可读问题；见 [快照与 IO 设计](../design/klog/snapshot-io.md)。以下代码事实保留为 P1 基线；全量快照、长锁和查询字节预算仍待治理。
+
 ### 已确认的代码事实
 
 - `state_store/store.rs::build_state_snapshot` 在 mutation 锁内构建完整快照；默认 BackupEngine 经 `collect_snapshot_files_recursive` 将所有文件读入 Vec，之后再序列化。接收/加载快照也会全量读取；恢复 `replace_with_db` 把全量替换放入一个 WriteBatch。这是当前正确性优先的实现，不是已完成的流式方案。

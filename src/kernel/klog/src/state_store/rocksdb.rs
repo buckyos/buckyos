@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(test)]
+use std::sync::atomic::Ordering;
 
 const KEY_PREFIX_ENTRY: u8 = b'e';
 const KEY_SCHEMA_VERSION: &[u8] = b"m:schema_version";
@@ -30,7 +30,6 @@ const CHECKPOINT_SNAPSHOT_MAGIC: &str = "klog-rdb-checkpoint-v4";
 const CHECKPOINT_SNAPSHOT_PREFIX: &[u8] = b"KLOG_RDB_CP4";
 const BACKUP_ENGINE_SNAPSHOT_MAGIC: &str = "klog-rdb-backup-v4";
 const BACKUP_ENGINE_SNAPSHOT_PREFIX: &[u8] = b"KLOG_RDB_BK4";
-static TEMP_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
 
 type RequestDedupMeta = KLogRequestDedup;
 
@@ -221,20 +220,65 @@ fn decode_meta_entry(raw: &[u8]) -> KResult<KLogMetaEntry> {
     Ok(item)
 }
 
-fn unique_temp_dir(prefix: &str) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let seq = TEMP_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+struct SnapshotScratch {
+    root: PathBuf,
+}
 
-    std::env::temp_dir().join(format!(
-        "buckyos_klog_rdb_{}_{}_{}_{}",
-        prefix,
-        std::process::id(),
-        nanos,
-        seq
-    ))
+impl SnapshotScratch {
+    fn payload(&self) -> PathBuf {
+        self.root.join("payload")
+    }
+}
+
+impl Drop for SnapshotScratch {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_dir_all(&self.root) {
+            warn!(
+                "Failed to remove snapshot scratch {}: {error}",
+                self.root.display()
+            );
+        }
+    }
+}
+
+fn prepare_snapshot_workspace(db_path: &Path) -> Result<PathBuf, String> {
+    let root = db_path.join(".snapshot-work");
+    match fs::symlink_metadata(&root) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            return Err(format!(
+                "Snapshot workspace must be a directory, not a link: {}",
+                root.display()
+            ));
+        }
+        Ok(_) => (),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir(&root).map_err(|e| format!("Create snapshot workspace: {e}"))?;
+        }
+        Err(error) => return Err(format!("Inspect snapshot workspace: {error}")),
+    }
+    for entry in fs::read_dir(&root).map_err(|e| format!("Read snapshot workspace: {e}"))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name();
+        let Some(id) = name.to_str().and_then(|s| s.strip_prefix("stage-")) else {
+            continue;
+        };
+        if uuid::Uuid::parse_str(id).is_err() {
+            continue;
+        }
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        let result = if kind.is_dir() {
+            fs::remove_dir_all(entry.path())
+        } else {
+            fs::remove_file(entry.path())
+        };
+        result.map_err(|e| {
+            format!(
+                "Clean abandoned snapshot workspace {}: {e}",
+                entry.path().display()
+            )
+        })?;
+    }
+    Ok(root)
 }
 
 fn open_rocksdb_with_cfs(path: &Path, create_if_missing: bool) -> Result<DB, String> {
@@ -450,6 +494,7 @@ struct BackupEngineSnapshotArchive {
 #[derive(Clone)]
 pub struct RocksDbStateStore {
     db: Arc<DB>,
+    workspace: PathBuf,
     snapshot_mode: RocksDbSnapshotMode,
     sync_write: bool,
     snapshot_builder: Arc<dyn RocksDbSnapshotStrategy>,
@@ -495,6 +540,7 @@ impl RocksDbStateStore {
             sync_write
         );
         let db = create_rocksdb(path.as_ref())?;
+        let workspace = prepare_snapshot_workspace(path.as_ref())?;
 
         let snapshot_builder = strategy_for_mode(snapshot_mode);
         let mut snapshot_installers = Vec::new();
@@ -512,6 +558,7 @@ impl RocksDbStateStore {
 
         Ok(Self {
             db: Arc::new(db),
+            workspace,
             snapshot_mode,
             sync_write,
             snapshot_builder,
@@ -1253,13 +1300,14 @@ impl RocksDbStateStore {
     }
 
     fn build_checkpoint_archive(&self) -> KResult<CheckpointSnapshotArchive> {
-        let checkpoint_dir = unique_temp_dir("checkpoint_build");
+        let scratch = self.snapshot_scratch(self.estimate_snapshot_bytes()?)?;
+        let checkpoint_dir = scratch.payload();
         info!(
             "RocksDbStateStore build_checkpoint_archive start: checkpoint_dir={}, mode={:?}",
             checkpoint_dir.display(),
             self.snapshot_mode
         );
-        let result = (|| -> KResult<CheckpointSnapshotArchive> {
+        (|| -> KResult<CheckpointSnapshotArchive> {
             let checkpoint = Checkpoint::new(self.db.as_ref()).map_err(|e| {
                 klog_err_with_context("Failed to create rocksdb checkpoint object", e)
             })?;
@@ -1284,10 +1332,7 @@ impl RocksDbStateStore {
                 magic: CHECKPOINT_SNAPSHOT_MAGIC.to_string(),
                 files,
             })
-        })();
-
-        let _ = fs::remove_dir_all(&checkpoint_dir);
-        result
+        })()
     }
 
     fn apply_checkpoint_archive(
@@ -1295,13 +1340,14 @@ impl RocksDbStateStore {
         archive: &CheckpointSnapshotArchive,
         expected: Option<&KLogStateMachineMeta>,
     ) -> KResult<()> {
-        let checkpoint_dir = unique_temp_dir("checkpoint_install");
+        let scratch = self.snapshot_scratch(snapshot_file_bytes(&archive.files)?)?;
+        let checkpoint_dir = scratch.payload();
         info!(
             "RocksDbStateStore apply_checkpoint_archive start: checkpoint_dir={}, files={}",
             checkpoint_dir.display(),
             archive.files.len()
         );
-        let result = (|| -> KResult<()> {
+        (|| -> KResult<()> {
             fs::create_dir_all(&checkpoint_dir).map_err(|e| {
                 klog_err_with_context(
                     format!(
@@ -1323,20 +1369,18 @@ impl RocksDbStateStore {
                 checkpoint_dir.display()
             );
             Ok(())
-        })();
-
-        let _ = fs::remove_dir_all(&checkpoint_dir);
-        result
+        })()
     }
 
     fn build_backup_engine_archive(&self) -> KResult<BackupEngineSnapshotArchive> {
-        let backup_dir = unique_temp_dir("backup_engine_build");
+        let scratch = self.snapshot_scratch(self.estimate_snapshot_bytes()?)?;
+        let backup_dir = scratch.payload();
         info!(
             "RocksDbStateStore build_backup_engine_archive start: backup_dir={}, mode={:?}",
             backup_dir.display(),
             self.snapshot_mode
         );
-        let result = (|| -> KResult<BackupEngineSnapshotArchive> {
+        (|| -> KResult<BackupEngineSnapshotArchive> {
             fs::create_dir_all(&backup_dir).map_err(|e| {
                 klog_err_with_context(
                     format!(
@@ -1381,10 +1425,7 @@ impl RocksDbStateStore {
                 magic: BACKUP_ENGINE_SNAPSHOT_MAGIC.to_string(),
                 files,
             })
-        })();
-
-        let _ = fs::remove_dir_all(&backup_dir);
-        result
+        })()
     }
 
     fn apply_backup_engine_archive(
@@ -1392,7 +1433,12 @@ impl RocksDbStateStore {
         archive: &BackupEngineSnapshotArchive,
         expected: Option<&KLogStateMachineMeta>,
     ) -> KResult<()> {
-        let restore_root = unique_temp_dir("backup_engine_install");
+        let scratch = self.snapshot_scratch(
+            snapshot_file_bytes(&archive.files)?
+                .checked_mul(2)
+                .ok_or_else(|| klog_err("Snapshot size overflow"))?,
+        )?;
+        let restore_root = scratch.payload();
         let backup_dir = restore_root.join("backup");
         let restored_db_dir = restore_root.join("restored_db");
         info!(
@@ -1400,7 +1446,7 @@ impl RocksDbStateStore {
             restore_root.display(),
             archive.files.len()
         );
-        let result = (|| -> KResult<()> {
+        (|| -> KResult<()> {
             fs::create_dir_all(&backup_dir).map_err(|e| {
                 klog_err_with_context(
                     format!(
@@ -1465,10 +1511,58 @@ impl RocksDbStateStore {
                 restore_root.display()
             );
             Ok(())
-        })();
+        })()
+    }
 
-        let _ = fs::remove_dir_all(&restore_root);
-        result
+    fn estimate_snapshot_bytes(&self) -> KResult<u64> {
+        let db_path = self
+            .workspace
+            .parent()
+            .ok_or_else(|| klog_err("Missing database parent"))?;
+        let mut size = 0_u64;
+        for entry in
+            fs::read_dir(db_path).map_err(|e| klog_err_with_context("Inspect database files", e))?
+        {
+            let entry = entry.map_err(|e| klog_err_with_context("Inspect database file", e))?;
+            let metadata = entry
+                .metadata()
+                .map_err(|e| klog_err_with_context("Inspect database file size", e))?;
+            if metadata.is_file() {
+                size = size
+                    .checked_add(metadata.len())
+                    .ok_or_else(|| klog_err("Snapshot size overflow"))?;
+            }
+        }
+        for name in [CF_LOGS, CF_META, CF_INDEX_LEVEL, CF_INDEX_SOURCE] {
+            let cf = self
+                .db
+                .cf_handle(name)
+                .ok_or_else(|| klog_err("Missing snapshot column family"))?;
+            let memory = self
+                .db
+                .property_int_value_cf(&cf, "rocksdb.size-all-mem-tables")
+                .map_err(|e| klog_err_with_context("Estimate snapshot memtables", e))?
+                .unwrap_or(0);
+            size = size
+                .checked_add(memory)
+                .ok_or_else(|| klog_err("Snapshot size overflow"))?;
+        }
+        Ok(size)
+    }
+
+    fn snapshot_scratch(&self, required_bytes: u64) -> KResult<SnapshotScratch> {
+        let available = fs2::available_space(&self.workspace)
+            .map_err(|e| klog_err_with_context("Inspect snapshot workspace free space", e))?;
+        if available < required_bytes {
+            return Err(klog_err(format!(
+                "Insufficient snapshot scratch space: required={required_bytes}, available={available}"
+            )));
+        }
+        let root = self
+            .workspace
+            .join(format!("stage-{}", uuid::Uuid::now_v7()));
+        fs::create_dir(&root).map_err(|e| klog_err_with_context("Create snapshot scratch", e))?;
+        Ok(SnapshotScratch { root })
     }
 
     pub fn snapshot_mode(&self) -> RocksDbSnapshotMode {
@@ -1482,6 +1576,13 @@ fn strategy_for_mode(mode: RocksDbSnapshotMode) -> Arc<dyn RocksDbSnapshotStrate
         RocksDbSnapshotMode::Checkpoint => Arc::new(CheckpointSnapshotStrategy),
         RocksDbSnapshotMode::BackupEngine => Arc::new(BackupEngineSnapshotStrategy),
     }
+}
+
+fn snapshot_file_bytes(files: &[SnapshotFileBlob]) -> KResult<u64> {
+    files.iter().try_fold(0_u64, |size, file| {
+        size.checked_add(file.data.len() as u64)
+            .ok_or_else(|| klog_err("Snapshot size overflow"))
+    })
 }
 
 fn collect_snapshot_files(root: &Path) -> KResult<Vec<SnapshotFileBlob>> {
@@ -2507,5 +2608,77 @@ impl KLogStateStore for RocksDbStateStore {
         }
 
         Ok(Some(record))
+    }
+}
+
+#[cfg(test)]
+mod scratch_tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_scratch_is_local_guarded_cleaned_and_recovered() -> anyhow::Result<()> {
+        let root = std::env::temp_dir().join(format!("klog-scratch-{}", uuid::Uuid::now_v7()));
+        let store = RocksDbStateStore::open(&root).map_err(anyhow::Error::msg)?;
+        let workspace = root.join(".snapshot-work");
+        assert_eq!(store.workspace, workspace);
+        assert!(store.snapshot_scratch(u64::MAX).is_err());
+        assert_eq!(fs::read_dir(&workspace)?.count(), 0);
+        let scratch = store.snapshot_scratch(0)?;
+        let path = scratch.root.clone();
+        fs::create_dir(scratch.payload())?;
+        fs::write(scratch.payload().join("file"), b"partial")?;
+        assert!(RocksDbStateStore::open(&root).is_err());
+        assert!(path.exists());
+        drop(scratch);
+        assert!(!path.exists());
+        let bad = CheckpointSnapshotArchive {
+            magic: CHECKPOINT_SNAPSHOT_MAGIC.into(),
+            files: vec![SnapshotFileBlob {
+                relative_path: "../outside".into(),
+                data: vec![1],
+            }],
+        };
+        assert!(store.apply_checkpoint_archive(&bad, None).is_err());
+        assert_eq!(fs::read_dir(&workspace)?.count(), 0);
+        let orphan = workspace.join(format!("stage-{}", uuid::Uuid::now_v7()));
+        fs::create_dir(&orphan)?;
+        fs::write(orphan.join("partial"), b"partial")?;
+        fs::write(workspace.join("unrelated"), b"keep")?;
+        drop(store);
+        let reopened = RocksDbStateStore::open(&root).map_err(anyhow::Error::msg)?;
+        assert!(!orphan.exists());
+        assert!(workspace.join("unrelated").exists());
+        drop(reopened);
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn snapshot_scratch_cleanup_does_not_follow_links() -> anyhow::Result<()> {
+        let root =
+            std::env::temp_dir().join(format!("klog-scratch-links-{}", uuid::Uuid::now_v7()));
+        let db = root.join("db");
+        let outside = root.join("outside");
+        fs::create_dir_all(&outside)?;
+        fs::write(outside.join("keep"), b"keep")?;
+        let store = RocksDbStateStore::open(&db).map_err(anyhow::Error::msg)?;
+        let workspace = store.workspace.clone();
+        drop(store);
+        std::os::unix::fs::symlink(
+            &outside,
+            workspace.join(format!("stage-{}", uuid::Uuid::now_v7())),
+        )?;
+        let store = RocksDbStateStore::open(&db).map_err(anyhow::Error::msg)?;
+        assert!(outside.join("keep").exists());
+        assert_eq!(fs::read_dir(&workspace)?.count(), 0);
+        drop(store);
+        fs::remove_dir(&workspace)?;
+        std::os::unix::fs::symlink(&outside, &workspace)?;
+        assert!(RocksDbStateStore::open(&db).is_err());
+        assert!(outside.join("keep").exists());
+        fs::remove_file(workspace)?;
+        fs::remove_dir_all(root)?;
+        Ok(())
     }
 }

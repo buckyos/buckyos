@@ -248,3 +248,9 @@ resume_free_bytes = 268435456
 维护任务纳入 daemon 退出监督，正常排空时取消；任务意外结束会停止进程并报告原因。失去多数派时维护延后，恢复后继续，水位和累计删除计数随快照与重启保留。磁盘不足本身不触发退出。
 
 admin 可查询 `GET /klog/admin/capacity` 获取本节点的安全目标、清理水位、有界过期积压采样、磁盘余量和维护任务进度；Follower 和失去多数派时也可读取，不提供线性一致性保证。`expired_requests_has_more=true` 表示采样达到上限后仍有过期项，不能把 sampled 当作精确总量。health/ready 也提供 maintenance 运行统计，其批数、错误和慢请求计数在重启后归零。接入监控时对持久删除计数求差观察实际清理速率，并结合持续积压、预算停止原因、未决时长和磁盘余量判断，勿把逻辑删除计数换算成物理释放空间。
+
+## 快照暂存与存储 IO
+
+checkpoint/backup 的构建和恢复工作区使用 `data_dir/state_store.rocks/.snapshot-work/stage-<UUID>/payload`，不再占用独立的系统临时盘。成功/错误时清理本次 stage；重启在数据库独占锁之后清理合法遗留 stage，保留未知名字。daemon 在节点身份锁下、监听服务前清理 `snapshots/snapshot.temp` 和未发布的 save/install 文件。已发布快照保留并继续按应用位置校验；旧版 `/tmp` 残留不自动扫描删除。
+
+状态存储和 Raft RocksDB 操作通过有界 blocking 任务执行。请求超时/取消不表示已开始的 IO 被撤销，锁和额度一直持有到完成；快照安装结束前后续 apply 等待。关闭 listener/Raft 后再限时五秒排空存储，未完成时非零退出并在下次启动恢复。容量检查是复制前的余量检查，不是磁盘预留；仍需给 WAL、compaction 和快照峰值留空间。详细边界及回归见 [快照与 IO 设计](../../../design/klog/snapshot-io.md)。

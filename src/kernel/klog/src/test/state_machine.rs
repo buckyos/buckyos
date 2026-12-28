@@ -322,3 +322,81 @@ async fn test_state_machine_apply_meta_put_with_optional_cas() -> anyhow::Result
 
     Ok(())
 }
+
+#[tokio::test]
+async fn snapshot_files_clean_incomplete_data_and_reject_invalid_ids() -> anyhow::Result<()> {
+    use crate::state_machine::KSnapshotData;
+    let root = unique_test_path("snapshot_incomplete");
+    let manager = SnapshotManager::new(root.clone());
+    let directory = root.join("snapshots");
+    let meta = openraft::SnapshotMeta {
+        last_log_id: None,
+        last_membership: Default::default(),
+        snapshot_id: "100_T1-N1_0".into(),
+    };
+    let published = manager
+        .save_snapshot_to_file(KSnapshotData::new(meta.clone(), vec![1, 2, 3]))
+        .await?;
+    let mut incoming = manager.begin_receiving_snapshot().await?;
+    use tokio::io::AsyncWriteExt;
+    incoming.write_all(b"not a snapshot").await?;
+    incoming.flush().await?;
+    assert!(manager.stage_snapshot(&meta, incoming).await.is_err());
+    assert!(!std::fs::read_dir(&directory)?.any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".snapshot_")
+    }));
+    for name in [
+        ".snapshot_100_T1-N1_0_save_1_2",
+        ".snapshot_100_T1-N1_0_install_1_2",
+        "unrelated",
+    ] {
+        tokio::fs::write(directory.join(name), b"partial").await?;
+    }
+    manager.cleanup_incomplete_snapshots().await?;
+    assert_eq!(std::fs::read_dir(&directory)?.count(), 2);
+    assert!(published.exists());
+    assert!(directory.join("unrelated").exists());
+    let loaded = manager
+        .load_snapshot_from_file(Some(&meta), &published)
+        .await?;
+    assert_eq!(loaded.klog_data, vec![1, 2, 3]);
+    let mut received = manager.begin_receiving_snapshot().await?;
+    received
+        .write_all(&tokio::fs::read(&published).await?)
+        .await?;
+    received.flush().await?;
+    let (received_path, decoded) = manager.stage_snapshot(&meta, received).await?;
+    assert_eq!(decoded.meta, meta);
+    assert_eq!(decoded.klog_data, vec![1, 2, 3]);
+    tokio::fs::remove_file(received_path).await?;
+
+    for id in ["../escape", "foo/bar", "foo\\bar", ""] {
+        let mut invalid = meta.clone();
+        invalid.snapshot_id = id.into();
+        assert!(
+            manager
+                .save_snapshot_to_file(KSnapshotData::new(invalid, vec![]))
+                .await
+                .is_err()
+        );
+    }
+    let input = Box::new(tokio::fs::File::open(&published).await?);
+    let (staged, _) = manager.stage_snapshot(&meta, input).await?;
+    let mut blocked_meta = meta.clone();
+    blocked_meta.snapshot_id = "blocked".into();
+    tokio::fs::create_dir(directory.join("snapshot_blocked")).await?;
+    assert!(
+        manager
+            .publish_staged_snapshot(&blocked_meta, &staged)
+            .await
+            .is_err()
+    );
+    assert!(!staged.exists());
+    assert!(published.exists());
+    tokio::fs::remove_dir_all(root).await?;
+    Ok(())
+}

@@ -256,7 +256,7 @@ async fn low_disk_blocks_growth_but_keeps_replication_reads_and_retention() -> R
         configure(node, true, 10)?;
         restart_node(node).await?;
     }
-    let leader = wait_consistent_leader_on_ports(&ports, Duration::from_secs(30)).await?;
+    wait_consistent_leader_on_ports(&ports, Duration::from_secs(30)).await?;
     for node in &nodes {
         let rpc = client(node);
         let error = rpc.append_log(append(2)).await.unwrap_err();
@@ -314,8 +314,12 @@ async fn low_disk_blocks_growth_but_keeps_replication_reads_and_retention() -> R
             .map_err(string)?;
         assert_eq!(ready.status().as_u16(), 503);
     }
+    let leader = wait_consistent_leader_on_ports(&ports, Duration::from_secs(30)).await?;
     let active = nodes.iter().find(|node| node.node_id == leader).unwrap();
-    assert_eq!(advance(active, id, 0).await?.status().as_u16(), 200);
+    let response = advance(active, id, 0).await?;
+    let status = response.status().as_u16();
+    let body = response.text().await.map_err(string)?;
+    assert_eq!(status, 200, "Retention on current leader {leader}: {body}");
     assert_eq!(wait_retained(active, id).await?.logs_removed, 1);
     for node in &mut nodes {
         assert!(node.child.try_wait().map_err(string)?.is_none());

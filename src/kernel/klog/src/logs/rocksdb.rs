@@ -24,6 +24,8 @@ const CF_META: &str = "raft_meta";
 pub struct RocksDbLogStorage {
     db: Arc<DB>,
     sync_write: bool,
+    writes: Arc<tokio::sync::Semaphore>,
+    reads: Arc<tokio::sync::Semaphore>,
 }
 
 impl RocksDbLogStorage {
@@ -68,7 +70,58 @@ impl RocksDbLogStorage {
         Ok(Self {
             db: Arc::new(db),
             sync_write,
+            writes: Arc::new(tokio::sync::Semaphore::new(1)),
+            reads: Arc::new(tokio::sync::Semaphore::new(4)),
         })
+    }
+
+    pub async fn wait_io_idle(&self) -> StorageResult<()> {
+        let _writes =
+            self.writes
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|e| openraft::StorageError::IO {
+                    source: openraft::StorageIOError::write(&std::io::Error::other(e.to_string())),
+                })?;
+        let _reads = self
+            .reads
+            .clone()
+            .acquire_many_owned(4)
+            .await
+            .map_err(|e| openraft::StorageError::IO {
+                source: openraft::StorageIOError::read(&std::io::Error::other(e.to_string())),
+            })?;
+        Ok(())
+    }
+
+    async fn run_io<T, F>(&self, read: bool, operation: F) -> StorageResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(Self) -> Result<T, Box<openraft::StorageError<KNodeId>>> + Send + 'static,
+    {
+        let slots = if read { &self.reads } else { &self.writes };
+        let permit =
+            slots
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|e| openraft::StorageError::IO {
+                    source: openraft::StorageIOError::write(&std::io::Error::other(e.to_string())),
+                })?;
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            operation(this)
+        })
+        .await
+        .map_err(|e| {
+            error!("Raft log blocking task failed: {e}");
+            openraft::StorageError::IO {
+                source: openraft::StorageIOError::write(&std::io::Error::other(e.to_string())),
+            }
+        })?
+        .map_err(|error| *error)
     }
 
     fn write_options(&self) -> WriteOptions {
@@ -217,49 +270,53 @@ impl RaftLogReader<KTypeConfig> for RocksDbLogStorage {
         &mut self,
         range: RB,
     ) -> StorageResult<Vec<LogEntry>> {
-        debug!("rocksdb::try_get_log_entries: range={:?}", range);
+        let range = (range.start_bound().cloned(), range.end_bound().cloned());
+        self.run_io(true, move |this| {
+            debug!("rocksdb::try_get_log_entries: range={:?}", range);
 
-        let logs_cf = self
-            .db
-            .cf_handle(CF_LOGS)
-            .ok_or_else(|| Self::cf_handle_err(CF_LOGS))?;
+            let logs_cf = this
+                .db
+                .cf_handle(CF_LOGS)
+                .ok_or_else(|| Self::cf_handle_err(CF_LOGS))?;
 
-        let start_key = match range.start_bound() {
-            Bound::Included(v) | Bound::Excluded(v) => Some(Self::entry_key(*v)),
-            Bound::Unbounded => None,
-        };
-        let iter_mode = match start_key.as_ref() {
-            Some(key) => IteratorMode::From(key, Direction::Forward),
-            None => IteratorMode::Start,
-        };
+            let start_key = match range.start_bound() {
+                Bound::Included(v) | Bound::Excluded(v) => Some(Self::entry_key(*v)),
+                Bound::Unbounded => None,
+            };
+            let iter_mode = match start_key.as_ref() {
+                Some(key) => IteratorMode::From(key, Direction::Forward),
+                None => IteratorMode::Start,
+            };
 
-        let mut out = Vec::new();
-        for item in self.db.iterator_cf(&logs_cf, iter_mode) {
-            let (k, v) = item.map_err(Self::db_read_err)?;
-            let idx = Self::decode_entry_key(k.as_ref())?;
+            let mut out = Vec::new();
+            for item in this.db.iterator_cf(&logs_cf, iter_mode) {
+                let (k, v) = item.map_err(Self::db_read_err)?;
+                let idx = Self::decode_entry_key(k.as_ref())?;
 
-            if !Self::in_start_bound(&range, idx) {
-                continue;
+                if !Self::in_start_bound(&range, idx) {
+                    continue;
+                }
+                if !Self::in_end_bound(&range, idx) {
+                    break;
+                }
+
+                let entry: LogEntry = Self::de(
+                    PersistPayloadType::RocksDbLogEntry,
+                    v.as_ref(),
+                    "raft log entry",
+                )?;
+                if entry.get_membership().is_some() {
+                    debug!(
+                        "rocksdb::try_get_log_entries found membership entry: {:?}",
+                        entry
+                    );
+                }
+                out.push(entry);
             }
-            if !Self::in_end_bound(&range, idx) {
-                break;
-            }
 
-            let entry: LogEntry = Self::de(
-                PersistPayloadType::RocksDbLogEntry,
-                v.as_ref(),
-                "raft log entry",
-            )?;
-            if entry.get_membership().is_some() {
-                debug!(
-                    "rocksdb::try_get_log_entries found membership entry: {:?}",
-                    entry
-                );
-            }
-            out.push(entry);
-        }
-
-        Ok(out)
+            Ok(out)
+        })
+        .await
     }
 }
 
@@ -267,40 +324,43 @@ impl RaftLogStorage<KTypeConfig> for RocksDbLogStorage {
     type LogReader = Self;
 
     async fn get_log_state(&mut self) -> StorageResult<openraft::LogState<KTypeConfig>> {
-        let logs_cf = self
-            .db
-            .cf_handle(CF_LOGS)
-            .ok_or_else(|| Self::cf_handle_err(CF_LOGS))?;
+        self.run_io(false, move |this| {
+            let logs_cf = this
+                .db
+                .cf_handle(CF_LOGS)
+                .ok_or_else(|| Self::cf_handle_err(CF_LOGS))?;
 
-        let mut last_log_id = None;
-        if let Some(item) = self.db.iterator_cf(&logs_cf, IteratorMode::End).next() {
-            let (_k, v) = item.map_err(Self::db_read_err)?;
-            let entry: LogEntry = Self::de(
-                PersistPayloadType::RocksDbLogEntry,
-                v.as_ref(),
-                "last raft log entry",
-            )?;
-            last_log_id = Some(entry.log_id);
-        }
+            let mut last_log_id = None;
+            if let Some(item) = this.db.iterator_cf(&logs_cf, IteratorMode::End).next() {
+                let (_k, v) = item.map_err(Self::db_read_err)?;
+                let entry: LogEntry = Self::de(
+                    PersistPayloadType::RocksDbLogEntry,
+                    v.as_ref(),
+                    "last raft log entry",
+                )?;
+                last_log_id = Some(entry.log_id);
+            }
 
-        let last_purged_log_id = match self.read_meta_value(META_LAST_PURGED)? {
-            Some(v) => Some(Self::de::<LogId<KNodeId>>(
-                PersistPayloadType::RocksDbLastPurgedLogId,
-                &v,
-                "last purged log id",
-            )?),
-            None => None,
-        };
+            let last_purged_log_id = match this.read_meta_value(META_LAST_PURGED)? {
+                Some(v) => Some(Self::de::<LogId<KNodeId>>(
+                    PersistPayloadType::RocksDbLastPurgedLogId,
+                    &v,
+                    "last purged log id",
+                )?),
+                None => None,
+            };
 
-        let last_log_id = match last_log_id {
-            Some(id) => Some(id),
-            None => last_purged_log_id,
-        };
+            let last_log_id = match last_log_id {
+                Some(id) => Some(id),
+                None => last_purged_log_id,
+            };
 
-        Ok(openraft::LogState {
-            last_log_id,
-            last_purged_log_id,
+            Ok(openraft::LogState {
+                last_log_id,
+                last_purged_log_id,
+            })
         })
+        .await
     }
 
     async fn get_log_reader(&mut self) -> Self::LogReader {
@@ -308,62 +368,83 @@ impl RaftLogStorage<KTypeConfig> for RocksDbLogStorage {
     }
 
     async fn save_vote(&mut self, vote: &Vote<KNodeId>) -> StorageResult<()> {
-        debug!("rocksdb::save_vote: {:?}", vote);
-        let encoded = Self::ser(PersistPayloadType::RocksDbVote, vote)?;
-        self.write_meta_value(META_VOTE, &encoded)
+        let vote = *vote;
+        self.run_io(false, move |this| {
+            debug!("rocksdb::save_vote: {:?}", vote);
+            let encoded = Self::ser(PersistPayloadType::RocksDbVote, &vote)?;
+            this.write_meta_value(META_VOTE, &encoded).map_err(Box::new)
+        })
+        .await
     }
 
     async fn read_vote(&mut self) -> StorageResult<Option<Vote<KNodeId>>> {
-        let v = self.read_meta_value(META_VOTE)?;
-        match v {
-            Some(bytes) => Ok(Some(Self::de::<Vote<KNodeId>>(
-                PersistPayloadType::RocksDbVote,
-                &bytes,
-                "vote",
-            )?)),
-            None => Ok(None),
-        }
+        self.run_io(false, move |this| {
+            let v = this.read_meta_value(META_VOTE)?;
+            match v {
+                Some(bytes) => Ok(Some(Self::de::<Vote<KNodeId>>(
+                    PersistPayloadType::RocksDbVote,
+                    &bytes,
+                    "vote",
+                )?)),
+                None => Ok(None),
+            }
+        })
+        .await
     }
 
     async fn save_committed(&mut self, committed: Option<LogId<KNodeId>>) -> StorageResult<()> {
-        let current = self.read_committed().await?;
-        if current == committed {
-            return Ok(());
-        }
-
-        if let (Some(cur), Some(new)) = (current, committed.clone()) {
-            if new < cur {
-                warn!(
-                    "rocksdb::save_committed ignore rollback: current={}, incoming={}",
-                    cur, new
-                );
+        self.run_io(false, move |this| {
+            let current = match this.read_meta_value(META_COMMITTED)? {
+                Some(bytes) => Some(Self::de::<LogId<KNodeId>>(
+                    PersistPayloadType::RocksDbCommittedLogId,
+                    &bytes,
+                    "committed log id",
+                )?),
+                None => None,
+            };
+            if current == committed {
                 return Ok(());
             }
-        }
 
-        match committed {
-            Some(log_id) => {
-                debug!("rocksdb::save_committed: {}", log_id);
-                let encoded = Self::ser(PersistPayloadType::RocksDbCommittedLogId, &log_id)?;
-                self.write_meta_value(META_COMMITTED, &encoded)
+            if let (Some(cur), Some(new)) = (current, committed.clone()) {
+                if new < cur {
+                    warn!(
+                        "rocksdb::save_committed ignore rollback: current={}, incoming={}",
+                        cur, new
+                    );
+                    return Ok(());
+                }
             }
-            None => {
-                debug!("rocksdb::save_committed clear committed");
-                self.delete_meta_value(META_COMMITTED)
+
+            match committed {
+                Some(log_id) => {
+                    debug!("rocksdb::save_committed: {}", log_id);
+                    let encoded = Self::ser(PersistPayloadType::RocksDbCommittedLogId, &log_id)?;
+                    this.write_meta_value(META_COMMITTED, &encoded)
+                        .map_err(Box::new)
+                }
+                None => {
+                    debug!("rocksdb::save_committed clear committed");
+                    this.delete_meta_value(META_COMMITTED).map_err(Box::new)
+                }
             }
-        }
+        })
+        .await
     }
 
     async fn read_committed(&mut self) -> StorageResult<Option<LogId<KNodeId>>> {
-        let v = self.read_meta_value(META_COMMITTED)?;
-        match v {
-            Some(bytes) => Ok(Some(Self::de::<LogId<KNodeId>>(
-                PersistPayloadType::RocksDbCommittedLogId,
-                &bytes,
-                "committed log id",
-            )?)),
-            None => Ok(None),
-        }
+        self.run_io(false, move |this| {
+            let v = this.read_meta_value(META_COMMITTED)?;
+            match v {
+                Some(bytes) => Ok(Some(Self::de::<LogId<KNodeId>>(
+                    PersistPayloadType::RocksDbCommittedLogId,
+                    &bytes,
+                    "committed log id",
+                )?)),
+                None => Ok(None),
+            }
+        })
+        .await
     }
 
     async fn append<I>(
@@ -375,77 +456,138 @@ impl RaftLogStorage<KTypeConfig> for RocksDbLogStorage {
         I: IntoIterator<Item = LogEntry> + OptionalSend,
         I::IntoIter: OptionalSend,
     {
-        let logs_cf = self
-            .db
-            .cf_handle(CF_LOGS)
-            .ok_or_else(|| Self::cf_handle_err(CF_LOGS))?;
+        let entries: Vec<_> = entries.into_iter().collect();
+        self.run_io(false, move |this| {
+            let logs_cf = this
+                .db
+                .cf_handle(CF_LOGS)
+                .ok_or_else(|| Self::cf_handle_err(CF_LOGS))?;
 
-        let mut batch = WriteBatch::default();
-        for entry in entries {
-            debug!("rocksdb::append raft log entry: {:?}", entry);
-            let key = Self::entry_key(entry.log_id.index);
-            let encoded = Self::ser(PersistPayloadType::RocksDbLogEntry, &entry)?;
-            batch.put_cf(&logs_cf, key, encoded);
-        }
+            let mut batch = WriteBatch::default();
+            for entry in entries {
+                debug!("rocksdb::append raft log entry: {:?}", entry);
+                let key = Self::entry_key(entry.log_id.index);
+                let encoded = Self::ser(PersistPayloadType::RocksDbLogEntry, &entry)?;
+                batch.put_cf(&logs_cf, key, encoded);
+            }
 
-        self.db
-            .write_opt(batch, &self.write_options())
-            .map_err(Self::db_write_err)?;
-        callback.log_io_completed(Ok(()));
-        Ok(())
+            this.db
+                .write_opt(batch, &this.write_options())
+                .map_err(Self::db_write_err)?;
+            callback.log_io_completed(Ok(()));
+            Ok(())
+        })
+        .await
     }
 
     async fn truncate(&mut self, log_id: LogId<KNodeId>) -> StorageResult<()> {
-        info!("rocksdb::truncate raft logs from index {}", log_id.index);
-        let logs_cf = self
-            .db
-            .cf_handle(CF_LOGS)
-            .ok_or_else(|| Self::cf_handle_err(CF_LOGS))?;
+        self.run_io(false, move |this| {
+            info!("rocksdb::truncate raft logs from index {}", log_id.index);
+            let logs_cf = this
+                .db
+                .cf_handle(CF_LOGS)
+                .ok_or_else(|| Self::cf_handle_err(CF_LOGS))?;
 
-        let start_key = Self::entry_key(log_id.index);
-        let mut batch = WriteBatch::default();
-        for item in self
-            .db
-            .iterator_cf(&logs_cf, IteratorMode::From(&start_key, Direction::Forward))
-        {
-            let (k, _) = item.map_err(Self::db_read_err)?;
-            batch.delete_cf(&logs_cf, k.as_ref());
-        }
+            let start_key = Self::entry_key(log_id.index);
+            let mut batch = WriteBatch::default();
+            for item in this
+                .db
+                .iterator_cf(&logs_cf, IteratorMode::From(&start_key, Direction::Forward))
+            {
+                let (k, _) = item.map_err(Self::db_read_err)?;
+                batch.delete_cf(&logs_cf, k.as_ref());
+            }
 
-        self.db
-            .write_opt(batch, &self.write_options())
-            .map_err(Self::db_write_err)?;
-        Ok(())
+            this.db
+                .write_opt(batch, &this.write_options())
+                .map_err(Self::db_write_err)?;
+            Ok(())
+        })
+        .await
     }
 
     async fn purge(&mut self, log_id: LogId<KNodeId>) -> StorageResult<()> {
-        info!("rocksdb::purge raft logs up to index {}", log_id.index);
-        let logs_cf = self
-            .db
-            .cf_handle(CF_LOGS)
-            .ok_or_else(|| Self::cf_handle_err(CF_LOGS))?;
+        self.run_io(false, move |this| {
+            info!("rocksdb::purge raft logs up to index {}", log_id.index);
+            let logs_cf = this
+                .db
+                .cf_handle(CF_LOGS)
+                .ok_or_else(|| Self::cf_handle_err(CF_LOGS))?;
 
-        let mut batch = WriteBatch::default();
-        for item in self.db.iterator_cf(&logs_cf, IteratorMode::Start) {
-            let (k, _) = item.map_err(Self::db_read_err)?;
-            let idx = Self::decode_entry_key(k.as_ref())?;
-            if idx > log_id.index {
-                break;
+            let mut batch = WriteBatch::default();
+            for item in this.db.iterator_cf(&logs_cf, IteratorMode::Start) {
+                let (k, _) = item.map_err(Self::db_read_err)?;
+                let idx = Self::decode_entry_key(k.as_ref())?;
+                if idx > log_id.index {
+                    break;
+                }
+                batch.delete_cf(&logs_cf, k.as_ref());
             }
-            batch.delete_cf(&logs_cf, k.as_ref());
-        }
 
-        let encoded = Self::ser(PersistPayloadType::RocksDbLastPurgedLogId, &log_id)?;
-        let meta_cf = self
-            .db
-            .cf_handle(CF_META)
-            .ok_or_else(|| Self::cf_handle_err(CF_META))?;
-        batch.put_cf(&meta_cf, META_LAST_PURGED, encoded);
+            let encoded = Self::ser(PersistPayloadType::RocksDbLastPurgedLogId, &log_id)?;
+            let meta_cf = this
+                .db
+                .cf_handle(CF_META)
+                .ok_or_else(|| Self::cf_handle_err(CF_META))?;
+            batch.put_cf(&meta_cf, META_LAST_PURGED, encoded);
 
-        self.db
-            .write_opt(batch, &self.write_options())
-            .map_err(Self::db_write_err)?;
+            this.db
+                .write_opt(batch, &this.write_options())
+                .map_err(Self::db_write_err)?;
 
-        Ok(())
+            Ok(())
+        })
+        .await
     }
+}
+
+#[cfg(test)]
+mod blocking_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn blocking_io_cancelled_raft_write_cannot_be_overtaken() {
+        let root = std::env::temp_dir().join(format!("klog-raft-io-{}", uuid::Uuid::now_v7()));
+        let store = RocksDbLogStorage::open(&root).unwrap();
+        let (entered, started) = tokio::sync::oneshot::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let first = tokio::spawn({
+            let store = store.clone();
+            async move {
+                store
+                    .run_io(false, move |store| {
+                        let _ = entered.send(());
+                        blocked.recv_timeout(Duration::from_secs(3)).unwrap();
+                        let value = SelfVote::new(1, 1);
+                        let bytes =
+                            RocksDbLogStorage::ser(PersistPayloadType::RocksDbVote, &value)?;
+                        store.write_meta_value(META_VOTE, &bytes).map_err(Box::new)
+                    })
+                    .await
+            }
+        });
+        started.await.unwrap();
+        first.abort();
+        let _ = first.await;
+        let mut second = tokio::spawn({
+            let mut store = store.clone();
+            async move { store.save_vote(&SelfVote::new(2, 1)).await }
+        });
+        let premature = tokio::time::timeout(Duration::from_millis(30), &mut second)
+            .await
+            .is_ok();
+        let _ = release.send(());
+        if !premature {
+            second.await.unwrap().unwrap();
+        }
+        let mut reader = store.clone();
+        assert_eq!(reader.read_vote().await.unwrap(), Some(SelfVote::new(2, 1)));
+        assert!(!premature);
+        drop(reader);
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    type SelfVote = Vote<KNodeId>;
 }

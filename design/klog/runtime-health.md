@@ -21,7 +21,7 @@ readiness 是某个时刻的服务能力检查，不能保证紧随其后的请�
 
 daemon 同时监视 HTTP 与维护任务、Raft metrics 和退出信号。Raft `running_state=Err`、意外 Shutdown、metrics 通道关闭或任一 HTTP/维护任务意外结束均为失败，最终退出码非零。正常 SIGTERM/ctrl-c 在成功排空后退出码为零。
 
-触发退出后先标记 draining、取消 auto-join，取消维护任务，再通知全部 listener 停止接收并排空请求。等待 auto-join 取消和 HTTP 排空共用 3 秒限时，超时取消剩余 server 任务并报告失败；之后显式关闭 Raft，另限时 3 秒。健康与业务入口也直接读取 Raft 状态，不依赖 supervisor 恰好先获得调度。上述超时约束异步等待，不能中断阻塞 Tokio 工作线程的同步存储 IO；阻塞 IO 隔离仍是后续 P2 工作。
+触发退出后先标记 draining、取消 auto-join，取消维护任务，再通知全部 listener 停止接收并排空请求。等待 auto-join 取消和 HTTP 排空共用 3 秒限时，超时取消剩余 server 任务并报告失败；之后显式关闭 Raft，另限时 3 秒。健康与业务入口也直接读取 Raft 状态，不依赖 supervisor 恰好先获得调度。状态存储和生产 Raft RocksDB IO 已转入有界 blocking 任务，异步超时不撤销已经开始的操作。之后仍持有节点身份锁，另用五秒等待快照、状态与 Raft IO 排空；失败/超时进入非零进程退出路径。详细取消与恢复边界见 [快照与 IO 设计](snapshot-io.md)。
 
 ## 重放缓存与配额
 

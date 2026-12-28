@@ -47,6 +47,7 @@ impl KSnapshotData {
 #[derive(Debug)]
 pub struct SnapshotManager {
     data_dir: PathBuf,
+    file_io: Arc<tokio::sync::Semaphore>,
 }
 
 impl SnapshotManager {
@@ -58,7 +59,76 @@ impl SnapshotManager {
 
         info!("Snapshot directory set to: {:?}", data_dir);
 
-        Self { data_dir }
+        Self {
+            data_dir,
+            file_io: Arc::new(tokio::sync::Semaphore::new(1)),
+        }
+    }
+
+    async fn run_file_io<T, F>(&self, operation: F) -> StorageResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> Result<T, Box<StorageError<KNodeId>>> + Send + 'static,
+    {
+        let permit = self
+            .file_io
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|e| Self::file_error(e.to_string()))?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            operation()
+        })
+        .await
+        .map_err(|e| Self::file_error(format!("Snapshot file task failed: {e}")))?
+        .map_err(|error| *error)
+    }
+
+    fn file_error(error: impl std::fmt::Display) -> StorageError<KNodeId> {
+        let message = error.to_string();
+        error!("{message}");
+        StorageError::IO {
+            source: StorageIOError::write_snapshot(None, &std::io::Error::other(message)),
+        }
+    }
+
+    fn validate_id(id: &str) -> StorageResult<()> {
+        if id.is_empty()
+            || id.len() > 180
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return Err(Self::file_error("Invalid snapshot id for local file name"));
+        }
+        Ok(())
+    }
+
+    pub async fn cleanup_incomplete_snapshots(&self) -> StorageResult<()> {
+        let directory = self.data_dir.clone();
+        self.run_file_io(move || {
+            let metadata = std::fs::symlink_metadata(&directory).map_err(Self::file_error)?;
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                return Err(Self::file_error("Snapshot directory must not be a symlink").into());
+            }
+            for entry in std::fs::read_dir(&directory).map_err(Self::file_error)? {
+                let entry = entry.map_err(Self::file_error)?;
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                let staged = name.starts_with(".snapshot_")
+                    && (name.contains("_install_") || name.contains("_save_"));
+                if name != "snapshot.temp" && !staged {
+                    continue;
+                }
+                let kind = entry.file_type().map_err(Self::file_error)?;
+                if kind.is_file() || kind.is_symlink() {
+                    std::fs::remove_file(entry.path()).map_err(Self::file_error)?;
+                }
+            }
+            Ok(())
+        })
+        .await
     }
 
     // Generate a unique snapshot ID based on the current timestamp and last log id
@@ -152,14 +222,6 @@ impl SnapshotManager {
         Ok(copied)
     }
 
-    async fn write_bytes_to_temp(&self, tmp: &Path, bytes: &[u8]) -> std::io::Result<()> {
-        let mut tmp_file = tokio::fs::File::create_new(tmp).await?;
-        tmp_file.write_all(bytes).await?;
-        tmp_file.flush().await?;
-        tmp_file.sync_all().await?;
-        Ok(())
-    }
-
     async fn commit_temp_as_snapshot(&self, tmp: &Path, dest: &Path) -> std::io::Result<()> {
         tokio::fs::rename(tmp, dest).await?;
         self.sync_snapshot_dir().await
@@ -169,16 +231,18 @@ impl SnapshotManager {
         let path = self.get_temp_snapshot_path();
         info!("Saving incoming snapshot to {:?}", path);
 
-        // Clean up possible existing old data
-        if path.exists() {
-            if let Err(e) = tokio::fs::remove_file(&path).await {
-                error!("Failed to remove existing snapshot file: {}", e);
-            } else {
-                info!("Removed existing snapshot file: {:?}", path);
-            }
+        match tokio::fs::remove_file(&path).await {
+            Ok(()) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(Self::file_error(error)),
         }
-
-        match tokio::fs::File::create(&path).await {
+        match tokio::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .await
+        {
             Ok(file) => Ok(Box::new(file)),
             Err(err) => {
                 error!("Failed to create snapshot file: {}", err);
@@ -194,6 +258,7 @@ impl SnapshotManager {
         meta: &KSnapshotMeta,
         mut snapshot: Box<tokio::fs::File>,
     ) -> StorageResult<(PathBuf, KSnapshotData)> {
+        Self::validate_id(&meta.snapshot_id)?;
         let tmp = self.make_atomic_temp_path(&meta.snapshot_id, "install");
         info!("Staging snapshot {} at {:?}", meta.snapshot_id, tmp);
 
@@ -212,22 +277,34 @@ impl SnapshotManager {
                 }
             })?;
 
-        self.write_stream_to_temp(&tmp, &mut snapshot)
-            .await
-            .map_err(|err| {
-                let _ = std::fs::remove_file(&tmp);
-                let msg = format!(
-                    "Failed to persist temp snapshot file {:?} before atomic rename: {}",
-                    tmp, err
-                );
-                error!("{}", msg);
-                let io_err = std::io::Error::other(msg);
-                StorageError::IO {
-                    source: StorageIOError::write_snapshot(Some(meta.signature()), &io_err),
-                }
-            })?;
+        let length = snapshot.metadata().await.map_err(Self::file_error)?.len();
+        let directory = self.data_dir.clone();
+        self.run_file_io(move || {
+            let available = fs2::available_space(directory).map_err(Self::file_error)?;
+            if available < length {
+                return Err(Self::file_error(format!(
+                    "Insufficient snapshot staging space: required={length}, available={available}"
+                ))
+                .into());
+            }
+            Ok(())
+        })
+        .await?;
+        if let Err(error) = self.write_stream_to_temp(&tmp, &mut snapshot).await {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(Self::file_error(format!(
+                "Persist staged snapshot {}: {error}",
+                tmp.display()
+            )));
+        }
 
-        let loaded = self.load_snapshot_from_file(Some(meta), &tmp).await?;
+        let loaded = match self.load_snapshot_from_file(Some(meta), &tmp).await {
+            Ok(data) => data,
+            Err(error) => {
+                let _ = tokio::fs::remove_file(&tmp).await;
+                return Err(error);
+            }
+        };
         if &loaded.meta != meta {
             let _ = tokio::fs::remove_file(&tmp).await;
             let message = format!(
@@ -251,22 +328,16 @@ impl SnapshotManager {
         meta: &KSnapshotMeta,
         tmp: &Path,
     ) -> StorageResult<()> {
+        Self::validate_id(&meta.snapshot_id)?;
         let dest = self.data_dir.join(format!("snapshot_{}", meta.snapshot_id));
-        self.commit_temp_as_snapshot(tmp, &dest)
-            .await
-            .map_err(|error| {
-                let message = format!(
-                    "Failed to publish installed snapshot {}: {}",
-                    meta.snapshot_id, error
-                );
-                error!("{}", message);
-                StorageError::IO {
-                    source: StorageIOError::write_snapshot(
-                        Some(meta.signature()),
-                        &std::io::Error::other(message),
-                    ),
-                }
-            })
+        if let Err(error) = self.commit_temp_as_snapshot(tmp, &dest).await {
+            let _ = tokio::fs::remove_file(tmp).await;
+            return Err(Self::file_error(format!(
+                "Publish installed snapshot {}: {error}",
+                meta.snapshot_id
+            )));
+        }
+        Ok(())
     }
 
     pub async fn load_snapshot_from_file(
@@ -274,86 +345,75 @@ impl SnapshotManager {
         meta: Option<&KSnapshotMeta>,
         path: &Path,
     ) -> StorageResult<KSnapshotData> {
-        let bytes = tokio::fs::read(&path).await.map_err(|e| {
-            let msg = format!("Failed to read snapshot file {:?}: {}", path, e);
-            error!("{}", msg);
-            StorageIOError::read_snapshot(meta.map(|m| m.signature()), &e)
-        })?;
+        let meta = meta.cloned();
+        let path = path.to_owned();
+        self.run_file_io(move || {
+            let bytes = std::fs::read(&path).map_err(|e| {
+                let msg = format!("Failed to read snapshot file {:?}: {}", path, e);
+                error!("{}", msg);
+                StorageError::IO {
+                    source: StorageIOError::read_snapshot(meta.as_ref().map(|m| m.signature()), &e),
+                }
+            })?;
 
-        let snapshot = KSnapshotData::deserialize(&bytes).map_err(|e| {
-            let msg = format!("Failed to deserialize snapshot data: {}", e);
-            error!("{}", msg);
-            StorageError::IO {
-                source: StorageIOError::read_snapshot(
-                    meta.map(|m| m.signature()),
-                    &std::io::Error::new(std::io::ErrorKind::InvalidData, msg),
-                ),
-            }
-        })?;
+            let snapshot = KSnapshotData::deserialize(&bytes).map_err(|e| {
+                let msg = format!("Failed to deserialize snapshot data: {}", e);
+                error!("{}", msg);
+                StorageError::IO {
+                    source: StorageIOError::read_snapshot(
+                        meta.as_ref().map(|m| m.signature()),
+                        &std::io::Error::new(std::io::ErrorKind::InvalidData, msg),
+                    ),
+                }
+            })?;
 
-        Ok(snapshot)
+            Ok(snapshot)
+        })
+        .await
     }
 
-    pub async fn save_snapshot_to_file(&self, snapshot: &KSnapshotData) -> StorageResult<PathBuf> {
+    pub async fn save_snapshot_to_file(&self, snapshot: KSnapshotData) -> StorageResult<PathBuf> {
+        Self::validate_id(&snapshot.meta.snapshot_id)?;
         let path = self
             .data_dir
             .join(format!("snapshot_{}", snapshot.meta.snapshot_id));
         let tmp = self.make_atomic_temp_path(&snapshot.meta.snapshot_id, "save");
-        info!("Saving snapshot to file {:?}", path);
-
-        let bytes = snapshot.serialize().map_err(|e| {
-            let msg = format!("Failed to serialize snapshot data: {}", e);
-            error!("{}", msg);
-            StorageError::IO {
-                source: StorageIOError::write_state_machine(&std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    msg,
-                )),
-            }
-        })?;
-
-        // Keep previous behavior: snapshot_id collision is treated as error.
-        if path.exists() {
-            let msg = format!(
-                "Snapshot file already exists, refusing overwrite: {:?}",
-                path
-            );
-            error!("{}", msg);
-            let io_err = std::io::Error::other(msg);
-            return Err(StorageError::IO {
-                source: StorageIOError::write_state_machine(&io_err),
-            });
-        }
-
-        self.write_bytes_to_temp(&tmp, &bytes).await.map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            let msg = format!(
-                "Failed to persist temp snapshot file {:?} before atomic rename: {}",
-                tmp, e
-            );
-            error!("{}", msg);
-            let io_err = std::io::Error::other(msg);
-            StorageError::IO {
-                source: StorageIOError::write_state_machine(&io_err),
-            }
-        })?;
-
-        self.commit_temp_as_snapshot(&tmp, &path)
-            .await
-            .map_err(|e| {
-                let _ = std::fs::remove_file(&tmp);
-                let msg = format!(
-                    "Failed to atomically publish snapshot file {:?} from {:?}: {}",
-                    path, tmp, e
-                );
-                error!("{}", msg);
-                let io_err = std::io::Error::other(msg);
-                StorageError::IO {
-                    source: StorageIOError::write_state_machine(&io_err),
+        let directory = self.data_dir.clone();
+        self.run_file_io(move || {
+            use std::io::Write;
+            let result: Result<_, Box<StorageError<KNodeId>>> = (|| {
+                if path.exists() {
+                    return Err(Self::file_error("Snapshot file already exists").into());
                 }
-            })?;
-
-        Ok(path)
+                let bytes = snapshot.serialize().map_err(Self::file_error)?;
+                let available = fs2::available_space(&directory).map_err(Self::file_error)?;
+                if available < bytes.len() as u64 {
+                    return Err(Self::file_error(format!(
+                        "Insufficient snapshot file space: required={}, available={available}",
+                        bytes.len()
+                    ))
+                    .into());
+                }
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&tmp)
+                    .map_err(Self::file_error)?;
+                file.write_all(&bytes).map_err(Self::file_error)?;
+                file.sync_all().map_err(Self::file_error)?;
+                drop(file);
+                std::fs::rename(&tmp, &path).map_err(Self::file_error)?;
+                std::fs::File::open(&directory)
+                    .and_then(|dir| dir.sync_all())
+                    .map_err(Self::file_error)?;
+                Ok(path)
+            })();
+            if result.is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+            result
+        })
+        .await
     }
 
     // Load the most recent snapshot from the snapshots directory

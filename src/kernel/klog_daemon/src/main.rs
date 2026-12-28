@@ -112,14 +112,19 @@ async fn run(cfg: KLogRuntimeConfig) -> Result<(), String> {
     }
 
     let raft_log_path = cfg.data_dir.join("raft_log.rocks");
-    let log_storage = RocksDbLogStorage::open_with_sync(&raft_log_path, cfg.state_store_sync_write)
-        .map_err(|e| {
-            format!(
-                "Failed to open rocksdb raft log storage at {}: {}",
-                raft_log_path.display(),
-                e
-            )
-        })?;
+    let log_path = raft_log_path.clone();
+    let sync_write = cfg.state_store_sync_write;
+    let log_storage = tokio::task::spawn_blocking(move || {
+        RocksDbLogStorage::open_with_sync(log_path, sync_write)
+    })
+    .await
+    .map_err(|e| format!("Raft log open task failed: {e}"))?
+    .map_err(|e| {
+        format!(
+            "Failed to open rocksdb raft log storage at {}: {e}",
+            raft_log_path.display()
+        )
+    })?;
     info!(
         "Raft log storage ready: path={}, engine=rocksdb, sync_write={}",
         raft_log_path.display(),
@@ -127,16 +132,20 @@ async fn run(cfg: KLogRuntimeConfig) -> Result<(), String> {
     );
 
     let state_store_path = cfg.data_dir.join("state_store.rocks");
-    let state_store = RocksDbStateStore::open_with_mode_and_sync(
-        &state_store_path,
-        RocksDbSnapshotMode::BackupEngine,
-        cfg.state_store_sync_write,
-    )
+    let store_path = state_store_path.clone();
+    let state_store = tokio::task::spawn_blocking(move || {
+        RocksDbStateStore::open_with_mode_and_sync(
+            store_path,
+            RocksDbSnapshotMode::BackupEngine,
+            sync_write,
+        )
+    })
+    .await
+    .map_err(|e| format!("State store open task failed: {e}"))?
     .map_err(|e| {
         format!(
-            "Failed to open state store at {}: {}",
-            state_store_path.display(),
-            e
+            "Failed to open state store at {}: {e}",
+            state_store_path.display()
         )
     })?;
     info!(
@@ -154,6 +163,10 @@ async fn run(cfg: KLogRuntimeConfig) -> Result<(), String> {
     );
 
     let snapshot_manager = Arc::new(SnapshotManager::new(cfg.data_dir.clone()));
+    snapshot_manager
+        .cleanup_incomplete_snapshots()
+        .await
+        .map_err(|e| format!("Clean incomplete snapshots: {e}"))?;
     let state_machine = KLogStateMachine::new(state_store_manager.clone(), snapshot_manager)
         .await
         .map_err(|e| format!("Failed to initialize state machine: {}", e))?;
@@ -174,8 +187,8 @@ async fn run(cfg: KLogRuntimeConfig) -> Result<(), String> {
         cfg.node_id,
         Arc::new(raft_config),
         KNetworkFactory::new(cfg.node_id).with_signer(auth.signer()),
-        log_storage,
-        state_machine,
+        log_storage.clone(),
+        state_machine.clone(),
     )
     .await
     .map_err(|e| format!("Failed to create raft node {}: {}", cfg.node_id, e))?;
@@ -235,7 +248,7 @@ async fn run(cfg: KLogRuntimeConfig) -> Result<(), String> {
             KRpcServer::new(
                 cfg.rpc_listen_addr.clone(),
                 raft.clone(),
-                state_store_manager,
+                state_store_manager.clone(),
             )
             .with_policy(cfg.rpc.into())
             .with_auth(auth.clone())
@@ -246,7 +259,7 @@ async fn run(cfg: KLogRuntimeConfig) -> Result<(), String> {
         None
     };
 
-    run_server_lifecycle(
+    let result = run_server_lifecycle(
         network_server,
         rpc_server,
         join_task,
@@ -254,5 +267,26 @@ async fn run(cfg: KLogRuntimeConfig) -> Result<(), String> {
         health,
         maintenance,
     )
-    .await
+    .await;
+    let storage_drain = async {
+        state_machine.wait_snapshot_idle().await;
+        state_store_manager
+            .wait_io_idle()
+            .await
+            .map_err(|e| e.to_string())?;
+        log_storage
+            .wait_io_idle()
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok::<(), String>(())
+    };
+    match tokio::time::timeout(std::time::Duration::from_secs(5), storage_drain).await {
+        Ok(Ok(())) => result,
+        Ok(Err(error)) => Err(format!(
+            "Storage drain failed: {error}; service result: {result:?}"
+        )),
+        Err(_) => Err(format!(
+            "Storage drain timed out; service result: {result:?}"
+        )),
+    }
 }

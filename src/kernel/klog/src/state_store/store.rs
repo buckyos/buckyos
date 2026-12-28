@@ -129,10 +129,12 @@ pub trait KLogStateStore: Send + Sync {
 
 pub type KLogStateStoreRef = Arc<Box<dyn KLogStateStore>>;
 
+#[derive(Clone)]
 pub struct KLogStateStoreManager {
     state_store: KLogStateStoreRef,
-    next_log_id: AtomicU64,
-    mutation: Mutex<()>,
+    next_log_id: Arc<AtomicU64>,
+    mutation: Arc<Mutex<()>>,
+    readers: Arc<tokio::sync::Semaphore>,
 }
 
 impl std::fmt::Debug for KLogStateStoreManager {
@@ -145,210 +147,279 @@ impl std::fmt::Debug for KLogStateStoreManager {
 
 impl KLogStateStoreManager {
     pub async fn new(state_store: KLogStateStoreRef) -> KResult<Self> {
-        let next = state_store.load_next_log_id().await?.unwrap_or(1);
+        let backend = state_store.clone();
+        let runtime = tokio::runtime::Handle::current();
+        let next =
+            tokio::task::spawn_blocking(move || runtime.block_on(backend.load_next_log_id()))
+                .await
+                .map_err(Self::task_error)??
+                .unwrap_or(1);
         Ok(Self {
             state_store,
-            next_log_id: AtomicU64::new(next),
-            mutation: Mutex::new(()),
+            next_log_id: Arc::new(AtomicU64::new(next)),
+            mutation: Arc::new(Mutex::new(())),
+            readers: Arc::new(tokio::sync::Semaphore::new(4)),
         })
     }
 
+    pub async fn wait_io_idle(&self) -> KResult<()> {
+        let _mutation = self.mutation.lock().await;
+        let _reads = self
+            .readers
+            .clone()
+            .acquire_many_owned(4)
+            .await
+            .map_err(|e| KLogError::InvalidFormat(e.to_string()))?;
+        Ok(())
+    }
+
+    fn task_error(error: tokio::task::JoinError) -> KLogError {
+        let message = format!("State store blocking task failed: {error}");
+        error!("{message}");
+        KLogError::InvalidFormat(message)
+    }
+
+    async fn run_locked<T, F, Fut>(&self, operation: F) -> KResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(Self) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = KResult<T>>,
+    {
+        let guard = self.mutation.clone().lock_owned().await;
+        let runtime = tokio::runtime::Handle::current();
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            runtime.block_on(operation(this))
+        })
+        .await
+        .map_err(Self::task_error)?
+    }
+
+    async fn run_read<T, F, Fut>(&self, operation: F) -> KResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(Self) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = KResult<T>>,
+    {
+        let permit = self
+            .readers
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|e| KLogError::InvalidFormat(e.to_string()))?;
+        let runtime = tokio::runtime::Handle::current();
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            runtime.block_on(operation(this))
+        })
+        .await
+        .map_err(Self::task_error)?
+    }
+
     pub async fn apply_entry(&self, entry: Entry<KTypeConfig>) -> KResult<KLogResponse> {
-        let _guard = self.mutation.lock().await;
-        let mut meta = self
-            .state_store
-            .load_state_machine_meta()
-            .await?
-            .unwrap_or_default();
-        meta.last_applied_log_id = Some(entry.log_id);
-        let mut update = KLogStateUpdate::default();
-        let response = match entry.payload {
-            EntryPayload::Normal(KLogRequest::AdvanceRetention {
-                through,
-                expected_target,
-            }) => {
-                let state = &mut meta.maintenance;
-                if expected_target != state.retention_target
-                    || through < state.retention_target
-                    || through > state.last_log_id
-                {
-                    KLogResponse::RetentionConflict {
-                        current_target: state.retention_target,
-                        last_log_id: state.last_log_id,
+        self.run_locked(move |this| async move {
+            let mut meta = this
+                .state_store
+                .load_state_machine_meta()
+                .await?
+                .unwrap_or_default();
+            meta.last_applied_log_id = Some(entry.log_id);
+            let mut update = KLogStateUpdate::default();
+            let response = match entry.payload {
+                EntryPayload::Normal(KLogRequest::AdvanceRetention {
+                    through,
+                    expected_target,
+                }) => {
+                    let state = &mut meta.maintenance;
+                    if expected_target != state.retention_target
+                        || through < state.retention_target
+                        || through > state.last_log_id
+                    {
+                        KLogResponse::RetentionConflict {
+                            current_target: state.retention_target,
+                            last_log_id: state.last_log_id,
+                        }
+                    } else {
+                        state.retention_target = through;
+                        KLogResponse::Maintenance(state.clone())
                     }
-                } else {
-                    state.retention_target = through;
+                }
+                EntryPayload::Normal(KLogRequest::Maintain { accepted_at_ms }) => {
+                    meta.dedup_clock_ms = meta.dedup_clock_ms.max(accepted_at_ms);
+                    update.delete_requests = this
+                        .state_store
+                        .expired_requests(meta.dedup_clock_ms, MAINTENANCE_BATCH_SIZE)
+                        .await?;
+                    let state = &mut meta.maintenance;
+                    if state.retained_through < state.retention_target {
+                        update.delete_logs = this
+                            .state_store
+                            .query(KLogQuery {
+                                end_id: Some(state.retention_target),
+                                limit: MAINTENANCE_BATCH_SIZE,
+                                ..Default::default()
+                            })
+                            .await?;
+                        state.retained_through =
+                            if update.delete_logs.len() == MAINTENANCE_BATCH_SIZE {
+                                update.delete_logs.last().unwrap().id
+                            } else {
+                                state.retention_target
+                            };
+                    }
+                    state.dedup_removed = state
+                        .dedup_removed
+                        .saturating_add(update.delete_requests.len() as u64);
+                    state.logs_removed = state
+                        .logs_removed
+                        .saturating_add(update.delete_logs.len() as u64);
                     KLogResponse::Maintenance(state.clone())
                 }
-            }
-            EntryPayload::Normal(KLogRequest::Maintain { accepted_at_ms }) => {
-                meta.dedup_clock_ms = meta.dedup_clock_ms.max(accepted_at_ms);
-                update.delete_requests = self
-                    .state_store
-                    .expired_requests(meta.dedup_clock_ms, MAINTENANCE_BATCH_SIZE)
-                    .await?;
-                let state = &mut meta.maintenance;
-                if state.retained_through < state.retention_target {
-                    update.delete_logs = self
-                        .state_store
-                        .query(KLogQuery {
-                            end_id: Some(state.retention_target),
-                            limit: MAINTENANCE_BATCH_SIZE,
-                            ..Default::default()
-                        })
-                        .await?;
-                    state.retained_through = if update.delete_logs.len() == MAINTENANCE_BATCH_SIZE {
-                        update.delete_logs.last().unwrap().id
-                    } else {
-                        state.retention_target
-                    };
+                EntryPayload::Blank => KLogResponse::Empty,
+                EntryPayload::Membership(membership) => {
+                    meta.last_membership = StoredMembership::new(Some(entry.log_id), membership);
+                    KLogResponse::Empty
                 }
-                state.dedup_removed = state
-                    .dedup_removed
-                    .saturating_add(update.delete_requests.len() as u64);
-                state.logs_removed = state
-                    .logs_removed
-                    .saturating_add(update.delete_logs.len() as u64);
-                KLogResponse::Maintenance(state.clone())
-            }
-            EntryPayload::Blank => KLogResponse::Empty,
-            EntryPayload::Membership(membership) => {
-                meta.last_membership = StoredMembership::new(Some(entry.log_id), membership);
-                KLogResponse::Empty
-            }
-            EntryPayload::Normal(KLogRequest::AppendLog {
-                mut item,
-                accepted_at_ms,
-                idempotency,
-            }) => {
-                meta.dedup_clock_ms = meta.dedup_clock_ms.max(accepted_at_ms);
-                let dedup_key = match (
-                    normalize_request_id(item.request_id.as_deref()),
-                    idempotency.as_ref(),
-                ) {
-                    (Some(id), Some(context)) if !context.scope.is_empty() => Some(context.key(id)),
-                    (None, None) => None,
-                    _ => {
-                        return Err(KLogError::InvalidFormat(
-                            "Append idempotency context is inconsistent".into(),
-                        ));
-                    }
-                };
-                let existing = match dedup_key.as_deref() {
-                    Some(key) => {
-                        self.state_store
-                            .lookup_recent_request_id(key, meta.dedup_clock_ms)
-                            .await?
-                    }
-                    None => None,
-                };
-                if let Some(record) = existing {
-                    if record.fingerprint == idempotency.as_ref().unwrap().fingerprint {
-                        KLogResponse::AppendOk { id: record.log_id }
+                EntryPayload::Normal(KLogRequest::AppendLog {
+                    mut item,
+                    accepted_at_ms,
+                    idempotency,
+                }) => {
+                    meta.dedup_clock_ms = meta.dedup_clock_ms.max(accepted_at_ms);
+                    let dedup_key = match (
+                        normalize_request_id(item.request_id.as_deref()),
+                        idempotency.as_ref(),
+                    ) {
+                        (Some(id), Some(context)) if !context.scope.is_empty() => {
+                            Some(context.key(id))
+                        }
+                        (None, None) => None,
+                        _ => {
+                            return Err(KLogError::InvalidFormat(
+                                "Append idempotency context is inconsistent".into(),
+                            ));
+                        }
+                    };
+                    let existing = match dedup_key.as_deref() {
+                        Some(key) => {
+                            this.state_store
+                                .lookup_recent_request_id(key, meta.dedup_clock_ms)
+                                .await?
+                        }
+                        None => None,
+                    };
+                    if let Some(record) = existing {
+                        if record.fingerprint == idempotency.as_ref().unwrap().fingerprint {
+                            KLogResponse::AppendOk { id: record.log_id }
+                        } else {
+                            KLogResponse::IdempotencyConflict {
+                                request_id: item.request_id.unwrap(),
+                            }
+                        }
                     } else {
-                        KLogResponse::IdempotencyConflict {
-                            request_id: item.request_id.unwrap(),
+                        let next =
+                            meta.maintenance.last_log_id.checked_add(1).ok_or_else(|| {
+                                KLogError::InvalidFormat("Log ID exhausted".into())
+                            })?;
+                        item.id = item.id.max(next);
+                        update.request_dedup = dedup_key.map(|key| {
+                            (
+                                key,
+                                KLogRequestDedup {
+                                    log_id: item.id,
+                                    seen_at_ms: meta.dedup_clock_ms,
+                                    fingerprint: idempotency.as_ref().unwrap().fingerprint,
+                                },
+                            )
+                        });
+                        let id = item.id;
+                        meta.maintenance.last_log_id = meta.maintenance.last_log_id.max(id);
+                        update.append = Some(item);
+                        KLogResponse::AppendOk { id }
+                    }
+                }
+
+                EntryPayload::Normal(KLogRequest::PutMeta {
+                    mut item,
+                    expected_revision,
+                }) => {
+                    let current = this.state_store.get_meta(&item.key).await?;
+                    let current_revision = current.as_ref().map(|v| v.revision);
+                    if let Some(expected) = expected_revision.filter(|expected| {
+                        if *expected == 0 {
+                            current.is_some()
+                        } else {
+                            current_revision != Some(*expected)
+                        }
+                    }) {
+                        KLogResponse::MetaConflict {
+                            key: item.key,
+                            expected_revision: expected,
+                            current_revision,
+                        }
+                    } else {
+                        meta.meta_revision = next_meta_revision(meta.meta_revision)?;
+                        item.revision = meta.meta_revision;
+                        let result = KLogResponse::MetaPutOk {
+                            key: item.key.clone(),
+                            revision: item.revision,
+                        };
+                        update.put_meta = Some(item);
+                        result
+                    }
+                }
+                EntryPayload::Normal(KLogRequest::DeleteMeta {
+                    key,
+                    expected_revision,
+                }) => {
+                    let prev_meta = this.state_store.get_meta(&key).await?;
+                    let current_revision = prev_meta.as_ref().map(|item| item.revision);
+                    if let Some(expected) = expected_revision
+                        .filter(|expected| current_revision.unwrap_or(0) != *expected)
+                    {
+                        KLogResponse::MetaConflict {
+                            key,
+                            expected_revision: expected,
+                            current_revision,
+                        }
+                    } else {
+                        if prev_meta.is_some() {
+                            meta.meta_revision = next_meta_revision(meta.meta_revision)?;
+                            update.delete_meta = Some(key.clone());
+                        }
+                        KLogResponse::MetaDeleteOk {
+                            key,
+                            existed: prev_meta.is_some(),
+                            prev_meta,
                         }
                     }
-                } else {
-                    let next = meta
-                        .maintenance
-                        .last_log_id
-                        .checked_add(1)
-                        .ok_or_else(|| KLogError::InvalidFormat("Log ID exhausted".into()))?;
-                    item.id = item.id.max(next);
-                    update.request_dedup = dedup_key.map(|key| {
-                        (
-                            key,
-                            KLogRequestDedup {
-                                log_id: item.id,
-                                seen_at_ms: meta.dedup_clock_ms,
-                                fingerprint: idempotency.as_ref().unwrap().fingerprint,
-                            },
-                        )
-                    });
-                    let id = item.id;
-                    meta.maintenance.last_log_id = meta.maintenance.last_log_id.max(id);
-                    update.append = Some(item);
-                    KLogResponse::AppendOk { id }
                 }
+            };
+            let next = update.append.as_ref().map(|item| item.id.saturating_add(1));
+            update.state_machine_meta = meta;
+            this.state_store.commit_apply(update).await?;
+            if let Some(next) = next {
+                this.next_log_id.fetch_max(next, Ordering::SeqCst);
             }
-
-            EntryPayload::Normal(KLogRequest::PutMeta {
-                mut item,
-                expected_revision,
-            }) => {
-                let current = self.state_store.get_meta(&item.key).await?;
-                let current_revision = current.as_ref().map(|v| v.revision);
-                if let Some(expected) = expected_revision.filter(|expected| {
-                    if *expected == 0 {
-                        current.is_some()
-                    } else {
-                        current_revision != Some(*expected)
-                    }
-                }) {
-                    KLogResponse::MetaConflict {
-                        key: item.key,
-                        expected_revision: expected,
-                        current_revision,
-                    }
-                } else {
-                    meta.meta_revision = next_meta_revision(meta.meta_revision)?;
-                    item.revision = meta.meta_revision;
-                    let result = KLogResponse::MetaPutOk {
-                        key: item.key.clone(),
-                        revision: item.revision,
-                    };
-                    update.put_meta = Some(item);
-                    result
-                }
-            }
-            EntryPayload::Normal(KLogRequest::DeleteMeta {
-                key,
-                expected_revision,
-            }) => {
-                let prev_meta = self.state_store.get_meta(&key).await?;
-                let current_revision = prev_meta.as_ref().map(|item| item.revision);
-                if let Some(expected) =
-                    expected_revision.filter(|expected| current_revision.unwrap_or(0) != *expected)
-                {
-                    KLogResponse::MetaConflict {
-                        key,
-                        expected_revision: expected,
-                        current_revision,
-                    }
-                } else {
-                    if prev_meta.is_some() {
-                        meta.meta_revision = next_meta_revision(meta.meta_revision)?;
-                        update.delete_meta = Some(key.clone());
-                    }
-                    KLogResponse::MetaDeleteOk {
-                        key,
-                        existed: prev_meta.is_some(),
-                        prev_meta,
-                    }
-                }
-            }
-        };
-        let next = update.append.as_ref().map(|item| item.id.saturating_add(1));
-        update.state_machine_meta = meta;
-        self.state_store.commit_apply(update).await?;
-        if let Some(next) = next {
-            self.next_log_id.fetch_max(next, Ordering::SeqCst);
-        }
-        Ok(response)
+            Ok(response)
+        })
+        .await
     }
 
     pub async fn append(&self, entries: Vec<KLogEntry>) -> KResult<()> {
-        let _guard = self.mutation.lock().await;
-        let next = entries
-            .iter()
-            .map(|e| e.id.saturating_add(1))
-            .max()
-            .unwrap_or(1);
-        self.state_store.append(entries).await?;
-        self.next_log_id.fetch_max(next, Ordering::SeqCst);
-        Ok(())
+        self.run_locked(move |this| async move {
+            let next = entries
+                .iter()
+                .map(|e| e.id.saturating_add(1))
+                .max()
+                .unwrap_or(1);
+            this.state_store.append(entries).await?;
+            this.next_log_id.fetch_max(next, Ordering::SeqCst);
+            Ok(())
+        })
+        .await
     }
 
     pub fn alloc_log_id(&self) -> u64 {
@@ -365,97 +436,114 @@ impl KLogStateStoreManager {
     }
 
     pub async fn build_snapshot(&self) -> KResult<KLogStateSnapshot> {
-        let _guard = self.mutation.lock().await;
-        self.state_store.build_snapshot().await
+        self.run_locked(move |this| async move { this.state_store.build_snapshot().await })
+            .await
     }
 
     pub async fn build_state_snapshot(&self) -> KResult<(KLogStateMachineMeta, KLogStateSnapshot)> {
-        let _guard = self.mutation.lock().await;
-        let meta = self
-            .state_store
-            .load_state_machine_meta()
-            .await?
-            .unwrap_or_default();
-        let snapshot = self.state_store.build_snapshot().await?;
-        Ok((meta, snapshot))
+        self.run_locked(move |this| async move {
+            let meta = this
+                .state_store
+                .load_state_machine_meta()
+                .await?
+                .unwrap_or_default();
+            let snapshot = this.state_store.build_snapshot().await?;
+            Ok((meta, snapshot))
+        })
+        .await
     }
 
     pub async fn capacity_state(&self, now_ms: u64) -> KResult<crate::capacity::KLogCapacityState> {
-        let _guard = self.mutation.lock().await;
-        let meta = self
-            .state_store
-            .load_state_machine_meta()
-            .await?
-            .unwrap_or_default();
-        let evaluated_at_ms = now_ms.max(meta.dedup_clock_ms);
-        let expired = self
-            .state_store
-            .expired_requests(evaluated_at_ms, MAINTENANCE_BATCH_SIZE + 1)
-            .await?;
-        Ok(crate::capacity::KLogCapacityState {
-            last_applied: meta.last_applied_log_id,
-            evaluated_at_ms,
-            dedup_clock_ms: meta.dedup_clock_ms,
-            retention_pending: meta.maintenance.retained_through
-                < meta.maintenance.retention_target,
-            retention: meta.maintenance,
-            expired_requests_sampled: expired.len().min(MAINTENANCE_BATCH_SIZE),
-            expired_requests_has_more: expired.len() > MAINTENANCE_BATCH_SIZE,
-            sample_limit: MAINTENANCE_BATCH_SIZE,
+        self.run_locked(move |this| async move {
+            let meta = this
+                .state_store
+                .load_state_machine_meta()
+                .await?
+                .unwrap_or_default();
+            let evaluated_at_ms = now_ms.max(meta.dedup_clock_ms);
+            let expired = this
+                .state_store
+                .expired_requests(evaluated_at_ms, MAINTENANCE_BATCH_SIZE + 1)
+                .await?;
+            Ok(crate::capacity::KLogCapacityState {
+                last_applied: meta.last_applied_log_id,
+                evaluated_at_ms,
+                dedup_clock_ms: meta.dedup_clock_ms,
+                retention_pending: meta.maintenance.retained_through
+                    < meta.maintenance.retention_target,
+                retention: meta.maintenance,
+                expired_requests_sampled: expired.len().min(MAINTENANCE_BATCH_SIZE),
+                expired_requests_has_more: expired.len() > MAINTENANCE_BATCH_SIZE,
+                sample_limit: MAINTENANCE_BATCH_SIZE,
+            })
         })
+        .await
     }
 
     pub async fn maintenance_needed(&self, now_ms: u64) -> KResult<bool> {
-        let _guard = self.mutation.lock().await;
-        let meta = self
-            .state_store
-            .load_state_machine_meta()
-            .await?
-            .unwrap_or_default();
-        Ok(
-            meta.maintenance.retained_through < meta.maintenance.retention_target
-                || !self
-                    .state_store
-                    .expired_requests(now_ms.max(meta.dedup_clock_ms), 1)
-                    .await?
-                    .is_empty(),
-        )
+        self.run_locked(move |this| async move {
+            let meta = this
+                .state_store
+                .load_state_machine_meta()
+                .await?
+                .unwrap_or_default();
+            Ok(
+                meta.maintenance.retained_through < meta.maintenance.retention_target
+                    || !this
+                        .state_store
+                        .expired_requests(now_ms.max(meta.dedup_clock_ms), 1)
+                        .await?
+                        .is_empty(),
+            )
+        })
+        .await
     }
 
     pub async fn query_retained_entries(&self, query: KLogQuery) -> KResult<KLogQueryPage> {
-        let _guard = self.mutation.lock().await;
-        let retained_through = self
-            .state_store
-            .load_state_machine_meta()
-            .await?
-            .unwrap_or_default()
-            .maintenance
-            .retained_through;
-        if retained_through > 0
-            && (query.start_id.is_some_and(|id| id <= retained_through)
-                || query.end_id.is_some_and(|id| id <= retained_through))
-        {
-            return Ok(KLogQueryPage::Trimmed { retained_through });
-        }
-        Ok(KLogQueryPage::Page {
-            items: self.state_store.query(query).await?,
-            retained_through,
+        self.run_locked(move |this| async move {
+            let retained_through = this
+                .state_store
+                .load_state_machine_meta()
+                .await?
+                .unwrap_or_default()
+                .maintenance
+                .retained_through;
+            if retained_through > 0
+                && (query.start_id.is_some_and(|id| id <= retained_through)
+                    || query.end_id.is_some_and(|id| id <= retained_through))
+            {
+                return Ok(KLogQueryPage::Trimmed { retained_through });
+            }
+            Ok(KLogQueryPage::Page {
+                items: this.state_store.query(query).await?,
+                retained_through,
+            })
         })
+        .await
     }
 
     pub async fn query_entries(&self, query: KLogQuery) -> KResult<Vec<KLogEntry>> {
-        self.state_store.query(query).await
+        self.run_read(move |this| async move { this.state_store.query(query).await })
+            .await
     }
 
     pub async fn get_meta_entry(&self, key: &str) -> KResult<Option<KLogMetaEntry>> {
-        self.state_store.get_meta(key).await
+        let key = key.to_owned();
+        self.run_read(move |this| async move { this.state_store.get_meta(&key).await })
+            .await
     }
     pub async fn list_meta_entries(
         &self,
         prefix: Option<&str>,
         limit: usize,
     ) -> KResult<Vec<KLogMetaEntry>> {
-        self.state_store.list_meta(prefix, None, limit).await
+        let prefix = prefix.map(str::to_owned);
+        self.run_read(move |this| async move {
+            this.state_store
+                .list_meta(prefix.as_deref(), None, limit)
+                .await
+        })
+        .await
     }
     pub async fn query_meta_page(
         &self,
@@ -465,22 +553,29 @@ impl KLogStateStoreManager {
         limit: usize,
         expected_revision: Option<u64>,
     ) -> KResult<KLogMetaPage> {
-        let _guard = self.mutation.lock().await;
-        let revision = self
-            .state_store
-            .load_state_machine_meta()
-            .await?
-            .unwrap_or_default()
-            .meta_revision;
-        if expected_revision.is_some_and(|expected| expected != revision) {
-            return Ok(KLogMetaPage::Stale { revision });
-        }
-        let items = if let Some(key) = key {
-            self.state_store.get_meta(key).await?.into_iter().collect()
-        } else {
-            self.state_store.list_meta(prefix, after, limit).await?
-        };
-        Ok(KLogMetaPage::Page { items, revision })
+        let key = key.map(str::to_owned);
+        let prefix = prefix.map(str::to_owned);
+        let after = after.map(str::to_owned);
+        self.run_locked(move |this| async move {
+            let revision = this
+                .state_store
+                .load_state_machine_meta()
+                .await?
+                .unwrap_or_default()
+                .meta_revision;
+            if expected_revision.is_some_and(|expected| expected != revision) {
+                return Ok(KLogMetaPage::Stale { revision });
+            }
+            let items = if let Some(key) = &key {
+                this.state_store.get_meta(key).await?.into_iter().collect()
+            } else {
+                this.state_store
+                    .list_meta(prefix.as_deref(), after.as_deref(), limit)
+                    .await?
+            };
+            Ok(KLogMetaPage::Page { items, revision })
+        })
+        .await
     }
 
     pub async fn install_snapshot(&self, snapshot: KLogStateSnapshot) -> KResult<()> {
@@ -491,20 +586,25 @@ impl KLogStateStoreManager {
         snapshot: KLogStateSnapshot,
         expected: Option<KLogStateMachineMeta>,
     ) -> KResult<()> {
-        let _guard = self.mutation.lock().await;
-        self.state_store
-            .install_snapshot(snapshot, expected)
-            .await?;
-        let next = self.state_store.load_next_log_id().await?.unwrap_or(1);
-        self.next_log_id.store(next, Ordering::SeqCst);
-        Ok(())
+        self.run_locked(move |this| async move {
+            this.state_store
+                .install_snapshot(snapshot, expected)
+                .await?;
+            let next = this.state_store.load_next_log_id().await?.unwrap_or(1);
+            this.next_log_id.store(next, Ordering::SeqCst);
+            Ok(())
+        })
+        .await
     }
     pub async fn load_state_machine_meta(&self) -> KResult<Option<KLogStateMachineMeta>> {
-        self.state_store.load_state_machine_meta().await
+        self.run_read(move |this| async move { this.state_store.load_state_machine_meta().await })
+            .await
     }
     pub async fn save_state_machine_meta(&self, meta: KLogStateMachineMeta) -> KResult<()> {
-        let _guard = self.mutation.lock().await;
-        self.state_store.save_state_machine_meta(meta).await
+        self.run_locked(
+            move |this| async move { this.state_store.save_state_machine_meta(meta).await },
+        )
+        .await
     }
 }
 
@@ -558,4 +658,80 @@ pub enum KLogQueryPage {
     Trimmed {
         retained_through: u64,
     },
+}
+
+#[cfg(test)]
+mod blocking_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn blocking_io_cancelled_reads_retain_their_concurrency_slots() {
+        let manager =
+            KLogStateStoreManager::new(Arc::new(Box::new(super::super::MemoryStateStore::new())))
+                .await
+                .unwrap();
+        let mut releases = Vec::new();
+        for _ in 0..4 {
+            let (entered, started) = tokio::sync::oneshot::channel();
+            let (release, blocked) = std::sync::mpsc::channel();
+            let task = tokio::spawn({
+                let manager = manager.clone();
+                async move {
+                    manager
+                        .run_read(move |_| async move {
+                            let _ = entered.send(());
+                            blocked.recv_timeout(Duration::from_secs(3)).unwrap();
+                            Ok(())
+                        })
+                        .await
+                }
+            });
+            started.await.unwrap();
+            task.abort();
+            let _ = task.await;
+            releases.push(release);
+        }
+        let (entered, mut started) = tokio::sync::oneshot::channel();
+        let fifth = tokio::spawn({
+            let manager = manager.clone();
+            async move {
+                manager
+                    .run_read(move |_| async move {
+                        let _ = entered.send(());
+                        Ok(())
+                    })
+                    .await
+            }
+        });
+        let premature = tokio::time::timeout(Duration::from_millis(30), &mut started)
+            .await
+            .is_ok();
+        let mut drain = tokio::spawn({
+            let manager = manager.clone();
+            async move { manager.wait_io_idle().await }
+        });
+        let drained_early = tokio::time::timeout(Duration::from_millis(30), &mut drain)
+            .await
+            .is_ok();
+        for release in releases {
+            let _ = release.send(());
+        }
+        if !drained_early {
+            tokio::time::timeout(Duration::from_secs(2), drain)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+        }
+        assert!(!drained_early);
+        if !premature {
+            tokio::time::timeout(Duration::from_secs(2), started)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        fifth.await.unwrap().unwrap();
+        assert!(!premature);
+    }
 }
