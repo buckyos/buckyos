@@ -976,7 +976,7 @@ fn non_sqlite_declaration_fails_even_if_instance_was_never_created() {
 
 #[test]
 fn workspaces_require_current_explicit_versions_for_both_databases() {
-    use aiworkspace_store::schema::{DOC_DDL, LOCAL_DDL, LOCAL_SCHEMA_VERSION, MACRO_DDL};
+    use aiworkspace_store::schema::{COMMAND_DDL, DOC_DDL, LOCAL_DDL, LOCAL_SCHEMA_VERSION, MACRO_DDL};
     let root = tempdir().unwrap();
     let id = "ws_2611abcd";
     let dir = format!("data/aiworkspace/workspaces/{id}");
@@ -1000,7 +1000,7 @@ fn workspaces_require_current_explicit_versions_for_both_databases() {
     let staged = Connection::open(changes.iter().find(|c| c.target.ends_with("local.sqlite")).unwrap().staged.as_ref().unwrap()).unwrap();
     assert_eq!(staged.pragma_query_value(None, "user_version", |r| r.get::<_, u32>(0)).unwrap(), LOCAL_SCHEMA_VERSION);
     assert_eq!(staged.query_row("SELECT value FROM local_meta WHERE key='acl_rev'", [], |r| r.get::<_, String>(0)).unwrap(), "7");
-    for table in ["macro_releases", "macro_schedules", "run_steps"] {
+    for table in ["macro_releases", "macro_schedules", "run_steps", "macro_grants"] {
         assert_eq!(staged.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get::<_, i64>(0)).unwrap(), 0);
     }
     assert_eq!(local.query_row("SELECT count(*) FROM sqlite_schema WHERE name='macro_releases'", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
@@ -1008,6 +1008,7 @@ fn workspaces_require_current_explicit_versions_for_both_databases() {
     assert!(probe().unwrap_err().unsupported);
     local.execute_batch("DROP TABLE stray").unwrap();
     local.execute_batch(MACRO_DDL).unwrap();
+    local.execute_batch(COMMAND_DDL).unwrap();
     local.pragma_update(None, "user_version", LOCAL_SCHEMA_VERSION).unwrap();
     let work = tempdir().unwrap();
     let changes = run(root.path(), work.path()).unwrap();
@@ -3120,6 +3121,50 @@ pub(crate) fn workspace_state(path: &Path) -> (String, serde_json::Value) {
         .query_row("SELECT values_json FROM table_records WHERE record_id='r1'", [], |r| r.get(0))
         .unwrap();
     (version, serde_json::from_str(&values).unwrap())
+}
+
+#[test]
+fn aiworkspace_v2_disarms_device_releases_in_live_and_deleted_workspaces() {
+    use aiworkspace_store::schema::{LOCAL_SCHEMA_VERSION, MACRO_DDL};
+    let dir = tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let data = root.join("data/aiworkspace");
+    let folders = [data.join("workspaces/ws_active"), data.join("trash/ws_deleted-1765000000000")];
+    for (folder, id) in folders.iter().zip(["ws_active", "ws_deleted"]) {
+        ver0_workspace(folder, id);
+        let local = Connection::open(folder.join("local.sqlite")).unwrap();
+        local.execute_batch(MACRO_DDL).unwrap();
+        local.execute_batch(r#"
+            PRAGMA user_version=2;
+            INSERT INTO macro_releases VALUES
+              ('a','wish',1,'open','digest','{}','alice','now',NULL,NULL,NULL,NULL),
+              ('b','wish',2,'ready','digest','{}','alice','now',NULL,NULL,NULL,NULL),
+              ('c','wish',0,'trial','digest','{}','alice','now',NULL,NULL,NULL,NULL);
+            INSERT INTO macro_schedules VALUES ('wish','a',60,'{}','on',NULL,1,NULL,'alice','now');
+            INSERT INTO runs(run_id,program,principal,idem_key,state,params_json,result_json,created_at,updated_at) VALUES
+              ('r','wish','alice','key','running','{"release_id":"a"}','{"exec":{"claim_hash":"token","tokens":{"x":"token"}}}','now','now'),
+              ('q','wish','alice','other','queued','{"release_id":"b"}',NULL,'now','now'),
+              ('v3','wish','alice','ordinary','running','{}',NULL,'now','now');
+            INSERT INTO run_steps VALUES ('r','step',1,1,'exec','dev','old','op','{}','{}','started',NULL,'now',NULL);
+        "#).unwrap();
+    }
+    let store = crate::transaction::Store::open(&root, &root.join("security")).unwrap();
+    let work = store.work().unwrap();
+    let changes = run(&root, work.path()).unwrap();
+    store.apply(&changes, work.path(), "test").unwrap();
+    for folder in folders {
+        let local = Connection::open(folder.join("local.sqlite")).unwrap();
+        let count = |sql| local.query_row(sql, [], |r| r.get::<_, u32>(0)).unwrap();
+        assert_eq!(count("PRAGMA user_version"), LOCAL_SCHEMA_VERSION);
+        assert_eq!(count("SELECT COUNT(*) FROM macro_releases WHERE state='stopped'"), 3);
+        assert_eq!(count("SELECT COUNT(*) FROM macro_grants"), 0);
+        assert_eq!(count("SELECT COUNT(*) FROM macro_schedules WHERE state='off'"), 1);
+        assert_eq!(count(r#"SELECT COUNT(*) FROM runs WHERE state='interrupted' AND result_json NOT LIKE '%"token"%' AND json_extract(result_json,'$.error.sub_code')='LEGACY_RELEASE'"#), 2);
+        assert_eq!(count("SELECT COUNT(*) FROM runs WHERE run_id='v3' AND state='running'"), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM run_steps WHERE op_id='op' AND state='unknown'"), 1);
+        assert_eq!(workspace_state(&folder.join("doc.sqlite")).1["title"], "门票");
+    }
+    assert!(run(&root, store.work().unwrap().path()).unwrap().is_empty());
 }
 
 #[test]

@@ -8,46 +8,36 @@ async function run(aiws) {
     aiws.result.rows('sync', 'sync', [], { key: ['仓库 ID'], fields: syncFields })
   }
   if (scheduled && !config.auto) return nothing()
-  const gh = aiws.runtime('github')
-  const cursors = new Map(aiws.input('sync').rows().map((row) => [row['仓库 ID'], row]))
-  const byName = new Map([...cursors.values()].map((row) => [row.仓库, row]))
+  const byName = new Map(aiws.input('sync').rows().map((row) => [row.仓库, row]))
   const known = new Map(aiws.input('inbox').rows().map((row) => [row['仓库 ID'] + '#' + row.编号, row]))
   const issues = []
   const progress = []
-  const signed = await ok(gh, 'login', {})
   for (const repo of config.repos) {
-    const failed = (problem, id) => {
-      const old = id ? cursors.get(id) : byName.get(repo.alias)
+    const failed = (problem) => {
+      const old = byName.get(repo.alias)
       if (old && old.问题 === problem && scheduled) return
-      progress.push({ '仓库 ID': id || old?.['仓库 ID'] || repo.path, 仓库: repo.alias, 已同步到: old?.已同步到 ?? '', 上次结果: '失败，已保留上次内容', 问题: problem, 时间: aiws.request.now })
+      progress.push({ '仓库 ID': old?.['仓库 ID'] || repo.path, 仓库: repo.alias, 已同步到: old?.已同步到 ?? '', 上次结果: '失败，已保留上次内容', 问题: problem, 时间: aiws.request.now })
     }
-    if (!signed) {
-      failed('OOD1 上的 gh 未登录或登录已失效，请管理员处理。')
-      continue
-    }
-    const seen = await gh.exec('repo', { repo: repo.path })
-    if (seen.exit_code !== 0) {
-      failed(why(seen))
-      continue
-    }
-    const info = JSON.parse(seen.stdout)
-    if (!info.hasIssuesEnabled) {
-      failed('仓库关闭了 Issues。', info.id)
-      continue
-    }
-    const cursor = cursors.get(info.id)
+    const cursor = byName.get(repo.alias)
     const since = cursor?.已同步到 || ''
-    const got = since ? await gh.exec('issues_since', { repo: repo.path, since: new Date(Date.parse(since) - 60000).toISOString().slice(0, 19) + 'Z' }) : await gh.exec('issues_open', { repo: repo.path })
-    const read = jsonLines(got.stdout)
+    let got
+    try {
+      const params = { resource: 'github', repo: repo.path }
+      got = await aiws.buckyos.command('github.issues', since ? { ...params, since: new Date(Date.parse(since) - 60000).toISOString().slice(0, 19) + 'Z' } : params)
+      if (since && got.id !== cursor['仓库 ID']) got = await aiws.buckyos.command('github.issues', params)
+    } catch (error) {
+      failed(clip(error.message, 400))
+      continue
+    }
     let added = 0
     let changed = 0
-    let last = since
-    for (const issue of read) {
+    let last = got.id === cursor?.['仓库 ID'] ? since : ''
+    for (const issue of got.items) {
       if (issue.updated_at > last) last = issue.updated_at
       if (issue.pull || issue.body.includes(MARK)) continue
-      const old = known.get(info.id + '#' + issue.number)
+      const old = known.get(got.id + '#' + issue.number)
       const row = {
-        '仓库 ID': info.id,
+        '仓库 ID': got.id,
         编号: issue.number,
         标题: line(issue.title),
         'Issue 地址': issue.html_url,
@@ -60,15 +50,14 @@ async function run(aiws) {
       if (old && ['标题', '正文', 'GitHub 状态', 'Issue 地址', '仓库'].every((name) => (old[name] ?? '') === row[name])) continue
       if (old) changed++
       else added++
-      known.set(info.id + '#' + issue.number, row)
+      known.set(got.id + '#' + issue.number, row)
       issues.push(row)
     }
-    const incomplete = got.exit_code !== 0 || got.truncated
-    const problem = got.exit_code !== 0 ? why(got) : got.truncated ? '这次没有读完，下次从断点继续。' : ''
-    if (!last && !incomplete) last = aiws.request.now.slice(0, 19) + 'Z'
+    const problem = got.truncated ? '这次没有读完，下次从断点继续。' : ''
+    if (!last && !got.truncated) last = aiws.request.now.slice(0, 19) + 'Z'
     if (scheduled && !added && !changed && last === since && problem === (cursor?.问题 ?? '')) continue
     progress.push({
-      '仓库 ID': info.id,
+      '仓库 ID': got.id,
       仓库: repo.alias,
       已同步到: last,
       上次结果: '新增 ' + added + ' · 更新 ' + changed,

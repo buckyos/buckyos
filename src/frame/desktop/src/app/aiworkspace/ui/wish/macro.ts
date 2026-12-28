@@ -17,7 +17,7 @@ export function holdsMacro(wish: EntityEnvelope | undefined, fresh: FreshnessInf
  * may run it — a run writes its results as whoever starts it, so it takes `update` on the wish (权限需求 Q31). */
 export function macroRunnable(wish: EntityEnvelope | undefined, fresh: FreshnessInfo | undefined): boolean {
   if (!wish || !fresh || !holdsMacro(wish, fresh)) return false
-  if (fresh.on_devices) return wish.capabilities.includes('run') || wish.capabilities.includes('update')
+  if (fresh.delegated) return wish.capabilities.includes('read') && wish.capabilities.includes('run')
   return wish.capabilities.includes('update') && !fresh.needs_analysis && fresh.analysis_status === 'ready' && !fresh.needs_coding
 }
 

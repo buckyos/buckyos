@@ -1,6 +1,6 @@
 /**
  * System share dialog (`sysdlg/share`, design §3.12): one place to share a
- * file, a folder or an object — a link (holder or password, with an expiry), or
+ * file, a folder, an object or several pictures — a link (holder or password, with an expiry), or
  * a hand-off to MessageHub / HomeStation. Opening and closing it has no side
  * effects: only `share.plan` and `share.capabilities` run until the user acts.
  * An App may ask for it (`caller`): the user then sees what is really shared,
@@ -10,7 +10,7 @@
  */
 
 import { invokeToJump, zoneUrlToInvoke } from 'buckyos/invoke'
-import { AlertTriangle, Check, Copy, ExternalLink, FileText, Folder, Globe, Home, Link2, MessageSquare, Rocket } from 'lucide-react'
+import { AlertTriangle, Check, Copy, ExternalLink, FileText, Folder, Globe, Home, Images, Link2, MessageSquare, Rocket } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { LoadingOrb } from '../components/LoadingOrb'
 import { useI18n } from '../i18n/provider'
@@ -194,7 +194,10 @@ export function ShareDialog({ params, caller, onMade, onDone, shell = true }: Sh
   const blocked = useMemo(() => new Map((caps?.blocked ?? []).map((b) => [b.action, b.reason])), [caps])
   const path = typeof params.source === 'string' ? params.source : null
   const sourceName = plan?.source.name ?? path?.split('/').pop() ?? ''
-  const name = params.title || sourceName || path || ''
+  const isImages = plan?.source.kind === 'images'
+  // Pictures have no name together.
+  const title = params.title || (isImages ? t('share.dialog.images', '{{count}} images', { count: plan.estimate.item_count }) : undefined)
+  const name = title || sourceName || path || ''
   const isDir = plan?.source.kind === 'dir'
   const isPikg = path !== null && /\.pikg$/i.test(name)
   const expiresAt = expiryFor(expiry, customDate)
@@ -221,7 +224,7 @@ export function ShareDialog({ params, caller, onMade, onDone, shell = true }: Sh
       return
     }
     const reason = typeof op.error?.reason === 'string' ? op.error.reason : op.state === 'canceled' ? 'canceled' : undefined
-    setError(new ShareError(op.error?.message ?? op.state, op.error?.code ?? 'INTERNAL', reason))
+    setError(new ShareError(op.error?.message ?? op.state, op.error?.code ?? 'INTERNAL', reason, { ...op.error }))
     setStep({ kind: 'home' })
   }
 
@@ -259,7 +262,7 @@ export function ShareDialog({ params, caller, onMade, onDone, shell = true }: Sh
       const op = await service.create(
         params.source,
         { access, password: access === 'password' ? password : undefined, expires_at: expiresAt, allow_download: allowDownload },
-        { title: params.title, idempotencyKey: newKey(), planFingerprint: redoFrom ? undefined : plan.plan_fingerprint, sourceApp },
+        { title, idempotencyKey: newKey(), planFingerprint: redoFrom ? undefined : plan.plan_fingerprint, sourceApp },
       )
       await follow(service, op)
     } catch (err) {
@@ -298,7 +301,7 @@ export function ShareDialog({ params, caller, onMade, onDone, shell = true }: Sh
     setBusy(true)
     setError(null)
     try {
-      const op = await service.handoff(params.source, app, { title: params.title, caption: params.caption, idempotencyKey: newKey(), sourceApp })
+      const op = await service.handoff(params.source, app, { title, caption: params.caption, idempotencyKey: newKey(), sourceApp })
       await follow(service, op)
     } catch (err) {
       setError(toShareError(err))
@@ -314,7 +317,7 @@ export function ShareDialog({ params, caller, onMade, onDone, shell = true }: Sh
   const header = (
     <div className="flex items-start gap-3">
       <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--cp-surface-2)]">
-        {isDir ? <Folder size={20} aria-hidden /> : <FileText size={20} aria-hidden />}
+        {isImages ? <Images size={20} aria-hidden /> : isDir ? <Folder size={20} aria-hidden /> : <FileText size={20} aria-hidden />}
       </div>
       <div className="min-w-0">
         <h2 className="truncate text-base font-semibold" data-testid="share-dialog-name">{name}</h2>
@@ -323,6 +326,7 @@ export function ShareDialog({ params, caller, onMade, onDone, shell = true }: Sh
             <>
               {formatBytes(plan.estimate.total_size)}
               {isDir && <> · {t('share.dialog.items', '{{count}} items', { count: plan.estimate.item_count })}</>}
+              {isImages && params.title && <> · {t('share.dialog.images', '{{count}} images', { count: plan.estimate.item_count })}</>}
               {plan.estimate.excluded.length > 0 && <> · {t('share.dialog.excluded', '{{count}} left out', { count: plan.estimate.excluded.length })}</>}
             </>
           ) : (
@@ -331,7 +335,7 @@ export function ShareDialog({ params, caller, onMade, onDone, shell = true }: Sh
         </p>
         {plan && (caller || name !== sourceName) && (
           <p className="break-all text-xs text-[var(--cp-muted)]" data-testid="share-dialog-from">
-            {t('share.dialog.from', 'From {{source}}', { source: path ?? [caller?.name, !isDir && sourceName].filter(Boolean).join(' · ') })}
+            {t('share.dialog.from', 'From {{source}}', { source: path ?? [caller?.name, !isDir && !isImages && sourceName].filter(Boolean).join(' · ') })}
           </p>
         )}
       </div>
@@ -341,7 +345,7 @@ export function ShareDialog({ params, caller, onMade, onDone, shell = true }: Sh
   const listed = plan?.estimate.files ?? []
   const contents = plan && (step.kind === 'home' || step.kind === 'target') && (
     <>
-      {isDir && listed.length > 0 && (
+      {(isDir || isImages) && listed.length > 0 && (
         <details className="text-xs" open={!!caller} data-testid="share-dialog-contents">
           <summary className="cursor-pointer text-[var(--cp-muted)]">{t('share.dialog.contents', 'Files in it')} ({plan.estimate.item_count})</summary>
           <ul className="mt-1 max-h-40 space-y-0.5 overflow-y-auto">

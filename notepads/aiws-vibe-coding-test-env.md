@@ -1,0 +1,158 @@
+# vibe coding 工作台测试环境
+
+这里记录已经搭好、正在运行的这一套环境：有哪些机器和账号，资料放在哪里，怎么使用和维护。要另外搭一套，看 [验收脚本的 README](../test/aiws_vibe_coding/README.md)。验收结果在 [TODO 第 6 节](aiws-vibe-coding-todo.md)。
+
+内容于 2026-12-28 逐台核对，核对后预检 17 项全过。本文不写密码、令牌和访问 URL，只写它们放在哪里。
+
+## 机器
+
+六台都是开发机（下称“本机”）PVE 上的虚拟机，在 `192.168.1.0/24` 网段。
+
+| VM | 角色 | 系统 | 地址 | 工具 | 登记名和工作目录 |
+| --- | --- | --- | --- | --- | --- |
+| 390 | Zone 兼 OOD1 | Ubuntu 24.04，8 核 12 GB | `192.168.1.92` | `gh` 2.108.0、Docker | Agent 的 `host` 设备 |
+| 391 | 工作机 | Ubuntu 24.04，4 核 3 GB | `192.168.1.149` | Codex 0.180.0 | 工作机，`/home/dev/work` |
+| 392 | 备用机 | Ubuntu 24.04，4 核 3 GB | `192.168.1.172` | Codex 0.180.0 | 备用机，`/home/dev/work` |
+| 393 | 验证机 | Ubuntu 24.04，4 核 3 GB | `192.168.1.251` | 只有 `git` | DV机，`/home/dev/work` |
+| 394 | Windows 开发机 | Windows 10 22H2，4 核 8 GB | `192.168.1.126` | Codex 0.180.0、Git for Windows 2.56.1 | Windows机，`C:\work` |
+| 395 | Mac 开发机 | macOS 26.7.1（x86_64），8 核 8 GB | `192.168.1.144` | Claude Code 2.1.352 | Mac，`/Users/buckyos/work` |
+
+地址都由 DHCP 分配，重启后没有变过，但没有做保留。
+
+进入机器：
+
+- Linux：`ssh dev@<地址>`，可以免密 `sudo`。
+- Mac：`ssh buckyos@192.168.1.144`。
+- Windows 没有开 SSH，从本机经 PVE 的来宾代理执行。PowerShell 用 `echo hostname | ~/aiws-vibe-test/winps.sh`，工作目录里的 `sh` 用 `winsh.sh`。
+
+## Zone
+
+- 地址是 `https://test.buckyos.io`，只在内网，没有公网解析。用浏览器打开时，在自己电脑的 hosts 里把 `test.buckyos.io` 和 `sys.test.buckyos.io` 指到 `192.168.1.92`，并信任测试 CA。
+- 测试 CA 在本机 `~/buckycli/ca/buckyos_test_ca_ca_cert.pem`。Zone 证书 2027-12-27 到期。
+- 程序在 390 的 `/opt/buckyos`，系统服务名 `buckyos`。Agent 是 `jarvis.test.buckyos.io`，运行在容器 `buckyos-app-jarvis` 里，镜像 `local/aios-vibe:latest-amd64`。
+- 装的是分支 `aiws-vibe-coding` 的构建，模板 0.1.16。
+
+## 账号
+
+| 用途 | 账号 | 凭据在哪里 |
+| --- | --- | --- |
+| Zone 主人（管理员） | `devtest` | 本机 `~/aiws-vibe-test/owner.password` |
+| 开发者 | `alice` | 本机 `developer.password` |
+| 观察者 | `bob` | 本机 `observer.password` |
+| Windows、Mac 的系统登录 | `buckyos` | 本机 `vm.password` |
+| OOD1 上的 GitHub | `lzcpp`，两个测试仓库的协作者 | 390 的 `~/.config/gh` |
+| 测试数据和审查者的 GitHub | 组织所有者的细粒度令牌，只授权两个测试仓库 | 本机 `~/aiws-vibe-test/gh-reviewer` |
+| Codex | ChatGPT 登录 | 391、392、394 各自的 `.codex` |
+| Claude Code | claude.ai 登录 | 395 |
+
+- GitHub 登录只在 390 和本机。开发机和验证机上没有 `gh`，也没有 GitHub 凭据。
+- OOD1 的登录每 8 小时到期，`gh` 会自动续，不用处理。连续半年不用才要重新登录。
+- **测试数据的令牌 2027-01-26 到期**，到期后预检会失败。它没有改 Actions 工作流文件的权限。
+
+重新登录用 `~/aiws-vibe-test/login.sh`，后面带 `ood1`、`data`、`linux`、`spare`、`windows` 或 `macos`。`ood1` 要在无痕窗口里用 `lzcpp` 授权，登错账号时脚本会退出那个登录。`login.sh check` 核对测试数据令牌的写权限。
+
+## GitHub 仓库
+
+组织 [aiws-workbench-test](https://github.com/aiws-workbench-test)，两个公开仓库。测试只写这两个仓库。
+
+| 仓库 | 默认分支 | 平时应有的内容 |
+| --- | --- | --- |
+| [workbench-app](https://github.com/aiws-workbench-test/workbench-app) | `main` | 只有 Issue 1 打开，没有打开的 PR 和多余分支 |
+| [workbench-sdk](https://github.com/aiws-workbench-test/workbench-sdk) | `develop` | 同上 |
+
+初始代码来自 `test/aiws_vibe_coding/repos/`。每轮验收会合入改动，所以默认分支会往前走。
+
+`workbench-app` 的 `candidate.yml` 默认用 `macos-latest`，这种构建机当时排不到。测试会指定 `macos-15-intel`，手工运行时也要这样填。
+
+## 本机上的资料
+
+都在 `~/aiws-vibe-test/`，只有本人可读。
+
+| 文件 | 用途 |
+| --- | --- |
+| `config-real.json` | 验收配置：Zone、账号、仓库、六台设备的登记编号和启停命令 |
+| `*.password`、`gh-reviewer/` | 见上面的账号表 |
+| `login.sh` | 重新登录各处 |
+| `update-zone.sh` | 从源码构建并更新测试 Zone |
+| `winps.sh`、`winsh.sh` | 在 Windows 机上执行 PowerShell 或 `sh` |
+| `archive/<运行编号>/` | 每轮的报告、过程记录和失败时的截图、trace |
+| `config.json`、`gitconfig`、`rehearse.sh`、`bin/`、`gh/` | 彩排用的，替身已经卸掉，不能直接再用 |
+
+归档里值得看的：
+
+| 运行编号 | 内容 |
+| --- | --- |
+| `aiws-20261228-13db88` | **正式验收**，14 项同一轮通过，模板 0.1.16 |
+| `aiws-20261228-fc1644` | 14 项通过，模板 0.1.15。`device-switch.md` 是手工核对的换设备、关闭再重开 PR |
+| `aiws-20261228-65194f` | V08 失败，查出确认框换设备会弹回，已修 |
+
+其余 `aiws-20261228-*` 是真实环境下没跑完的几轮，`0000` 开头的是彩排。trace 里有登录会话，不要外传。
+
+## 使用
+
+在仓库根目录执行，本机要先装好 `src/frame/desktop` 的依赖和 Playwright Chromium。
+
+```sh
+C=~/aiws-vibe-test/config-real.json
+node test/aiws_vibe_coding/preflight.mjs --config $C                       # 只读检查，不到一分钟
+node test/aiws_vibe_coding/run.mjs --config $C --run aiws-20261229-0a1b2c --write     # 整轮，约 50 分钟
+node test/aiws_vibe_coding/reclaim.mjs --config $C --run aiws-20261229-0a1b2c --write # 回收这一轮
+```
+
+运行编号每轮换一个新的。整轮会真的调用 Codex 和 Claude Code，占用账号额度。同一时间只跑一轮。
+
+**更新 Zone。** 改了服务、模板或 Desktop 以后执行：
+
+```sh
+~/aiws-vibe-test/update-zone.sh <源码目录> bin pkg web image
+```
+
+- 四个部分可以只选需要的：`bin` 是 AIWS、OpenDAN 和 node_updater，`pkg` 是 vibe coding 模板包，`web` 是 Desktop，`image` 是 Agent 镜像。
+- `image` 使用已有的 `bin` 构建结果和 Zone 上的模板包，所以改了 Agent 端程序或模板时要一起选。镜像基于本机的 `local/aios-test:0.7.1-amd64`。
+- 全部更新约 5 分钟，最后会重启 Zone 并等它恢复。
+
+## 关机和重启
+
+六台共配置 37 GB 内存，不用时可以关掉。它们没有设为随 PVE 启动，本机重启后也要手工开：
+
+```sh
+for v in 390 391 392 393 394 395; do sudo qm shutdown $v; done
+for v in 390 391 392 393 394 395; do sudo qm start $v; done
+```
+
+开机约两分钟后，除了 Mac 都会自己恢复。Mac 要手工启动 daemon，再跑一次预检：
+
+```sh
+ssh -n buckyos@192.168.1.144 '~/daemon/start.sh'
+```
+
+以上在 2026-12-28 把六台全部关机再开机验证过。
+
+## 特殊设置
+
+这些是为了让真实工具跑起来而改的，重装或换机器时要重做：
+
+- **390**：`/usr/local/bin/gh` 是包在真 `gh` 外面的故障注入脚本，平时原样转交，真程序在 `/usr/bin/gh`。用 `fault show` 看当前注入了什么，`fault clear` 清除。
+- **390 和 395**：macOS 的“本地网络”权限会挡住 daemon 连接同网段的地址。390 的回环接口上加了 `10.99.0.92`（服务 `aiws-vibe-route`），Mac 有一条经 `192.168.1.92` 到它的路由，hosts 也指向它。
+- **391、392**：`/etc/apparmor.d/codex-bwrap` 放行 Codex 自带的 `bwrap` 建用户命名空间，否则沙箱启动不了。
+- **391、392、393、394**：hosts 把 Zone 域名指到 `192.168.1.92`，系统信任测试 CA。
+- **393**：快照 `real` 是验收基线，每轮开始和回收时回滚到它，机器上的改动不会保留。快照 `clean` 是彩排时的，不要用。
+- **394**：程序都在 `C:\aiws`。daemon 由计划任务 `aiws-daemon` 在用户登录时启动，系统设了自动登录。Codex 沙箱用 `elevated` 模式。
+- **395**：daemon 在 `~/daemon`。`ca-bundle.crt` 同时有测试 CA 和公共根证书，缺了公共根证书 Claude Code 连不上自己的服务。
+
+## 常见问题
+
+| 现象 | 处理 |
+| --- | --- |
+| 预检说某台设备离线 | Mac 先执行 `~/daemon/start.sh`。Linux 执行 `systemctl --user restart buckyos-agent-daemon`。Windows 在 `winps.sh` 里执行 `schtasks /Run /TN aiws-daemon` |
+| 某台机器换了地址 | 改 `config-real.json` 里的 `stop`、`start`、`shell` 和 `login.sh`。390 换地址时，还要改 `zone.address`、`faults`、`update-zone.sh`、各开发机的 hosts 和 Mac 的路由 |
+| 重新登记了设备 | 把新的 `exec-…` 填进 `config-real.json`。登记的是 393 时，还要重打快照 `real` |
+| 预检说 GitHub 账号或仓库不对 | 用 `login.sh check` 和 `login.sh ood1-check` 看是哪一边，再重新登录 |
+| OOD1 一直报未登录或无权 | 可能有没清掉的故障，在 390 上执行 `fault clear` |
+| Desktop 打开后空白 | 重新打开。原因还没查明，见 TODO 第 6 节的遗留 |
+
+## 来源和拆除
+
+390–393 完整克隆自 VM 371 的快照 `clean`，394 克隆自模板 213，395 完整克隆自 VM 114 的快照 `clean-import`。371、213、114 是别处也在用的机器，不要改动。
+
+不再需要时：先回收没回收的轮次，再在 GitHub 上撤销测试数据的令牌、移除 `lzcpp` 的协作者身份，在各机器上退出 Codex 和 Claude Code，最后删除 390–395 和 `~/aiws-vibe-test/`。验收链接指向测试组织，删掉组织或仓库后就打不开了。

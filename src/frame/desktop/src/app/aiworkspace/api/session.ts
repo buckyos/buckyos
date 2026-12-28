@@ -10,7 +10,7 @@ import { ndm } from 'buckyos'
 import { AiwsClient, ServiceFailure, unwrap } from './client'
 import { randomId } from './ids'
 import { queryBySql, type TableQueryDeps } from './tableQuery'
-import { deviceCodeText } from './deviceText'
+import { commandCodeText } from './commandText'
 import { loadCore } from './wasm'
 import { TransportError } from './transport'
 import { aiwsT, aiwsText, localizedLabels } from '../i18n'
@@ -20,7 +20,7 @@ import {
   type CollabState, type CommitEvent, type CommitOutcome, type CommitRequest, type CommitResult, type EntityEnvelope, type Json, type OutlineRead,
   type LockInfo, type Operation, type PrepareResult, type Result, type QueryPage, type QueryParams, type RunView, type Selector, type SqlParams, type SqlResult, type WorkspaceInfo,
   type AnnotationRead, type ListAnnotationsParams, type DerivedRecord, type FreshnessInfo, type RelationsInfo, type MediaMoments,
-  type Subject, type VersionInfo, type DeviceMacroCalls, type DeviceMacroMethod, type NeedsCodingReason, type WishRollbackResult, type WishRunView, type ShowLockInfo, type ServiceError, type WishClaim, type WishToolAnswer, type WishStageFiles, type Publication, type Referrer,
+  type Subject, type VersionInfo, type DelegatedMacroCalls, type DelegatedMacroMethod, type NeedsCodingReason, type WishRollbackResult, type WishRunView, type ShowLockInfo, type ServiceError, type WishClaim, type WishToolAnswer, type WishStageFiles, type Publication, type Referrer,
   type BucketBinding, type StagedAsset, type ExtBuildResult, type ExtExportResult, type ExtMigration, type ExtPackResult, type ExtAddFromTemplateResult, type TemplateThemeRequest, type TemplateThemeResult, type LibraryPackage, type TemplateSpec,
   type MapLocation, type MapLocations, type PresenceList, type WorkLogFilter, type WorkLogPage, type ExternalDataWanted,
 } from './types'
@@ -375,7 +375,7 @@ export interface WorkspaceSession {
   wishStart(program: 'wish.xllm@1', params: Record<string, Json>, idempotencyKey?: string): Promise<WishRunView>
   wishGet(runId: string): Promise<WishRunView>
   wishList(wishId: string, limit?: number): Promise<WishRunView[]>
-  deviceMacro<M extends DeviceMacroMethod>(method: M, params: Record<string, Json>): Promise<DeviceMacroCalls[M]>
+  delegatedMacro<M extends DelegatedMacroMethod>(method: M, params: Record<string, Json>): Promise<DelegatedMacroCalls[M]>
   /** Roll a stage's current record back (许愿格交互升级 §2.1, §2.3); `confirm` accepts losing the later changes it named. */
   procRollback(runId: string, confirm?: boolean): Promise<WishRollbackResult>
   /** The executor protocol (内核架构改进 T3-4): this browser as the executor of a local run. */
@@ -983,7 +983,7 @@ export class OnlineWorkspaceSession implements WorkspaceSession {
     return run
   }
   async wishList(wishId: string, limit = 10) { return unwrap(await this.client.wishList(this.ws, wishId, limit)).runs }
-  async deviceMacro<M extends DeviceMacroMethod>(method: M, params: Record<string, Json>) { return unwrap(await this.client.deviceMacro(this.ws, method, params)) as DeviceMacroCalls[M] }
+  async delegatedMacro<M extends DelegatedMacroMethod>(method: M, params: Record<string, Json>) { return unwrap(await this.client.delegatedMacro(this.ws, method, params)) as DelegatedMacroCalls[M] }
   async procRollback(runId: string, confirm = false) {
     const result = unwrap(await this.client.procRollback(this.ws, runId, confirm, this.sessionId))
     if (result.status === 'accepted') this.poke()
@@ -1130,7 +1130,7 @@ export function wishRunCodeText(subCode: string | undefined, data: Record<string
     case 'MACRO_CODE_CHANGED': return aiwsT('aiworkspace.wish.error.macroCodeChanged')
     case 'MACRO_CANNOT_WRITE': return aiwsT(data?.group_id ? 'aiworkspace.wish.error.macroCannotWriteGroup' : 'aiworkspace.wish.error.macroCannotWrite', { group: String(data?.group_id ?? '') })
     case 'SNAPSHOT_TOO_LARGE': return aiwsT('aiworkspace.wish.error.snapshotTooLarge', { size: formatBytes(Number(data?.bytes ?? 0)), limit: formatBytes(Number(data?.limit ?? 0)) })
-    default: return deviceCodeText(subCode, data)
+    default: return commandCodeText(subCode, data)
   }
 }
 

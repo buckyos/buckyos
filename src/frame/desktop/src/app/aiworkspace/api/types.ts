@@ -667,20 +667,22 @@ export interface WishRunView {
   /** Hosted runs: how the starter's Agent was reached; its goal and detail only for the starter and the Workspace's managers. */
   dispatch?: { status: string; at?: string; agent_id?: string; detail?: string } | null
   execution?: { mode: WishRunMode; attempt: number; lease_until?: string | null; executor?: Json }
-  delegation?: DeviceRunDelegation | null
+  delegation?: CommandRunDelegation | null
   cancel?: { at: string; by?: string; reason?: { code?: string; detail?: string } } | null
   retry_write?: boolean
-  steps?: DeviceRunStep[]
+  steps?: CommandRunStep[]
   trial_results?: Json
   /** Once, to the browser that started a local run: what claims it. */
   claim_token?: string
 }
-export interface DeviceRunDelegation { release_id: string; version: number; agent_id?: string; targets?: Record<string, { runtime_id: string; name?: string; os?: string }>; trial?: boolean; scheduled?: boolean }
-export interface DeviceRunStep {
+export interface CommandRunDelegation { release_id: string; version: number; agent_id?: string; trial?: boolean; scheduled?: boolean }
+export interface CommandRunStep {
   seq: number
-  kind: 'exec' | 'write' | 'read' | 'copy'
+  kind: 'command' | 'exec' | 'write' | 'read' | 'copy'
   target: string
   action?: string | null
+  version?: number
+  op_id?: string
   title?: string | null
   device?: string | null
   state: string
@@ -695,7 +697,7 @@ export interface DeviceRunStep {
   stderr?: string | null
 }
 
-export interface DeviceMacroParam {
+export interface DelegatedMacroParam {
   name: string
   type: string
   title?: string
@@ -706,15 +708,61 @@ export interface DeviceMacroParam {
   optional?: boolean
   editable?: boolean
   show?: Json
-  target?: string
+  input_id?: string
+  field_ids?: Record<string, string>
   input?: string
   from?: string
 }
-export interface DeviceMacroAction { action: string; title?: string | null; argv: Json; timeout_secs?: number | null; max_calls?: number }
-export interface BoundDevice { runtime_id: string; name?: string; os?: string; arch?: string; root?: string; account?: string; hosts_buckyos?: boolean }
-export interface DeviceMacroTarget { alias: string; title?: string | null; os: string[]; commands: string[]; required?: string[]; actions: DeviceMacroAction[]; candidates?: BoundDevice[] }
-export interface DeviceMacroContract { params: DeviceMacroParam[]; targets: DeviceMacroTarget[]; confirm: boolean; exclusive?: Json }
-export interface DeviceMacroRelease extends DeviceMacroContract {
+export interface MacroCommand {
+  id: string
+  version: number
+  resource: string
+  max_calls: number
+  effect?: string
+  timeout_ms?: number
+  binding?: Record<string, Json>
+}
+export interface ResourceSchema {
+  type: string
+  title?: string
+  description?: string
+  enum?: Json[]
+  items?: ResourceSchema
+  minimum?: number
+  maximum?: number
+  minLength?: number
+  maxLength?: number
+  required?: string[]
+  properties?: Record<string, ResourceSchema>
+}
+export interface CommandDefinition {
+  id: string
+  version: number
+  resource_kind: string
+  resource_schema: ResourceSchema
+  effect: string
+  triggers: string[]
+  max_calls: number
+  timeout_ms: number
+  max_result_bytes: number
+  input_schema: Json
+  output_schema: Json
+}
+export interface CommandGrant extends MacroCommand {
+  binding: Record<string, Json>
+  agent: string
+  schedule: boolean
+}
+export interface WorkspaceCommands {
+  revision: string
+  catalog: CommandDefinition[]
+  grants: CommandGrant[]
+  agents: { agent_id: string; did: string }[]
+  macros: DelegatedMacro[]
+}
+export interface DelegatedMacroContract { params: DelegatedMacroParam[]; commands: MacroCommand[]; confirm: boolean; exclusive?: Json; missing?: MacroCommand[] }
+export interface DelegatedMacroRelease extends DelegatedMacroContract {
+  can_schedule: boolean
   release_id: string
   version: number
   state: 'draft' | 'open' | 'ended' | 'trial' | string
@@ -724,66 +772,46 @@ export interface DeviceMacroRelease extends DeviceMacroContract {
   agent_id?: string
   limits?: { max_concurrent?: number }
 }
-export interface DeviceMacroSchedule { release_id: string; every_secs: number; state: string; reason?: { code?: string; detail?: string } | null; last_run_id?: string | null; updated_at?: string }
-export interface DeviceMacro {
+export interface DelegatedMacroSchedule { release_id: string; every_secs: number; state: string; reason?: { code?: string; detail?: string } | null; last_run_id?: string | null; updated_at?: string }
+export interface DelegatedMacro {
   wish_id: string
   title?: string | null
   declared: boolean
   manage: boolean
   runner: 'owner' | 'member' | null
-  release?: DeviceMacroRelease | null
+  release?: DelegatedMacroRelease | null
   outdated?: boolean
-  draft?: DeviceMacroContract | null
+  draft?: DelegatedMacroContract | null
   draft_digest?: string | null
-  schedule?: DeviceMacroSchedule | null
+  schedule?: DelegatedMacroSchedule | null
   runners?: string[]
   versions?: { release_id: string; version: number; state: string; created_at: string; opened_at?: string | null; ended_at?: string | null }[]
 }
-export interface DeviceTools { [command: string]: { present?: boolean; version?: string | null } }
-export interface DeviceError { code?: string; detail?: string; tools?: string[] }
-export interface OwnedDevice {
-  runtime_id: string
-  name?: string
-  os?: string
-  arch?: string
-  online?: boolean
-  exec?: boolean
-  tools?: DeviceTools
-  checked_at?: string | null
-  root?: string | null
-  roots?: string[]
-  account?: string | null
-  hosts_buckyos?: boolean
-  error?: DeviceError | null
-}
-export interface OwnedDevices { agents: { agent_id: string; did: string }[]; agent_id: string | null; devices: OwnedDevice[] }
-export interface CandidateDevice { runtime_id: string; name?: string; os?: string; arch?: string; online: boolean; exec: boolean; tools?: DeviceTools; checked_at?: string | null; usable: boolean; error?: DeviceError | null }
-export interface CandidateDevices { release_id: string; version: number; targets: { alias: string; title?: string | null; devices: CandidateDevice[] }[] }
-export interface DeviceRunProblem { param?: string; target?: string; code: string; detail?: string; runtime_id?: string; tools?: string[]; system?: string }
-export interface PreparedDeviceRun {
-  release: DeviceMacroRelease
-  params: DeviceMacroParam[]
-  targets: { alias: string; title?: string | null; device: CandidateDevice; actions: DeviceMacroAction[] }[]
-  problems: DeviceRunProblem[]
+export interface CommandRunProblem { param?: string; code: string; detail?: string }
+export interface PreparedCommandRun {
+  release: DelegatedMacroRelease
+  params: DelegatedMacroParam[]
+  commands: MacroCommand[]
+  problems: CommandRunProblem[]
   ready: boolean
   running?: { run_id: string; state: string } | null
   confirm_token?: string
   expires_at?: string
 }
-export interface DeviceMacroCalls {
-  'macro.get': DeviceMacro
-  'macro.list': { macros: DeviceMacro[] }
-  'macro.devices': OwnedDevices
-  'macro.targets': CandidateDevices
-  'macro.publish': DeviceMacro
-  'macro.open': DeviceMacro
+export interface DelegatedMacroCalls {
+  'macro.get': DelegatedMacro
+  'macro.list': { macros: DelegatedMacro[] }
+  'macro.commands': WorkspaceCommands
+  'macro.grant': WorkspaceCommands
+  'macro.publish': DelegatedMacro
+  'macro.open': DelegatedMacro
   'macro.stop': { stopped: Json }
-  'macro.schedule': { schedule: DeviceMacroSchedule | null }
-  'macro.prepare': PreparedDeviceRun
+  'macro.schedule': { schedule: DelegatedMacroSchedule | null }
+  'macro.prepare': PreparedCommandRun
   'proc.resume': WishRunView
   'proc.retry_write': WishRunView
 }
-export type DeviceMacroMethod = keyof DeviceMacroCalls
+export type DelegatedMacroMethod = keyof DelegatedMacroCalls
 /** What a rollback would lose (许愿格交互升级 §2.1): later edits of what it puts back; entities the caller cannot read only count. */
 export interface WishRollbackLoss { entity_id: string; title?: string; type_id?: string; what: 'edited' | 'deleted' }
 /** `proc.rollback`: asks first when later changes would be lost, else one commit and the new `rollback` record. */
@@ -1036,7 +1064,7 @@ export interface FreshnessInfo {
   model_judgment?: boolean
   /** Wishes only. */
   wish?: boolean
-  on_devices?: boolean
+  delegated?: boolean
   needs_analysis?: boolean
   analysis_status?: 'ready' | null
   input_problems?: { entity_id: string; reason: string }[]

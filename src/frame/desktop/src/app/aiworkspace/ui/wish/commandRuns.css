@@ -1,0 +1,35 @@
+.aiws-dr-release { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.aiws-dr-param { display: flex; flex-direction: column; gap: 4px; }
+.aiws-dr-param textarea { width: 100%; box-sizing: border-box; font: 13px/1.5 var(--aiws-mono); }
+.aiws-dr-param > select, .aiws-dr-param > input:not([type='checkbox']) { max-width: 420px; }
+.aiws-dr-param > input[type='checkbox'] { align-self: flex-start; }
+.aiws-dr-value { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; }
+.aiws-dr-target-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.aiws-root .aiws-dr-target-head button.aiws-link { display: inline-flex; align-items: center; gap: 4px; }
+.aiws-dr-grants { display: flex; flex-direction: column; gap: 12px; }
+.aiws-dr-grants fieldset { min-width: 0; margin: 0; padding: 12px; border: 1px solid var(--cp-border); border-radius: 8px; overflow-wrap: anywhere; }
+.aiws-dr-check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.aiws-dr-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 8px; margin: 6px 0; }
+.aiws-dr-fields .aiws-dr-param, .aiws-dr-fields input, .aiws-dr-fields select { min-width: 0; }
+.aiws-dr-commands { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.aiws-dr-commands li { display: flex; flex-direction: column; gap: 2px; }
+.aiws-dr-commands code { overflow-wrap: anywhere; font: 12px/1.5 var(--aiws-mono); }
+.aiws-dr-code { margin: 4px 0 0; max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 var(--aiws-mono); }
+.aiws-dr-people { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px; }
+.aiws-dr-people .aiws-chip { display: inline-flex; align-items: center; gap: 4px; }
+.aiws-dr-section, .aiws-dr-progress { display: flex; flex-direction: column; gap: 8px; padding-bottom: 8px; }
+.aiws-dr-schedule { display: flex; flex-direction: column; gap: 4px; }
+.aiws-dr-state { display: flex; flex-wrap: wrap; gap: 2px 8px; overflow-wrap: anywhere; }
+.aiws-dr-state.is-failed > b, .aiws-dr-state.is-interrupted > b { color: var(--cp-danger); }
+.aiws-dr-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.aiws-dr-step { display: flex; align-items: flex-start; gap: 8px; }
+.aiws-dr-step-icon { flex: none; margin-top: 2px; color: var(--cp-muted); }
+.aiws-dr-step-icon.is-done { color: var(--cp-success); }
+.aiws-dr-step-icon.is-failed { color: var(--cp-danger); }
+.aiws-dr-step-icon.is-unknown { color: var(--cp-warning); }
+.aiws-dr-step-body { min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; }
+.aiws-dr-step summary, .aiws-wd-section summary { cursor: pointer; color: var(--cp-muted); }
+@media (pointer: coarse) {
+  .aiws-dr-check { min-height: 44px; }
+  .aiws-dr-step summary, .aiws-wd-section summary { padding: 8px 0; }
+}

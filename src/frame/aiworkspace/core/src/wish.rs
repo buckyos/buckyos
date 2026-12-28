@@ -24,7 +24,7 @@ pub const ANALYSIS_SCHEMA: &str = "wish.analysis.v3";
 pub const RESULTS_SCHEMA: &str = "wish.results.v2";
 /// The `aiws` program API a stored macro is written for (`declare`, `sql`, `ai.complete`, `zone.fetch`).
 pub const PROGRAM_API_VERSION: u64 = 3;
-pub const TARGETS_API_VERSION: u64 = 4;
+pub const COMMANDS_API_VERSION: u64 = 4;
 /// Stages of `wish.xllm@1` (第一期 §2.1): analysis → task contract; coding → macro + trial run; running the macro.
 pub const STAGE_ANALYZE: &str = "analyze";
 pub const STAGE_CODE: &str = "code";
@@ -164,11 +164,11 @@ pub fn check_program(v: &Value) -> WsResult<&str> {
     if !o.get("digest").and_then(Value::as_str).is_some_and(is_hex_digest) {
         return Err(bad("program.digest must be a sha256 hex digest"));
     }
-    if let Some(v @ (PROGRAM_API_VERSION | TARGETS_API_VERSION)) = o.get("api_version").and_then(Value::as_u64) {
+    if let Some(v @ (PROGRAM_API_VERSION | COMMANDS_API_VERSION)) = o.get("api_version").and_then(Value::as_u64) {
         let manifest = o.get("manifest").ok_or_else(|| bad(format!("program.manifest required (api_version {v})")))?;
         check_manifest(manifest)?;
         if api_version_of(manifest) != v {
-            return Err(bad(format!("program.api_version is {TARGETS_API_VERSION} for a macro with targets and {PROGRAM_API_VERSION} for one without")));
+            return Err(bad(format!("program.api_version is {COMMANDS_API_VERSION} for a macro with commands and {PROGRAM_API_VERSION} for one without")));
         }
     }
     let produces = o.get("produces").and_then(Value::as_array).ok_or_else(|| bad("program.produces must be an array"))?;
@@ -205,8 +205,8 @@ fn positive(v: Option<&Value>) -> bool {
 /// ```
 pub fn check_manifest(v: &Value) -> WsResult<()> {
     let o = v.as_object().ok_or_else(|| bad("manifest must be an object"))?;
-    let targets = crate::targets::has_targets(v);
-    only(o, if targets { &["inputs", "results", "params", "resources", "targets", "confirm", "exclusive"] } else { &["inputs", "results", "ai", "zone", "params", "resources"] }, "manifest")?;
+    let commands = crate::commands::has_commands(v);
+    only(o, if commands { &["inputs", "results", "params", "resources", "commands", "confirm", "exclusive"] } else { &["inputs", "results", "ai", "zone", "params", "resources"] }, "manifest")?;
     let inputs = o.get("inputs").and_then(Value::as_object).ok_or_else(|| bad("manifest.inputs must be an object"))?;
     if inputs.len() > MAX_MANIFEST_INPUTS {
         return Err(WsError::limit(format!("a macro declares at most {MAX_MANIFEST_INPUTS} inputs")));
@@ -276,8 +276,8 @@ pub fn check_manifest(v: &Value) -> WsResult<()> {
             }
         }
     }
-    if targets {
-        crate::targets::check_targets(o)?;
+    if commands {
+        crate::commands::check_commands(o)?;
     } else if !str_list(o.get("params"), 16, 64) {
         return Err(bad("manifest.params is a list of short strings"));
     }
@@ -301,8 +301,8 @@ fn manifest_field_ok(f: &Value) -> bool {
 }
 
 pub fn api_version_of(manifest: &Value) -> u64 {
-    if crate::targets::has_targets(manifest) {
-        TARGETS_API_VERSION
+    if crate::commands::has_commands(manifest) {
+        COMMANDS_API_VERSION
     } else {
         PROGRAM_API_VERSION
     }
@@ -319,7 +319,7 @@ pub fn macro_digest(source: &str, manifest: &Value) -> String {
 pub fn macro_check(ctx: &dyn crate::model::ReadCtx, payload: &JsonMap) -> WsResult<Vec<Value>> {
     let Some(prog) = payload.get("program").filter(|p| p.is_object()) else { return Ok(vec![json!({ "code": "no_macro" })]) };
     let version = prog.get("api_version").and_then(Value::as_u64);
-    if !matches!(version, Some(PROGRAM_API_VERSION | TARGETS_API_VERSION)) {
+    if !matches!(version, Some(PROGRAM_API_VERSION | COMMANDS_API_VERSION)) || version != Some(api_version_of(&prog["manifest"])) || prog["manifest"].get("targets").is_some() {
         return Ok(vec![json!({ "code": "api_version", "found": version, "expected": PROGRAM_API_VERSION })]);
     }
     let Some(inputs) = prog.get("manifest").and_then(|m| m.get("inputs")).and_then(Value::as_object) else { return Ok(vec![json!({ "code": "no_macro" })]) };

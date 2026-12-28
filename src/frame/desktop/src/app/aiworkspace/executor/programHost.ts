@@ -40,7 +40,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** What a macro may ask its executor (aiws.js `bridge`). */
-const BRIDGE_OPS = ['sql', 'ai.complete', 'llm.map', 'zone.fetch', 'ai.image', 'ai.video', 'runtime.exec', 'runtime.write', 'runtime.read', 'runtime.copy']
+const BRIDGE_OPS = ['sql', 'ai.complete', 'llm.map', 'zone.fetch', 'ai.image', 'ai.video', 'buckyos.command']
 /** Bridge calls whose wait the program's time limit does not count: a generated picture or clip has its own. */
 const MEDIA_OPS = new Set(['ai.image', 'ai.video'])
 

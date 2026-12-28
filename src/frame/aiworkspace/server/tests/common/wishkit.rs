@@ -233,7 +233,6 @@ impl Srv {
         let attempt = claimed["attempt"].as_u64().unwrap_or(1);
         let mut ex = Exec::of(self, claimed["run_token"].as_str().unwrap(), run_id, attempt, claimed["stage"]["manifest"].clone());
         ex.devices = devices;
-        ex.targets = claimed["stage"]["targets"].clone();
         let stage = claimed["stage"].clone();
         for step in stage["steps"].as_array().into_iter().flatten() {
             ex.device(step).await;
@@ -321,7 +320,6 @@ pub struct Exec<'a> {
     /// What the model said when it stopped (`proc.report { summary }`).
     pub said: std::sync::Mutex<Option<String>>,
     pub devices: Option<Devices>,
-    pub targets: Value,
     pub asked: std::sync::Mutex<std::collections::HashMap<String, u64>>,
 }
 
@@ -331,7 +329,7 @@ fn key_of(v: &Value) -> String {
 
 impl<'a> Exec<'a> {
     pub fn of(srv: &'a Srv, rt: &str, run_id: &str, attempt: u64, manifest: Value) -> Exec<'a> {
-        Exec { srv, rt: rt.to_string(), run_id: run_id.to_string(), attempt, manifest, turns: AtomicU64::new(0), said: std::sync::Mutex::new(None), devices: None, targets: Value::Null, asked: Default::default() }
+        Exec { srv, rt: rt.to_string(), run_id: run_id.to_string(), attempt, manifest, turns: AtomicU64::new(0), said: std::sync::Mutex::new(None), devices: None, asked: Default::default() }
     }
 
     /// A call of the executor protocol with the run token; the raw kRPC answer.
@@ -480,23 +478,14 @@ impl<'a> Exec<'a> {
         Some(ended["result"]["result"].clone())
     }
 
-    async fn step(&self, kind: &str, req: &Value) -> Value {
-        let mut p = json!({ "phase": "begin", "kind": kind, "target": req["target"], "action": req["action"], "params": req["params"], "file": req["file"], "text": req["text"] });
-        if kind == "copy" {
-            p["target"] = req["to"]["target"].clone();
-            p["file"] = req["to"]["file"].clone();
-            p["from"] = req["from"].clone();
-        }
-        let nth = {
-            let mut asked = self.asked.lock().unwrap();
-            let n = asked.entry(format!("{kind}/{}/{}", p["target"], if kind == "exec" { &p["action"] } else { &p["file"] })).or_insert(0);
-            *n += 1;
-            *n - 1
+    async fn step(&self, req:&Value) -> Value {
+        let nth={
+            let mut asked=self.asked.lock().unwrap();
+            let n=asked.entry(format!("{}/{}",req["id"],req["resource"])).or_insert(0);
+            *n+=1;
+            *n-1
         };
-        p["nth"] = json!(nth);
-        let mut device = self.targets[p["target"].as_str().unwrap_or("")].clone();
-        device["store_id"] = json!("st_1");
-        p["device"] = device;
+        let p=json!({"phase":"begin","kind":"command","id":req["id"],"version":req["version"],"resource":req["resource"],"args":req["args"],"nth":nth});
         let begun = self.call("proc.step", p).await;
         let v = begun["result"].clone();
         if let Some(e) = v["error"].as_object().or(begun["error"].as_object()) {
@@ -518,7 +507,7 @@ impl<'a> Exec<'a> {
         let declared = if self.manifest.is_object() { self.manifest.clone() } else { req["declare"].clone() };
         let refused = *m.refuse.lock().unwrap();
         match op {
-            _ if op.starts_with("runtime.") => self.step(&op[8..], req).await,
+            "buckyos.command" => self.step(req).await,
             "sql" => {
                 let mut args = json!({ "query": req["query"], "params": req["params"] });
                 if !self.manifest.is_object() {
@@ -644,3 +633,62 @@ where
         .join()
         .unwrap_or_else(|e| std::panic::resume_unwind(e));
 }
+
+#[cfg(unix)]
+pub fn command_tools() {
+    use std::path::Path;
+    fn copy_provider(sdk: &Path, root: &Path, subtree: &Path, files: &mut Vec<Value>) {
+        std::fs::create_dir_all(root.join(subtree)).unwrap();
+        for entry in std::fs::read_dir(sdk.join(subtree)).unwrap() {
+            let entry = entry.unwrap();
+            let path = subtree.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_provider(sdk, root, &path, files);
+            } else if matches!(
+                path.extension().and_then(|s| s.to_str()),
+                Some("mjs" | "ts" | "json" | "js")
+            ) {
+                let bytes = std::fs::read(entry.path()).unwrap();
+                std::fs::write(root.join(&path), &bytes).unwrap();
+                files.push(json!({"path":path,"size":bytes.len(),"sha256":sha256_hex(&bytes)}));
+            }
+        }
+    }
+    static ROOT: std::sync::OnceLock<Option<tempfile::TempDir>> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        let sdk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../../buckyos-websdk");
+        if !sdk.join("cli/runtime/aiws_command.ts").is_file() {
+            return None;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().join("libexec/buckyos-tool");
+        std::fs::create_dir_all(base.join("runtime")).unwrap();
+        let mut files = Vec::new();
+        for name in ["cli", "dist", "src/internal"] {
+            copy_provider(&sdk, &base, Path::new(name), &mut files);
+        }
+        let deno = std::env::var_os("AIWS_DENO")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("PATH")
+                    .and_then(|p| std::env::split_paths(&p).map(|p| p.join("deno")).find(|p| p.is_file()))
+            })
+            .or_else(|| {
+                std::env::home_dir()
+                    .map(|p| p.join(".deno/bin/deno"))
+                    .filter(|p| p.is_file())
+            })
+            .unwrap_or_else(|| "/opt/buckyos/libexec/buckyos-tool/runtime/deno".into());
+        let runtime = base.join("runtime/deno");
+        std::fs::copy(deno, &runtime).unwrap();
+        let release = json!({
+            "schema_version":1, "npm_files":files, "deno_sha256":sha256_hex(&std::fs::read(runtime).unwrap())
+        });
+        std::fs::write(base.join("distribution.json"), release.to_string()).unwrap();
+        std::env::set_var("BUCKYOS_ROOT", root.path());
+        Some(root)
+    });
+}
+
+#[cfg(not(unix))]
+pub fn command_tools() {}

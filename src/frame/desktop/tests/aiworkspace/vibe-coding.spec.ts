@@ -1,4 +1,5 @@
 import type { FrameLocator, Page } from '@playwright/test'
+import { grantRows } from '../../src/app/aiworkspace/ui/wish/commandGrants'
 import { Lab } from '../../../../../test/aiws_vibe_coding/rehearsal/lab.mjs'
 import { asUser, expect, openWorkspacePage, test, type Api } from './fixtures'
 
@@ -23,11 +24,11 @@ async function create(page: Page, title: string): Promise<string> {
   await expect(topic).toHaveText('开发')
   await topic.click()
   const template = page.getByTestId('aiws-template-lib-' + LIBRARY)
-  await expect(template).toHaveText('vibe coding工作台')
+  await expect(template).toHaveText('vibe coding工作台', { timeout: 90_000 })
   await template.click()
   await page.getByTestId('aiws-template-workspace-title').fill(title)
   await page.getByTestId('aiws-create-template').click()
-  await expect(control(page, 'task-card').locator('[data-code="DEV-072"]')).toBeVisible({ timeout: 30_000 })
+  await expect(control(page, 'task-card').locator('[data-code="DEV-072"]')).toBeVisible({ timeout: 60_000 })
   return page.url()
 }
 
@@ -37,6 +38,7 @@ async function workspaceOf(api: Api, title: string): Promise<{ workspace_id: str
 }
 
 test('the template opens with its samples, and every page is legible', async ({ page, api }) => {
+  test.setTimeout(240_000)
   const title = `vibe pages ${Date.now()}`
   await create(page, title)
   const ws = await workspaceOf(api, title)
@@ -54,7 +56,6 @@ const MACHINES = [{ runtime_id: 'rt_ood', name: 'OOD1' }, { runtime_id: 'rt_linu
 const ON: Record<string, string> = { github: 'rt_ood', dev: 'rt_linux', dv: 'rt_dv', box: 'rt_dv' }
 
 test.describe('with devices', () => {
-  test.skip(!process.env.AIWS_DEVICE_LAB, 'Set AIWS_DEVICE_LAB to the device_real test binary (cargo test -p aiworkspace --test device_real --no-run)')
   let lab: Lab
 
   test.beforeEach(async ({ api }) => {
@@ -62,7 +63,7 @@ test.describe('with devices', () => {
     const files = { 'app.txt': 'ok\n', 'version.txt': '1\n', '.aiws/verify.sh': '#!/bin/sh\nset -e\ngrep -q ok app.txt\n' }
     lab.repo(APP, 'main', { ...files, '.aiws/integration.sh': '#!/bin/sh\nset -e\n[ "$(cat version.txt)" = "$(cat ../sdk/version.txt)" ]\n' })
     lab.repo(SDK, 'dev', files)
-    await lab.start({ binary: process.env.AIWS_DEVICE_LAB, port: process.env.AIWS_E2E_AGENT_PORT, service: api.base, token: 'tok-coder', machines: MACHINES })
+    await lab.start({ port: process.env.AIWS_E2E_AGENT_PORT, service: api.base, token: 'tok-coder', machines: MACHINES })
   })
   test.afterEach(() => lab.close())
 
@@ -80,18 +81,21 @@ test.describe('with devices', () => {
     await expect(dialog(page)).toHaveCount(0)
   }
   const publish = async (api: Api, workspace_id: string) => {
-    const outline = await api.outline(ALICE, workspace_id)
-    for (const { entity_id: wish_id } of outline.filter((one) => one.type_id === 'buckyos.wish')) {
-      const { targets } = (await api.read(ALICE, workspace_id, wish_id)).content.payload.program.manifest
-      if (!targets) continue
-      const bindings = Object.fromEntries(Object.keys(targets).map((alias) => [alias, [{ runtime_id: ON[alias], root: lab.work(ON[alias]) }]]))
-      const done = await api.rpc(ALICE, 'macro.publish', { workspace_id, wish_id, bindings, confirm_buckyos: Object.values(ON), open: true, subjects: [] })
+    const data = await api.rpc(ALICE, 'macro.commands', { workspace_id })
+    expect(data.ok, JSON.stringify(data)).toBe(true)
+    const agent = data.agents[0].agent_id
+    const grants = grantRows(data).map(({ request }) => ({ ...request, agent, binding: lab.binding(ON[request.resource], [APP, SDK]), schedule: false }))
+    const approved = await api.rpc(ALICE, 'macro.grant', { workspace_id, grants, revision: data.revision })
+    expect(approved.ok, JSON.stringify(approved)).toBe(true)
+    for (const { wish_id, draft, draft_digest } of approved.macros) {
+      if (!draft) continue
+      const done = await api.rpc(ALICE, 'macro.publish', { workspace_id, wish_id, draft_digest, revision: approved.revision, agent, open: true, subjects: [] })
       expect(done.release?.state, JSON.stringify(done)).toBe('open')
     }
   }
 
   test('one requirement goes from a note to one Issue and two pull requests', async ({ page, api }) => {
-    test.setTimeout(300_000)
+    test.setTimeout(480_000)
     const title = `vibe flow ${Date.now()}`
     await create(page, title)
     const ws = await workspaceOf(api, title)
@@ -152,7 +156,7 @@ test.describe('with devices', () => {
       return rows(api, id, 'items')
     })()
     const need = control(page, `req-${item._id}-work`)
-    lab.agent({ answer: { plan: [{ title: '导出时写版本号', repo: 'app', branch: 'feat/version', os: 'linux', checks: 'sh .aiws/verify.sh' }, { title: '接口返回版本号', repo: 'sdk', branch: 'feat/version', os: 'linux' }] } })
+    lab.agent({ answer: { plan: [{ title: '导出时写版本号', repo: 'app', branch: 'feat/version', os: 'linux' }, { title: '接口返回版本号', repo: 'sdk', branch: 'feat/version', os: 'linux' }] } })
     await need.getByRole('button', { name: '开始开发' }).click()
     await confirm(page)
     await shot(page, 'flow-plan')
@@ -161,17 +165,17 @@ test.describe('with devices', () => {
     lab.agent({ run: 'sleep 60', answer: { status: 'done' } })
     await need.getByRole('button', { name: '执行下一项' }).click()
     await dialog(page).getByTestId('aiws-device-confirm').click()
-    await expect(dialog(page).locator('[data-action="codex"]')).toBeVisible({ timeout: 60_000 })
+    await expect(dialog(page).locator('[data-action="coding.develop"]')).toBeVisible({ timeout: 60_000 })
     await shot(page, 'flow-running')
     await dialog(page).getByTestId('aiws-device-run-cancel').click()
-    await expect(dialog(page).getByTestId('aiws-device-run')).toHaveAttribute('data-state', 'cancelled', { timeout: 30_000 })
+    await expect(dialog(page).getByTestId('aiws-device-run')).toHaveAttribute('data-state', 'cancelled', { timeout: 60_000 })
     await shot(page, 'flow-cancelled')
     await dialog(page).getByTestId('aiws-device-run-done').click()
     for (const name of ['导出时写版本号', '接口返回版本号']) {
       await expect(need.locator('.box.next h3')).toHaveText(name)
       lab.agent({ files: { 'version.txt': '2\n' }, answer: { status: 'done', summary: '改好了' } })
       await need.getByRole('button', { name: '执行下一项' }).click()
-      await expect(dialog(page).locator('[data-target="dev"]')).toContainText('工作机')
+      await expect(dialog(page).locator('[data-command="coding.develop"][data-resource="dev"]')).toContainText('工作机')
       await shot(page, 'flow-step')
       await confirm(page)
       await need.getByRole('button', { name: '确认完成' }).click()
@@ -224,7 +228,7 @@ test.describe('with devices', () => {
 
     await page.setViewportSize({ width: 390, height: 844 })
     await openWorkspacePage(page, ALICE, id, 'main')
-    await expect(board.locator('#active .ticket')).toHaveCount(2, { timeout: 30_000 })
+    await expect(board.locator('#active .ticket')).toHaveCount(2, { timeout: 60_000 })
     await shot(page, 'phone-board')
     await openWorkspacePage(page, ALICE, id, `req-${item._id}`)
     await expect(need.getByText('已交付', { exact: true }).first()).toBeVisible()

@@ -62,9 +62,11 @@ pin and unpin (including a failed unpin) are the bucket's state machine
 See `share/share.sql` and `filedb.sql` (`grants`).
 
 `share_operations.input_json` (`input_version` 2, `share::rpc::OperationInput`) names what the
-operation runs: `source_kind` is `path`, `bucket` (`{bucket_id, key, version}`) or `object`
-(`{obj_id}`); the last two also carry `root_id`, the object the source stood for when it was
-checked. A path an App shared by itself carries `cap_id`, the folder grant that is checked again when
+operation runs: `source_kind` is `path`, `bucket` (`{bucket_id, key, version}`), `object`
+(`{obj_id}`) or `images` (`{obj_ids}`, 1 to 9 pictures in their order); the last three also carry
+`root_id`, the object the source stood for when it was checked. Several pictures are one folder,
+the root; `result_json.images` lists them (`{obj_id, name, mime, size}`) for the target App, which
+may read each while the handoff is open. A path an App shared by itself carries `cap_id`, the folder grant that is checked again when
 the operation runs in the background. A handoff carries `target_instance`, `caption` and `handoff_deadline` (milliseconds, 24 hours
 after it began). For bucket and object sources `shares.source_path` is `object:<root_id>`; it is
 never read as a path. `share_deliveries.delivery_state` is `unknown` once the deadline passed

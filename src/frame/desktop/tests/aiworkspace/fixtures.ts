@@ -137,7 +137,10 @@ export class Api {
     const commits = kind === 'quarterly' ? quarterlyDemoCommits() : filmDemoCommits()
     const ws = await this.rpc(token, 'ws.create', { title })
     for (const [index, commit] of commits.entries()) {
-      const result = await this.commit(token, ws, commit.operations as Json[], `demo/${index + 1}`)
+      const operations = commit.operations as Json[]
+      const kpi = operations.find((op) => op.op === 'entity.create' && op.entity_id === 'def-kpi')
+      if (kpi) kpi.payload.ident ??= { author_did: 'did:example:quarterly', name: kpi.payload.def_id }
+      const result = await this.commit(token, ws, operations, `demo/${index + 1}`)
       expect(result.status, JSON.stringify(result)).toBe('accepted')
     }
     return { workspace_id: ws.workspace_id, epoch: ws.epoch }

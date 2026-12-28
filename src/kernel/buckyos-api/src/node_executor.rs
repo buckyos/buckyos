@@ -35,6 +35,7 @@ pub enum ExecutorOp {
     OpenStream,
     Describe,
     Exec,
+    AiwsJob,
     Read,
     Write,
     Edit,
@@ -54,10 +55,11 @@ pub enum ExecutorOp {
 }
 
 impl ExecutorOp {
-    pub const ALL: [ExecutorOp; 15] = [
+    pub const ALL: [ExecutorOp; 16] = [
         ExecutorOp::OpenStream,
         ExecutorOp::Describe,
         ExecutorOp::Exec,
+        ExecutorOp::AiwsJob,
         ExecutorOp::Read,
         ExecutorOp::Write,
         ExecutorOp::Edit,
@@ -77,6 +79,7 @@ impl ExecutorOp {
             ExecutorOp::OpenStream => "open_stream",
             ExecutorOp::Describe => "describe",
             ExecutorOp::Exec => "exec",
+            ExecutorOp::AiwsJob => "aiws_job",
             ExecutorOp::Read => "read",
             ExecutorOp::Write => "write",
             ExecutorOp::Edit => "edit",
@@ -100,6 +103,7 @@ impl ExecutorOp {
         matches!(
             self,
             ExecutorOp::Exec
+                | ExecutorOp::AiwsJob
                 | ExecutorOp::Write
                 | ExecutorOp::Edit
                 | ExecutorOp::Mkdir
@@ -318,7 +322,7 @@ pub struct OwnerAgentsPolicy {
     pub workdir_roots: Vec<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
-    /// Operations granted at most; empty means every operation.
+    /// Operations granted at most. AIWS jobs always require an explicit grant.
     #[serde(default)]
     pub ops: Vec<ExecutorOp>,
     /// ComputerUse granted.
@@ -347,7 +351,7 @@ impl OwnerAgentsPolicy {
     /// The ops the policy grants, control ops always included.
     pub fn effective_ops(&self) -> Vec<ExecutorOp> {
         let mut ops: BTreeSet<ExecutorOp> = if self.ops.is_empty() {
-            ExecutorOp::ALL.into_iter().collect()
+            ExecutorOp::ALL.into_iter().filter(|op| *op != ExecutorOp::AiwsJob).collect()
         } else {
             self.ops.iter().copied().collect()
         };
@@ -697,6 +701,7 @@ mod tests {
         assert_eq!(ComputerAccess::of_ops(&[ExecutorOp::ComputerAct, ExecutorOp::ComputerInspect]), ComputerAccess::Control);
         assert!(profile.ops.contains(&ExecutorOp::Mkdir) && profile.ops.contains(&ExecutorOp::Stat));
         assert!(profile.ops.contains(&ExecutorOp::Rename) && profile.ops.contains(&ExecutorOp::Remove));
+        assert!(!profile.ops.contains(&ExecutorOp::AiwsJob));
         profile.validate(&owner_agent_profile_id("did:web:jarvis.test.buckyos.io")).unwrap();
         settings.owner_agents.as_mut().unwrap().computer = ComputerAccess::None;
         let none = settings.owner_agents.as_ref().unwrap().profile_for("did:web:a");
@@ -736,6 +741,7 @@ mod tests {
         let ops = config.granted_ops("dev", &agent);
         assert!(ops.contains(&ExecutorOp::Read));
         assert!(!ops.contains(&ExecutorOp::Exec));
+        assert!(!ExecutorOp::AiwsJob.allowed_by(AgentPermissionMode::ReadOnly));
         assert!(!ExecutorOp::Rename.allowed_by(AgentPermissionMode::ReadOnly));
         assert!(!ExecutorOp::Remove.allowed_by(AgentPermissionMode::ReadOnly));
 

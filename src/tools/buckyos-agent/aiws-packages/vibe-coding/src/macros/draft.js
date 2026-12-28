@@ -39,9 +39,7 @@ async function run(aiws) {
     ...sources.map((s) => '### ' + s.id + '　' + s.kind + '\n' + s.text + (s.more.length ? '\n回复和补充：\n' + bullets(s.more) : '')),
     ...(existing.length ? ['## 已有需求，不要重复\n' + bullets(existing)] : []),
   ].join('\n\n')
-  const dev = aiws.runtime('dev')
-  const answer = await consult(dev, tool, asked + CONTRACT)
-  if (!answer.ok) throw Error('执行器没有完成整理。' + answer.problem)
+  const answer = await consult(aiws, tool, asked + CONTRACT)
   const list = answer.answer?.requirements
   if (!Array.isArray(list) || !list.length) throw Error('执行器没有按约定返回候选需求，可以换一个执行器再试。\n' + clip(answer.text, 800))
   const known = new Set(sources.map((s) => s.id))
@@ -72,7 +70,7 @@ async function run(aiws) {
   record(aiws, {
     subject: sources.length + ' 条意图',
     result: rows.length + ' 条候选需求',
-    device: dev.info.name + ' · ' + SYSTEMS[dev.info.os],
+    device: answer.device,
     tool,
     prompt: asked,
     report: [bullets(rows.map((row) => row.标题 + '　' + row.来源.split(',').length + ' 个来源')), ...(refused.length ? ['### 没有采用', bullets(refused)] : [])].join('\n\n'),

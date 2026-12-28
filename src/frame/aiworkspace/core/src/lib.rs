@@ -31,7 +31,7 @@ pub mod sqlauth;
 pub mod sqlfn;
 pub mod sqlview;
 pub mod tableview;
-pub mod targets;
+pub mod commands;
 pub mod standard;
 pub mod testkit;
 pub mod theme;

@@ -8,7 +8,7 @@
 //! its ast and block index too and still apply). Only the current document and local formats are accepted.
 
 pub const STORAGE_SCHEMA_VERSION: u32 = 8;
-pub const LOCAL_SCHEMA_VERSION: u32 = 2;
+pub const LOCAL_SCHEMA_VERSION: u32 = 3;
 
 /// The document database: the working form of one portable Workspace.
 pub const DOC_DDL: &str = r#"
@@ -402,5 +402,15 @@ CREATE TABLE run_steps (
   started_at   TEXT NOT NULL,
   ended_at     TEXT,
   PRIMARY KEY (run_id, step_key)
+) WITHOUT ROWID;
+"#;
+
+pub const COMMAND_DDL: &str = r#"
+CREATE TABLE macro_grants (
+  singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+  revision TEXT NOT NULL,
+  grants_json TEXT NOT NULL,
+  updated_by TEXT NOT NULL,
+  updated_at TEXT NOT NULL
 ) WITHOUT ROWID;
 "#;

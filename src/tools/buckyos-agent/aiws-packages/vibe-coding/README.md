@@ -8,12 +8,12 @@ AIWS 预装包 `vibe-coding.buckyos.bns.did`，模板 ID 为 `vibe-coding`。从
 | --- | --- |
 | `src/schema.mjs`、`src/samples.mjs`、`src/seed.mjs` | 表、字段和选项，样例行，画布与种子数据 |
 | `src/blocks.mjs`、`src/edges.mjs`、`src/app.mjs` | 画布块、连线、HTML 控件及按钮到宏的绑定 |
-| `src/actions.mjs` | 设备目标、固定命令模板、文件和参数类型 |
+| `src/actions.mjs` | 每个宏声明的 WebSDK 命令 ID、版本、资源和调用次数上限 |
 | `src/macros.mjs`、`src/macros/*.js` | 每个宏的声明和正文，`lib.js` 是共用函数 |
 | `src/workflow.mjs`、`src/need.mjs` | 需求、计划、验证和交付的共用规则，界面与宏都用 |
 | `src/ui/` | 五种页面：主画布、意图、需求、Review、发布与设置 |
 
-| 宏 | 目标设备 | 作用 |
+| 宏 | 逻辑资源 | 作用 |
 | --- | --- | --- |
 | `gh-status`、`sync`、`scan-pr` | `github` | 只读检查、收录 Issue、扫描 PR |
 | `draft`、`plan`、`develop` | `dev`，`develop` 另用 `github` | 整理意图、更新需求、拆分计划。执行器只读 |
@@ -27,22 +27,40 @@ AIWS 预装包 `vibe-coding.buckyos.bns.did`，模板 ID 为 `vibe-coding`。从
 
 `github` 绑到有 `gh` 登录的 OOD。只有它能访问 GitHub，代码以 bundle 在设备之间传递，开发机、验证机和工作区都拿不到令牌。`github` 从不检出或执行候选代码。
 
-开发机要先让执行器的沙箱可用，宏只用受限模式，不会放开权限：
+15 个宏使用 v4 声明。主人先在工作区设置的「系统命令与资源」中为每个命令选择 Agent 和绑定，再到「宏与授权」发布版本。配置检查、交付清单也需发布，命令清单为空。重新授权后要重新发布受影响的宏。模板不能选择设备路径、注入环境变量或指定运行脚本。
+
+设备账号必须与绑定一致。给专用 profile 授权 `aiws_job` 操作，以 `AIWS_WORKSPACES` 和 `AIWS_REPOS` 限定工作区 ID 和允许访问的 owner/repo 清单。开发、验证和发布测试必须用独立的 Agent daemon、非特权账号和真实隔离环境，设置 `AIWS_ISOLATED=1`，绑定 `isolated=true`。这些标记只表示管理员确认已隔离。禁止将 GitHub 或 BuckyOS 凭据、daemon 接入 URL、个人文件暴露给这些作业。受管作业在 profile 首个工作目录的 `.buckyos-aiws/` 下运行。
+
+开发机要先配置执行器的沙箱。
 
 - Windows 上的 Codex 没有配置沙箱时会降成只读，结果是“等待指令”。用管理员终端执行一次 `codex sandbox setup --elevated`。
 - Ubuntu 24.04 默认禁止 Codex 自带的 `bwrap` 建用户命名空间，要给它加一份放行 `userns` 的 AppArmor 配置。
 
-仓库自己提供这些脚本：
+仓库提供以下测试。
 
 - `.aiws/verify.sh`：单仓检查，开发和联合验证都会跑。
 - `.aiws/integration.sh`（可选）：联合检查。本次参与的仓库按工作区里的仓库名并排放，例如 `../sdk`。
-- 候选构建的产物里放 `VERSION`、`SHA256SUMS` 和 `release-test.sh`，后者依次以 `depends`、`install`、`upgrade`、`regress` 调用。`depends` 检查测试机上有没有产物需要的服务和命令，不满足就阻断，后面不再执行。
+- 候选构建的产物里放 `VERSION`、`SHA256SUMS` 和 `release-test.sh`，校验清单需涵盖除清单自身外的每个文件，且每个文件都要有与候选提交一致的 GitHub 构建证明。测试脚本依次以 `depends`、`install`、`upgrade`、`regress` 调用。`depends` 检查测试机上有没有产物需要的服务和命令，不满足就阻断，后面不再执行。
 
-验证机可在工作目录放 `hooks/claim.sh`、`hooks/release.sh` 占用和归还环境。样例仓库、测试环境和真机验收见 [test/aiws_vibe_coding](../../../../../test/aiws_vibe_coding/README.md)。
+验证机可在 `.buckyos-aiws/` 下放 `hooks/claim.sh`、`hooks/release.sh` 占用和归还环境。样例仓库、测试环境和真机验收见 [test/aiws_vibe_coding](../../../../../test/aiws_vibe_coding/README.md)。
+
+## 升级已有的 0.1.16 工作区
+
+完成 BuckyOS 升级并在主人的工作区库中安装 0.1.17 后，在可信开发机上进入此源码目录。通过环境变量 `AIWS_TOKEN` 提供工作区主人的短期会话，只向自己的 HTTPS Zone 发起请求。先预览并核对目标、控件和宏清单，再传回该次预览的摘要。
+
+```sh
+node upgrade.mjs --zone https://your.zone --workspace ws_example
+node upgrade.mjs --zone https://your.zone --workspace ws_example --apply "$DIGEST"
+unset AIWS_TOKEN
+```
+
+脚本使用现有的对象导入和文档提交接口，一次替换未改动的 0.1.16 宏，再用 `ext.upgrade` 更新控件。保留原始业务表、个人设置和历史记录。宏源码或关键属性有改动时会在 `skipped` 列出，请手工核对后迁移。缺少预期对象或控件版本不匹配时停止。宏和控件是两个提交，中途停止可以重新预览后继续。旧的默认设备、账号和署名列不再决定执行权限。
+
+升级后没有自动授权或发布。在「系统命令与资源」里确认权限、设备、仓库和限额，再发布各宏，需要时重新启用只读采集计划。旧的联合验证和验收记录仅供追溯，请重新验证后再交付。
 
 ## 再生和测试
 
-从 BuckyOS 仓库的 `src/` 开始。需要 Deno 2、Node、pnpm、git、Python 3、Desktop 的开发依赖和 Playwright Chromium。`macros_test.ts` 用真实 git 仓库和 `gh`、执行器的替身跑每个宏，不访问网络。再生模板还需要 `cargo build -p aiworkspace -p nfs_server` 的调试产物。可通过 `AIWS_BIN` 和 `NFS_BIN` 指定现有二进制的绝对路径。
+从 BuckyOS 仓库的 `src/` 开始。需要 Deno 2、Node、pnpm、git、Python 3、Desktop 的开发依赖和 Playwright Chromium。`macros_test.ts` 用真实 git 仓库和 `gh`、执行器的替身跑每个宏，不访问网络。本地用例直接调用相邻仓库的 `buckyos-websdk/cli/runtime/aiws_job.ts`，其他布局可设置 `AIWS_JOB_FILE`。再生模板还需要 `cargo build -p aiworkspace -p nfs_server` 的调试产物。可通过 `AIWS_BIN` 和 `NFS_BIN` 指定现有二进制的绝对路径。
 
 ```sh
 P=tools/buckyos-agent/aiws-packages/vibe-coding
@@ -76,4 +94,4 @@ cd frame/desktop
 AIWS_E2E_TAG=vibe-coding pnpm exec playwright test -c playwright.aiworkspace.config.ts vibe-coding.spec.ts
 ```
 
-检查浏览器用例确实执行并通过。缺少 `AIWS_E2E_PIKG` 或指定其他包时，专用用例会跳过。
+确保 AIWS 的运行时已安装包含命令目录的新版 WebSDK。浏览器用例在本机用临时 Agent 走真实的宏领取、步骤记账和设备作业，GitHub 和编码工具使用替身。检查浏览器用例确实执行并通过。缺少 `AIWS_E2E_PIKG` 或指定其他包时，专用用例会跳过。

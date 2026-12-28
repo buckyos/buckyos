@@ -4,7 +4,7 @@
  * consumption nfs-server can observe. Income is reserved for a later phase.
  */
 
-import { AlertTriangle, ExternalLink, FileText, Folder, Image as ImageIcon, Link2, Music, RefreshCw, Search, Send, Video } from 'lucide-react'
+import { AlertTriangle, ExternalLink, FileText, Folder, Image as ImageIcon, Images, Link2, Music, RefreshCw, Search, Send, Video } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useI18n } from '../../i18n/provider'
 import { useAppScrollContainer, useMobileBackHandler, useMobileHeader, useWindowMenu } from '../../desktop/windows/MobileNavContext'
@@ -38,6 +38,7 @@ function KindIcon({ share }: { share: ShareInfo }) {
   switch (share.content_kind) {
     case 'folder': return <Folder size={size} aria-hidden />
     case 'image': return <ImageIcon size={size} aria-hidden />
+    case 'images': return <Images size={size} aria-hidden />
     case 'video': return <Video size={size} aria-hidden />
     case 'audio': return <Music size={size} aria-hidden />
     default: return <FileText size={size} aria-hidden />

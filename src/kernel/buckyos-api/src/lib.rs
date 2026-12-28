@@ -3,6 +3,7 @@ use std::env;
 use log::{info, warn};
 
 mod aiworkspace_client;
+pub mod aiws_command;
 mod control_panel;
 pub mod backup_checklist;
 pub mod completed_install;

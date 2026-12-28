@@ -1,8 +1,9 @@
 type Json = any
 export interface Config {
   zone: { host: string; address?: string; owner: Who; developer: Who; observer: Who; agent?: string }
+  workspaces: {devices: string; flow: string}
   github: { org: string; repos: Record<'app' | 'sdk', { name: string; base: string }>; allow: string[]; reviewer_config_dir?: string }
-  devices: Record<'ood1' | 'linux' | 'windows' | 'macos' | 'spare' | 'dv', { runtime: string; tool?: string; root?: string; commands: string[]; stop?: string[]; start?: string[] }>
+  devices: Record<'ood1' | 'linux' | 'windows' | 'macos' | 'spare' | 'dv', { runtime: string; binding: {profile_id: string; executor_id?: string; node_did?: string; account: string; isolated: boolean; os: string; name?: string}; tool?: string; root?: string; commands: string[]; stop?: string[]; start?: string[] }>
   faults?: string[]
   dv_reset?: string[]
   archive: string

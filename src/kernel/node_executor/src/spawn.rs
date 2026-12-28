@@ -296,8 +296,8 @@ mod job {
     }
 }
 
-/// A running shell with the handle that stops everything it started.
-pub struct ShellProcess {
+/// A process with the handle that stops everything it started.
+pub struct ManagedProcess {
     pub child: Child,
     #[cfg(unix)]
     pgid: u32,
@@ -305,7 +305,7 @@ pub struct ShellProcess {
     job: job::Job,
 }
 
-impl ShellProcess {
+impl ManagedProcess {
     pub fn pid(&self) -> u32 {
         self.child.id().unwrap_or(0)
     }
@@ -324,72 +324,72 @@ impl ShellProcess {
     }
 }
 
+pub fn aiws_runtime(tool: &Path) -> PathBuf {
+    tool.join(if cfg!(windows) { "runtime/deno.exe" } else { "runtime/deno" })
+}
+
+pub fn aiws_command(tool: &Path) -> Command {
+    let mut cmd = Command::new(aiws_runtime(tool));
+    cmd.args(["run", "--no-prompt", "--cached-only", "--no-npm", "--no-remote", "--no-lock", "--config"])
+        .arg(tool.join("cli/deno.json"))
+        .args(["--allow-read", "--allow-write", "--allow-run", "--allow-env", "--allow-sys"])
+        .arg(tool.join("cli/runtime/aiws_job.ts"));
+    cmd
+}
+
 #[cfg(unix)]
-pub fn spawn_shell(
-    shell: &Path,
+pub fn shell_command(shell: &Path) -> Command {
+    let mut cmd = Command::new(shell);
+    cmd.args(["--noprofile", "--norc", "-c", SHELL_WRAPPER]);
+    cmd
+}
+
+#[cfg(windows)]
+pub fn shell_command(shell: &Path) -> Command {
+    use base64::Engine;
+    let wrapper: Vec<u8> = SHELL_WRAPPER.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut cmd = Command::new(shell);
+    cmd.args([
+        "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+        "-OutputFormat", "Text", "-EncodedCommand",
+    ])
+    .arg(base64::engine::general_purpose::STANDARD.encode(wrapper));
+    cmd
+}
+
+pub fn spawn_process(
+    mut cmd: Command,
     identity: &HostIdentity,
     run_as: Option<&ExecutorRunAs>,
     cwd: &Path,
     env: &BTreeMap<String, String>,
-) -> std::io::Result<ShellProcess> {
-    let mut cmd = Command::new(shell);
-    cmd.arg("--noprofile")
-        .arg("--norc")
-        .arg("-c")
-        .arg(SHELL_WRAPPER)
-        .env_clear()
+) -> std::io::Result<ManagedProcess> {
+    cmd.env_clear()
         .envs(env)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(false);
-    drop_privileges(&mut cmd, identity, run_as, cwd)?;
-    let child = cmd.spawn()?;
-    let pgid = child.id().unwrap_or(0);
-    Ok(ShellProcess { child, pgid })
-}
-
-/// The shell joins its job before it is given the script, so nothing the
-/// command starts escapes cancellation.
-#[cfg(windows)]
-pub fn spawn_shell(
-    shell: &Path,
-    identity: &HostIdentity,
-    run_as: Option<&ExecutorRunAs>,
-    cwd: &Path,
-    env: &BTreeMap<String, String>,
-) -> std::io::Result<ShellProcess> {
-    use base64::Engine;
-    if identity.mode != crate::ExecutorIdentityMode::CurrentUser || run_as.is_some() {
-        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, crate::RUN_AS_MISMATCH));
+    #[cfg(unix)]
+    {
+        drop_privileges(&mut cmd, identity, run_as, cwd)?;
+        let child = cmd.spawn()?;
+        let pgid = child.id().unwrap_or(0);
+        Ok(ManagedProcess { child, pgid })
     }
-    let wrapper: Vec<u8> = SHELL_WRAPPER.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    let mut cmd = Command::new(shell);
-    cmd.args([
-        "-NoLogo",
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-OutputFormat",
-        "Text",
-        "-EncodedCommand",
-    ])
-    .arg(base64::engine::general_purpose::STANDARD.encode(wrapper))
-    .env_clear()
-    .envs(env)
-    .current_dir(cwd)
-    .stdin(Stdio::piped())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped())
-    .creation_flags(CREATE_NO_WINDOW)
-    .kill_on_drop(false);
-    let mut child = cmd.spawn()?;
-    match job::Job::assign(&child) {
-        Ok(job) => Ok(ShellProcess { child, job }),
-        Err(e) => {
-            let _ = child.start_kill();
-            Err(e)
+    #[cfg(windows)]
+    {
+        if identity.mode != crate::ExecutorIdentityMode::CurrentUser || run_as.is_some() {
+            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, crate::RUN_AS_MISMATCH));
+        }
+        cmd.current_dir(cwd).creation_flags(CREATE_NO_WINDOW);
+        let mut child = cmd.spawn()?;
+        match job::Job::assign(&child) {
+            Ok(job) => Ok(ManagedProcess { child, job }),
+            Err(e) => {
+                let _ = child.start_kill();
+                Err(e)
+            }
         }
     }
 }

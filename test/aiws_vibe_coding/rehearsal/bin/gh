@@ -190,9 +190,18 @@ if args[0] == "api":
         found = next((i for i in r["issues"] if i["number"] == int(rest[1])), None)
         out(issue_json(repo, found)) if found else fail("gh: Not Found (HTTP 404)")
     elif rest[0] == "pulls" and len(rest) == 3:
-        for v in next(p for p in r["pulls"] if p["number"] == int(rest[1]))["reviews"]:
+        pull = next(p for p in r["pulls"] if p["number"] == int(rest[1]))
+        if option("--method") == "POST":
+            comment = json.load(sys.stdin)
+            if not pull["sha"] == comment["commit_id"] or pull["state"] != "OPEN":
+                fail("PR changed (HTTP 409)")
+            url = "https://github.com/%s/pull/%d#pullrequestreview-%d" % (repo, pull["number"], len(pull["reviews"]) + 1)
+            pull["reviews"].append({"url": url, "body": comment["body"], "kind": comment["event"], "author": state["login"]})
+            save()
+            injected("after")
+        for v in pull["reviews"]:
             if "aiws:review" in v["body"]:
-                out({"html_url": v["url"], "body": v["body"]})
+                out({"html_url": v["url"], "body": v["body"], "author": v.get("author", state["login"])})
     elif rest[0] in ("pulls", "actions"):
         pass
     else:

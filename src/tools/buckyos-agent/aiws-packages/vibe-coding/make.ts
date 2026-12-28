@@ -7,7 +7,7 @@ const template = {
   id: app.name,
   title: app.show_name,
   description:
-    "把便签和 GitHub Issue 整理成需求，拆给多个仓库的开发机执行，联合验证后由人验收，再创建主 Issue 和 PR。需要工作区所有者先授权设备。",
+    "把便签和 GitHub Issue 整理成需求，拆给多个仓库的开发机执行，联合验证后由人验收，再创建主 Issue 和 PR。需要工作区主人先授权命令和资源。",
   category: "workspace",
   meta: { topic: "development" },
 };

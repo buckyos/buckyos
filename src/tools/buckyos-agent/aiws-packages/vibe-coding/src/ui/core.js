@@ -116,7 +116,6 @@ async function launch(key, params = {}, vars = {}, template = key) {
     if (!setting?.提示词?.trim()) throw Error('请先在「工作区配置」填写「' + (setting?.操作 ?? template) + '」的提示词。')
     event.prompt = expand(setting.提示词, vars)
   }
-  if (setting?.默认设备?.trim()) event.device = setting.默认设备.trim()
   const result = await aiws.emit('run_' + key.replaceAll('-', '_'), event)
   if (!result?.handled) throw Error('现在是编辑模式。切换到使用模式后再运行。')
 }

@@ -38,36 +38,46 @@ if (owner) {
   })
 }
 
-let devices = []
-await check('the devices of the Agent', async () => {
-  if (!owner) throw Error('the owner is not signed in')
-  const { workspaces } = await owner.call('aiworkspace', 'ws.list', {})
-  const mine = workspaces.find((one) => one.owner)
-  if (!mine) throw Error('the owner has no workspace yet: create an empty one to look through')
-  const commands = [...new Set(Object.values(config.devices).flatMap((one) => one.commands))]
-  const answer = await owner.call('aiworkspace', 'macro.devices', { workspace_id: mine.workspace_id, commands, refresh: true, ...(config.zone.agent ? { agent: config.zone.agent } : {}) })
-  if (answer.ok === false) throw Error(JSON.stringify(answer.error))
-  if (!answer.agent_id) throw Error('set zone.agent, the owner has several Agents: ' + answer.agents.map((one) => one.agent_id).join(', '))
-  devices = answer.devices
-  return devices.map((one) => one.runtime_id + ' ' + one.name).join(', ')
+const expected = ['github.status', 'github.issues', 'github.pulls', 'github.pull', 'github.prepare', 'github.bundle', 'github.accept', 'github.push', 'github.issue', 'github.propose', 'github.review', 'github.candidate', 'github.snapshot', 'coding.analyze', 'coding.develop', 'coding.verify', 'coding.test']
+for (const name of ['devices', 'flow']) await check(name + ' workspace command catalog', async () => {
+  const workspace_id = config.workspaces[name]
+  if (!/^ws_[a-z0-9_-]+$/i.test(workspace_id)) throw Error('create and pin both workspaces first')
+  const { catalog, agents, macros } = await owner.call('aiworkspace', 'macro.commands', { workspace_id })
+  if (!agents.some((a) => config.zone.agent ? a.agent_id === config.zone.agent : agents.length === 1)) throw Error('set zone.agent')
+  if (catalog.some((c) => c.id === 'executor.exec')) throw Error('unsafe catalog')
+  const missing = expected.filter((id) => !catalog.some((c) => c.id === id && c.version === 1))
+  if (missing.length) throw Error('missing commands: ' + missing.join(', '))
+  if (name === 'flow' && macros.filter((m) => m.declared).length !== 15) throw Error('upgrade the workbench template to the version declaring controlled commands')
+  return workspace_id
 })
-const used = new Map()
+let devices = []
+await check('registered devices', async () => {
+  devices = (await owner.call('control-panel', 'executor.device.list', {})).devices
+  return devices.length + ' registered'
+})
+const used = new Set()
 for (const [role, wanted] of Object.entries(config.devices))
   await check('device ' + role, () => {
-    if (!wanted.runtime) throw Error('devices.' + role + '.runtime is not set')
-    if (used.has(wanted.runtime)) throw Error('is the same device as ' + used.get(wanted.runtime))
-    used.set(wanted.runtime, role)
-    const seen = devices.find((one) => one.runtime_id === wanted.runtime)
-    if (!seen) throw Error(wanted.runtime + ' is not among the devices of the Agent')
-    if (!seen.online) throw Error(seen.name + ' is offline')
-    if (!seen.exec) throw Error(seen.name + ' does not let the Agent run commands')
-    const os = { linux: 'linux', windows: 'windows', macos: 'macos', ood1: 'linux' }[role]
-    if (os && seen.os !== os) throw Error(seen.name + ' runs ' + seen.os)
-    const missing = wanted.commands.filter((name) => seen.tools?.[name]?.present !== true)
-    if (missing.length) throw Error(seen.name + ' lacks ' + missing.join(', '))
-    const played = wanted.commands.filter((name) => /rehearsal/i.test(seen.tools[name].version ?? ''))
-    if (played.length && !config.rehearsal) throw Error(played.join(', ') + ' on ' + seen.name + ' is a stand-in: install the real program')
-    return [seen.name, seen.os, seen.arch, ...wanted.commands.map((name) => name + ' ' + (seen.tools[name].version ?? '')), 'checked ' + seen.checked_at].join(' · ')
+    if (!wanted.runtime || used.has(wanted.runtime)) throw Error('device runtime must be unique and configured')
+    used.add(wanted.runtime)
+    const b = wanted.binding
+    if (!b.account || /^(root|administrator|system)$/i.test(b.account) || b.isolated !== (role !== 'ood1')) throw Error('unsafe binding')
+    const { device, online } = devices.find(({ device }) => device.executor_id === b.executor_id) ?? {}
+    if (!device || !online) throw Error('device missing or offline')
+    const profile = device.profiles[b.profile_id]
+    if (!profile?.ops.includes('aiws_job') || profile.ops.includes('exec')) throw Error('need a dedicated AIWS job profile')
+    if ((profile.env.AIWS_ISOLATED === '1') !== b.isolated) throw Error('isolation policy mismatch')
+    const same = (actual, expected) => actual?.split(',').sort().join(',') === expected.sort().join(',')
+    if (!same(profile.env.AIWS_REPOS, config.github.allow.map((repo) => repo.toLowerCase())) ||
+        !same(profile.env.AIWS_WORKSPACES, [config.workspaces.flow, config.workspaces.devices])) throw Error('device resource authorization differs from the test plan')
+    const tools = wanted.commands
+    if (!wanted.shell || tools.some((name) => !['git', 'codex', 'claude', 'gh'].includes(name))) throw Error('invalid tool check')
+    const probe = command(wanted.shell, { input: 'set -e\nuname -s\n' + tools.map((name) => name + ' --version').join('\n') + '\n' })
+    if (!probe.ok) throw Error(probe.err)
+    const platform = probe.out.startsWith('Darwin') ? 'macos' : probe.out.startsWith('Linux') ? 'linux' : 'windows'
+    if (b.os !== platform) throw Error('platform mismatch')
+    if (!config.rehearsal && /rehearsal/i.test(probe.out)) throw Error('stand-in installed')
+    return [device.name, b.profile_id, b.account, probe.out.trim()].join(' · ')
   })
 
 await check('the test account of the reviewer', () => new GitHub(config).read(['api', 'user', '--jq', '.login']))

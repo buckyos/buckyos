@@ -1191,7 +1191,7 @@ pub(super) fn workspaces(ctx: &mut Context) -> Result<(), Failure> {
 /// One Workspace folder (`doc.sqlite` and `local.sqlite`), in use or in the trash: an older document becomes the
 /// current format; `id` is the Workspace the folder must hold, when its name says which.
 fn workspace_folder(ctx: &mut Context, dir: &Path, id: Option<&str>) -> Result<(), Failure> {
-    use aiworkspace_store::schema::{DOC_DDL, LOCAL_DDL, LOCAL_SCHEMA_VERSION, MACRO_DDL};
+    use aiworkspace_store::schema::{COMMAND_DDL, DOC_DDL, LOCAL_DDL, LOCAL_SCHEMA_VERSION, MACRO_DDL};
     let doc = Database::copy(ctx, &dir.join("doc.sqlite"))?
         .ok_or_else(|| ctx.unsupported(dir.display(), "workspace document missing"))?;
     let local = Database::copy(ctx, &dir.join("local.sqlite"))?
@@ -1212,10 +1212,23 @@ fn workspace_folder(ctx: &mut Context, dir: &Path, id: Option<&str>) -> Result<(
         [],
     ).map_err(|e| ctx.unsupported(dir.display(), e))? == 1;
     let local_version: u32 = local.conn.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(|e| ctx.unsupported(dir.display(), e))?;
-    let extended = local_version == 1;
-    if extended {
+    let extended = matches!(local_version, 1 | 2);
+    if local_version == 1 {
         check_layout(ctx, &local, &reference(ctx, &[LOCAL_DDL])?)?;
-        local.conn.execute_batch(MACRO_DDL).and_then(|_| local.conn.pragma_update(None, "user_version", LOCAL_SCHEMA_VERSION)).map_err(|e| ctx.unsupported(dir.display(), e))?;
+        local.conn.execute_batch(MACRO_DDL).map_err(|e| ctx.unsupported(dir.display(), e))?;
+    } else if local_version == 2 {
+        check_layout(ctx, &local, &reference(ctx, &[LOCAL_DDL, MACRO_DDL])?)?;
+        local.conn.execute_batch(r#"
+            UPDATE macro_releases SET state='stopped', ended_by='node_updater', ended_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE state IN ('ready','open','trial');
+            UPDATE macro_schedules SET state='off', reason='{"code":"LEGACY_RELEASE"}' WHERE state='on';
+            UPDATE runs SET state='interrupted',
+                result_json=json_set(coalesce(result_json,'{}'), '$.error', json('{"code":"RUN_REVOKED","sub_code":"LEGACY_RELEASE","detail":"Upgrade the macro and grant commands before running it again"}'), '$.exec.claim_hash', null, '$.exec.tokens', json('{}'), '$.cancel', null)
+                WHERE json_extract(params_json,'$.release_id') IS NOT NULL AND state IN ('running','queued','snapshotting','validating','interrupted','applying');
+            UPDATE run_steps SET state='unknown' WHERE state='started';
+        "#).map_err(|e| ctx.unsupported(dir.display(), e))?;
+    }
+    if extended {
+        local.conn.execute_batch(COMMAND_DDL).and_then(|_| local.conn.pragma_update(None, "user_version", LOCAL_SCHEMA_VERSION)).map_err(|e| ctx.unsupported(dir.display(), e))?;
     }
     aiworkspace_store::workspace::validate_workspace_storage(&doc.conn, &local.conn)
         .map_err(|e| ctx.unsupported(dir.display(), e))?;
@@ -1236,7 +1249,7 @@ fn workspace_folder(ctx: &mut Context, dir: &Path, id: Option<&str>) -> Result<(
         &[DOC_DDL],
         &[("session_events", aiworkspace_store::session::EVENTS_DDL)],
     )?;
-    check_layout(ctx, &local, &reference(ctx, &[LOCAL_DDL, MACRO_DDL])?)?;
+    check_layout(ctx, &local, &reference(ctx, &[LOCAL_DDL, MACRO_DDL, COMMAND_DDL])?)?;
     if upgraded || restamped {
         doc.stage(ctx)?;
     }

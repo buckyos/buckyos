@@ -68,16 +68,17 @@ export function seedFromCompose(compose: HomeStationCompose, audience: AudienceS
   }
 }
 
-/** What the system share dialog handed over: a picture, video or sound is attached, anything else is a link. */
+/** What the system share dialog handed over: pictures, a video or a sound are attached, anything else is a link. */
 export function seedFromHandoff(share: ShareHandoff, audience: AudienceSpec): ComposerSeed {
-  const kind = share.kind === 'image' || share.kind === 'video' || share.kind === 'audio' ? share.kind : null
-  const attached = share.mode === 'attachment' && kind && share.obj_id
+  const kind = share.images ? 'image' : share.kind === 'image' || share.kind === 'video' || share.kind === 'audio' ? share.kind : null
+  const objects = share.images ?? (share.obj_id ? [{ obj_id: share.obj_id, name: share.name }] : [])
+  const attached = share.mode === 'attachment' && kind && objects.length > 0
   return {
     mode: 'post',
     input: {
       ...emptyInput(audience),
       text: share.caption ?? '',
-      attachments: attached ? [{ id: crypto.randomUUID(), kind, name: share.name.slice(0, 200), object: attached, status: 'uploaded' }] : [],
+      attachments: attached ? objects.map(({ obj_id, name }) => ({ id: crypto.randomUUID(), kind, name: name.slice(0, 200), object: obj_id, status: 'uploaded' })) : [],
       link: !attached && share.url ? { url: share.url, title: (share.title ?? share.name).slice(0, 120), summary: '' } : null,
     },
     article: emptyArticle(),

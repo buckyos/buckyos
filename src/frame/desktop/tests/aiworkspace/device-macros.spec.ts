@@ -1,47 +1,46 @@
 import { createHash } from 'node:crypto'
 import type { Page } from '@playwright/test'
-import { DeviceAgent, type Machine } from './deviceAgent'
-import { core, expect, openCanvas, openWorkspacePage, test, type Api } from './fixtures'
+import { CommandAgent } from './commandAgent'
+import { core, expect, mainMenu, openCanvas, openWorkspacePage, test, type Api } from './fixtures'
 
 const ALICE = 'tok-alice'
 const BOB = 'tok-bob'
 
 const text = (field_id: string, name: string) => ({ field_id, name, type: 'text' })
-const BODY = `
+const body = (command: typeof system, args: object) => `
 export default async function main(aiws) {
-  aiws.declare({ inputs: { tasks: ['编号', '标题', '状态'] }, params, targets, confirm, exclusive })
-  const dev = aiws.runtime('dev')
-  const git = await dev.exec('status')
-  aiws.result.rows('tasks', 'tasks', [{ 编号: aiws.request.params.todo, 状态: git.exit_code === 0 ? '完成' : '失败' }], { key: ['编号'], fields: ['编号', '状态'], title: '任务' })
-  aiws.result.text('report', dev.info.name, { title: '报告' })
+  aiws.declare({ inputs: { tasks: ['编号', '标题', '状态'] }, params, commands, confirm, exclusive })
+  const response = await aiws.buckyos.command(${JSON.stringify(command.id)}, ${JSON.stringify({ resource: command.resource, ...args })})
+  const version = response.version ?? response.sha ?? response.html_url
+  aiws.result.rows('tasks', 'tasks', [{ 编号: aiws.request.params.todo, 状态: version ? '完成' : '失败' }], { key: ['编号'], fields: ['编号', '状态'], title: '任务' })
+  aiws.result.text('report', version, { title: '报告' })
 }
 `
-const machines = (): Machine[] => [
-  { runtime_id: 'rt_linux', name: '工作机', os: 'linux' },
-  { runtime_id: 'rt_mac', name: 'Mac', os: 'macos', arch: 'arm64', missing: ['git'] },
-  { runtime_id: 'rt_ood', name: 'OOD1', os: 'linux', hosts_buckyos: true },
-  { runtime_id: 'rt_win', name: 'Windows 机', os: 'windows' },
-]
-
+const system = { id: 'system.info', resource: 'zone', max_calls: 1, version: 1 }
+const task = { id: 'task.get', resource: 'transcode', max_calls: 1, version: 1 }
 function manifest(confirm: boolean) {
   const fields = [text('no', '编号'), text('title', '标题'), text('state', '状态')]
   return {
     inputs: { tasks: { entity_id: 'tasks', type_id: 'buckyos.table-source', fields } },
     results: { tasks: { type: 'table_rows', input: 'tasks', fields: [fields[0], fields[2]] }, report: { type: 'richtext' } },
     params: confirm ? { todo: { type: 'record', input: 'tasks', show: ['标题', '状态'], title: '任务' } } : { todo: { type: 'id', default: 't1' } },
-    targets: { dev: { title: '开发机', os: ['linux', 'macos'], actions: { status: { argv: ['git', 'status', '--short', '--branch'], title: '查看分支' } } } },
+    commands: [system],
     confirm, exclusive: confirm ? 'todo' : null,
   }
 }
 
-async function workspace(api: Api, title: string, confirm = true) {
-  const ws = await api.rpc(ALICE, 'ws.create', { title }) as { workspace_id: string; epoch: string }
-  const m = manifest(confirm)
+async function programFor(api: Api, workspace_id: string, confirm: boolean, commands = [system], args = {}) {
+  const m = { ...manifest(confirm), commands }
   if (!confirm) delete (m as { exclusive?: unknown }).exclusive
-  const source = `const params = ${JSON.stringify(m.params)}\nconst targets = ${JSON.stringify(m.targets)}\nconst confirm = ${confirm}\nconst exclusive = ${JSON.stringify(m.exclusive ?? null)}\n${BODY}`
-  const uploaded = await api.uploadAsset(ALICE, ws.workspace_id, new TextEncoder().encode(source))
+  const source = `const params = ${JSON.stringify(m.params)}\nconst commands = ${JSON.stringify(m.commands)}\nconst confirm = ${confirm}\nconst exclusive = ${JSON.stringify(m.exclusive ?? null)}\n${body(commands[0], args)}`
+  const uploaded = await api.uploadAsset(ALICE, workspace_id, new TextEncoder().encode(source))
   const sha = (value: string) => createHash('sha256').update(value).digest('hex')
   const digest = sha(core().canonical_json(JSON.stringify({ source: sha(source), manifest: m })))
+  return { language: 'js', api_version: 4, source: uploaded.object_id, digest, manifest: m, produces: ['tasks', 'report'], size: Buffer.byteLength(source) }
+}
+
+async function workspace(api: Api, title: string, confirm = true, command = system, args = {}) {
+  const ws = await api.rpc(ALICE, 'ws.create', { title }) as { workspace_id: string; epoch: string }
   const row = (id: string, name: string) => ({ record_id: id, values: { no: id, title: name, state: '待开发' } })
   const done = await api.commit(ALICE, ws, [
     { op: 'entity.create', entity_id: 'sf-content', type_id: 'buckyos.container', parent_id: 'canvas-content', order_key: 's', payload: { kind: 'folder', system: 'surface_content', surface_id: 'sf', title: '看板' } },
@@ -49,10 +48,10 @@ async function workspace(api: Api, title: string, confirm = true) {
     { op: 'entity.create', entity_id: 'tasks', type_id: 'buckyos.table-source', parent_id: 'data', order_key: 'a', name: '任务', payload: { fields: [text('no', '编号'), text('title', '标题'), text('state', '状态')] } },
     { op: 'table.insert_records', source_id: 'tasks', records: [row('t1', '登录'), row('t2', '注销')] },
     { op: 'entity.create', entity_id: 'w', type_id: 'buckyos.wish', parent_id: 'sf-content', order_key: 'w', name: '查看状态', payload: {
-      title: '查看状态', prompt: '在开发机上查看仓库状态', executor: 'xllm', output_mode: 'overwrite', output: { container_id: 'sf-content', surface_id: 'sf', name: '结果' },
+      title: '查看状态', prompt: '读取系统版本', executor: 'xllm', output_mode: 'overwrite', output: { container_id: 'sf-content', surface_id: 'sf', name: '结果' },
       inputs: [{ name: 'tasks', entity_id: 'tasks', selector: { kind: 'entity' }, version: { mode: 'follow' } }],
-      analysis: { schema_version: 'wish.analysis.v3', status: 'ready', prompt: '在开发机上查看仓库状态', context_prompt: '查看状态', output_contract: { results: [{ name: 'tasks', type: 'table_rows', target: 'tasks' }, { name: 'report', type: 'richtext', title: '报告' }] }, checks: [], blockers: [], warnings: [] },
-      program: { language: 'js', api_version: 4, source: uploaded.object_id, digest, manifest: m, produces: ['tasks', 'report'], size: source.length } } },
+      analysis: { schema_version: 'wish.analysis.v3', status: 'ready', prompt: '读取系统版本', context_prompt: '查看状态', output_contract: { results: [{ name: 'tasks', type: 'table_rows', target: 'tasks' }, { name: 'report', type: 'richtext', title: '报告' }] }, checks: [], blockers: [], warnings: [] },
+      program: await programFor(api, ws.workspace_id, confirm, [command], args) } },
     { op: 'entity.create', entity_id: 'cell-w', type_id: 'buckyos.cell', parent_id: 'sf', order_key: 'd', placement: { x: 0, y: 0, w: 520, h: 420 }, payload: { view: { type: 'wish' }, source_ref: { entity_id: 'w' } } },
   ])
   expect(done.status, JSON.stringify(done)).toBe('accepted')
@@ -60,8 +59,16 @@ async function workspace(api: Api, title: string, confirm = true) {
   return ws
 }
 
-const publish = (api: Api, ws: { workspace_id: string }, subjects = ['bob'], ids = ['rt_linux', 'rt_mac']) =>
-  api.rpc(ALICE, 'macro.publish', { workspace_id: ws.workspace_id, wish_id: 'w', bindings: { dev: ids.map((runtime_id) => ({ runtime_id })) }, open: true, subjects })
+async function publish(api: Api, { workspace_id }: { workspace_id: string }, subjects = ['bob'], schedule = false) {
+  const data = await api.rpc(ALICE, 'macro.commands', { workspace_id })
+  expect(data.ok, JSON.stringify(data)).toBe(true)
+  const agent = data.agents[0].agent_id
+  const saved = await api.rpc(ALICE, 'macro.grant', { workspace_id, revision: data.revision, grants: [{ ...system, agent, binding: {}, schedule }] })
+  expect(saved.ok, JSON.stringify(saved)).toBe(true)
+  const result = await api.rpc(ALICE, 'macro.publish', { workspace_id, wish_id: 'w', agent, revision: saved.revision, open: true, subjects })
+  expect(result.release?.state, JSON.stringify(result)).toBe('open')
+}
+
 const runs = async (api: Api, ws: { workspace_id: string }) => (await api.rpc(ALICE, 'proc.list', { workspace_id: ws.workspace_id, wish_id: 'w', limit: 50 })).runs.length as number
 const stateOf = async (api: Api, ws: { workspace_id: string }, record: string) => (await api.cell(ALICE, ws.workspace_id, 'tasks', record, 'state')).value
 const card = (page: Page) => page.getByTestId('aiws-wish-card-w')
@@ -71,11 +78,11 @@ async function shot(page: Page, name: string) {
   if (process.env.AIWS_SHOTS) await page.screenshot({ path: `${process.env.AIWS_SHOTS}/${name}.png` })
 }
 
-let agent: DeviceAgent
-test.beforeEach(async ({ api }) => { agent = await new DeviceAgent(api, machines()).listen() })
+let agent: CommandAgent
+test.beforeEach(async ({ api }) => { agent = await new CommandAgent(api).listen() })
 test.afterEach(async () => { await agent.close() })
 
-test('the owner binds devices, tries the draft without writing anything, then opens it to one member', async ({ page, api }) => {
+test('the owner approves a command, tries the draft without writing anything, then opens it to one member', async ({ page, api }) => {
   const ws = await workspace(api, `device publish ${Date.now()}`)
   await openCanvas(page, ALICE, ws.workspace_id)
   await card(page).getByTestId('aiws-wish-tab-macro').click()
@@ -84,17 +91,16 @@ test('the owner binds devices, tries the draft without writing anything, then op
   await expect(section).toHaveAttribute('data-version', '')
   await section.getByTestId('aiws-device-open-publish').click()
   const form = page.locator('[data-testid="aiws-wish-dialog"][data-kind="device-publish"]')
-  const bind = (id: string) => form.locator(`[data-testid="aiws-device-bind"][data-runtime-id="${id}"]`)
-  await expect(bind('rt_linux')).toContainText('git 1.2.3')
-  await expect(bind('rt_win').getByRole('checkbox')).toBeDisabled()
   await expect(form.getByTestId('aiws-device-publish')).toBeDisabled()
-  await bind('rt_ood').getByRole('checkbox').check()
-  await expect(form.getByTestId('aiws-device-publish')).toBeDisabled()
-  await expect(bind('rt_ood').getByTestId('aiws-device-host-confirm')).toBeVisible()
+  await form.getByTestId('aiws-open-grants').click()
+  const grant = page.getByTestId('aiws-grant')
+  await expect(grant).toContainText('system.info')
+  await grant.getByRole('checkbox').check()
+  await expect(grant.getByTestId('aiws-grant-calls')).toHaveValue('1')
+  await expect(grant.getByTestId('aiws-grant-schedule')).not.toBeChecked()
+  await page.getByTestId('aiws-grants-save').click()
+  await expect(form.getByTestId('aiws-device-publish')).toBeEnabled()
   await shot(page, 'publish')
-  await bind('rt_ood').getByRole('checkbox').first().uncheck()
-  await bind('rt_linux').getByRole('checkbox').check()
-
   await form.getByTestId('aiws-device-trial').click()
   await dialog(page).getByTestId('aiws-device-param').getByRole('combobox').selectOption('t1')
   await dialog(page).getByTestId('aiws-device-confirm').click()
@@ -116,27 +122,132 @@ test('the owner binds devices, tries the draft without writing anything, then op
   expect(got.release.state).toBe('open')
 })
 
-test('the next macro of the workspace starts from the devices and people of the last one', async ({ page, api }) => {
-  const ws = await workspace(api, `device again ${Date.now()}`)
-  await publish(api, ws, ['bob'], ['rt_linux'])
-  const { content } = await api.rpc(ALICE, 'doc.read', { workspace_id: ws.workspace_id, entity_id: 'w' }) as { content: { payload: Record<string, unknown> } }
-  const { title, prompt, executor, output_mode, output, inputs, analysis, program } = content.payload
-  const done = await api.commit(ALICE, ws, [{ op: 'entity.create', entity_id: 'w2', type_id: 'buckyos.wish', parent_id: 'sf-content', order_key: 'x', name: '再看一次', payload: { title, prompt, executor, output_mode, output, inputs, analysis, program } }, { op: 'entity.create', entity_id: 'cell-w2', type_id: 'buckyos.cell', parent_id: 'sf', order_key: 'e', placement: { x: 560, y: 0, w: 520, h: 420 }, payload: { view: { type: 'wish' }, source_ref: { entity_id: 'w2' } } }])
+test('workspace settings aggregate commands, preserve other grants and let only the owner change the scope', async ({ page, api }) => {
+  const ws = await workspace(api, `command grants ${Date.now()}`)
+  const { workspace_id } = ws
+  await publish(api, ws)
+  const { content } = await api.rpc(ALICE, 'doc.read', { workspace_id, entity_id: 'w' })
+  const { title, prompt, executor, output_mode, output, inputs, analysis } = content.payload
+  const program = await programFor(api, workspace_id, true, [system, task])
+  const done = await api.commit(ALICE, ws, [{ op: 'entity.create', entity_id: 'w2', type_id: 'buckyos.wish', parent_id: 'sf-content', order_key: 'x', name: '转码进度', payload: { title, prompt, executor, output_mode, output, inputs, analysis, program } }])
   expect(done.status, JSON.stringify(done)).toBe('accepted')
-  await openCanvas(page, ALICE, ws.workspace_id)
-  const next = page.getByTestId('aiws-wish-card-w2')
-  await next.getByTestId('aiws-wish-tab-macro').click()
-  await next.getByTestId('aiws-device-open-publish').click()
-  const form = page.locator('[data-testid="aiws-wish-dialog"][data-kind="device-publish"]')
-  await expect(form.locator('[data-testid="aiws-device-bind"][data-runtime-id="rt_linux"]')).toHaveAttribute('data-bound', 'true')
-  await expect(form.locator('[data-testid="aiws-device-bind"][data-runtime-id="rt_mac"]')).toHaveAttribute('data-bound', 'false')
-  await expect(form.locator('[data-testid="aiws-device-runner"][data-subject="bob"]')).toBeVisible()
-  await form.getByTestId('aiws-device-publish').click()
-  await expect(form).toHaveCount(0)
-  expect((await api.rpc(ALICE, 'macro.get', { workspace_id: ws.workspace_id, wish_id: 'w2' })).release.state).toBe('open')
+  await openCanvas(page, ALICE, workspace_id)
+  await mainMenu(page, 'aiws-menu-workspace', 'aiws-menu-commands')
+  const shared = page.locator('[data-testid="aiws-grant"][data-command="system.info"]')
+  await expect(shared.locator('[data-wish-id]')).toHaveCount(2)
+  const media = page.locator('[data-testid="aiws-grant"][data-command="task.get"]')
+  await media.getByRole('checkbox').check()
+  await media.locator('[data-field="task_id"]').fill('transcode-1')
+  await media.locator('[data-field="children"]').fill('part-1\npart-2')
+  await page.getByTestId('aiws-grants-save').click()
+  await expect(media).toHaveCount(0)
+  const saved = await api.rpc(ALICE, 'macro.commands', { workspace_id })
+  expect(saved.grants).toHaveLength(2)
+  expect(saved.grants).toContainEqual(expect.objectContaining({ ...task, binding: { task_id: 'transcode-1', children: ['part-1', 'part-2'] } }))
+  expect((await api.rpc(BOB, 'macro.grant', { workspace_id, revision: saved.revision, grants: [] })).error.sub_code).toBe('OWNER_ONLY')
+  expect((await api.rpc(ALICE, 'macro.commands', { workspace_id })).revision).toBe(saved.revision)
+  expect(agent.starts).toHaveLength(0)
 })
 
-test('a member who may only read and run sees the devices, confirms, and gets the result back', async ({ page, api }) => {
+test('C04 one member may verify a shared project but only the delivery macro may write to it', async ({ api }) => {
+  test.slow()
+  const repo = 'acme/releases'
+  const verify = { id: 'github.snapshot', version: 1, resource: 'project', max_calls: 1 }
+  const deliver = { ...verify, id: 'github.issue' }
+  const check = { repo, base: 'main' }
+  const issue = { repo, title: 'Release', body: 'Verified', key: 'release-1', links: [] }
+  const binding = { runtime_id: 'rt_test', profile_id: 'test', executor_id: 'executor-test', account: 'worker', isolated: false, repos: [repo] }
+  const ws = await workspace(api, `permissions ${Date.now()}`, true, verify, check)
+  const other = await workspace(api, `independent ${Date.now()}`, true, verify, check)
+  const { workspace_id } = ws
+  const { content } = await api.rpc(ALICE, 'doc.read', { workspace_id, entity_id: 'w' })
+  const { prompt, executor, output_mode, output, inputs, analysis } = content.payload
+  const program = await programFor(api, workspace_id, true, [deliver], issue)
+  const created = await api.commit(ALICE, ws, [{ op: 'entity.create', entity_id: 'delivery', type_id: 'buckyos.wish', parent_id: 'sf-content', order_key: 'z', name: '交付', payload: { title: '交付', prompt, executor, output_mode, output, inputs, analysis, program } }])
+  expect(created.status, JSON.stringify(created)).toBe('accepted')
+
+  const approve = async (workspace_id: string, commands: typeof verify[]) => {
+    const settings = await api.rpc(ALICE, 'macro.commands', { workspace_id })
+    const grants = commands.map((need) => ({ ...need, binding, agent: settings.agents[0].agent_id, schedule: false }))
+    const saved = await api.rpc(ALICE, 'macro.grant', { workspace_id, grants, revision: settings.revision })
+    expect(saved.ok, JSON.stringify(saved)).toBe(true)
+  }
+  const open = async (workspace_id: string, wish_id: string, subjects: string[]) => {
+    const saved = await api.rpc(ALICE, 'macro.publish', { workspace_id, wish_id, open: true, subjects })
+    expect(saved.release?.state, JSON.stringify(saved)).toBe('open')
+  }
+  await approve(workspace_id, [verify, deliver])
+  await approve(other.workspace_id, [verify])
+  await open(workspace_id, 'w', ['bob'])
+  await open(workspace_id, 'delivery', [])
+  await open(other.workspace_id, 'w', ['bob'])
+  const prepare = (token: string, workspace_id: string, wish_id: string) => api.rpc(token, 'macro.prepare', { workspace_id, wish_id, params: { todo: 't1' } })
+  expect((await prepare(BOB, workspace_id, 'delivery')).error.sub_code).toBe('NOT_RUNNER')
+  expect(agent.starts).toHaveLength(0)
+
+  const run = async (token: string, workspace_id: string, wish_id: string) => {
+    const preview = await prepare(token, workspace_id, wish_id)
+    expect(preview.ready, JSON.stringify(preview)).toBe(true)
+    const write = wish_id === 'delivery'
+    agent.fixture = write
+      ? { id: deliver.id, args: issue, result: { number: 1, html_url: 'https://github.com/acme/releases/issues/1' } }
+      : { id: verify.id, args: check, result: { sha: 'a'.repeat(40), tree: [], readme: '' }, denied: { id: deliver.id, args: issue } }
+    const started = await api.rpc(token, 'proc.start', { workspace_id, program: 'wish.xllm@1', params: { wish_id, stage: 'run', execution: { mode: 'delegated', confirm_token: preview.confirm_token } }, idempotency_key: 'c04-' + wish_id })
+    expect(started.run_id, JSON.stringify(started)).toBeTruthy()
+    const inspect = () => api.rpc(ALICE, 'proc.get', { workspace_id, run_id: started.run_id })
+    await expect.poll(async () => (await inspect()).state, { timeout: 30_000 }).toMatch(/^(succeeded|failed|interrupted)$/)
+    const finished = await inspect()
+    expect(finished.state, JSON.stringify(finished.error)).toBe('succeeded')
+    expect(finished.steps).toEqual([expect.objectContaining({ action: write ? deliver.id : verify.id, state: 'done', target: 'project' })])
+  }
+  await run(BOB, workspace_id, 'w')
+  expect(agent.denials).toEqual(['COMMAND_DENIED'])
+  expect(agent.commands).toHaveLength(1)
+  await run(ALICE, workspace_id, 'delivery')
+  expect(agent.commands).toHaveLength(2)
+  await approve(workspace_id, [verify])
+  expect((await prepare(ALICE, workspace_id, 'delivery')).error.sub_code).toBe('GRANT_REVOKED')
+  expect((await prepare(BOB, workspace_id, 'w')).ready).toBe(true)
+  await approve(workspace_id, [])
+  expect((await prepare(BOB, workspace_id, 'w')).error.sub_code).toBe('GRANT_REVOKED')
+  expect(agent.starts).toHaveLength(2)
+  expect(agent.commands).toHaveLength(2)
+  await run(BOB, other.workspace_id, 'w')
+  expect(agent.starts).toHaveLength(3)
+  expect(agent.commands).toHaveLength(3)
+  expect(agent.denials).toEqual(['COMMAND_DENIED', 'COMMAND_DENIED'])
+})
+
+test('a clone and an imported template keep requests without grants or published releases', async ({ api }) => {
+  test.slow()
+  const ws = await workspace(api, `command copy ${Date.now()}`)
+  await publish(api, ws)
+  const copy = await api.rpc(ALICE, 'ws.clone', { workspace_id: ws.workspace_id })
+  expect(copy.ok, JSON.stringify(copy)).toBe(true)
+  const installed = await api.rpc(ALICE, 'ext.install', {
+    from: { workspace_id: ws.workspace_id, templates: [{ surfaces: ['sf'], data: ['tasks'], template: { id: 'commands', title: 'Commands' } }] },
+    package: { name: `commands-${Date.now()}`, version: '1.0.0' }, mode: 'dev',
+  })
+  expect(installed.ok, JSON.stringify(installed)).toBe(true)
+  const imported = await api.rpc(ALICE, 'ext.create_from_template', { pkg_id: installed.pkg_id, template_id: 'commands', title: `copy ${Date.now()}` })
+  expect(imported.ok, JSON.stringify(imported)).toBe(true)
+  for (const { workspace_id } of [copy, imported]) {
+    const settings = await api.rpc(ALICE, 'macro.commands', { workspace_id })
+    expect(settings.ok, JSON.stringify(settings)).toBe(true)
+    expect(settings.grants).toEqual([])
+    expect(settings.macros).toHaveLength(1)
+    const [macro] = settings.macros
+    expect(macro.draft.missing).toEqual([system])
+    expect(macro.release).toBeFalsy()
+    const blocked = await api.rpc(ALICE, 'macro.publish', { workspace_id, wish_id: macro.wish_id, subjects: [], open: true })
+    expect(blocked.error.sub_code).toBe('COMMAND_DENIED')
+  }
+  expect((await api.rpc(ALICE, 'macro.commands', { workspace_id: ws.workspace_id })).grants).toHaveLength(1)
+  expect(agent.starts).toEqual([])
+  expect(agent.commands).toEqual([])
+})
+
+test('a member who may only read and run sees only the granted operation, confirms, and gets the result back', async ({ page, api }) => {
   const ws = await workspace(api, `device run ${Date.now()}`)
   await publish(api, ws)
   await openCanvas(page, BOB, ws.workspace_id)
@@ -145,12 +256,10 @@ test('a member who may only read and run sees the devices, confirms, and gets th
   await expect(dialog(page).getByTestId('aiws-device-release')).toContainText('1')
   await expect(dialog(page).getByTestId('aiws-device-confirm')).toBeDisabled()
   await dialog(page).getByTestId('aiws-device-param').getByRole('combobox').selectOption('t1')
-  const target = dialog(page).getByTestId('aiws-device-target')
-  await expect(target).toContainText('工作机')
-  await expect(target).toContainText('Linux')
-  await expect(target).toContainText('git 1.2.3')
-  await expect(target).toContainText('git status --short --branch')
-  await expect(dialog(page)).not.toContainText('/srv/work')
+  const commands = dialog(page).getByTestId('aiws-device-commands')
+  await expect(commands).toContainText('system.info v1')
+  await expect(commands).toContainText('zone')
+  await expect(dialog(page)).not.toContainText('executor.exec')
   agent.hold = true
   await shot(page, 'confirm')
   await dialog(page).getByTestId('aiws-device-confirm').dblclick()
@@ -159,47 +268,32 @@ test('a member who may only read and run sees the devices, confirms, and gets th
   await shot(page, 'running')
   agent.release()
   await expect(progress).toHaveAttribute('data-state', 'succeeded', { timeout: 30_000 })
-  await expect(progress.getByTestId('aiws-device-step')).toContainText('0')
+  await expect(progress.getByTestId('aiws-device-step')).toContainText('system.info')
   await dialog(page).getByTestId('aiws-device-run-done').click()
   expect(await stateOf(api, ws, 't1')).toBe('完成')
   expect(agent.commands).toHaveLength(1)
   expect(await runs(api, ws)).toBe(1)
-  await expect(page.getByTestId('aiws-canvas-view')).toContainText('## main...origin/main')
+  await expect(page.getByTestId('aiws-canvas-view')).toContainText('0.7.101')
   await shot(page, 'result')
 })
 
-test('an offline device or a missing tool starts nothing, and the member may choose the other device', async ({ page, api }) => {
-  const ws = await workspace(api, `device offline ${Date.now()}`)
-  await publish(api, ws)
-  agent.machine('rt_linux').online = false
-  await openCanvas(page, BOB, ws.workspace_id)
-  await card(page).getByTestId('aiws-wish-run').click()
-  await dialog(page).getByTestId('aiws-device-param').getByRole('combobox').selectOption('t1')
-  await expect(dialog(page).getByTestId('aiws-device-target')).toContainText('git')
-  await expect(dialog(page).getByTestId('aiws-device-confirm')).toBeDisabled()
-  await shot(page, 'offline')
-  agent.machine('rt_mac').missing = []
-  await dialog(page).getByTestId('aiws-device-refresh').click()
-  await dialog(page).locator('[data-runtime-id="rt_mac"]').getByRole('radio').check()
-  await expect(dialog(page).getByTestId('aiws-device-confirm')).toBeEnabled()
-  agent.machine('rt_linux').online = true
-  await dialog(page).getByTestId('aiws-device-refresh').click()
-  await expect(dialog(page).locator('[data-runtime-id="rt_linux"]')).toHaveAttribute('data-usable', 'true')
-  await expect(dialog(page).getByTestId('aiws-device-confirm')).toBeEnabled()
-  await page.route((url) => url.pathname.startsWith('/kapi/'), async (route) => {
-    if (route.request().postData()?.includes('macro.prepare')) await new Promise((done) => setTimeout(done, 1500))
-    await route.fallback()
-  })
-  for (const id of ['rt_linux', 'rt_mac']) {
-    await dialog(page).locator(`[data-runtime-id="${id}"]`).getByRole('radio').check()
-    await expect(dialog(page).getByTestId('aiws-device-confirm')).toBeDisabled()
-    await expect(dialog(page).getByTestId('aiws-device-confirm')).toBeEnabled()
-    await expect(dialog(page).locator('[data-chosen="true"]')).toHaveAttribute('data-runtime-id', id)
+test('unknown operations and stale grant edits never start the Agent', async ({ api }) => {
+  const ws = await workspace(api, `denied grants ${Date.now()}`)
+  const { workspace_id } = ws
+  const data = await api.rpc(ALICE, 'macro.commands', { workspace_id })
+  const agentId = data.agents[0].agent_id
+  for (const id of ['executor.exec', 'obj.call', 'aiws.macro', 'agent.runtime', 'bucket.get']) {
+    expect(data.catalog).not.toContainEqual(expect.objectContaining({ id }))
+    const rejected = await api.rpc(ALICE, 'macro.grant', { workspace_id, revision: data.revision, grants: [{ ...system, id, binding: {}, agent: agentId, schedule: false }] })
+    expect(rejected.ok, JSON.stringify(rejected)).toBe(false)
+    expect(rejected.error.code).toBeTruthy()
   }
-  await dialog(page).getByTestId('aiws-device-cancel').click()
-  await expect(dialog(page)).toHaveCount(0)
+  await publish(api, ws)
+  const stale = await api.rpc(ALICE, 'macro.grant', { workspace_id, revision: data.revision, grants: [] })
+  expect(stale.error.sub_code).toBe('GRANTS_CHANGED')
   expect(await runs(api, ws)).toBe(0)
   expect(agent.starts).toEqual([])
+  expect(agent.commands).toEqual([])
 })
 
 test('a run goes on without its window: it can be seen again and cancelled, and writes nothing then', async ({ page, api }) => {
@@ -240,28 +334,22 @@ test('a window that loses its connection shows the result once it is back', asyn
   expect(agent.commands).toHaveLength(1)
 })
 
-test('the device on show stays through a refresh, and a refused confirmation says why', async ({ page, api }) => {
-  const ws = await workspace(api, `device keep ${Date.now()}`)
+test('revocation invalidates a pending confirmation and no operation starts', async ({ page, api }) => {
+  const ws = await workspace(api, `command revocation ${Date.now()}`)
+  const { workspace_id } = ws
   await publish(api, ws)
-  agent.machine('rt_mac').missing = []
-  agent.machine('rt_linux').online = false
-  await openCanvas(page, BOB, ws.workspace_id)
+  await openCanvas(page, BOB, workspace_id)
   await card(page).getByTestId('aiws-wish-run').click()
   await dialog(page).getByTestId('aiws-device-param').getByRole('combobox').selectOption('t1')
-  const mac = dialog(page).locator('[data-runtime-id="rt_mac"]')
-  await expect(mac).toHaveAttribute('data-chosen', 'true')
-  agent.machine('rt_linux').online = true
-  await dialog(page).getByTestId('aiws-device-refresh').click()
-  await expect(dialog(page).locator('[data-runtime-id="rt_linux"]')).toHaveAttribute('data-usable', 'true')
   await expect(dialog(page).getByTestId('aiws-device-confirm')).toBeEnabled()
-  await expect(mac).toHaveAttribute('data-chosen', 'true')
-  await publish(api, ws, ['bob'], ['rt_mac', 'rt_linux'])
+  const { revision } = await api.rpc(ALICE, 'macro.commands', { workspace_id })
+  expect((await api.rpc(ALICE, 'macro.grant', { workspace_id, revision, grants: [] })).ok).toBe(true)
   await dialog(page).getByTestId('aiws-device-confirm').click()
   await expect(dialog(page).getByTestId('aiws-device-error')).toBeVisible()
-  await expect(dialog(page).getByTestId('aiws-device-confirm')).toBeEnabled()
-  await expect(dialog(page).getByTestId('aiws-device-error')).toBeVisible()
-  await expect(mac).toHaveAttribute('data-chosen', 'true')
+  await expect(dialog(page).getByTestId('aiws-device-confirm')).toBeDisabled()
   expect(await runs(api, ws)).toBe(0)
+  expect(agent.starts).toHaveLength(0)
+  expect(agent.commands).toHaveLength(0)
 })
 
 test('what the owner did not open is refused with a reason a member understands', async ({ page, api }) => {
@@ -276,7 +364,7 @@ test('what the owner did not open is refused with a reason a member understands'
 
 test('a macro without a confirmation runs at once and can be put on a schedule, which stops with the release', async ({ page, api }) => {
   const ws = await workspace(api, `device schedule ${Date.now()}`, false)
-  await publish(api, ws, [])
+  await publish(api, ws, [], true)
   await openCanvas(page, ALICE, ws.workspace_id)
   await card(page).getByTestId('aiws-wish-tab-macro').click()
   await card(page).getByTestId('aiws-device-schedule-every').selectOption('900')
@@ -293,7 +381,7 @@ test('a macro without a confirmation runs at once and can be put on a schedule, 
   expect(got.schedule?.state ?? 'off').not.toBe('on')
 })
 
-test('on a phone the member chooses the record and the device and confirms with a thumb', async ({ browser, api }) => {
+test('on a phone the member chooses a record and confirms with a thumb', async ({ browser, api }) => {
   const ws = await workspace(api, `device phone ${Date.now()}`)
   await publish(api, ws)
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, locale: 'zh-CN' })

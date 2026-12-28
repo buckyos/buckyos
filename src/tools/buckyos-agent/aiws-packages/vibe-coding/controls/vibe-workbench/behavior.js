@@ -1,4 +1,4 @@
-const FIELDS = {"repos":{"仓库":{"id":"alias"},"GitHub URL":{"id":"url"},"目标分支":{"id":"base"},"主 Issue":{"id":"primary"},"样例":{"id":"sample"}},"policy":{"工作区":{"id":"title"},"自动同步 Issue":{"id":"auto"},"草稿 PR":{"id":"draft"},"GitHub 账号":{"id":"account"},"提交署名":{"id":"author"},"提交邮箱":{"id":"email"},"版本":{"id":"version"}},"templates":{"操作":{"id":"title"},"默认设备":{"id":"runtime"},"提示词":{"id":"prompt"}},"checks":{"仓库":{"id":"repo"},"状态":{"id":"state"},"问题":{"id":"problem"},"地址":{"id":"path"},"仓库 ID":{"id":"repo_id"},"目标分支":{"id":"base"},"目标分支提交":{"id":"sha"},"仓库权限":{"id":"permission"},"写权限":{"id":"write"},"账号":{"id":"account"},"设备":{"id":"device"},"gh 版本":{"id":"version"},"发布版本":{"id":"release"},"检查时间":{"id":"at"}},"sync":{"仓库 ID":{"id":"repo_id"},"仓库":{"id":"repo"},"已同步到":{"id":"since"},"上次结果":{"id":"result"},"问题":{"id":"problem"},"时间":{"id":"at"}},"inbox":{"标题":{"id":"title"},"Issue 地址":{"id":"url"},"仓库":{"id":"repo"},"编号":{"id":"number"},"GitHub 状态":{"id":"state"},"正文":{"id":"body"},"人工补充":{"id":"note"},"处理":{"id":"handled","options":{"待整理":"o1","o1":"o1","已规划":"o2","o2":"o2","不处理":"o3","o3":"o3"}},"作者":{"id":"author"},"更新时间":{"id":"updated"},"仓库 ID":{"id":"repo_id"},"样例":{"id":"sample"}},"candidates":{"标题":{"id":"title"},"决定":{"id":"decision","options":{"待决定":"o1","o1":"o1","已接受":"o2","o2":"o2","已退回":"o3","o3":"o3","已合并":"o4","o4":"o4"}},"类型":{"id":"kind"},"来源":{"id":"sources"},"正文":{"id":"body"},"验收条件":{"id":"accept"},"待决问题":{"id":"questions"},"差异":{"id":"diff"},"需求":{"id":"need"},"原文摘要":{"id":"base"},"运行":{"id":"run"},"标识":{"id":"key"},"时间":{"id":"at"},"样例":{"id":"sample"}},"items":{"标题":{"id":"title"},"编号":{"id":"code"},"类型":{"id":"kind"},"阶段":{"id":"stage"},"负责人":{"id":"owner"},"仓库":{"id":"repo"},"分支":{"id":"branch"},"目标分支":{"id":"base"},"提交":{"id":"head"},"检查":{"id":"checks"},"已审提交":{"id":"reviewed"},"作者":{"id":"author"},"来源":{"id":"source"},"文档":{"id":"doc"},"画布":{"id":"canvas"},"PR 号":{"id":"number"},"仓库 ID":{"id":"repo_id"},"标识":{"id":"key"},"关闭":{"id":"closed"},"更新时间":{"id":"at"},"样例":{"id":"sample"}},"plan":{"任务":{"id":"title"},"状态":{"id":"status","options":{"待办":"todo","todo":"todo","进行中":"doing","doing":"doing","已完成":"done","done":"done"}},"截止日期":{"id":"due"},"顺序":{"id":"order"},"完成时间":{"id":"done_at"},"扩展":{"id":"ext"},"需求":{"id":"need"},"仓库":{"id":"repo"},"分支":{"id":"branch"},"开发环境":{"id":"environment"},"命令提示词":{"id":"prompt"},"验证方法":{"id":"checks"},"基线":{"id":"base"},"提交":{"id":"head"},"执行状态":{"id":"run_state"},"设备":{"id":"device"},"执行器":{"id":"executor"},"摘要":{"id":"report"},"验证":{"id":"verified"},"待决问题":{"id":"questions"},"未提交":{"id":"dirty"},"运行":{"id":"run"},"样例":{"id":"sample"}},"verify":{"运行":{"id":"run"},"需求":{"id":"need"},"结论":{"id":"result"},"最终组合":{"id":"final"},"版本":{"id":"versions"},"版本摘要":{"id":"digest"},"环境":{"id":"device"},"报告":{"id":"report"},"时间":{"id":"at"}},"deliveries":{"需求标题":{"id":"title"},"验收":{"id":"decision"},"交付状态":{"id":"state"},"验收人":{"id":"by"},"验收时间":{"id":"at"},"说明":{"id":"reason"},"主仓库":{"id":"repo"},"草稿 PR":{"id":"draft"},"交付清单":{"id":"manifest"},"正文":{"id":"body"},"验证记录":{"id":"verify"},"版本摘要":{"id":"digest"},"主 Issue":{"id":"issue"},"问题":{"id":"problem"},"需求":{"id":"need"},"交付标识":{"id":"key"}},"pulls":{"仓库":{"id":"repo"},"分支":{"id":"branch"},"状态":{"id":"state"},"PR 地址":{"id":"url"},"编号":{"id":"number"},"目标分支":{"id":"base"},"提交":{"id":"head"},"问题":{"id":"problem"},"交付标识":{"id":"key"}},"reviews":{"编号":{"id":"code"},"轮次":{"id":"round"},"结论":{"id":"result"},"提交":{"id":"head"},"检查":{"id":"checks"},"报告":{"id":"report"},"已发送":{"id":"sent"},"PR":{"id":"pull"},"运行":{"id":"run"},"时间":{"id":"at"}},"releases":{"版本":{"id":"version"},"平台":{"id":"platform"},"仓库":{"id":"repo"},"Actions 运行":{"id":"build"},"产物":{"id":"artifact"},"结论":{"id":"result"},"提交":{"id":"sha"},"校验":{"id":"digest"},"CI":{"id":"ci"},"签名":{"id":"signature"},"依赖":{"id":"depends"},"安装":{"id":"install"},"升级":{"id":"upgrade"},"回归":{"id":"regress"},"问题":{"id":"notes"},"环境":{"id":"device"},"时间":{"id":"at"},"样例":{"id":"sample"}},"log":{"操作":{"id":"title"},"对象":{"id":"subject"},"结果":{"id":"result"},"报告":{"id":"report"},"设备":{"id":"device"},"执行器":{"id":"executor"},"提示词":{"id":"prompt"},"提示词版本":{"id":"prompt_id"},"宏版本":{"id":"release"},"关联":{"id":"need"},"运行":{"id":"run"},"时间":{"id":"at"}}}
+const FIELDS = {"repos":{"仓库":{"id":"alias"},"GitHub URL":{"id":"url"},"目标分支":{"id":"base"},"主 Issue":{"id":"primary"},"样例":{"id":"sample"}},"policy":{"工作区":{"id":"title"},"自动同步 Issue":{"id":"auto"},"草稿 PR":{"id":"draft"},"版本":{"id":"version"}},"templates":{"操作":{"id":"title"},"提示词":{"id":"prompt"}},"checks":{"仓库":{"id":"repo"},"状态":{"id":"state"},"问题":{"id":"problem"},"地址":{"id":"path"},"仓库 ID":{"id":"repo_id"},"目标分支":{"id":"base"},"目标分支提交":{"id":"sha"},"仓库权限":{"id":"permission"},"写权限":{"id":"write"},"账号":{"id":"account"},"设备":{"id":"device"},"gh 版本":{"id":"version"},"发布版本":{"id":"release"},"检查时间":{"id":"at"}},"sync":{"仓库 ID":{"id":"repo_id"},"仓库":{"id":"repo"},"已同步到":{"id":"since"},"上次结果":{"id":"result"},"问题":{"id":"problem"},"时间":{"id":"at"}},"inbox":{"标题":{"id":"title"},"Issue 地址":{"id":"url"},"仓库":{"id":"repo"},"编号":{"id":"number"},"GitHub 状态":{"id":"state"},"正文":{"id":"body"},"人工补充":{"id":"note"},"处理":{"id":"handled","options":{"待整理":"o1","o1":"o1","已规划":"o2","o2":"o2","不处理":"o3","o3":"o3"}},"作者":{"id":"author"},"更新时间":{"id":"updated"},"仓库 ID":{"id":"repo_id"},"样例":{"id":"sample"}},"candidates":{"标题":{"id":"title"},"决定":{"id":"decision","options":{"待决定":"o1","o1":"o1","已接受":"o2","o2":"o2","已退回":"o3","o3":"o3","已合并":"o4","o4":"o4"}},"类型":{"id":"kind"},"来源":{"id":"sources"},"正文":{"id":"body"},"验收条件":{"id":"accept"},"待决问题":{"id":"questions"},"差异":{"id":"diff"},"需求":{"id":"need"},"原文摘要":{"id":"base"},"运行":{"id":"run"},"标识":{"id":"key"},"时间":{"id":"at"},"样例":{"id":"sample"}},"items":{"标题":{"id":"title"},"编号":{"id":"code"},"类型":{"id":"kind"},"阶段":{"id":"stage"},"负责人":{"id":"owner"},"仓库":{"id":"repo"},"分支":{"id":"branch"},"目标分支":{"id":"base"},"提交":{"id":"head"},"检查":{"id":"checks"},"已审提交":{"id":"reviewed"},"作者":{"id":"author"},"来源":{"id":"source"},"文档":{"id":"doc"},"画布":{"id":"canvas"},"PR 号":{"id":"number"},"仓库 ID":{"id":"repo_id"},"标识":{"id":"key"},"关闭":{"id":"closed"},"更新时间":{"id":"at"},"样例":{"id":"sample"}},"plan":{"任务":{"id":"title"},"状态":{"id":"status","options":{"待办":"todo","todo":"todo","进行中":"doing","doing":"doing","已完成":"done","done":"done"}},"截止日期":{"id":"due"},"顺序":{"id":"order"},"完成时间":{"id":"done_at"},"扩展":{"id":"ext"},"需求":{"id":"need"},"仓库":{"id":"repo"},"分支":{"id":"branch"},"开发环境":{"id":"environment"},"命令提示词":{"id":"prompt"},"验证方法":{"id":"checks"},"基线":{"id":"base"},"提交":{"id":"head"},"执行状态":{"id":"run_state"},"设备":{"id":"device"},"执行器":{"id":"executor"},"摘要":{"id":"report"},"验证":{"id":"verified"},"待决问题":{"id":"questions"},"未提交":{"id":"dirty"},"运行":{"id":"run"},"样例":{"id":"sample"}},"verify":{"运行":{"id":"run"},"需求":{"id":"need"},"结论":{"id":"result"},"最终组合":{"id":"final"},"版本":{"id":"versions"},"版本摘要":{"id":"digest"},"环境":{"id":"device"},"报告":{"id":"report"},"时间":{"id":"at"}},"deliveries":{"需求标题":{"id":"title"},"验收":{"id":"decision"},"交付状态":{"id":"state"},"验收人":{"id":"by"},"验收时间":{"id":"at"},"说明":{"id":"reason"},"主仓库":{"id":"repo"},"草稿 PR":{"id":"draft"},"交付清单":{"id":"manifest"},"正文":{"id":"body"},"验证记录":{"id":"verify"},"版本摘要":{"id":"digest"},"主 Issue":{"id":"issue"},"问题":{"id":"problem"},"需求":{"id":"need"},"交付标识":{"id":"key"}},"pulls":{"仓库":{"id":"repo"},"分支":{"id":"branch"},"状态":{"id":"state"},"PR 地址":{"id":"url"},"编号":{"id":"number"},"目标分支":{"id":"base"},"提交":{"id":"head"},"问题":{"id":"problem"},"交付标识":{"id":"key"}},"reviews":{"编号":{"id":"code"},"轮次":{"id":"round"},"结论":{"id":"result"},"提交":{"id":"head"},"检查":{"id":"checks"},"报告":{"id":"report"},"已发送":{"id":"sent"},"PR":{"id":"pull"},"运行":{"id":"run"},"时间":{"id":"at"}},"releases":{"版本":{"id":"version"},"平台":{"id":"platform"},"仓库":{"id":"repo"},"Actions 运行":{"id":"build"},"产物":{"id":"artifact"},"结论":{"id":"result"},"提交":{"id":"sha"},"校验":{"id":"digest"},"CI":{"id":"ci"},"签名":{"id":"signature"},"依赖":{"id":"depends"},"安装":{"id":"install"},"升级":{"id":"upgrade"},"回归":{"id":"regress"},"问题":{"id":"notes"},"环境":{"id":"device"},"时间":{"id":"at"},"样例":{"id":"sample"}},"log":{"操作":{"id":"title"},"对象":{"id":"subject"},"结果":{"id":"result"},"报告":{"id":"report"},"设备":{"id":"device"},"执行器":{"id":"executor"},"提示词":{"id":"prompt"},"提示词版本":{"id":"prompt_id"},"宏版本":{"id":"release"},"关联":{"id":"need"},"运行":{"id":"run"},"时间":{"id":"at"}}}
 const ASKS = ["draft","plan","develop","step","audit"]
 const SAMPLES = ["wire-disconnect","wire-recover","wire-permission","disconnect","disconnect-data","recover","recover-data","permission","permission-data","more","more-data"]
 const PLAN_COLUMNS = [["title",200],["repo",76],["branch",160],["status",84],["environment",96],["run_state",100],["checks",170],["prompt",170]]
@@ -14,10 +14,10 @@ function line(value, max = 200) {
   return clip(String(value ?? '').replace(/[\s\u0000-\u001f]+/g, ' '), max)
 }
 
-function stamp(value) {
+function stamp(value, exact = false) {
   let a = 0xdeadbeef
   let b = 0x41c6ce57
-  for (const c of String(value ?? '').replace(/[\s*_#>`~\-\\[\]()|]/g, '')) {
+  for (const c of exact ? String(value) : String(value ?? '').replace(/[\s*_#>`~\-\\[\]()|]/g, '')) {
     const n = c.codePointAt(0)
     a = Math.imul(a ^ n, 2654435761)
     b = Math.imul(b ^ n, 1597334677)
@@ -42,14 +42,13 @@ function validRef(ref) {
   return (
     typeof ref === 'string' &&
     ref.length <= 200 &&
-    /^[A-Za-z0-9_+][A-Za-z0-9._/+-]*$/.test(ref) &&
+    /^[A-Za-z0-9_][A-Za-z0-9._/-]*$/.test(ref) &&
     !/\.\.|\/\/|\/\.|[./]$/.test(ref) &&
     !ref.split('/').some((part) => part.endsWith('.lock'))
   )
 }
 
 const validSha = (value) => /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(String(value ?? ''))
-const slugOf = (path) => path.toLowerCase().replaceAll('/', '--')
 
 function repoPath(value, name = '仓库') {
   const text = String(value ?? '').trim()
@@ -73,7 +72,7 @@ function configuration(repos, policy, own = false) {
     const base = String(row.目标分支 ?? '').trim()
     if (byName.has(alias.toLowerCase()) || byPath.has(path.toLowerCase())) throw Error(alias + ' 的名称或 GitHub 地址重复。')
     if (!validRef(base)) throw Error(alias + ' 的目标分支无效。')
-    const repo = { alias, path, base, url: 'https://github.com/' + path, slug: slugOf(path), record: row._id, sample: row.样例 === true }
+    const repo = { alias, path, base, url: 'https://github.com/' + path, record: row._id, sample: row.样例 === true }
     byName.set(alias.toLowerCase(), repo)
     byPath.set(path.toLowerCase(), repo)
     if (row['主 Issue'] === true) {
@@ -90,9 +89,6 @@ function configuration(repos, policy, own = false) {
     repos: [...byName.values()],
     auto: row['自动同步 Issue'] === true,
     draft: row['草稿 PR'] === true,
-    account: String(row['GitHub 账号'] ?? '').trim(),
-    author: line(row.提交署名, 80) || 'AIWS vibe coding',
-    email: line(row.提交邮箱, 120) || 'aiws@users.noreply.github.com',
     version: line(row.版本, 40),
   }
 }
@@ -167,20 +163,31 @@ const todoVars = (need, item) => ({
 const planLines = (items) =>
   items.map((item) => item.title + '　' + item.repo.path + ' · ' + item.branch + ' → ' + item.repo.base).join('\n')
 
-const versions = (items) =>
-  [...items]
-    .map((item) => item.repo.alias + ' ' + item.branch + ' ' + item.head)
-    .sort()
-    .join('\n')
-const accepted = (items, doc) => stamp(versions(items) + '\n' + doc)
+const versions = (items, bases) =>
+  items.map(({ repo, branch, head }) => [repo.alias, repo.path, repo.base, bases.get(repo.path), branch, head].join(' ')).sort().join('\n')
+
+const accepted = (items, doc, bases) => stamp(versions(items, bases) + '\n' + stamp(doc), true)
 
 function finalCheck(items, checks, doc) {
   if (items.some((item) => !item.done)) return { ok: false, why: '还有 ' + items.filter((item) => !item.done).length + ' 项任务没有完成。' }
   if (items.some((item) => !item.head)) return { ok: false, why: '「' + items.find((item) => !item.head).title + '」还没有收回的提交。' }
-  const digest = accepted(items, doc)
-  const found = checks.filter((row) => row.版本摘要 === digest && row.结论 === '通过' && row.最终组合 === true)
-  if (found.length) return { ok: true, digest, check: found.at(-1) }
-  return { ok: false, digest, why: checks.length ? '提交或需求文档在上次联合验证之后改过，请重新运行 DV。' : '还没有通过联合验证，请先运行 DV。' }
+  const finals = checks.filter((row) => row.最终组合 === true)
+  if (finals.some((row) => !Number.isFinite(Date.parse(row.时间)))) return { ok: false, why: '联合验证记录缺少时间，请核对记录。' }
+  const check = finals.sort((a, b) => Date.parse(a.时间) - Date.parse(b.时间) || Number(b.结论 === '通过') - Number(a.结论 === '通过')).at(-1)
+  if (!check) return { ok: false, why: '还没有通过联合验证，请先运行 DV。' }
+  const bases = new Map(String(check.版本 ?? '').split('\n').map((row) => {
+    const [, path, , sha] = row.split(' ')
+    return [path, sha]
+  }))
+  const digest = accepted(items, doc, bases)
+  if (!check.运行 || items.some(({ repo }) => !validSha(bases.get(repo.path))) || check.版本 !== versions(items, bases) || check.版本摘要 !== digest)
+    return { ok: false, why: '仓库、分支、提交或需求文档在上次联合验证之后改过，请重新运行 DV。' }
+  if (check.结论 !== '通过') return { ok: false, digest, why: '最新一次最终组合验证没有通过，请重新运行 DV。' }
+  return { ok: true, digest, check, bases }
+}
+
+function deliveryList(items, bases) {
+  return items.map(({ repo, branch, head, title }) => ({ repo: repo.path, alias: repo.alias, branch, base: repo.base, base_sha: bases.get(repo.path), head, title }))
 }
 
 function pullChecks(rollup) {
@@ -190,10 +197,6 @@ function pullChecks(rollup) {
   if (states.some((s) => !['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(s))) return '进行中'
   return '通过'
 }
-
-const deliveryMark = (id) => '<!-- ' + MARK + ' ' + id + ' -->'
-const pullMark = (id, repo, branch) => '<!-- ' + MARK + ' ' + id + ' ' + repo + ' ' + branch + ' -->'
-const PULLS = ['<!-- aiws:pulls -->', '<!-- /aiws:pulls -->']
 
 function issueText({ item, doc, sources, check, todos }) {
   const lines = String(doc ?? '').replace(/\[([^\]]*)\]\(entity:[^)]*\)/g, '$1').trim().split('\n').filter((text) => !/^\*\*来源[\s　]*\*\*/.test(text))
@@ -213,13 +216,6 @@ function issueText({ item, doc, sources, check, todos }) {
     '## 联合验证\n\n通过，环境 ' + check.环境 + '，记录 ' + check.运行,
     '## 提交\n\n' + todos.map((todo) => '- ' + todo.repo.path + ' `' + todo.branch + '` ' + todo.head).join('\n'),
   ].join('\n\n')
-}
-
-function withPulls(body, lines) {
-  const block = PULLS[0] + '\n' + lines.join('\n') + '\n' + PULLS[1]
-  const from = body.indexOf(PULLS[0])
-  const to = body.indexOf(PULLS[1])
-  return from >= 0 && to > from ? body.slice(0, from) + block + body.slice(to + PULLS[1].length) : body.trimEnd() + '\n\n' + block + '\n'
 }
 
 function answerOf(text) {
@@ -507,7 +503,6 @@ async function launch(key, params = {}, vars = {}, template = key) {
     if (!setting?.提示词?.trim()) throw Error('请先在「工作区配置」填写「' + (setting?.操作 ?? template) + '」的提示词。')
     event.prompt = expand(setting.提示词, vars)
   }
-  if (setting?.默认设备?.trim()) event.device = setting.默认设备.trim()
   const result = await aiws.emit('run_' + key.replaceAll('-', '_'), event)
   if (!result?.handled) throw Error('现在是编辑模式。切换到使用模式后再运行。')
 }
@@ -865,7 +860,7 @@ function nextMove({ item, plan, todos, config, doc, history, delivery, revise })
   if (next) return upNext(next, item, plan)
   const final = finalCheck(todos, history, doc)
   if (!final.ok) return box('全部任务已确认。' + final.why, act('运行 DV', () => launch('verify', { need: NEED }), true))
-  if (!delivery || delivery.版本摘要 !== final.digest || delivery.验收 !== '通过')
+  if (!delivery || delivery.版本摘要 !== final.digest || delivery.验证记录 !== final.check.运行 || delivery.验收 !== '通过')
     return box('联合验证通过。请人工验收，再决定是否交付到 GitHub。', act('验收', () => accept(item, todos, config, final), true), act('重新运行 DV', () => launch('verify', { need: NEED })))
   return null
 }
@@ -920,7 +915,7 @@ async function editTodo(item, row, plan) {
     仓库: h('select', {}, repos.filter((r) => Boolean(r.样例) === Boolean(item.样例) || r.仓库 === row?.仓库).map((r) => h('option', { value: r.仓库 }, r.仓库))),
     分支: h('input', { value: row?.分支 ?? '', placeholder: 'feat/…', maxLength: 200 }),
     开发环境: h('select', {}, h('option', { value: '' }, '未指定（用 Linux）'), Object.values(SYSTEMS).map((name) => h('option', { value: name }, name))),
-    验证方法: h('input', { value: row?.验证方法 ?? '', placeholder: '例如 sh .aiws/verify.sh', maxLength: 400 }),
+    验证方法: h('input', { value: row?.验证方法 ?? '', placeholder: '例如检查导出的 CSV 内容', maxLength: 400 }),
     命令提示词: h('textarea', { rows: 8, maxLength: 12000, value: row ? (row.命令提示词 ?? '') : template }),
   }
   if (row) {
@@ -959,7 +954,7 @@ async function editTodo(item, row, plan) {
 
 function verified(history, todos, doc, item) {
   const [latest, ...older] = history
-  const current = todos.length && todos.every((todo) => todo.head) && latest.版本摘要 === accepted(todos, doc)
+  const current = todos.length && todos.every((todo) => todo.head) && Boolean(finalCheck(todos, [latest], doc).digest)
   return h(
     'div',
     { class: 'box' },
@@ -996,8 +991,10 @@ async function accept(item, todos, config, final) {
   const reason = h('textarea', { rows: 3, maxLength: 2000, placeholder: '退回时写明原因' })
   const decide = async (pass, close) => {
     const [all, checks, doc] = await Promise.all([rows('plan'), rows('verify'), aiws.input('doc').markdown()])
-    const now = finalCheck(readPlan(config, planOf(all, NEED), all), checks.filter((row) => row.需求 === NEED), doc)
-    if (!now.ok || now.digest !== final.digest) throw Error('提交、文档或验证结果刚变过，请重新验收。')
+    const current = (await settings()).config
+    if (!current || current.primary.path !== config.primary.path || current.draft !== config.draft) throw Error('仓库设置刚变过，请重新验收。')
+    const now = finalCheck(readPlan(current, planOf(all, NEED), all), checks.filter((row) => row.需求 === NEED), doc)
+    if (!now.ok || now.digest !== final.digest || now.check.运行 !== final.check.运行) throw Error('提交、文档或验证结果刚变过，请重新验收。')
     if (!pass && !reason.value.trim()) throw Error('请写明退回的原因。')
     const id = 'd' + uid()
     await commit(
@@ -1013,7 +1010,7 @@ async function accept(item, todos, config, final) {
           说明: reason.value.trim(),
           主仓库: config.primary.path,
           '草稿 PR': config.draft,
-          交付清单: JSON.stringify(todos.map((todo) => ({ repo: todo.repo.path, alias: todo.repo.alias, branch: todo.branch, base: todo.repo.base, head: todo.head, title: todo.title }))),
+          交付清单: JSON.stringify(deliveryList(todos, final.bases)),
           正文: body.value,
           验证记录: final.check.运行,
           版本摘要: final.digest,
@@ -1028,7 +1025,7 @@ async function accept(item, todos, config, final) {
   openDialog(
     '人工验收',
     [
-      h('ul', { class: 'list' }, todos.map((todo) => h('li', {}, h('div', {}, todo.title), h('div', { class: 'mono text quiet' }, todo.repo.path + '　' + todo.branch + ' → ' + todo.repo.base + '\n' + todo.head)))),
+      h('ul', { class: 'list' }, todos.map((todo) => h('li', {}, h('div', {}, todo.title), h('div', { class: 'mono text quiet' }, todo.repo.path + '　' + todo.branch + ' → ' + todo.repo.base + '　' + final.bases.get(todo.repo.path) + '\n' + todo.head)))),
       h('p', {}, '主 Issue 建在 ' + config.primary.path + '，另有 ' + todos.length + ' 个' + (config.draft ? '草稿 PR' : 'PR') + '。验收后还会再确认一次才写 GitHub。'),
       report('联合验证记录', final.check.报告),
       field('主 Issue 正文', body),
@@ -1048,13 +1045,13 @@ async function paintSettings() {
   const state = (repo) => {
     const row = checks.find((one) => one.仓库 === repo.alias)
     if (!row) return { text: '还没有检查', name: '待检查' }
-    if (row.地址 !== repo.path || row.目标分支 !== repo.base || (config.account && row.账号 && row.账号.toLowerCase() !== config.account.toLowerCase())) return { text: '配置在检查之后改过', name: '已过期', row }
+    if (row.地址 !== repo.path || row.目标分支 !== repo.base) return { text: '配置在检查之后改过', name: '已过期', row }
     if (Date.now() - Date.parse(row.检查时间) > 86400000) return { text: '检查已超过一天', name: '已过期', row }
     return { text: row.问题 || row.目标分支 + '　' + String(row.目标分支提交).slice(0, 12), name: row.状态, row }
   }
   return [
     onlySamples
-      ? h('div', { class: 'box next' }, h('ol', { class: 'list steps' }, ['在下面的「GitHub 仓库」添加自己的仓库，勾选一个收主 Issue。', '打开「设备与授权」，发布要用的宏并选好设备。', '回来检查 OOD1，再同步 Issue。'].map((text) => h('li', {}, text))), h('div', { class: 'actions' }, act('设备与授权', () => go('macros'), true)))
+      ? h('div', { class: 'box next' }, h('ol', { class: 'list steps' }, ['在下面的「GitHub 仓库」添加自己的仓库，勾选一个收主 Issue。', '主人在设置的「系统命令与资源」里授权，再打开「宏与授权」发布。', '回来检查 OOD1，再同步 Issue。'].map((text) => h('li', {}, text))), h('div', { class: 'actions' }, act('宏与授权', () => go('macros'), true)))
       : null,
     problem ? h('div', { class: 'box bad' }, problem) : null,
     real.length
@@ -1088,11 +1085,11 @@ async function paintSettings() {
       }),
       act('检查 OOD1 GitHub CLI', () => launch('gh-status'), real.length > 0),
       act('同步 Issue', () => launch('sync')),
-      act('设备与授权', () => go('macros')),
+      act('宏与授权', () => go('macros')),
       act('查看原始意图', () => go('intents')),
       samples ? act('清除样例', clearSamples) : null,
     ),
-    policy.length === 1 && policy[0]['自动同步 Issue'] === true ? h('p', { class: 'quiet' }, '自动同步已打开。还需要工作区所有者在「设备与授权」里为「同步 Issue」设定周期，关掉画布后才会继续运行。') : null,
+    policy.length === 1 && policy[0]['自动同步 Issue'] === true ? h('p', { class: 'quiet' }, '自动同步已打开。还需要工作区所有者在「宏与授权」里为「同步 Issue」设定周期，关掉画布后才会继续运行。') : null,
   ]
 }
 

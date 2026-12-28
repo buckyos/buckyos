@@ -28,6 +28,9 @@ export function load(path = process.env.AIWS_VIBE_CONFIG) {
   for (const repo of [...mine, ...github.allow]) if (!NAME.test(repo)) throw Error('Not a repository: ' + repo)
   if (REFUSED.includes(github.org.toLowerCase())) throw Error(github.org + ' is not a test organization: nothing here may write to it')
   if (JSON.stringify([...mine].sort()) !== JSON.stringify([...github.allow].sort())) throw Error('github.allow must name exactly the two test repositories: ' + mine.join(', '))
+  for (const device of Object.values(config.devices)) {
+    if (device.runtime?.startsWith('exec-') && device.binding) device.binding.executor_id = device.runtime.slice(5)
+  }
   config.path = resolve(path)
   return config
 }

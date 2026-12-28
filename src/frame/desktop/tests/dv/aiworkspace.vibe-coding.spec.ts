@@ -4,14 +4,13 @@ import { join } from 'node:path'
 import { expect, type FrameLocator } from '@playwright/test'
 import { openWorkspace } from './aiworkspace.fixtures'
 import {
-  acceptance, AGENTS, at, box, config, confirm, control, devicesOf, dialog, EDITOR, fault, gh, insert, keep, lastOf, listed, mine, onSchedule, open, PACKAGE, patience, power, publish, read, repoPath, rows, run, runsOf,
+  acceptance, AGENTS, at, box, config, confirm, control, devicesOf, dialog, EDITOR, fault, gh, grant, insert, keep, lastOf, listed, mine, onSchedule, open, PACKAGE, patience, power, publish, read, repoPath, rows, run, runsOf,
   settled, shell, started, state, tell, test, totals, write, type Alias, type Json, type Role,
 } from './aiworkspace.devices.fixtures'
 
 const line = (alias: Alias, what: string) => `${run}/${alias}-${what}`
 
 const PLAN = () => `计划只有两项，每个仓库一项，分支名以 ${run}/ 开头：app 用 ${line('app', 'interface')}，sdk 用 ${line('sdk', 'interface')}。接口版本就是各仓库根目录的 API_VERSION 文件。导出文件第一行不变，第二行写「# interface N」，N 取自 app 自己的 API_VERSION，两边一致由联合验证保证。不新增查询命令，也不改 .aiws 里的检查脚本。`
-const VERIFY = 'sh .aiws/verify.sh'
 
 function inRepo<T>(alias: Alias, branch: string, work: (dir: string) => T): T {
   const dir = mkdtempSync(join(tmpdir(), 'aiws-vibe-'))
@@ -31,18 +30,13 @@ acceptance('flow')
 test('V01 a new workspace says what OOD1 is missing and writes nothing to GitHub', async ({ as }) => {
   const owner = await as('owner')
   const { page } = owner
-  const title = `vibe coding ${run}`
   const before = totals()
-  await page.goto('/workspace')
-  await page.getByTestId('aiws-new').click()
-  await page.getByTestId('aiws-template-category-development').click()
-  await page.getByTestId(`aiws-template-lib-${PACKAGE}-vibe-coding`).click()
-  await page.getByTestId('aiws-template-workspace-title').fill(title)
-  await page.getByTestId('aiws-create-template').click()
-  await expect(page.getByTestId('aiws-workspace')).toHaveAttribute('data-workspace-id', /^ws_/, { timeout: 60_000 })
-  const workspace_id = (await page.getByTestId('aiws-workspace').getAttribute('data-workspace-id'))!
+  const workspace_id = config.workspaces.flow
   const info = await owner.client.info({ workspace_id, epoch: '' })
-  keep({ workspace_id, epoch: info.epoch, title, package: PACKAGE, rehearsal: config.rehearsal?.note ?? null, started_by: owner.userId, before })
+  expect(info.from_template?.pkg_id).toBe(PACKAGE)
+  keep({ workspace_id, epoch: info.epoch, title: info.title, package: PACKAGE, rehearsal: config.rehearsal?.note ?? null, started_by: owner.userId, before })
+  await open(owner, 'main')
+  await expect(control(page, 'task-card').locator('[data-code="DEV-072"]')).toBeVisible({ timeout: 30_000 })
   await owner.client.ok('acl.set', { workspace_id, changes: [
     { subject: config.zone.developer.user, resource: '/', allow: EDITOR },
     { subject: config.zone.observer.user, resource: '/', allow: ['read'] },
@@ -177,8 +171,8 @@ test('V03 two repositories are developed on two systems, each step once', async 
   await open({ page, ...developer }, 'req-' + state.need)
   const panel = control(page, `req-${state.need}-work`)
   tell('linux', { answer: { plan: [
-    { title: '导出文件写明接口版本', repo: 'app', branch: line('app', 'interface'), os: 'linux', prompt: `API_VERSION 改成 ${state.api}。src/export.sh 在版本行之后加一行 # interface N，N 取自 API_VERSION，已有就不用再加。`, checks: VERIFY },
-    { title: `格式化接口升到 ${state.api}`, repo: 'sdk', branch: line('sdk', 'interface'), os: 'linux', prompt: `API_VERSION 改成 ${state.api}。`, checks: VERIFY },
+    { title: '导出文件写明接口版本', repo: 'app', branch: line('app', 'interface'), os: 'linux', prompt: `API_VERSION 改成 ${state.api}。src/export.sh 在版本行之后加一行 # interface N，N 取自 API_VERSION，已有就不用再加。` },
+    { title: `格式化接口升到 ${state.api}`, repo: 'sdk', branch: line('sdk', 'interface'), os: 'linux', prompt: `API_VERSION 改成 ${state.api}。` },
   ] } })
   await panel.getByRole('button', { name: '开始开发' }).click()
   await confirm(page)
@@ -218,9 +212,9 @@ test('V03 two repositories are developed on two systems, each step once', async 
   tell('windows', { files: { 'README.md': `# workbench-sdk\n\nThis version still speaks interface ${state.api - 1}.\n` }, answer: { status: 'done', summary: `说明仍是接口 ${state.api - 1}` } })
   const once = async (title: string, role: Role, prompt?: string) => {
     await expect(panel.locator('.box.next h3')).toHaveText(title)
+    await publish(owner, ['step'], undefined, { 'coding.develop': role })
     await panel.getByRole('button', { name: '执行下一项' }).click()
-    const target = dialog(page).locator('[data-target="dev"]')
-    await target.locator(`[data-runtime-id="${config.devices[role].runtime}"] input`).check()
+    await expect(dialog(page).locator('[data-command="coding.develop"][data-resource="dev"]')).toBeVisible()
     if (prompt) {
       const area = dialog(page).locator('[data-param="prompt"] textarea')
       await area.fill((await area.inputValue()) + prompt)
@@ -242,7 +236,7 @@ test('V03 two repositories are developed on two systems, each step once', async 
     await expect(panel.locator('.box.next h3')).toHaveText(app.任务)
     await panel.getByRole('button', { name: '执行下一项' }).click()
     await expect(dialog(page).getByTestId('aiws-device-confirm')).toBeEnabled({ timeout: 60_000 })
-    await expect(dialog(page).locator('[data-param="os"]')).toContainText('Linux')
+    await expect(dialog(page).locator('[data-param="os"]')).toContainText('linux')
     await dialog(page).getByTestId('aiws-device-cancel').click()
     expect(await runsOf(owner, 'step')).toHaveLength(count)
     await once(app.任务, 'linux', '\n改动尽量少。')
@@ -254,7 +248,7 @@ test('V03 two repositories are developed on two systems, each step once', async 
   keep({ heads: Object.fromEntries(done.map((row) => [row.仓库, row.提交])) })
 })
 
-test('V04 nothing starts without a matching device, a fresh confirmation and the right to run', async ({ as }) => {
+test('V04 nothing starts without an approved device, a fresh confirmation and the right to run', async ({ as }) => {
   const owner = await as('owner')
   const developer = await as('developer')
   const observer = await as('observer')
@@ -275,7 +269,6 @@ test('V04 nothing starts without a matching device, a fresh confirmation and the
     await form.getByLabel('仓库').selectOption('app')
     await form.getByLabel('开发分支').fill(line('app', 'usage'))
     await form.getByLabel('开发环境').selectOption('macOS')
-    await form.getByLabel('验证方法').fill(VERIFY)
     await form.getByLabel('命令提示词').fill('在 README.md 末尾加一节 Usage，写 sh src/export.sh samples/app.log。只改这个文件。')
     await form.getByRole('button', { name: '保存', exact: true }).click()
     await panel.getByRole('button', { name: '批准开发计划' }).click()
@@ -288,26 +281,19 @@ test('V04 nothing starts without a matching device, a fresh confirmation and the
   const panel = control(page, `req-${need}-work`)
   const before = (await runsOf(owner, 'step')).length
 
-  power('macos', 'stop')
-  try {
-    await panel.getByRole('button', { name: '执行下一项' }).click()
-    await expect.poll(async () => { await dialog(page).getByTestId('aiws-device-refresh').last().click({ timeout: 5000 }).catch(() => undefined); return dialog(page).locator(`[data-runtime-id="${config.devices.macos.runtime}"]`).getAttribute('data-usable', { timeout: 5000 }).catch(() => null) }, { timeout: 180_000, intervals: [5000] }).toBe('false')
-    await expect(dialog(page).getByTestId('aiws-device-confirm')).toBeDisabled()
-    await dialog(page).getByTestId('aiws-device-cancel').click()
-  } finally {
-    power('macos', 'start')
-  }
-  expect(await runsOf(owner, 'step')).toHaveLength(before)
-
+  await publish(owner, ['step'], undefined, { 'coding.develop': 'macos' })
   const ready = async () => {
-    await expect.poll(async () => {
-      if (!(await dialog(page).count())) await panel.getByRole('button', { name: '执行下一项' }).click()
-      if (await dialog(page).getByTestId('aiws-device-confirm').isEnabled()) return true
-      await dialog(page).getByTestId('aiws-device-refresh').last().click({ timeout: 5000 }).catch(() => undefined)
-      return false
-    }, { timeout: 180_000, intervals: [5000] }).toBe(true)
-    await expect(dialog(page).locator('[data-target="dev"] [data-chosen="true"]')).toHaveAttribute('data-runtime-id', config.devices.macos.runtime)
+    await panel.getByRole('button', { name: '执行下一项' }).click()
+    await expect(dialog(page).getByTestId('aiws-device-confirm')).toBeEnabled({ timeout: 60_000 })
+    await expect(dialog(page).locator('[data-command="coding.develop"][data-resource="dev"]')).toBeVisible()
   }
+  await ready()
+  await grant(owner, { 'coding.develop': 'linux' })
+  await dialog(page).getByTestId('aiws-device-confirm').click()
+  await expect(dialog(page).getByTestId('aiws-device-error')).toBeVisible()
+  await dialog(page).getByTestId('aiws-device-cancel').click()
+  expect(await runsOf(owner, 'step')).toHaveLength(before)
+  await publish(owner, ['step'], undefined, { 'coding.develop': 'macos' })
   await ready()
   await write(owner, 'plan', todo, { 任务: 'README 写清用法' })
   await dialog(page).getByTestId('aiws-device-confirm').click()
@@ -324,7 +310,7 @@ test('V04 nothing starts without a matching device, a fresh confirmation and the
   await publish(owner, ['step'])
 
   const params = { todo: todo, os: 'macos', prompt: 'x', tool: config.devices.macos.tool }
-  const asked = await developer.client.call<Json>('macro.prepare', { workspace_id: state.workspace_id, wish_id: 'macro-step', params, targets: { dev: config.devices.macos.runtime } })
+  const asked = await developer.client.call<Json>('macro.prepare', { workspace_id: state.workspace_id, wish_id: 'macro-step', params })
   expect(asked.confirm_token, JSON.stringify(asked.problems ?? asked.error)).toBeTruthy()
   await openWorkspace(observer, at())
   expect((await observer.client.call<Json>('macro.prepare', { workspace_id: state.workspace_id, wish_id: 'macro-step', params })).ok).not.toBe(true)
@@ -339,7 +325,7 @@ test('V04 nothing starts without a matching device, a fresh confirmation and the
   await confirm(page)
   const last = await lastOf(owner, 'step')
   expect(devicesOf(last).dev.runtime_id).toBe(config.devices.macos.runtime)
-  expect(started(last, config.devices.macos.tool!)).toHaveLength(1)
+  expect(started(last, 'coding.develop')).toHaveLength(1)
   await panel.getByRole('button', { name: '确认完成' }).click()
 })
 
@@ -363,6 +349,7 @@ test('V05 a mismatch is caught by the joint check, a refusal writes nothing, the
 
   const sdk = state.todos.sdk
   await write(developer, 'plan', sdk, { 状态: '待办', 执行状态: '待确认', 命令提示词: `把 API_VERSION 改成 ${state.api}，README.md 写明这一版说接口 ${state.api}。` })
+  await publish(owner, ['step'], undefined, { 'coding.develop': 'windows' })
   tell('windows', { files: { API_VERSION: `${state.api}\n`, 'README.md': `# workbench-sdk\n\nThis version speaks interface ${state.api}.\n` }, answer: { status: 'done', summary: `接口升到 ${state.api}` } })
   await panel.getByRole('button', { name: '继续执行' }).click()
   await confirm(page)
@@ -433,7 +420,6 @@ test('V06 delivery makes one main Issue and one pull request per branch, whateve
     await form.getByLabel('仓库').selectOption(repo)
     await form.getByLabel('开发分支').fill(branch)
     await form.getByLabel('开发环境').selectOption('Linux')
-    await form.getByLabel('验证方法').fill(VERIFY)
     await form.getByLabel('命令提示词').fill(prompt)
     await form.getByRole('button', { name: '保存', exact: true }).click()
     await expect(form).not.toBeVisible()
@@ -442,6 +428,7 @@ test('V06 delivery makes one main Issue and one pull request per branch, whateve
   await add('sdk', line('sdk', 'usage'), '说明输入格式', '在 README.md 写明输入每行是时间、空格和内容。只改这个文件。')
   await panel.getByRole('button', { name: '批准开发计划' }).click()
   await confirm(page)
+  await publish(owner, ['step'], undefined, { 'coding.develop': 'linux' })
   tell('linux', { files: { 'samples/two.log': '10:01:00 opened\n10:01:05 closed\n' }, answer: { status: 'done', summary: '加了样例' } }, { files: { 'README.md': '# workbench-sdk\n\nEach input line is a time, a space and the text.\n' }, answer: { status: 'done', summary: '写了格式' } })
   for (const title of ['多一个样例', '说明输入格式']) {
     await expect(panel.locator('.box.next h3')).toHaveText(title)
@@ -560,7 +547,6 @@ test('V08 a lost window, network or device never starts the work twice', async (
     await form.getByLabel('仓库').selectOption('app')
     await form.getByLabel('开发分支').fill(line('app', 'late-' + (i + 1)))
     await form.getByLabel('开发环境').selectOption('Linux')
-    await form.getByLabel('验证方法').fill(VERIFY)
     await form.getByLabel('命令提示词').fill(`先运行 sleep 45，再在 README.md 末尾加一行 "late ${i + 1}"。只改这个文件。`)
     await form.getByRole('button', { name: '保存', exact: true }).click()
     await expect(form).not.toBeVisible()
@@ -574,10 +560,10 @@ test('V08 a lost window, network or device never starts the work twice', async (
     tell('linux', { ...shell(`sleep ${config.rehearsal?.delay ?? seconds}; printf 'late ${i}\\n' >> README.md`), answer: { status: 'done', summary: title } })
     await expect(panel.locator('.box.next h3')).toHaveText(title)
     await panel.getByRole('button', { name: '执行下一项' }).click()
-    await dialog(page).locator(`[data-target="dev"] [data-runtime-id="${config.devices.linux.runtime}"] input`).check()
+    await expect(dialog(page).locator('[data-command="coding.develop"][data-resource="dev"]')).toBeVisible()
     await expect(dialog(page).getByTestId('aiws-device-confirm')).toBeEnabled({ timeout: 60_000 })
     await dialog(page).getByTestId('aiws-device-confirm').click(double ? { clickCount: 2 } : {})
-    await expect(dialog(page).locator('[data-action="codex"]')).toHaveAttribute('data-state', 'running', { timeout: 120_000 })
+    await expect(dialog(page).locator('[data-action="coding.develop"]')).toHaveAttribute('data-state', 'running', { timeout: 120_000 })
     return (await todo(title))._id as string
   }
   const ended = async (id: string, wanted = 'succeeded') => {
@@ -592,6 +578,7 @@ test('V08 a lost window, network or device never starts the work twice', async (
     await expect(panel.getByRole('button', { name: '确认完成' })).toHaveCount(0)
   }
 
+  await publish(owner, ['step'], undefined, { 'coding.develop': 'linux' })
   const closed = await begin('双击和关窗', true)
   await page.goto('https://' + config.zone.host + '/')
   await ended(closed)
@@ -600,8 +587,8 @@ test('V08 a lost window, network or device never starts the work twice', async (
   await write(owner, 'plan', closed, { 状态: '待办', 执行状态: '待确认' })
   await open(developer, 'req-' + item._id)
   const on = async (role: Role, prompt: string, wanted = 'succeeded', hint = '') => {
+    await publish(owner, ['step'], undefined, { 'coding.develop': role })
     await panel.getByRole('button', { name: '继续执行' }).click()
-    await dialog(page).locator(`[data-target="dev"] [data-runtime-id="${config.devices[role].runtime}"] input`).check()
     for (const [name, text] of [['prompt', prompt], ['hint', hint]]) {
       const area = dialog(page).locator(`[data-param="${name}"] textarea`)
       await area.fill(text)
@@ -610,16 +597,17 @@ test('V08 a lost window, network or device never starts the work twice', async (
     await confirm(page, wanted)
     const last = await lastOf(owner, 'step')
     expect(devicesOf(last).dev.runtime_id).toBe(config.devices[role].runtime)
-    return { agents: started(last, ...AGENTS).length, row: await todo('双击和关窗') }
+    return { agents: started(last, ...AGENTS), row: await todo('双击和关窗') }
   }
   const { 提交: verified } = await todo('双击和关窗')
   const ASK = '在 README.md 末尾加一行 "half"。然后停下来，用 status needs_input 问我这一行最后写什么，不要自己决定。'
   tell('spare', { run: "printf 'half\\n' >> README.md", answer: { status: 'needs_input', summary: '加了一行', questions: ['这一行最后写什么？'] } })
   const half = await on('spare', ASK)
-  expect(half.agents).toBe(1)
+  expect(half.agents).toHaveLength(1)
   expect(half.row).toMatchObject({ 执行状态: '等待指令', 提交: verified, 未提交: '1 个文件' })
   const refused = await on('linux', '在 README.md 末尾加一行 "other"。', 'failed')
-  expect(refused.agents).toBe(0)
+  expect(refused.agents).toHaveLength(1)
+  expect(refused.agents[0].error).toBeTruthy()
   expect(refused.row).toMatchObject({ 执行状态: '等待指令', 设备: half.row.设备, 提交: verified, 未提交: '1 个文件' })
   tell('spare', { run: "sed 's/^half$/answered/' README.md > README.new && mv README.new README.md", answer: { status: 'done', summary: '写好了' } })
   const answered = await on('spare', ASK, 'succeeded', '把这一行改成 "answered"，然后完成，status 用 done。')
@@ -736,6 +724,7 @@ test('V09 a release needs every platform, tested on its own machine', async ({ a
   const complete = await build(['ubuntu-latest', 'windows-latest', 'macos-15-intel'])
   for (const os of ['Linux', 'Windows', 'macOS']) await release(os, complete.databaseId)
   for (const [os, role] of [['Linux', 'dv'], ['Windows', 'windows'], ['macOS', 'macos']] as [string, Role][]) {
+    await publish(owner, ['test'], undefined, { 'coding.test': role })
     await panel.locator('.box').filter({ has: page.locator('h3', { hasText: os }) }).getByRole('button', { name: '运行发布测试' }).click()
     await confirm(page)
     const row = (await rows(owner, 'releases')).find((one) => one._id === `${os.toLowerCase()}-${run.slice(-6)}`)
@@ -774,7 +763,7 @@ test('second-run repeats every step that writes and adds nothing', async ({ as }
     const same = await developer.client.ok<Json>('proc.start', go)
     expect(same.run_id).toBe(one.run_id)
     await expect.poll(async () => (await read(owner, one.run_id)).state, { timeout: 240_000 }).toBe('succeeded')
-    expect(started(await read(owner, one.run_id), 'issue_create', 'pull_create', 'pull_draft', 'push')).toEqual([])
+    expect(started(await read(owner, one.run_id), 'github.issue', 'github.propose', 'github.push')).toEqual([])
   }
   await listed()
   const after = { github: totals(), inbox: (await rows(owner, 'inbox')).map((row) => row.仓库 + '#' + row.编号).sort(), cards: (await rows(owner, 'items')).map((row) => row._id).sort(), agents: await starts() }

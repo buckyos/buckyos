@@ -451,7 +451,7 @@ pub fn start(state: &Arc<AppState>, caller: &Caller, ws_id: &str, program: &str,
         exec::Mode::Delegated => return tokio::runtime::Handle::current().block_on(macros::start(state, caller, ws_id, params)),
     };
     if let Some(k) = ["release_id", "exclusive", "trial", "scheduled", "targets"].iter().find(|k| params.get(**k).is_some_and(|v| !v.is_null())) {
-        return Err(WsError::invalid_op(format!("{k} belongs to a run on devices")));
+        return Err(WsError::invalid_op(format!("{k} belongs to a background run")));
     }
     // who the run acts as: the starter, or the starter's Agent a hosted run is handed to
     let actor = acting_as(caller.clone(), agent.as_ref().map(|(_, did)| did.as_str()));
@@ -481,8 +481,8 @@ pub fn start(state: &Arc<AppState>, caller: &Caller, ws_id: &str, program: &str,
         }
         let payload = read["content"]["payload"].as_object().cloned().unwrap_or_default();
         ws.read_ctx(|ctx| ready(ctx, &payload, &stage))?;
-        if stage == STAGE_RUN && payload.get("program").is_some_and(|p| aiworkspace_core::targets::has_targets(&p["manifest"])) {
-            return Err(WsError::sub(Code::InvalidOperation, "RUNS_ON_DEVICES", "this macro runs commands on devices: it runs through the owner's Agent, after it was published (macro.prepare)"));
+        if stage == STAGE_RUN && payload.get("program").is_some_and(|p| aiworkspace_core::commands::has_commands(&p["manifest"]) || p["manifest"].get("targets").is_some()) {
+            return Err(WsError::sub(Code::InvalidOperation, "DELEGATION_REQUIRED", "this is a background macro: it runs through the owner's Agent, after it was published (macro.prepare)"));
         }
         // a run is written as its macro identity — this phase the trigger, or its Agent a hosted run is handed to, bounded
         // by an `intersection` group; only a trusted executor could write more (§4.5, Q12): a run that could never be
@@ -675,7 +675,7 @@ pub fn commit_stage(ws: &mut aiworkspace_store::workspace::Workspace, trigger: &
     if stage != STAGE_ANALYZE && !log.is_empty() {
         parts.push(("log", log_head(log).as_bytes().to_vec()));
     }
-    let mut objects = ws.wish_stage_objects(parts)?;
+    let mut objects = ws.wish_stage_objects(trigger, parts)?;
     if let Some(src) = source {
         objects["source"] = json!(src);
     }
