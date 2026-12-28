@@ -182,6 +182,20 @@ test('an offline device or a missing tool starts nothing, and the member may cho
   await dialog(page).getByTestId('aiws-device-refresh').click()
   await dialog(page).locator('[data-runtime-id="rt_mac"]').getByRole('radio').check()
   await expect(dialog(page).getByTestId('aiws-device-confirm')).toBeEnabled()
+  agent.machine('rt_linux').online = true
+  await dialog(page).getByTestId('aiws-device-refresh').click()
+  await expect(dialog(page).locator('[data-runtime-id="rt_linux"]')).toHaveAttribute('data-usable', 'true')
+  await expect(dialog(page).getByTestId('aiws-device-confirm')).toBeEnabled()
+  await page.route((url) => url.pathname.startsWith('/kapi/'), async (route) => {
+    if (route.request().postData()?.includes('macro.prepare')) await new Promise((done) => setTimeout(done, 1500))
+    await route.fallback()
+  })
+  for (const id of ['rt_linux', 'rt_mac']) {
+    await dialog(page).locator(`[data-runtime-id="${id}"]`).getByRole('radio').check()
+    await expect(dialog(page).getByTestId('aiws-device-confirm')).toBeDisabled()
+    await expect(dialog(page).getByTestId('aiws-device-confirm')).toBeEnabled()
+    await expect(dialog(page).locator('[data-chosen="true"]')).toHaveAttribute('data-runtime-id', id)
+  }
   await dialog(page).getByTestId('aiws-device-cancel').click()
   await expect(dialog(page)).toHaveCount(0)
   expect(await runs(api, ws)).toBe(0)

@@ -252,13 +252,14 @@ export function DeviceRunDialog({ request }: { request: DeviceRunRequest }) {
         const pick = prepared?.targets.find((x) => x.alias === target.alias)
         const system = prepared?.params.find((param) => param.type === 'system' && param.target === target.alias)?.value
         const devices: Shown[] = (target.candidates ?? []).filter((bound) => !system || bound.os === system).map((bound) => (pick?.device.runtime_id === bound.runtime_id ? pick.device : known[target.alias]?.find((d) => d.runtime_id === bound.runtime_id)) ?? bound)
+        const asking = busy === 'preparing' && devices.some((d) => d.runtime_id === targets[target.alias])
         return (
           <div key={target.alias} className="aiws-wd-section" data-testid="aiws-device-target" data-target={target.alias}>
             <div className="aiws-dr-target-head">
               <b>{target.title || target.alias}</b>
               <button type="button" className="aiws-link" data-testid="aiws-device-refresh" disabled={busy !== null} onClick={refresh}><RefreshCw size={14} aria-hidden="true" /> {t('aiworkspace.devicerun.refresh')}</button>
             </div>
-            <DeviceChoice alias={target.alias} devices={devices} chosen={pick?.device.runtime_id ?? ''} disabled={busy === 'starting'} onChoose={(id) => chooseDevice(target.alias, id)} />
+            <DeviceChoice alias={target.alias} devices={devices} chosen={(asking ? targets[target.alias] : pick?.device.runtime_id) ?? ''} disabled={busy === 'starting'} onChoose={(id) => chooseDevice(target.alias, id)} />
             <details open={target.actions.length <= 3}>
               <summary>{t('aiworkspace.devicerun.commands', { n: target.actions.length })}</summary>
               <Commands actions={target.actions} os={pick?.device.os} />
