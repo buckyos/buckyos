@@ -323,6 +323,22 @@ Deno.test("Two branches of one repository conflict in the lab, or become two dra
     await b.run("pr", { delivery: "d1" });
     assert.deepEqual(b.tables.pulls.map((p) => [p.仓库, p.分支, p.状态]), [["app", "feat/a", "草稿"], ["app", "feat/b", "草稿"]]);
     assert.equal(b.tables.deliveries[0].交付状态, "已交付");
+
+    const made = () => github(b).filter((action) => writes.includes(action) && action !== "issue_edit").length;
+    const before = made();
+    for (const [kind, said] of [["issues", /2 个带同一交付标识的主 Issue，请人工核对/], ["pulls", /多个带同一标识的 PR，请人工核对/]] as const) {
+      await b.github((s: Row) => {
+        const all = s.repos[APP][kind];
+        all.push({ ...all.find((one: Row) => !one.pull), number: 900 });
+      });
+      await b.run("pr", { delivery: "d1" });
+      assert.match(b.tables.deliveries[0].问题, said);
+      assert.notEqual(b.tables.deliveries[0].交付状态, "已交付");
+      assert.equal(made(), before);
+      await b.github((s: Row) => s.repos[APP][kind].pop());
+    }
+    await b.run("pr", { delivery: "d1" });
+    assert.equal(b.tables.deliveries[0].交付状态, "已交付");
   } finally {
     await b.close();
   }
