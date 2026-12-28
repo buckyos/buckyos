@@ -8,6 +8,7 @@ import type { ShareDialogParams, ShareDialogResult } from '../ShareDialog'
 const sourceSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('cyfs-path'), path: z.string().min(1).max(4096) }).strict().refine(isTransferableRef),
   z.object({ kind: z.literal('object-id'), objectId: z.string().min(1).max(512) }).strict().refine(isTransferableRef),
+  z.object({ kind: z.literal('images'), objectIds: z.array(z.string().min(1).max(512).refine((objectId) => isTransferableRef({ kind: 'object-id', objectId }))).min(1).max(9) }).strict(),
   z.object({
     kind: z.literal('bucket'),
     bucketId: z.string().min(1).max(512),
@@ -32,6 +33,7 @@ export function readAppShareParams(value: unknown): ShareDialogParams | null {
   const rest = { title, caption: parsed.data.caption?.trim() || undefined, preferred }
   switch (source.kind) {
     case 'object-id': return { source: { obj_id: source.objectId }, ...rest }
+    case 'images': return { source: { obj_ids: source.objectIds }, ...rest }
     case 'bucket': return { source: { bucket_id: source.bucketId, key: source.key, version: source.version }, ...rest }
     case 'cyfs-path': {
       const params = shareParamsOf(source, '')

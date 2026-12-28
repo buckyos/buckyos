@@ -31,6 +31,8 @@ pub enum PlanNode {
     Dir { name: String, children: Vec<PlanNode> },
     /// Already an immutable object of this Zone (source.rs): shared as it is.
     Stored(ObjId),
+    /// A folder of pictures that are objects of this Zone already (source.rs).
+    Images(Box<DirObject>),
 }
 
 #[derive(Debug, Clone)]
@@ -48,6 +50,8 @@ pub struct SourcePlan {
     pub files: Vec<Value>,
     pub mtime: i64,
     pub fingerprint: String,
+    /// Pictures shared together, `{obj_id, name, mime, size}` in their order.
+    pub images: Vec<Value>,
 }
 
 pub(super) const LISTED_FILES: usize = 100;
@@ -58,7 +62,7 @@ fn list_files(prefix: &str, children: &[PlanNode], out: &mut Vec<Value>) {
             _ if out.len() >= LISTED_FILES => return,
             PlanNode::File { name, size, .. } => out.push(json!({"path": format!("{prefix}{name}"), "size": size})),
             PlanNode::Dir { name, children } => list_files(&format!("{prefix}{name}/"), children, out),
-            PlanNode::Stored(_) => {}
+            PlanNode::Stored(_) | PlanNode::Images(_) => {}
         }
     }
 }
@@ -256,6 +260,7 @@ impl AppState {
             excluded: walk.excluded,
             mtime: walk.max_mtime,
             fingerprint,
+            images: Vec::new(),
         })
     }
 }
@@ -366,6 +371,14 @@ pub(crate) async fn store_file(
     Ok((obj, obj_id, changed))
 }
 
+async fn put_dir(store: &NamedDataMgr, dir: &DirObject) -> NfsResult<ObjId> {
+    let (id, body) = dir.gen_obj_id().map_err(ndn_err)?;
+    match store.put_object(&id, &body).await {
+        Ok(()) | Err(NdnError::AlreadyExists(_)) => Ok(id),
+        Err(e) => Err(ndn_err(e)),
+    }
+}
+
 fn store_dir<'a>(
     store: &'a NamedDataMgr,
     name: &'a str,
@@ -388,14 +401,10 @@ fn store_dir<'a>(
                     changed |= c;
                     dir.add_directory(name.clone(), sub_id, sub.total_size).map_err(ndn_err)?;
                 }
-                PlanNode::Stored(_) => return Err(internal("a stored object is shared whole")),
+                PlanNode::Stored(_) | PlanNode::Images(_) => return Err(internal("a stored object is shared whole")),
             }
         }
-        let (dir_id, dir_str) = dir.gen_obj_id().map_err(ndn_err)?;
-        match store.put_object(&dir_id, &dir_str).await {
-            Ok(()) | Err(NdnError::AlreadyExists(_)) => {}
-            Err(e) => return Err(ndn_err(e)),
-        }
+        let dir_id = put_dir(store, &dir).await?;
         Ok((dir, dir_id, changed))
     })
 }
@@ -423,6 +432,13 @@ pub async fn run_snapshot(store: &NamedDataMgr, plan: &SourcePlan, progress: &Pr
                 source_changed: changed,
             })
         }
+        PlanNode::Images(dir) => Ok(SnapshotResult {
+            obj_id: put_dir(store, dir).await?.to_string(),
+            obj_type: OBJ_TYPE_DIR,
+            total_size: plan.total_size,
+            item_count: plan.item_count,
+            source_changed: false,
+        }),
         PlanNode::Stored(id) => Ok(SnapshotResult {
             obj_id: id.to_string(),
             obj_type: if id.is_dir_object() { OBJ_TYPE_DIR } else { OBJ_TYPE_FILE },

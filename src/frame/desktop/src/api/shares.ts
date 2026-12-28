@@ -56,7 +56,7 @@ export interface ShareChanges {
   allow_download?: boolean
 }
 
-/** A DFS path, or an object: one version of a bucket key, or a File or Dir of this Zone. */
+/** A DFS path, or an object: one version of a bucket key, a File or Dir of this Zone, or several pictures. */
 export type ShareSource = string | ShareObjectSource
 
 /** `sourceApp`: the App whose content is shared, when one asked for the dialog. */

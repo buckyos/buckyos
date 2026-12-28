@@ -368,6 +368,9 @@ async fn plan_source(state: &SharedState, p: &Principal, source: &ShareSource, b
         };
     }
     let page_app = p.app.as_deref().filter(|_| !p.delegated);
+    if let ShareSource::Images(images) = source {
+        return source::plan_images(state, &p.owner, page_app, bearer, images).await;
+    }
     let root = source::object_root(state, &p.owner, page_app, bearer, source).await?;
     let name = match source {
         ShareSource::Bucket(b) => b.key.trim_end_matches('/').rsplit('/').next().unwrap_or(""),
@@ -445,7 +448,7 @@ fn audit_source(p: &Principal, share: &ShareRow) -> &'static str {
 
 fn kind_of(mime: Option<&str>, dir: bool) -> &'static str {
     if dir {
-        return "folder";
+        return if mime == Some(source::IMAGES_MIME) { "images" } else { "folder" };
     }
     match mime.and_then(|m| m.split('/').next()) {
         Some("image") => "image",
@@ -584,7 +587,7 @@ fn capabilities(state: &SharedState) -> Value {
         "access": ["holder", "password"],
         "expiry_presets": EXPIRY_PRESETS,
         "default_expiry": DEFAULT_EXPIRY,
-        "limits": {"sync_threshold": cfg.sync_threshold, "max_total_size": cfg.max_total_size, "max_items": cfg.max_items},
+        "limits": {"sync_threshold": cfg.sync_threshold, "max_total_size": cfg.max_total_size, "max_items": cfg.max_items, "max_images": source::MAX_IMAGES},
         "targets": [
             {"app": "messagehub", "accepts": "any", "max_item_size": MESSAGEHUB_MAX_ITEM, "fallback": "link"},
             {"app": "homestation", "accepts": ["image", "video", "audio"], "max_item_size": HOMESTATION_MAX_ITEM, "fallback": "link"}
@@ -598,14 +601,16 @@ fn capabilities(state: &SharedState) -> Value {
 /// How an app target takes this content: as an object attachment, or as a
 /// non-expiring holder link (D14) when it cannot.
 fn target_fit(target: &str, plan: &SourcePlan) -> NfsResult<Value> {
-    let kind = kind_of(plan.mime.as_deref(), plan.kind == "dir");
+    let kind = kind_of(plan.mime.as_deref(), plan.kind != "file");
+    // Every target takes pictures one by one: the largest has to fit.
+    let largest = plan.images.iter().filter_map(|i| i["size"].as_u64()).max().unwrap_or(plan.total_size);
     let (mode, why) = match target {
         "homestation" => {
             if plan.kind == "dir" {
                 ("link", Some("folder"))
-            } else if !matches!(kind, "image" | "video" | "audio") {
+            } else if !matches!(kind, "image" | "images" | "video" | "audio") {
                 ("link", Some("not_media"))
-            } else if plan.total_size > HOMESTATION_MAX_ITEM {
+            } else if largest > HOMESTATION_MAX_ITEM {
                 ("link", Some("too_large"))
             } else {
                 ("attachment", None)
@@ -614,7 +619,7 @@ fn target_fit(target: &str, plan: &SourcePlan) -> NfsResult<Value> {
         "messagehub" => {
             if plan.kind == "dir" {
                 ("link", Some("folder"))
-            } else if plan.total_size > MESSAGEHUB_MAX_ITEM {
+            } else if largest > MESSAGEHUB_MAX_ITEM {
                 ("link", Some("too_large"))
             } else {
                 ("attachment", None)
@@ -1114,7 +1119,8 @@ async fn execute(state: &SharedState, mut op: OperationRow, plan: Option<SourceP
         "item_count": snap.item_count,
         "source_changed": snap.source_changed,
         "link_share_id": link_share_id,
-        "kind": kind_of(plan.mime.as_deref(), plan.kind == "dir"),
+        "kind": kind_of(plan.mime.as_deref(), plan.kind != "file"),
+        "images": plan.images,
     }));
     state.db.share_operation_update(&op)?;
     Ok(op)
@@ -1287,6 +1293,9 @@ fn handoff_view(state: &SharedState, op: &OperationRow) -> NfsResult<Option<Valu
             None => None,
         };
         v["obj_id"] = json!(share.obj_id);
+        if result["images"].as_array().is_some_and(|images| !images.is_empty()) {
+            v["images"] = result["images"].clone();
+        }
         v["title"] = json!(share.title);
         v["caption"] = json!(input.caption);
         v["link_share_id"] = json!(link_share_id);

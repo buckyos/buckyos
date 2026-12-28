@@ -128,6 +128,51 @@ test('an App shares to HomeStation: its window stays in front of the App and the
   await expect(home.getByTestId('hs-card').filter({ hasText: 'And the morning after' }).first()).toBeVisible()
 })
 
+test('an App shares several pictures in one go: they arrive in their order, with one text, as one share', async ({ page }) => {
+  const { win, app, dialog } = await openInWindow(page)
+  const source = { kind: 'images', objectIds: ['cyfile:000003', 'cyfile:000001', 'cyfile:000002'] }
+  await share(app, { source, caption: 'Three days in Kyoto', preferred: 'homestation' })
+  await expect(dialog.getByTestId('share-dialog-name')).toHaveText('3 images')
+  await expect(dialog.getByTestId('share-dialog-from')).toHaveText('From Notebook Fixture')
+  await expect(dialog.getByTestId('share-dialog-contents').getByRole('listitem')).toContainText(['1-picture-03.png', '2-picture-01.png', '3-picture-02.png'])
+  await dialog.getByTestId('share-dialog-target-continue').click()
+  await expect(win.getByTestId('share-dialog')).toHaveCount(0)
+  await expect.poll(() => lastResult(app)).toEqual({ action: 'handed_off', shareId: expect.stringMatching(/^sh_/) })
+  const home = page.getByTestId('window-homestation')
+  await expect(home.getByTestId('hs-publish-text')).toHaveValue('Three days in Kyoto')
+  const attached = home.getByTestId('hs-publish-attachments').getByRole('listitem')
+  await expect(attached).toHaveCount(3)
+  const alts = () => attached.evaluateAll(items => items.map(item => item.textContent + [...item.querySelectorAll('[aria-label],[alt]')].map(e => `${e.getAttribute('aria-label') ?? ''} ${e.getAttribute('alt') ?? ''}`).join()).map(text => /picture-\d\d/.exec(text)?.[0]))
+  expect(await alts()).toEqual(['picture-03', 'picture-01', 'picture-02'])
+  await home.getByTestId('hs-publish-submit').click()
+  await expect(home.getByTestId('hs-publish-failed')).toHaveCount(0)
+  await expect(home.getByTestId('hs-card').filter({ hasText: 'Three days in Kyoto' }).first()).toBeVisible()
+
+  await page.getByTestId('window-drag-notes-fixture').click({ position: { x: 300, y: 10 } })
+  await share(app, { source, title: 'Kyoto', caption: 'For you', preferred: 'messagehub' })
+  await expect(dialog.getByTestId('share-dialog-summary')).toContainText('3 images')
+  await dialog.getByTestId('share-dialog-target-continue').click()
+  await expect(page.getByText('Choose who to send Kyoto to')).toBeVisible()
+  const picker = page.getByTestId('forward-dialog')
+  await picker.getByTestId('forward-targets').getByRole('button').first().click()
+  await expect(picker).toBeHidden()
+  await expect(page.getByTestId('window-messagehub')).toContainText('For you')
+
+  await openFromAllApps(page, 'my-content')
+  const mine = page.getByTestId('window-my-content')
+  await expect(mine.getByTestId('mc-row').filter({ hasText: 'Kyoto' })).toHaveCount(1)
+  await expect(mine.getByTestId('mc-row').filter({ hasText: '3 images' })).toHaveCount(1)
+})
+
+test('pictures that cannot go together share nothing, and the user learns which one', async ({ page }) => {
+  const { app, dialog } = await openInWindow(page)
+  await share(app, { source: { kind: 'images', objectIds: ['cyfile:000001', 'cydir:000002'] }, preferred: 'homestation' })
+  await expect(dialog.getByTestId('share-dialog-error')).toHaveText('Image 2: This is not an image. Only images can be shared together.')
+  await expect(dialog.getByTestId('share-dialog-create')).toHaveCount(0)
+  await dialog.getByTestId('share-dialog-close').click()
+  await expect.poll(() => lastResult(app)).toEqual({ action: 'cancelled' })
+})
+
 test('a closed share dialog gives the keyboard back to the App', async ({ page }) => {
   const { app, dialog } = await openInWindow(page)
   await share(app, { source: PAGE })
@@ -158,6 +203,9 @@ test('refused and cancelled requests share nothing', async ({ page }) => {
     { source: { ...PAGE, version: undefined } },
     { source: PAGE, caption: 'x'.repeat(5001) },
     { source: PAGE, target: 'bob' },
+    { source: { kind: 'images', objectIds: [] } },
+    { source: { kind: 'images', objectIds: Array.from({ length: 10 }, (_, i) => `cyfile:0${i}`) } },
+    { source: { kind: 'images', objectIds: ['cyfile:01', 'cyfs:///home/a.png'] } },
   ]) {
     await share(app, params)
     await expect.poll(() => lastResult(app)).toEqual({ error: 'invalid_params' })

@@ -6,7 +6,7 @@
  * Signs in as the owner and opens an App that is installed for them (default: the text editor). Only the documents of
  * its window are replaced, by a page that uses the SDK of this checkout: the origin, the App session, the upload and
  * every service are the Zone's. Each run uploads pictures nobody has seen; a picture that was posted before is
- * registered in HomeStation already. The post is withdrawn at the end.
+ * registered in HomeStation already. The posts are withdrawn at the end; the message to the peer (default `alice`) stays.
  */
 
 import { expect, test, type BrowserContext, type Frame, type Page } from '@playwright/test'
@@ -19,6 +19,8 @@ const origin = `https://${zone}`
 const user = process.env.BUCKYOS_TEST_ADMIN_USER || 'devtest'
 const password = process.env.BUCKYOS_TEST_ADMIN_PASSWORD || 'bucky2025'
 const appId = process.env.BUCKYOS_TEST_APP_ID || 'text-editor.buckyos.bns.did'
+const peer = process.env.BUCKYOS_TEST_SHARE_PEER || 'alice'
+const peerPassword = process.env.BUCKYOS_TEST_USER_PASSWORD || 'buckyos2026'
 const run = Date.now().toString(36)
 
 const fixture = `<!doctype html><title>Share DV</title><h1>Share DV</h1>
@@ -40,18 +42,25 @@ const fixture = `<!doctype html><title>Share DV</title><h1>Share DV</h1>
   window.ready = !!account
 </script>`
 
-function png(): Buffer {
+function png(size = 256): Buffer {
   const chunk = (type: string, data: Buffer) => {
     const body = Buffer.concat([Buffer.from(type), data])
     const out = Buffer.alloc(12 + data.length)
     out.writeUInt32BE(data.length, 0); body.copy(out, 4); out.writeUInt32BE(crc32(body), 8 + data.length)
     return out
   }
-  const size = 256
   const [red, green, blue] = randomBytes(3)
   const rows = Buffer.concat(Array.from({ length: size }, (_, y) => Buffer.from([0, ...Array.from({ length: size }, (_, x) => [(red + x) & 255, (green + y) & 255, (blue + x + y) & 255]).flat()])))
   const header = Buffer.alloc(13); header.writeUInt32BE(size, 0); header.writeUInt32BE(size, 4); header.set([8, 2, 0, 0, 0], 8)
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', header), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))])
+}
+
+async function signIn(page: Page, userId: string, secret: string) {
+  await page.goto(`${origin}/`)
+  await page.getByLabel('Username', { exact: true }).fill(userId)
+  await page.getByLabel('Password', { exact: true }).fill(secret)
+  await page.getByRole('button', { name: 'Sign In', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'BuckyOS', exact: true }).first()).toBeVisible({ timeout: 30_000 })
 }
 
 test.describe.serial('an installed App shares its own pictures', () => {
@@ -66,7 +75,7 @@ test.describe.serial('an installed App shares its own pictures', () => {
     context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 1000 }, serviceWorkers: 'block' })
     page = await context.newPage()
     page.on('response', async (response) => {
-      if (response.request().method() !== 'POST' || !response.url().endsWith('/kapi/homestation')) return
+      if (response.request().method() !== 'POST' || !/\/kapi\/homestation\/?$/.test(response.url())) return
       const body = response.request().postDataJSON() as Record<string, unknown> | null
       if (!body?.method) return
       homestation = { url: response.url(), body, headers: { authorization: await response.request().headerValue('authorization') ?? '' } }
@@ -85,11 +94,7 @@ test.describe.serial('an installed App shares its own pictures', () => {
       if (route.request().resourceType() !== 'document' || /^\/(sso|kapi)/.test(url.pathname)) return route.continue()
       return route.fulfill({ contentType: 'text/html', body: fixture })
     })
-    await page.goto(`${origin}/`)
-    await page.getByLabel('Username', { exact: true }).fill(user)
-    await page.getByLabel('Password', { exact: true }).fill(password)
-    await page.getByRole('button', { name: 'Sign In', exact: true }).click()
-    await expect(page.getByRole('button', { name: 'BuckyOS', exact: true }).first()).toBeVisible({ timeout: 30_000 })
+    await signIn(page, user, password)
     await page.locator(`[data-testid^="desktop-app-${appId}"]`).first().click()
     const frame = () => page.frames().find(f => f.parentFrame() && new URL(f.url() || 'about:blank').host.endsWith(`.${zone}`))
     await expect.poll(async () => frame()?.evaluate(() => (window as any).ready === true && !!(window as any).client?.init).catch(() => false), { timeout: 40_000 }).toBe(true)
@@ -105,8 +110,12 @@ test.describe.serial('an installed App shares its own pictures', () => {
   })
 
   const source = () => page.locator(`[data-testid^="window-${appId}"]`).first()
-  const share = (params: unknown) => app.evaluate(p => { void (window as any).share(p) }, params)
-  const uploadOne = (name: string) => app.evaluate(([n, b]) => (window as any).upload(n, b), [name, png().toString('base64')])
+  /** The user is in the App's window when they share. */
+  const share = async (params: unknown) => {
+    await page.locator(`[data-testid^="window-drag-${appId}"]`).first().click({ position: { x: 80, y: 8 } })
+    await app.evaluate(p => { void (window as any).share(p) }, params)
+  }
+  const uploadOne = (name: string, bytes = png()): Promise<string> => app.evaluate(([n, b]) => (window as any).upload(n, b), [name, bytes.toString('base64')])
 
   /** Takes the share to HomeStation and posts it: the clicks land there only when its window is in front. */
   async function post(caption: string) {
@@ -119,9 +128,12 @@ test.describe.serial('an installed App shares its own pictures', () => {
     await expect(home.getByTestId('hs-publish-text')).toHaveValue(caption)
     const attached = home.getByTestId('hs-publish-attachments').getByRole('listitem')
     return { home, attached, publish: async () => {
+      const before = entries.size
       await home.getByTestId('hs-publish-submit').click()
       const card = home.getByTestId('hs-card').filter({ hasText: caption }).first()
       await expect(card).toBeVisible({ timeout: 30_000 })
+      // One post per share; the end of the run withdraws what is noted here.
+      await expect.poll(() => entries.size).toBe(before + 1)
       return card
     } }
   }
@@ -133,5 +145,65 @@ test.describe.serial('an installed App shares its own pictures', () => {
     await expect(attached).toHaveCount(1)
     const card = await publish()
     await expect.poll(() => card.locator('img').evaluateAll(images => images.some(image => (image as HTMLImageElement).naturalWidth === 256))).toBe(true)
+  })
+
+  test('several pictures: one post, in their order, readable by a visitor', async ({ browser }) => {
+    const pictures = [320, 200, 260].map(size => png(size))
+    const objectIds: string[] = []
+    // Two of them have the same name.
+    for (const [i, name] of ['walk.png', 'tea.png', 'walk.png'].entries()) objectIds.push(await uploadOne(name, pictures[i]))
+    const caption = `Share DV several ${run}`
+    await share({ source: { kind: 'images', objectIds }, caption, preferred: 'homestation' })
+    await expect(source().getByTestId('share-dialog-contents').getByRole('listitem')).toContainText(['1-walk.png', '2-tea.png', '3-walk.png'])
+    const { attached, publish } = await post(caption)
+    await expect(attached).toContainText(['walk.png', 'tea.png', 'walk.png'])
+    const card = await publish()
+    const loaded = () => card.locator('img').evaluateAll(images => images.map(image => (image as HTMLImageElement).naturalWidth).filter(width => [320, 200, 260].includes(width)))
+    await expect.poll(loaded).toEqual([320, 200, 260])
+    const anyone = await browser.newContext({ ignoreHTTPSErrors: true })
+    for (const [i, objectId] of objectIds.entries()) {
+      const content = await anyone.request.get(`${origin}/home/${user}/objects/${objectId}/content`)
+      expect((await content.body()).equals(pictures[i])).toBe(true)
+    }
+    await anyone.close()
+  })
+
+  test('one of several is not the App\'s: nothing is shared, and the dialog says which', async () => {
+    const mine = await uploadOne('mine.png')
+    await share({ source: { kind: 'images', objectIds: [mine, `cyfile:${randomBytes(32).toString('hex')}`] }, preferred: 'homestation' })
+    const dialog = source().getByTestId('share-dialog')
+    await expect(dialog.getByTestId('share-dialog-error')).toContainText(/^(Image 2: |第 2 张图片：)/)
+    await dialog.getByTestId('share-dialog-close').click()
+    await expect.poll(() => app.evaluate(() => (window as any).results.at(-1))).toEqual({ action: 'cancelled' })
+  })
+
+  test('several pictures to MessageHub: one message, and the peer can open each', async ({ browser }) => {
+    const pictures = [png(), png()]
+    const objectIds: string[] = []
+    for (const bytes of pictures) objectIds.push(await uploadOne('chat.png', bytes))
+    await share({ source: { kind: 'images', objectIds }, caption: `Share DV chat ${run}`, preferred: 'messagehub' })
+    await source().getByTestId('share-dialog-target-continue').click()
+    const picker = page.getByTestId('forward-dialog')
+    await expect(picker).toBeVisible({ timeout: 30_000 })
+    await picker.getByTestId('forward-targets').getByRole('button', { name: peer }).first().click()
+    await expect(picker).toBeHidden({ timeout: 30_000 })
+
+    const context = await browser.newContext({ ignoreHTTPSErrors: true })
+    await signIn(await context.newPage(), peer, peerPassword)
+    const token = (await context.cookies()).find(cookie => cookie.name === 'buckyos_session_token')!.value
+    const headers = { Authorization: `Bearer ${token}` }
+    type Last = { record: { msg_id: string }; msg?: { content?: { refs?: Array<{ target: { obj_id?: string } }> } } }
+    let carrier: Last | undefined
+    await expect.poll(async () => {
+      const listed = await context.request.post(`${origin}/kapi/msg-center`, { headers, data: { method: 'msg.list_sessions', params: { owner: `did:web:${peer}.${zone}`, limit: 50, with_object: true, order_by: 'activity' }, sys: [1, token] } })
+      const items = (await listed.json() as { result?: { items?: Array<{ last_record?: Last }> } }).result?.items ?? []
+      carrier = items.map(item => item.last_record).find(last => last?.msg?.content?.refs?.some(ref => ref.target.obj_id === objectIds[0]))
+      return carrier?.msg?.content?.refs?.map(ref => ref.target.obj_id)
+    }, { timeout: 20_000 }).toEqual(objectIds)
+    for (const [i, objectId] of objectIds.entries()) {
+      const content = await context.request.get(`${origin}/kapi/msg-center/objects/${objectId}/content?context_path=${encodeURIComponent(carrier!.record.msg_id)}`, { headers })
+      expect((await content.body()).equals(pictures[i])).toBe(true)
+    }
+    await context.close()
   })
 })
