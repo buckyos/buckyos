@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+pub mod capacity;
 pub mod error;
 pub mod health;
 pub mod logs;
@@ -79,6 +80,13 @@ impl KLogIdempotency {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum KLogRequest {
+    Maintain {
+        accepted_at_ms: u64,
+    },
+    AdvanceRetention {
+        through: u64,
+        expected_target: u64,
+    },
     AppendLog {
         item: KLogEntry,
         accepted_at_ms: u64,
@@ -96,6 +104,11 @@ pub enum KLogRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum KLogResponse {
+    Maintenance(crate::state_store::KLogMaintenanceState),
+    RetentionConflict {
+        current_target: u64,
+        last_log_id: u64,
+    },
     Ok,
     Empty, // For empty and membership payloads
     AppendOk {

@@ -294,6 +294,8 @@ impl Default for KLogJoinRetryConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KLogRuntimeConfig {
+    pub disk: klog::capacity::KLogDiskPolicy,
+    pub maintenance_interval_ms: u64,
     pub security: KLogSecurityConfig,
     /// Raft node id in current cluster, must be greater than 0.
     pub node_id: KNodeId,
@@ -403,6 +405,8 @@ pub struct KLogNetworkConfigPatch {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KLogStorageConfigPatch {
+    pub disk: Option<klog::capacity::KLogDiskPolicy>,
+    pub maintenance_interval_ms: Option<u64>,
     /// Optional override for root data directory.
     pub data_dir: Option<PathBuf>,
 
@@ -622,6 +626,13 @@ impl KLogRuntimeConfig {
                 rpc_advertise_port: parse_env_u16(ENV_RPC_ADVERTISE_PORT)?,
             }),
             storage: Some(KLogStorageConfigPatch {
+                disk: Some(klog::capacity::KLogDiskPolicy {
+                    min_free_bytes: parse_env_u64("KLOG_DISK_MIN_FREE_BYTES")?
+                        .unwrap_or(128 * 1024 * 1024),
+                    resume_free_bytes: parse_env_u64("KLOG_DISK_RESUME_FREE_BYTES")?
+                        .unwrap_or(256 * 1024 * 1024),
+                }),
+                maintenance_interval_ms: parse_env_u64("KLOG_MAINTENANCE_INTERVAL_MS")?,
                 data_dir: parse_env_pathbuf(ENV_DATA_DIR)?,
                 state_store_sync_write: parse_env_bool(ENV_STATE_STORE_SYNC_WRITE)?,
             }),
@@ -731,6 +742,12 @@ impl KLogRuntimeConfig {
 
         let network = network.unwrap_or_default();
         let storage = storage.unwrap_or_default();
+        let disk = storage.disk.clone().unwrap_or_default();
+        disk.validate()?;
+        let maintenance_interval_ms = storage.maintenance_interval_ms.unwrap_or(1000);
+        if !(10..=60000).contains(&maintenance_interval_ms) {
+            return Err("storage.maintenance_interval_ms must be in 10..=60000".into());
+        }
         let cluster = cluster.unwrap_or_default();
         let join = join.unwrap_or_default();
         let raft = raft.unwrap_or_default();
@@ -868,6 +885,8 @@ impl KLogRuntimeConfig {
             advertise_admin_port,
             rpc_advertise_port: network.rpc_advertise_port.unwrap_or(DEFAULT_RPC_PORT),
             data_dir: storage.data_dir.unwrap_or(default_data_dir),
+            disk,
+            maintenance_interval_ms,
             cluster_name,
             cluster_id,
             auto_bootstrap,
@@ -1708,6 +1727,8 @@ id = "cluster_admin_conflict_id"
                 rpc_advertise_port: Some(23101),
             }),
             storage: Some(KLogStorageConfigPatch {
+                disk: None,
+                maintenance_interval_ms: None,
                 data_dir: None,
                 state_store_sync_write: Some(false),
             }),
@@ -1818,5 +1839,39 @@ concurrency = 0
         assert!(err.contains("rpc.append concurrency=0"));
 
         let _ = std::fs::remove_file(&file);
+    }
+    #[test]
+    fn storage_capacity_config_validation() {
+        let file = unique_test_file("capacity_config");
+        for (interval, min, resume, valid) in [
+            (10, 100, 200, true),
+            (9, 100, 200, false),
+            (60001, 100, 200, false),
+            (1000, 0, 100, false),
+            (1000, 100, 100, false),
+        ] {
+            let content = format!(
+                r#"
+node_id = 1
+[cluster]
+name = "capacity-test"
+id = "capacity-test"
+bootstrap_node_id = 1
+[storage]
+maintenance_interval_ms = {interval}
+[storage.disk]
+min_free_bytes = {min}
+resume_free_bytes = {resume}
+[security]
+local_did = "did:dev:test"
+private_key_file = "test.pem"
+principals = []
+"#
+            );
+            std::fs::write(&file, content).unwrap();
+            let result = KLogRuntimeConfig::from_file(&file);
+            assert_eq!(result.is_ok(), valid, "{result:?}");
+        }
+        std::fs::remove_file(file).unwrap();
     }
 }

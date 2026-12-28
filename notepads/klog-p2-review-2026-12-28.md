@@ -46,6 +46,8 @@ system-config 的多 OOD 复制规划直接使用 etcd，klog 不再承担其冷
 
 ## 3. 长期运行优先：容量治理
 
+后续进展：已实现确定性 GC、显式安全水位 retention、索引清理和低磁盘背压，见 [容量治理设计](../design/klog/capacity.md)。下列发现保留为 P1 基线，具体消费者接入与大容量长跑仍待完成。
+
 ### 已确认的代码事实
 
 - `src/kernel/klog/src/state_store/rocksdb.rs::lookup_recent_request_id` 判断过期但不删除 `m:req:`；只有覆盖同一个 key 或整体安装状态时才会替换/清理。持续使用不同 request_id 会积累历史记录，快照也会携带它们。

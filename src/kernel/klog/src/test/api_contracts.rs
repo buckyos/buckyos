@@ -9,7 +9,10 @@ async fn manager(store: Box<dyn KLogStateStore>) -> anyhow::Result<KLogStateStor
     Ok(KLogStateStoreManager::new(Arc::new(store)).await?)
 }
 
-async fn apply(m: &KLogStateStoreManager, request: KLogRequest) -> anyhow::Result<KLogResponse> {
+pub(super) async fn apply(
+    m: &KLogStateStoreManager,
+    request: KLogRequest,
+) -> anyhow::Result<KLogResponse> {
     let index = m
         .load_state_machine_meta()
         .await?
@@ -43,7 +46,7 @@ fn delete(key: &str, expected_revision: Option<u64>) -> KLogRequest {
     }
 }
 
-fn request() -> KLogAppendRequest {
+pub(super) fn request() -> KLogAppendRequest {
     KLogAppendRequest {
         message: "content".into(),
         timestamp: None,
@@ -55,7 +58,7 @@ fn request() -> KLogAppendRequest {
     }
 }
 
-fn append(req: &KLogAppendRequest, scope: &str, id: u64, time: u64) -> KLogRequest {
+pub(super) fn append(req: &KLogAppendRequest, scope: &str, id: u64, time: u64) -> KLogRequest {
     KLogRequest::AppendLog {
         idempotency: req.idempotency(scope),
         accepted_at_ms: time,

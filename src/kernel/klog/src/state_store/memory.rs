@@ -1,9 +1,10 @@
 use super::store::*;
 use crate::{KLogEntry, KLogError, KLogMetaEntry, KResult};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use tokio::sync::Mutex;
 
 pub struct MemoryStateStore {
+    expiry: Mutex<BTreeSet<(u64, String)>>,
     data: Mutex<KLogStateSnapshotData>,
 }
 
@@ -16,6 +17,7 @@ impl Default for MemoryStateStore {
 impl MemoryStateStore {
     pub fn new() -> Self {
         Self {
+            expiry: Mutex::new(BTreeSet::new()),
             data: Mutex::new(KLogStateSnapshotData {
                 schema_version: KLOG_STATE_SCHEMA_VERSION,
                 entries: Vec::new(),
@@ -30,6 +32,17 @@ impl MemoryStateStore {
 
 #[async_trait::async_trait]
 impl KLogStateStore for MemoryStateStore {
+    async fn expired_requests(&self, clock_ms: u64, limit: usize) -> KResult<Vec<String>> {
+        Ok(self
+            .expiry
+            .lock()
+            .await
+            .iter()
+            .take_while(|(seen, _)| clock_ms.saturating_sub(*seen) > REQUEST_DEDUP_WINDOW_MS)
+            .take(limit)
+            .map(|(_, key)| key.clone())
+            .collect())
+    }
     async fn commit_apply(&self, update: KLogStateUpdate) -> KResult<()> {
         let mut state = self.data.lock().await;
         if let Some(item) = update.append {
@@ -44,9 +57,21 @@ impl KLogStateStore for MemoryStateStore {
         if let Some(key) = update.delete_meta {
             state.meta_entries.retain(|entry| entry.key != key);
         }
+        let mut expiry = self.expiry.lock().await;
         if let Some((key, record)) = update.request_dedup {
+            if let Some(old) = state.request_dedup.get(&key) {
+                expiry.remove(&(old.seen_at_ms, key.clone()));
+            }
+            expiry.insert((record.seen_at_ms, key.clone()));
             state.request_dedup.insert(key, record);
         }
+        for key in update.delete_requests {
+            if let Some(record) = state.request_dedup.remove(&key) {
+                expiry.remove(&(record.seen_at_ms, key));
+            }
+        }
+        let ids: BTreeSet<_> = update.delete_logs.iter().map(|item| item.id).collect();
+        state.entries.retain(|item| !ids.contains(&item.id));
         state.state_machine_meta = Some(update.state_machine_meta);
         Ok(())
     }
@@ -176,7 +201,13 @@ impl KLogStateStore for MemoryStateStore {
             ));
         }
         validate_snapshot_meta(data.state_machine_meta.as_ref(), expected.as_ref())?;
-        *self.data.lock().await = data;
+        let mut state = self.data.lock().await;
+        *self.expiry.lock().await = data
+            .request_dedup
+            .iter()
+            .map(|(key, record)| (record.seen_at_ms, key.clone()))
+            .collect();
+        *state = data;
         Ok(())
     }
     async fn load_next_log_id(&self) -> KResult<Option<u64>> {

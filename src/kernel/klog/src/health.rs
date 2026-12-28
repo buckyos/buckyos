@@ -13,6 +13,8 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(800);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KLogHealthReport {
+    pub disk: crate::capacity::KLogDiskReport,
+    pub write_ready: bool,
     pub node_id: KNodeId,
     pub live: bool,
     pub draining: bool,
@@ -35,6 +37,7 @@ pub struct KLogHealthReport {
 }
 
 pub struct KLogHealth {
+    disk: Arc<crate::capacity::KLogDiskGuard>,
     raft: KRaftRef,
     auth: Arc<KLogAuth>,
     client: reqwest::Client,
@@ -43,7 +46,20 @@ pub struct KLogHealth {
 
 impl KLogHealth {
     pub fn new(raft: KRaftRef, auth: Arc<KLogAuth>) -> Arc<Self> {
+        Self::new_with_disk(raft, auth, crate::capacity::KLogDiskGuard::disabled())
+    }
+
+    pub fn disk(&self) -> Arc<crate::capacity::KLogDiskGuard> {
+        self.disk.clone()
+    }
+
+    pub fn new_with_disk(
+        raft: KRaftRef,
+        auth: Arc<KLogAuth>,
+        disk: Arc<crate::capacity::KLogDiskGuard>,
+    ) -> Arc<Self> {
         Arc::new(Self {
+            disk,
             raft,
             auth,
             client: reqwest::Client::builder()
@@ -94,7 +110,10 @@ impl KLogHealth {
         let draining = self.draining.load(Ordering::Acquire);
         let reason =
             Self::unavailable(&metrics, draining).or_else(|| cache.as_ref().err().cloned());
+        let disk = self.disk.report();
         KLogHealthReport {
+            write_ready: reason.is_none() && !disk.blocked,
+            disk,
             node_id: metrics.id,
             live: metrics.running_state.is_ok() && metrics.state != ServerState::Shutdown,
             draining,
@@ -154,6 +173,8 @@ impl KLogHealth {
             after.reason = Some("cluster_changed_during_probe".into());
         } else if let Err(reason) = result {
             after.reason = Some(reason);
+        } else if !after.write_ready {
+            after.reason = after.disk.reason.clone();
         } else {
             after.ready = Some(true);
         }

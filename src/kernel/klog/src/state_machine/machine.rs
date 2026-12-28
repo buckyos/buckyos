@@ -93,6 +93,7 @@ impl RaftStateMachine<KTypeConfig> for KLogStateMachine {
                     data: data.klog_data,
                 },
                 Some(KLogStateMachineMeta {
+                    maintenance: Default::default(),
                     last_applied_log_id: meta.last_log_id,
                     last_membership: meta.last_membership.clone(),
                     dedup_clock_ms: 0,

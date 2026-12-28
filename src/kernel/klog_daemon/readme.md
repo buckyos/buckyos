@@ -1,6 +1,6 @@
 # klog_daemon Gateway Deployment Notes
 
-当前模块尚未随系统安装。feature/klog 使用内部协议与持久格式 3，拒绝旧实验数据；同一集群节点需使用同一版本。meta delete 增加可选 CAS 参数，meta query 增加 cursor 并返回集合版本与 next_cursor；append 按认证 DID 隔离幂等键并拒绝内容冲突，详见 [API 契约](../../../design/klog/api-contracts.md)。原子写入、去重与快照恢复约束见 [klog](../klog/readme.md) 和 [持久状态设计](../../../design/klog/durable-state.md)。
+当前模块尚未随系统安装。feature/klog 使用内部协议与持久格式 4，拒绝旧实验数据；同一集群节点需使用同一版本。meta delete 增加可选 CAS 参数，meta query 增加 cursor 并返回集合版本与 next_cursor；append 按认证 DID 隔离幂等键并拒绝内容冲突，详见 [API 契约](../../../design/klog/api-contracts.md)。原子写入、去重与快照恢复约束见 [klog](../klog/readme.md) 和 [持久状态设计](../../../design/klog/durable-state.md)。
 
 身份目录和配置要求见 [控制面设计](../../../design/klog/control-plane.md)。peer 客户端当前使用 HTTP，跨机器需安全隧道或本地代理保护整个链路；仅把远端 gateway 配成 HTTPS 并不能保护当前 peer 请求。
 
@@ -225,3 +225,22 @@ roles = ["read", "write"]
 ## 运行健康与认证容量
 
 admin 提供签名保护的 `/klog/admin/health` 和 `/klog/admin/ready`，仅 node/admin 可访问。readiness 包含限时多数派确认；失去多数派时保留进程等待恢复，Raft Fatal 则触发 daemon 非零退出。Raft、转发、管理和业务认证缓存额度独立，容量耗尽返回 429 `OVERLOADED`。配置、状态字段和验证边界见 [运行健康设计](../../../design/klog/runtime-health.md)。
+
+## 去重 GC、retention 与磁盘准入
+
+容量策略与带签名的管理接口见 [klog](../klog/readme.md#容量治理) 和 [容量治理设计](../../../design/klog/capacity.md)。支持配置：
+
+```toml
+[storage]
+maintenance_interval_ms = 1000
+
+[storage.disk]
+min_free_bytes = 134217728
+resume_free_bytes = 268435456
+```
+
+maintenance_interval_ms 范围 10..=60000，每批最多清理 128 个过期去重项和 128 条获准删除的日志。按实际写入速率调节周期；清理速率不足时仍会积压。磁盘每秒单独采样，样本超过五秒或采样失败则暂停增长型写入；恢复需达到 resume_free_bytes，要求 `0 < min_free_bytes < resume_free_bytes`。
+
+使用环境变量配置时对应 `KLOG_MAINTENANCE_INTERVAL_MS`、`KLOG_DISK_MIN_FREE_BYTES`、`KLOG_DISK_RESUME_FREE_BYTES`。文件模式从 storage 读取，不叠加环境覆盖；更改配置需重启。默认启用磁盘检测和去重 GC，但 retention_target 保持 0，直到管理员显式确认安全消费水位。
+
+维护任务纳入 daemon 退出监督，正常排空时取消；任务意外结束会停止进程并报告原因。失去多数派时维护延后，恢复后继续，水位和统计随快照与重启保留。磁盘不足本身不触发退出。

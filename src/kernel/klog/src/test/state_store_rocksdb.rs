@@ -210,6 +210,7 @@ async fn test_rocksdb_state_store_state_machine_meta_persistence_after_reopen() 
     let log_id = LogId::new(CommittedLeaderId::new(9, 2), 88);
     let membership = openraft::StoredMembership::new(Some(log_id), sample_membership(1));
     let meta = KLogStateMachineMeta {
+        maintenance: Default::default(),
         dedup_clock_ms: 0,
         meta_revision: 0,
         last_applied_log_id: Some(log_id),

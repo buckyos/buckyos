@@ -226,6 +226,7 @@ async fn storage_fatal_stops_all_listeners_and_cancels_join() {
         Some(join),
         fixture.raft.clone(),
         fixture.health.clone(),
+        std::future::pending(),
     ));
     assert_eq!(
         fixture
@@ -293,6 +294,7 @@ async fn draining_refuses_business_reads_and_readiness() {
         None,
         fixture.raft.clone(),
         fixture.health.clone(),
+        std::future::pending(),
     ));
     assert_eq!(
         fixture
@@ -382,4 +384,27 @@ async fn unexpected_listener_exit_and_stalled_drain_are_errors() {
         );
         assert!(fixture.health.report().draining);
     }
+}
+
+#[tokio::test]
+async fn maintenance_task_failure_stops_the_daemon() {
+    let fixture = Fixture::new().await;
+    let (network, rpc, _) = fixture.servers();
+    let result = tokio::time::timeout(
+        Duration::from_secs(8),
+        run_server_lifecycle(
+            network,
+            Some(rpc),
+            None,
+            fixture.raft.clone(),
+            fixture.health.clone(),
+            async { Err("injected maintenance failure".into()) },
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap_err();
+    assert!(result.contains("injected maintenance failure"), "{result}");
+    assert!(fixture.health.report().draining);
+    assert!(!fixture.health.report().live);
 }

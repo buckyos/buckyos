@@ -26,10 +26,10 @@ const CF_LOGS: &str = "logs";
 const CF_META: &str = "meta";
 const CF_INDEX_LEVEL: &str = "idx_level";
 const CF_INDEX_SOURCE: &str = "idx_source";
-const CHECKPOINT_SNAPSHOT_MAGIC: &str = "klog-rdb-checkpoint-v3";
-const CHECKPOINT_SNAPSHOT_PREFIX: &[u8] = b"KLOG_RDB_CP3";
-const BACKUP_ENGINE_SNAPSHOT_MAGIC: &str = "klog-rdb-backup-v3";
-const BACKUP_ENGINE_SNAPSHOT_PREFIX: &[u8] = b"KLOG_RDB_BK3";
+const CHECKPOINT_SNAPSHOT_MAGIC: &str = "klog-rdb-checkpoint-v4";
+const CHECKPOINT_SNAPSHOT_PREFIX: &[u8] = b"KLOG_RDB_CP4";
+const BACKUP_ENGINE_SNAPSHOT_MAGIC: &str = "klog-rdb-backup-v4";
+const BACKUP_ENGINE_SNAPSHOT_PREFIX: &[u8] = b"KLOG_RDB_BK4";
 static TEMP_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
 
 type RequestDedupMeta = KLogRequestDedup;
@@ -81,6 +81,12 @@ fn summarize_entry_ids(entries: &[KLogEntry]) -> String {
     };
 
     format!("{}..={} ({} entries)", first.id, last.id, entries.len())
+}
+
+const KEY_EXPIRY_PREFIX: &[u8] = b"m:exp:";
+
+fn expiry_key(seen_at_ms: u64, key: &str) -> Vec<u8> {
+    [KEY_EXPIRY_PREFIX, &seen_at_ms.to_be_bytes(), key.as_bytes()].concat()
 }
 
 fn request_dedup_meta_key(request_id: &str) -> Vec<u8> {
@@ -520,6 +526,30 @@ impl RocksDbStateStore {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_index_counts(&self) -> KResult<(usize, usize, usize)> {
+        let count = |name, prefix: &[u8]| -> KResult<usize> {
+            let cf = self.db.cf_handle(name).unwrap();
+            let mut count = 0;
+            for item in self
+                .db
+                .iterator_cf(&cf, IteratorMode::From(prefix, Direction::Forward))
+            {
+                let (key, _) = item.map_err(|e| klog_err_with_context("Count index", e))?;
+                if !key.starts_with(prefix) {
+                    break;
+                }
+                count += 1;
+            }
+            Ok(count)
+        };
+        Ok((
+            count(CF_INDEX_LEVEL, b"")?,
+            count(CF_INDEX_SOURCE, b"")?,
+            count(CF_META, KEY_EXPIRY_PREFIX)?,
+        ))
+    }
+
+    #[cfg(test)]
     pub(crate) fn fail_next_state_write(&self) {
         self.fail_next_state_write.store(true, Ordering::SeqCst);
     }
@@ -570,6 +600,67 @@ impl RocksDbStateStore {
         batch.put_cf(&level, level_index_key(entry.level, entry.id), []);
         if let Some(value) = normalize_source(entry.source.as_deref()) {
             batch.put_cf(&source, source_index_key(value, entry.id), []);
+        }
+        Ok(())
+    }
+
+    fn stage_dedup(
+        &self,
+        batch: &mut WriteBatch,
+        key: &str,
+        record: &KLogRequestDedup,
+    ) -> KResult<()> {
+        let cf = self
+            .db
+            .cf_handle(CF_META)
+            .ok_or_else(|| klog_err("Missing meta cf"))?;
+        self.stage_delete_dedup(batch, key)?;
+        let bytes = bincode::serde::encode_to_vec(record, bincode::config::legacy())
+            .map_err(|e| klog_err_with_context("Encode dedup", e))?;
+        batch.put_cf(&cf, request_dedup_meta_key(key), bytes);
+        batch.put_cf(&cf, expiry_key(record.seen_at_ms, key), []);
+        Ok(())
+    }
+
+    fn stage_delete_dedup(&self, batch: &mut WriteBatch, key: &str) -> KResult<()> {
+        let cf = self
+            .db
+            .cf_handle(CF_META)
+            .ok_or_else(|| klog_err("Missing meta cf"))?;
+        if let Some(raw) = self
+            .db
+            .get_cf(&cf, request_dedup_meta_key(key))
+            .map_err(|e| klog_err_with_context("Read dedup before removal", e))?
+        {
+            let (record, _): (KLogRequestDedup, usize) =
+                bincode::serde::decode_from_slice(&raw, bincode::config::legacy())
+                    .map_err(|e| klog_err_with_context("Decode dedup before removal", e))?;
+            batch.delete_cf(&cf, expiry_key(record.seen_at_ms, key));
+        }
+        batch.delete_cf(&cf, request_dedup_meta_key(key));
+        Ok(())
+    }
+
+    fn stage_delete_entry(&self, batch: &mut WriteBatch, entry: &KLogEntry) -> KResult<()> {
+        for (name, key) in [
+            (CF_LOGS, entry_key(entry.id).to_vec()),
+            (
+                CF_INDEX_LEVEL,
+                level_index_key(entry.level, entry.id).to_vec(),
+            ),
+        ] {
+            let cf = self
+                .db
+                .cf_handle(name)
+                .ok_or_else(|| klog_err("Missing log index cf"))?;
+            batch.delete_cf(&cf, key);
+        }
+        if let Some(source) = normalize_source(entry.source.as_deref()) {
+            let cf = self
+                .db
+                .cf_handle(CF_INDEX_SOURCE)
+                .ok_or_else(|| klog_err("Missing source cf"))?;
+            batch.delete_cf(&cf, source_index_key(source, entry.id));
         }
         Ok(())
     }
@@ -818,6 +909,21 @@ impl RocksDbStateStore {
     }
 
     fn clear_request_dedup_in_batch(&self, batch: &mut WriteBatch) -> KResult<()> {
+        let cf = self
+            .db
+            .cf_handle(CF_META)
+            .ok_or_else(|| klog_err("Missing meta cf"))?;
+        for item in self.db.iterator_cf(
+            &cf,
+            IteratorMode::From(KEY_EXPIRY_PREFIX, Direction::Forward),
+        ) {
+            let (key, _) = item.map_err(|e| klog_err_with_context("Clear expiry index", e))?;
+            if !key.starts_with(KEY_EXPIRY_PREFIX) {
+                break;
+            }
+            batch.delete_cf(&cf, key);
+        }
+
         let meta_cf = self.db.cf_handle(CF_META).ok_or_else(|| {
             let msg = format!("Missing column family '{}'", CF_META);
             error!("{}", msg);
@@ -985,6 +1091,7 @@ impl RocksDbStateStore {
             let bytes = bincode::serde::encode_to_vec(&record, bincode::config::legacy())
                 .map_err(|e| klog_err_with_context("Encode snapshot dedup record", e))?;
             batch.put_cf(&meta_cf, request_dedup_meta_key(&key), bytes);
+            batch.put_cf(&meta_cf, expiry_key(record.seen_at_ms, &key), []);
         }
         match state_machine_meta {
             Some(meta) => {
@@ -1113,6 +1220,12 @@ impl RocksDbStateStore {
                 break;
             }
             batch.put_cf(&meta_cf, k.as_ref(), v.as_ref());
+            let (record, _): (KLogRequestDedup, usize) =
+                bincode::serde::decode_from_slice(&v, bincode::config::legacy())
+                    .map_err(|e| klog_err_with_context("Decode restored dedup", e))?;
+            let key = std::str::from_utf8(&k[KEY_REQUEST_DEDUP_PREFIX.len()..])
+                .map_err(|e| klog_err_with_context("Decode restored dedup key", e))?;
+            batch.put_cf(&meta_cf, expiry_key(record.seen_at_ms, key), []);
             copied_dedup += 1;
         }
         let meta_iter = source_db.iterator_cf(
@@ -1777,6 +1890,41 @@ impl RocksDbSnapshotStrategy for BackupEngineSnapshotStrategy {
 
 #[async_trait::async_trait]
 impl KLogStateStore for RocksDbStateStore {
+    async fn expired_requests(&self, clock_ms: u64, limit: usize) -> KResult<Vec<String>> {
+        let cf = self
+            .db
+            .cf_handle(CF_META)
+            .ok_or_else(|| klog_err("Missing meta cf"))?;
+        let mut keys = Vec::new();
+        for item in self
+            .db
+            .iterator_cf(
+                &cf,
+                IteratorMode::From(KEY_EXPIRY_PREFIX, Direction::Forward),
+            )
+            .take(limit)
+        {
+            let (key, _) = item.map_err(|e| klog_err_with_context("Read expiry index", e))?;
+            if !key.starts_with(KEY_EXPIRY_PREFIX) {
+                break;
+            }
+            let payload = &key[KEY_EXPIRY_PREFIX.len()..];
+            if payload.len() < 8 {
+                return Err(klog_err("Invalid expiry index key"));
+            }
+            let seen = decode_u64_be(&payload[..8])?;
+            if clock_ms.saturating_sub(seen) <= super::REQUEST_DEDUP_WINDOW_MS {
+                break;
+            }
+            keys.push(
+                std::str::from_utf8(&payload[8..])
+                    .map_err(|e| klog_err_with_context("Decode expiry scope", e))?
+                    .to_owned(),
+            );
+        }
+        Ok(keys)
+    }
+
     async fn commit_apply(&self, update: KLogStateUpdate) -> KResult<()> {
         let cf = self
             .db
@@ -1800,9 +1948,13 @@ impl KLogStateStore for RocksDbStateStore {
             batch.delete_cf(&cf, data_meta_key(&key));
         }
         if let Some((key, record)) = update.request_dedup {
-            let bytes = bincode::serde::encode_to_vec(&record, bincode::config::legacy())
-                .map_err(|e| klog_err_with_context("Encode applied dedup", e))?;
-            batch.put_cf(&cf, request_dedup_meta_key(&key), bytes);
+            self.stage_dedup(&mut batch, &key, &record)?;
+        }
+        for key in update.delete_requests {
+            self.stage_delete_dedup(&mut batch, &key)?;
+        }
+        for entry in update.delete_logs {
+            self.stage_delete_entry(&mut batch, &entry)?;
         }
         let bytes =
             bincode::serde::encode_to_vec(&update.state_machine_meta, bincode::config::legacy())

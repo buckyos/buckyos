@@ -346,6 +346,9 @@ struct GatedStore {
 
 #[async_trait::async_trait]
 impl KLogStateStore for GatedStore {
+    async fn expired_requests(&self, clock_ms: u64, limit: usize) -> KResult<Vec<String>> {
+        self.inner.expired_requests(clock_ms, limit).await
+    }
     async fn commit_apply(&self, u: KLogStateUpdate) -> KResult<()> {
         self.inner.commit_apply(u).await
     }
@@ -539,7 +542,7 @@ async fn mismatched_snapshot_metadata_is_rejected_without_state_changes() -> any
 
 #[test]
 fn rocksdb_rejects_missing_and_unknown_schema_without_clearing_data() -> anyhow::Result<()> {
-    for version in [None, Some(1_u64), Some(2_u64), Some(4_u64)] {
+    for version in [None, Some(1_u64), Some(2_u64), Some(3_u64), Some(5_u64)] {
         let root = unique_test_path("schema_rejection");
         drop(rocks(&root, RocksDbSnapshotMode::Enumerate)?);
         {

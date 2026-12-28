@@ -622,6 +622,7 @@ mod tests {
                 let response = KLogJsonRpcResponse::success(
                     request.id,
                     KLogQueryResponse {
+                        retained_through: 0,
                         items: vec![KLogEntry {
                             id: 7,
                             timestamp: 123,

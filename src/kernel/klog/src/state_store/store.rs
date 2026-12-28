@@ -9,7 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::Mutex;
 
-pub const KLOG_STATE_SCHEMA_VERSION: u64 = 3;
+pub const KLOG_STATE_SCHEMA_VERSION: u64 = 4;
+pub const MAINTENANCE_BATCH_SIZE: usize = 128;
 pub(crate) const REQUEST_DEDUP_WINDOW_MS: u64 = 5 * 60 * 1000;
 
 pub struct KLogStateSnapshot {
@@ -68,7 +69,17 @@ impl Default for KLogQuery {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KLogMaintenanceState {
+    pub last_log_id: u64,
+    pub retention_target: u64,
+    pub retained_through: u64,
+    pub dedup_removed: u64,
+    pub logs_removed: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KLogStateMachineMeta {
+    pub maintenance: KLogMaintenanceState,
     pub last_applied_log_id: Option<KLogId>,
     pub last_membership: StoredMembership<KNodeId, KNode>,
     pub dedup_clock_ms: u64,
@@ -77,6 +88,8 @@ pub struct KLogStateMachineMeta {
 
 #[derive(Debug, Default)]
 pub struct KLogStateUpdate {
+    pub delete_requests: Vec<String>,
+    pub delete_logs: Vec<KLogEntry>,
     pub state_machine_meta: KLogStateMachineMeta,
     pub append: Option<KLogEntry>,
     pub put_meta: Option<KLogMetaEntry>,
@@ -86,6 +99,7 @@ pub struct KLogStateUpdate {
 
 #[async_trait::async_trait]
 pub trait KLogStateStore: Send + Sync {
+    async fn expired_requests(&self, clock_ms: u64, limit: usize) -> KResult<Vec<String>>;
     async fn commit_apply(&self, update: KLogStateUpdate) -> KResult<()>;
     async fn append(&self, entries: Vec<KLogEntry>) -> KResult<()>;
     async fn query(&self, query: KLogQuery) -> KResult<Vec<KLogEntry>>;
@@ -149,13 +163,61 @@ impl KLogStateStoreManager {
         meta.last_applied_log_id = Some(entry.log_id);
         let mut update = KLogStateUpdate::default();
         let response = match entry.payload {
+            EntryPayload::Normal(KLogRequest::AdvanceRetention {
+                through,
+                expected_target,
+            }) => {
+                let state = &mut meta.maintenance;
+                if expected_target != state.retention_target
+                    || through < state.retention_target
+                    || through > state.last_log_id
+                {
+                    KLogResponse::RetentionConflict {
+                        current_target: state.retention_target,
+                        last_log_id: state.last_log_id,
+                    }
+                } else {
+                    state.retention_target = through;
+                    KLogResponse::Maintenance(state.clone())
+                }
+            }
+            EntryPayload::Normal(KLogRequest::Maintain { accepted_at_ms }) => {
+                meta.dedup_clock_ms = meta.dedup_clock_ms.max(accepted_at_ms);
+                update.delete_requests = self
+                    .state_store
+                    .expired_requests(meta.dedup_clock_ms, MAINTENANCE_BATCH_SIZE)
+                    .await?;
+                let state = &mut meta.maintenance;
+                if state.retained_through < state.retention_target {
+                    update.delete_logs = self
+                        .state_store
+                        .query(KLogQuery {
+                            end_id: Some(state.retention_target),
+                            limit: MAINTENANCE_BATCH_SIZE,
+                            ..Default::default()
+                        })
+                        .await?;
+                    state.retained_through = if update.delete_logs.len() == MAINTENANCE_BATCH_SIZE {
+                        update.delete_logs.last().unwrap().id
+                    } else {
+                        state.retention_target
+                    };
+                }
+                state.dedup_removed = state
+                    .dedup_removed
+                    .saturating_add(update.delete_requests.len() as u64);
+                state.logs_removed = state
+                    .logs_removed
+                    .saturating_add(update.delete_logs.len() as u64);
+                KLogResponse::Maintenance(state.clone())
+            }
             EntryPayload::Blank => KLogResponse::Empty,
             EntryPayload::Membership(membership) => {
                 meta.last_membership = StoredMembership::new(Some(entry.log_id), membership);
                 KLogResponse::Empty
             }
             EntryPayload::Normal(KLogRequest::AppendLog {
-                item,
+                mut item,
                 accepted_at_ms,
                 idempotency,
             }) => {
@@ -189,6 +251,12 @@ impl KLogStateStoreManager {
                         }
                     }
                 } else {
+                    let next = meta
+                        .maintenance
+                        .last_log_id
+                        .checked_add(1)
+                        .ok_or_else(|| KLogError::InvalidFormat("Log ID exhausted".into()))?;
+                    item.id = item.id.max(next);
                     update.request_dedup = dedup_key.map(|key| {
                         (
                             key,
@@ -200,6 +268,7 @@ impl KLogStateStoreManager {
                         )
                     });
                     let id = item.id;
+                    meta.maintenance.last_log_id = meta.maintenance.last_log_id.max(id);
                     update.append = Some(item);
                     KLogResponse::AppendOk { id }
                 }
@@ -311,6 +380,44 @@ impl KLogStateStoreManager {
         Ok((meta, snapshot))
     }
 
+    pub async fn maintenance_needed(&self, now_ms: u64) -> KResult<bool> {
+        let _guard = self.mutation.lock().await;
+        let meta = self
+            .state_store
+            .load_state_machine_meta()
+            .await?
+            .unwrap_or_default();
+        Ok(
+            meta.maintenance.retained_through < meta.maintenance.retention_target
+                || !self
+                    .state_store
+                    .expired_requests(now_ms.max(meta.dedup_clock_ms), 1)
+                    .await?
+                    .is_empty(),
+        )
+    }
+
+    pub async fn query_retained_entries(&self, query: KLogQuery) -> KResult<KLogQueryPage> {
+        let _guard = self.mutation.lock().await;
+        let retained_through = self
+            .state_store
+            .load_state_machine_meta()
+            .await?
+            .unwrap_or_default()
+            .maintenance
+            .retained_through;
+        if retained_through > 0
+            && (query.start_id.is_some_and(|id| id <= retained_through)
+                || query.end_id.is_some_and(|id| id <= retained_through))
+        {
+            return Ok(KLogQueryPage::Trimmed { retained_through });
+        }
+        Ok(KLogQueryPage::Page {
+            items: self.state_store.query(query).await?,
+            retained_through,
+        })
+    }
+
     pub async fn query_entries(&self, query: KLogQuery) -> KResult<Vec<KLogEntry>> {
         self.state_store.query(query).await
     }
@@ -416,4 +523,14 @@ pub(crate) fn validate_snapshot_meta(
         }
     }
     Ok(())
+}
+
+pub enum KLogQueryPage {
+    Page {
+        items: Vec<KLogEntry>,
+        retained_through: u64,
+    },
+    Trimmed {
+        retained_through: u64,
+    },
 }

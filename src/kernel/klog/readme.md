@@ -12,9 +12,9 @@ klog 是 BuckyOS 尚未接入系统的 Raft 日志与 meta 复制库，服务入
 
 ## 格式边界
 
-内部 Raft 网络、持久 envelope、state store 和快照均使用格式 3。klog 未随正式系统发布，本分支不转换旧实验格式。无版本的非空库、旧版或未知版本会报错，服务不会清空旧目录；测试请使用新目录，所有节点使用同一格式版本。
+内部 Raft 网络、持久 envelope、state store 和快照均使用格式 4。klog 未随正式系统发布，本分支不转换旧实验格式。无版本的非空库、旧版或未知版本会报错，服务不会清空旧目录；测试请使用新目录，所有节点使用同一格式版本。
 
-格式与原子性设计见 [持久状态设计](../../../design/klog/durable-state.md)。本分支已增加持久身份、唯一 bootstrap 配置、成员变更前置条件与四类入口的签名认证，见 [控制面设计](../../../design/klog/control-plane.md)。首次正式接入前还需完成 Node Updater reader、系统凭据和信任配置供应、传输保护、去重及日志容量治理。
+格式与原子性设计见 [持久状态设计](../../../design/klog/durable-state.md)。本分支已增加持久身份、唯一 bootstrap 配置、成员变更前置条件与四类入口的签名认证，见 [控制面设计](../../../design/klog/control-plane.md)。首次正式接入前还需完成 Node Updater reader、系统凭据和信任配置供应、传输保护，以及具体消费者的安全水位汇总和容量验收。
 
 ## 验证
 
@@ -57,3 +57,15 @@ let first_attempt = client.append_log(prepared.clone()).await;
 meta 列表通过 `next_cursor` 续页，每页返回集合 `revision`。保持 prefix 和 strong_read 不变，将游标原样传回 `cursor`；任何 meta 修改使后续页面返回 `CURSOR_STALE`，此时丢弃已收集页面、重新遍历。日志 append 不使游标失效。没有跨请求 MVCC，也没有永久 exactly-once 承诺。
 
 REST 错误分别为 412（CAS）、409（幂等/游标），且 `retryable=false`。JSON-RPC 保持 HTTP 200 的错误响应，通过 `error.data.error_code` 和 `retryable` 区分。完整边界见 [API 契约](../../../design/klog/api-contracts.md)。
+
+## 容量治理
+
+Leader 按配置周期提交有界 Maintain 命令，回收超过五分钟窗口的去重项；所有副本按复制逻辑时钟执行，每批最多 128 项，不按各自本机时间删除。安全日志清理默认关闭，不启用 TTL。
+
+管理员先向 Leader 的 `GET /klog/admin/retention` 查询状态，再向同一路径 POST `{"through": 100, "expected_target": 0}`，其中 through 必须是所有需要重放/恢复的消费者已安全越过的日志 ID。接口要求 admin 并遵循 loopback 限制，需按已有 KLogSigner 签名。通过前置条件后持久化目标，后台每批最多删除 128 条日志和对应 level/source 索引；GET 中 retained_through 追上 retention_target 才表示逻辑清理完成。通过调用方汇总消费水位，不自动猜测尚未接入的消费者进度。
+
+日志查询返回 retained_through；显式范围已被删除时返回 410 LOG_TRIMMED，而非空结果。日志被删后，未过期幂等记录继续保留原 ID。日志 ID 在状态机提交顺序上保持单调，清空后不回退。
+
+真实 daemon 采样 data_dir 所在文件系统，可用空间不足或采样失效时，append/meta put 返回 507 INSUFFICIENT_STORAGE（retryable=true）。读取、meta delete、Raft 和 retention 管理保持可用；health 增加 disk/write_ready，磁盘背压使 ready 返回 503，进程保持运行。配置、恢复水位与边界见 [容量治理设计](../../../design/klog/capacity.md)。
+
+逻辑删除不保证立刻释放磁盘：RocksDB compaction、快照和 Raft log 也占空间。低磁盘准入不是磁盘预留，不停止副本复制，仍需为复制、compaction 和快照留足余量。

@@ -1,13 +1,13 @@
 # klog 运行健康与控制面隔离
 
-本实现位于未发布的 `feature/klog`，不改变持久格式，也不接入 system-config 冷启动。健康接口位于 admin listener，使用现有签名认证；仅 `node`、`admin` 主体可访问，并继续服从 `admin.local_only`。
+本实现位于未发布的 `feature/klog`，健康接口自身不改变持久格式，也不接入 system-config 冷启动；容量治理的持久格式边界见 capacity.md。健康接口位于 admin listener，使用现有签名认证；仅 `node`、`admin` 主体可访问，并继续服从 `admin.local_only`。
 
 ## 健康接口
 
 | 请求 | 含义 | HTTP 状态 |
 | --- | --- | --- |
 | `GET /klog/admin/health` | 引擎存活及本地状态快照，不发起多数派探测，`ready=null` | 引擎存活且未排空为 200；Fatal、Shutdown、排空为 503 |
-| `GET /klog/admin/ready` | 本地已加入且应用成员配置，再检查 Leader 与多数派是否可达，`ready=true/false` | 就绪为 200，其余为 503 |
+| `GET /klog/admin/ready` | 本地已加入且应用成员配置，再检查 Leader 与多数派是否可达及磁盘写入准入，`ready=true/false` | 就绪为 200，其余为 503 |
 
 `live` 表示 Raft 引擎仍运行；`draining` 表示 daemon 已进入退出流程；`local_ready` 要求引擎可用、未排空、本地 membership 包含自身、成员配置已应用。全新节点可以 `live=true` 且 `local_ready=false`。业务与节点转发入口在本地不可用时返回 503，Raft 复制和管理入口继续可用，以完成加入、追赶与诊断。
 
@@ -15,13 +15,13 @@ readiness 的多数派探测限时 800 ms。Leader 调用 OpenRaft `ensure_linea
 
 readiness 是某个时刻的服务能力检查，不能保证紧随其后的请求一定成功；调用方仍须处理切主、超时和重试。它也不保证 Follower 的所有业务数据已追平。普通查询保持最终一致；强一致查询沿用 Leader 屏障。失去多数派时，health 仍可返回 200，readiness 返回 503；不因此重启进程，等待网络或副本恢复。
 
-响应还包含 `reason`、`raft_error`、Raft 角色、term、Leader、最后日志与应用位置、snapshot/purged 位置、membership log ID、成员集合、Leader 复制进度、最近多数派确认间隔，以及四类认证缓存的容量、占用、缓存准入的累计接纳/拒绝数。计数只在本进程有效，health 本身会占用 admin 凭据额度。尚未接入系统监控采集器、磁盘容量告警和快照耗时指标。
+响应还包含 `reason`、`raft_error`、Raft 角色、term、Leader、最后日志与应用位置、snapshot/purged 位置、membership log ID、成员集合、Leader 复制进度、最近多数派确认间隔，以及四类认证缓存的容量、占用、缓存准入的累计接纳/拒绝数。计数只在本进程有效，health 本身会占用 admin 凭据额度。响应还包含 disk（可用字节、阈值、采样年龄、背压原因）和 write_ready。低磁盘/探测失效时 live 与 local_ready 可保持 true，但 write_ready=false、readiness 返回 503；append/meta put 返回 507，读取、Raft 和管理继续可用。磁盘状态变化记录 warning；尚未接入系统监控采集器、外部容量告警和快照耗时指标。
 
 ## Fatal 与退出
 
-daemon 同时监视 HTTP 任务、Raft metrics 和退出信号。Raft `running_state=Err`、意外 Shutdown、metrics 通道关闭或任一 HTTP 任务意外结束均为失败，最终退出码非零。正常 SIGTERM/ctrl-c 在成功排空后退出码为零。
+daemon 同时监视 HTTP 与维护任务、Raft metrics 和退出信号。Raft `running_state=Err`、意外 Shutdown、metrics 通道关闭或任一 HTTP/维护任务意外结束均为失败，最终退出码非零。正常 SIGTERM/ctrl-c 在成功排空后退出码为零。
 
-触发退出后先标记 draining、取消 auto-join，再通知全部 listener 停止接收并排空请求。等待 auto-join 取消和 HTTP 排空共用 3 秒限时，超时取消剩余 server 任务并报告失败；之后显式关闭 Raft，另限时 3 秒。健康与业务入口也直接读取 Raft 状态，不依赖 supervisor 恰好先获得调度。上述超时约束异步等待，不能中断阻塞 Tokio 工作线程的同步存储 IO；阻塞 IO 隔离仍是后续 P2 工作。
+触发退出后先标记 draining、取消 auto-join，取消维护任务，再通知全部 listener 停止接收并排空请求。等待 auto-join 取消和 HTTP 排空共用 3 秒限时，超时取消剩余 server 任务并报告失败；之后显式关闭 Raft，另限时 3 秒。健康与业务入口也直接读取 Raft 状态，不依赖 supervisor 恰好先获得调度。上述超时约束异步等待，不能中断阻塞 Tokio 工作线程的同步存储 IO；阻塞 IO 隔离仍是后续 P2 工作。
 
 ## 重放缓存与配额
 

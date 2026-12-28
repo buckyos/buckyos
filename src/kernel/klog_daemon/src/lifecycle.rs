@@ -15,9 +15,15 @@ pub async fn run_server_lifecycle(
     auto_join_task: Option<JoinHandle<()>>,
     raft: KRaftRef,
     health: Arc<KLogHealth>,
+    maintenance: impl std::future::Future<Output = Result<(), String>> + Send + 'static,
 ) -> Result<(), String> {
     let mut servers = JoinSet::new();
     let mut shutdowns = Vec::new();
+    let (tx, rx) = oneshot::channel();
+    shutdowns.push(tx);
+    servers.spawn(async move {
+        tokio::select! { result = maintenance => result, _ = rx => Ok(()) }
+    });
     let (tx, rx) = oneshot::channel();
     shutdowns.push(tx);
     servers.spawn(async move {
@@ -61,7 +67,7 @@ async fn supervise(
     tokio::select! {
         biased;
         reason = wait_for_raft_exit(&raft) => errors.push(reason),
-        result = servers.join_next() => errors.push(format!("HTTP server exited unexpectedly: {result:?}")),
+        result = servers.join_next() => errors.push(format!("Service task exited unexpectedly: {result:?}")),
         _ = signal => info!("Shutdown signal received"),
     }
     health.start_draining();

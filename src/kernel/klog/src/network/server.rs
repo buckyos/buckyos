@@ -74,6 +74,7 @@ struct RemoveLearnerQuery {
 
 #[derive(Clone)]
 struct KNetworkServerState {
+    state_store_manager: Option<KLogStateStoreManagerRef>,
     health: Arc<crate::health::KLogHealth>,
     membership_changes: Arc<Mutex<()>>,
     raft: KRaftRef,
@@ -207,12 +208,14 @@ impl KNetworkServer {
             )
         };
         let state = KNetworkServerState {
+            state_store_manager: self.state_store_manager.clone(),
             health: health.clone(),
             auth: Some(auth.clone()),
             membership_changes: Arc::new(Mutex::new(())),
             raft: self.raft.clone(),
             write_service: self.state_store_manager.clone().map(|state_store_manager| {
                 KLogWriteService::new("KNetworkServer", self.raft.clone(), state_store_manager)
+                    .with_disk(health.disk())
                     .with_signer(auth.signer())
             }),
             query_service: self.state_store_manager.clone().map(|state_store_manager| {
@@ -292,6 +295,10 @@ impl KNetworkServer {
             .route(
                 &admin_cluster_state_path,
                 get(Self::handle_cluster_state_request),
+            )
+            .route(
+                "/klog/admin/retention",
+                get(Self::handle_retention_status).post(Self::handle_retention_advance),
             )
             .route_layer(auth_layer(KLogAccess::Admin, ADMIN_RPC_BODY_LIMIT_BYTES))
             .route_layer(admin_rpc_middleware);
@@ -754,6 +761,96 @@ impl KNetworkServer {
         match query_service.query_meta(&headers, query).await {
             Ok(resp) => (StatusCode::OK, Json(resp)).into_response(),
             Err(err) => Self::service_error_response(err),
+        }
+    }
+
+    fn retention_raft_error(state: &KNetworkServerState, message: String) -> Response {
+        let metrics = state.raft.metrics().borrow().clone();
+        let hint = metrics.current_leader.and_then(|id| {
+            metrics
+                .membership_config
+                .membership()
+                .get_node(&id)
+                .cloned()
+        });
+        Self::service_error_response(
+            KLogServiceError::new(
+                503,
+                KLogErrorCode::LeaderUnavailable,
+                message,
+                generate_trace_id(),
+            )
+            .with_leader_hint(hint),
+        )
+    }
+
+    async fn handle_retention_status(
+        State(state): State<KNetworkServerState>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    ) -> Response {
+        if let Some(response) =
+            Self::reject_non_loopback_admin_access(state.admin_local_only, peer, "retention")
+        {
+            return response;
+        }
+        if let Err(error) = state.raft.ensure_linearizable().await {
+            return Self::retention_raft_error(&state, error.to_string());
+        }
+        let Some(manager) = &state.state_store_manager else {
+            return Self::error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Missing state store".into(),
+            );
+        };
+        match manager.load_state_machine_meta().await {
+            Ok(meta) => {
+                (StatusCode::OK, Json(meta.unwrap_or_default().maintenance)).into_response()
+            }
+            Err(error) => {
+                Self::error_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+            }
+        }
+    }
+
+    async fn handle_retention_advance(
+        State(state): State<KNetworkServerState>,
+        ConnectInfo(peer): ConnectInfo<SocketAddr>,
+        Json(request): Json<crate::network::KLogRetentionRequest>,
+    ) -> Response {
+        if let Some(response) =
+            Self::reject_non_loopback_admin_access(state.admin_local_only, peer, "retention")
+        {
+            return response;
+        }
+        match state
+            .raft
+            .client_write(crate::KLogRequest::AdvanceRetention {
+                through: request.through,
+                expected_target: request.expected_target,
+            })
+            .await
+        {
+            Ok(response) => match response.data {
+                crate::KLogResponse::Maintenance(status) => {
+                    (StatusCode::OK, Json(status)).into_response()
+                }
+                crate::KLogResponse::RetentionConflict {
+                    current_target,
+                    last_log_id,
+                } => Self::service_error_response(KLogServiceError::new(
+                    412,
+                    KLogErrorCode::VersionConflict,
+                    format!(
+                        "Invalid retention target or precondition: current_target={current_target}, last_log_id={last_log_id}"
+                    ),
+                    generate_trace_id(),
+                )),
+                other => Self::error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Unexpected retention response: {other:?}"),
+                ),
+            },
+            Err(error) => Self::retention_raft_error(&state, error.to_string()),
         }
     }
 

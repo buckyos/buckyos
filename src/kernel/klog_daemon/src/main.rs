@@ -4,6 +4,7 @@ mod constants;
 mod identity;
 mod lifecycle;
 mod logging;
+mod maintenance;
 
 use cluster::{initialize_cluster_if_needed, spawn_auto_join_task};
 use config::KLogRuntimeConfig;
@@ -199,7 +200,15 @@ async fn run(cfg: KLogRuntimeConfig) -> Result<(), String> {
         spawn_auto_join_task(&cfg, auth.signer())
     };
 
-    let health = klog::health::KLogHealth::new(raft.clone(), auth.clone());
+    let disk = klog::capacity::KLogDiskGuard::new(cfg.data_dir.clone(), cfg.disk.clone())?;
+    disk.refresh().await;
+    let health = klog::health::KLogHealth::new_with_disk(raft.clone(), auth.clone(), disk.clone());
+    let maintenance = maintenance::run(
+        raft.clone(),
+        state_store_manager.clone(),
+        disk,
+        cfg.maintenance_interval_ms,
+    );
     let network_server = KNetworkServer::new(cfg.listen_addr.clone(), raft.clone())
         .with_inter_node_addr(cfg.inter_node_listen_addr.clone())
         .with_admin_addr(cfg.admin_listen_addr.clone())
@@ -234,5 +243,13 @@ async fn run(cfg: KLogRuntimeConfig) -> Result<(), String> {
         None
     };
 
-    run_server_lifecycle(network_server, rpc_server, join_task, raft, health).await
+    run_server_lifecycle(
+        network_server,
+        rpc_server,
+        join_task,
+        raft,
+        health,
+        maintenance,
+    )
+    .await
 }

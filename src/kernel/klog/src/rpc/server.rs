@@ -172,6 +172,7 @@ impl KRpcServer {
                 self.raft.clone(),
                 self.state_store_manager.clone(),
             )
+            .with_disk(health.disk())
             .with_signer(auth.signer()),
             query_service: KLogQueryService::new(
                 "KRpcServer",

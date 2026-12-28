@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 const NETWORK_MAGIC: &[u8; 8] = b"KLOGRPC1";
-const NETWORK_VERSION: u16 = 3;
+const NETWORK_VERSION: u16 = 4;
 const NETWORK_CODEC_BINCODE_LEGACY: u8 = 1;
 const NETWORK_HEADER_LEN: usize = 8 + 2 + 1 + 1 + 1 + 4;
 pub const KLOG_FORWARD_HOPS_HEADER: &str = "x-klog-forward-hops";
@@ -176,6 +176,7 @@ pub struct KLogQueryRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct KLogQueryResponse {
+    pub retained_through: u64,
     pub items: Vec<KLogEntry>,
 }
 
@@ -507,6 +508,13 @@ impl RaftResponse {
 
         Ok(this)
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KLogRetentionRequest {
+    pub through: u64,
+    pub expected_target: u64,
 }
 
 #[cfg(test)]

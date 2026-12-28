@@ -14,7 +14,7 @@ put/delete 的 `expected_revision`：缺省为无条件操作；0 表示仅在 k
 
 规范化内容包括 message、客户端显式提供的 timestamp/node_id、level（缺省 Info）、source（去除首尾空白，空值等于未提供）、attrs（空值等于空 map，按键排序）。显式时间/节点字段与未提供不同；服务端补的日志 ID、时间和节点值不进入内容摘要。转发保留这些原始可选字段，因此缺省参数的重试不会因切换接入节点而冲突。使用已有 sha2 计算固定序列化内容的 SHA-256；该摘要只用于内容一致性判断，不替代认证。
 
-去重窗口继续以已复制 `accepted_at_ms` 的单调逻辑时钟为准，边界为首次接受时间后 300000 ms（包含端点）。窗口内命中/冲突均不续期；超过窗口允许产生新日志。窗口不是永久 exactly-once 承诺，也不以用户 timestamp 推进。记录会进入快照，重启、切主和快照安装不能改变判定；确定性 GC 后续实现。
+去重窗口继续以已复制 `accepted_at_ms` 的单调逻辑时钟为准，边界为首次接受时间后 300000 ms（包含端点）。窗口内命中/冲突均不续期；超过窗口允许产生新日志。窗口不是永久 exactly-once 承诺，也不以用户 timestamp 推进。记录会进入快照，重启、切主和快照安装不能改变判定；确定性 GC 已通过复制的 Maintain 命令分批执行，见 [容量治理](capacity.md)。
 
 Rust 客户端提供 `prepare_append`：在第一次发送前生成并保留 request_id；调用方保存返回的请求，每次重试 clone 同一请求。每次 HTTP 请求重新签名。`append_log` 缺 ID 时仍可生成，但重新调用缺 ID 的请求是新操作。超时、断连、5xx 表示结果可能未知；同键同内容可在窗口内重试。409 幂等冲突和 412 CAS 冲突不自动重试；429 按退避提示重试。没有通用无限自动重试循环。
 
@@ -28,9 +28,9 @@ Rust 客户端提供 `prepare_append`：在第一次发送前生成并保留 req
 
 ## 持久格式与接入
 
-本批把未发布的 klog 内部网络、持久 envelope、state store、枚举/Checkpoint/BackupEngine 快照升级为 3。状态元信息增加 meta_revision；去重记录增加内容摘要，索引键是无歧义序列化的 `(DID, request_id)`。原子性仍由既有 WriteBatch 和 mutation 锁提供。旧实验格式拒绝读取，不自动清库或迁移；正式启用前仍须提供 Node Updater reader。
+本批契约最初使用格式 3；后续容量治理已将未发布的内部网络、持久 envelope、state store 和各类快照升为 4。状态元信息增加 meta_revision；去重记录增加内容摘要，索引键是无歧义序列化的 `(DID, request_id)`。原子性仍由既有 WriteBatch 和 mutation 锁提供。旧实验格式拒绝读取，不自动清库或迁移；正式启用前仍须提供 Node Updater reader。
 
-本批只修改 klog 的既有 HTTP/JSON-RPC 接口与内部转发协议，不把服务切换到另一个 RPC 框架，不新增依赖，不接入 system-config 冷启动。
+本批只修改 klog 的既有 HTTP/JSON-RPC 接口与内部转发协议，不把服务切换到另一个 RPC 框架，本批 API 契约不新增依赖，不接入 system-config 冷启动。后续容量治理已获批准复用 fs2。
 
 上述 HTTP 错误状态用于 REST 及节点转发。JSON-RPC 沿用 HTTP 200 的协议错误响应，`error.data` 中保留相同 error_code、retryable 和 trace_id；调用方不能只按 HTTP 状态判断成功。
 
@@ -41,3 +41,9 @@ Rust 客户端提供 `prepare_append`：在第一次发送前生成并保留 req
 - `src/kernel/klog/src/test/`、`src/kernel/klog_daemon/tests/`：删除重建 ABA、CAS 删除、并发重复/冲突、跨主体隔离、重启/快照/切主、分页边界与游标失效。
 
 正式文档中 klog 仍是未随系统安装的模块；未新增系统 SDK、前端或管理手册入口。
+
+## 日志保留范围
+
+日志查询响应增加 retained_through，表示实际已经清除的 ID 前缀。显式 start_id/end_id 落入该范围时返回 410 LOG_TRIMMED、retryable=false；客户端需从消费者的恢复点或保留范围之外重新查询，不能把它当成空页。无显式下界的查询返回现存日志与水位。数据与水位在同一 mutation 锁下读取。
+
+业务日志删除与幂等结果保留相互独立：窗口内重试仍返回首次 ID，该日志可能已经被管理员确认的安全水位清除。未过期幂等结果不能为了腾空间提前删除。

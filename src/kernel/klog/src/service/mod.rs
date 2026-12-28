@@ -27,6 +27,7 @@ pub type KServiceResult<T> = Result<T, KLogServiceError>;
 
 #[derive(Clone)]
 pub struct KLogWriteService {
+    disk: std::sync::Arc<crate::capacity::KLogDiskGuard>,
     service_name: &'static str,
     raft: KRaftRef,
     state_store_manager: KLogStateStoreManagerRef,
@@ -40,11 +41,30 @@ impl KLogWriteService {
         state_store_manager: KLogStateStoreManagerRef,
     ) -> Self {
         Self {
+            disk: crate::capacity::KLogDiskGuard::disabled(),
             service_name,
             raft,
             state_store_manager,
             data_client: KDataClient::new(),
         }
+    }
+
+    pub fn with_disk(mut self, disk: std::sync::Arc<crate::capacity::KLogDiskGuard>) -> Self {
+        self.disk = disk;
+        self
+    }
+
+    fn check_disk(&self, trace_id: &str) -> KServiceResult<()> {
+        let report = self.disk.report();
+        if report.blocked {
+            return Err(self.service_error(
+                StatusCode::INSUFFICIENT_STORAGE,
+                KLogErrorCode::InsufficientStorage,
+                report.reason.unwrap_or_else(|| "disk_unavailable".into()),
+                trace_id,
+            ));
+        }
+        Ok(())
     }
 
     pub fn with_signer(mut self, signer: crate::auth::KLogSigner) -> Self {
@@ -59,6 +79,7 @@ impl KLogWriteService {
         principal_did: &str,
     ) -> KServiceResult<KLogAppendResponse> {
         let trace_id = self.resolve_trace_id(headers);
+        self.check_disk(&trace_id)?;
         if req.message.trim().is_empty() {
             let msg = format!("{} data append rejected: empty message", self.service_name);
             error!("{}", msg);
@@ -373,6 +394,7 @@ impl KLogWriteService {
         req: KLogMetaPutRequest,
     ) -> KServiceResult<KLogMetaPutResponse> {
         let trace_id = self.resolve_trace_id(headers);
+        self.check_disk(&trace_id)?;
         let key = req.key.trim().to_string();
         if key.is_empty() {
             let msg = format!("{} meta put rejected: empty key", self.service_name);
@@ -1052,19 +1074,11 @@ impl KLogQueryService {
                                 &trace_id,
                             )
                             .await
-                            .map_err(|forward_err| {
-                                let msg = format!(
-                                    "{} data query forward failed: local_node_id={}, leader_id={}, err={}",
-                                    self.service_name, local_node_id, leader_node.id, forward_err
-                                );
-                                error!("{}", msg);
-                                self.service_error(
-                                    StatusCode::BAD_GATEWAY,
-                                    KLogErrorCode::LeaderUnavailable,
-                                    msg,
-                                    &trace_id,
-                                )
-                                .with_leader_hint(Some(leader_node.clone()))
+                            .map_err(|mut forward_err| {
+                                if forward_err.error.leader_hint.is_none() {
+                                    forward_err.error.leader_hint = Some(leader_node.clone());
+                                }
+                                forward_err
                             });
                     }
 
@@ -1169,7 +1183,7 @@ impl KLogQueryService {
 
         let entries = self
             .state_store_manager
-            .query_entries(KLogQuery {
+            .query_retained_entries(KLogQuery {
                 start_id: query.start_id,
                 end_id: query.end_id,
                 limit,
@@ -1191,12 +1205,22 @@ impl KLogQueryService {
                 )
             })?;
 
-        info!(
-            "{} data query response: items={}",
-            self.service_name,
-            entries.len()
-        );
-        Ok(KLogQueryResponse { items: entries })
+        match entries {
+            crate::state_store::KLogQueryPage::Page {
+                items,
+                retained_through,
+            } => Ok(KLogQueryResponse {
+                items,
+                retained_through,
+            }),
+            crate::state_store::KLogQueryPage::Trimmed { retained_through } => Err(self
+                .service_error(
+                    StatusCode::GONE,
+                    KLogErrorCode::LogTrimmed,
+                    format!("Requested log range was removed: retained_through={retained_through}"),
+                    &trace_id,
+                )),
+        }
     }
 
     pub async fn query_meta(

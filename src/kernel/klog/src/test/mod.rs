@@ -1,4 +1,5 @@
 mod api_contracts;
+mod capacity;
 mod common;
 mod log_storage;
 mod network;

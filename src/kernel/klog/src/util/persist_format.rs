@@ -2,7 +2,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 pub(crate) const PERSIST_MAGIC: &[u8; 8] = b"KLOGFMT1";
-const PERSIST_VERSION: u16 = 3;
+const PERSIST_VERSION: u16 = 4;
 const CODEC_BINCODE_LEGACY: u8 = 1;
 const HEADER_LEN: usize = 8 + 2 + 2 + 1 + 8;
 

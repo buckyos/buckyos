@@ -588,6 +588,8 @@ mod tests {
 
     fn sample_cfg(cluster_name: &str, cluster_id: &str) -> KLogRuntimeConfig {
         KLogRuntimeConfig {
+            disk: Default::default(),
+            maintenance_interval_ms: 1000,
             security: klog::auth::KLogSecurityConfig {
                 replay: Default::default(),
                 local_did: "did:dev:test".into(),

@@ -11,6 +11,8 @@ pub enum KLogErrorCode {
     VersionConflict,
     IdempotencyConflict,
     CursorStale,
+    LogTrimmed,
+    InsufficientStorage,
     ConfigChangeInProgress,
     PayloadTooLarge,
     Timeout,
@@ -31,6 +33,7 @@ impl KLogErrorCode {
                 | Self::Timeout
                 | Self::Unavailable
                 | Self::Overloaded
+                | Self::InsufficientStorage
         )
     }
 }
@@ -150,11 +153,13 @@ pub fn map_http_status_to_error_code(http_status: u16) -> KLogErrorCode {
         403 => KLogErrorCode::Forbidden,
         408 | 504 => KLogErrorCode::Timeout,
         409 => KLogErrorCode::NotLeader,
+        410 => KLogErrorCode::LogTrimmed,
         412 => KLogErrorCode::VersionConflict,
         429 => KLogErrorCode::Overloaded,
         413 => KLogErrorCode::PayloadTooLarge,
         502 => KLogErrorCode::LeaderUnavailable,
         503 => KLogErrorCode::Unavailable,
+        507 => KLogErrorCode::InsufficientStorage,
         _ => KLogErrorCode::Internal,
     }
 }
