@@ -6,6 +6,10 @@ on:
       arch:
         required: true
         type: string
+      build_date:
+        description: YYMMDD in the version, the same for every platform of a run
+        required: true
+        type: string
       enable_tests:
         required: false
         type: boolean
@@ -25,6 +29,7 @@ permissions:
   contents: read
 
 env:
+  BUILDDATE: ${{ inputs.build_date }}
   BUCKYOS_MIN_APP_SDK: ${{ vars.BUCKYOS_MIN_APP_SDK }}
   DENO_VERSION: v2.9.2
 
