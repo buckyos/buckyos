@@ -10,6 +10,12 @@
 
 对外提供修改后的网络服务时，应在用户可见位置提供该运行版本的对应源码获取入口，满足 AGPLv3 第 13 条；链接必须覆盖实际修改，不能只指向滚动的 `main`。安装器协议不限制各开源许可证授予的复制、修改、分发等权利。
 
+## BuckyOS App
+
+[BuckyOS App](https://github.com/buckyos/BuckyOSApp) 自有代码采用 `Apache-2.0`，适用于 0.7.1+build261219 之后发布的版本；该版本及更早的发行版沿用当时随包提供的许可证。App 与 BuckyOS 运行时是分别授权的独立程序，装在同一个安装包里也互不改变许可证。两边共用的代码来自 `buckyos-client-libs`（`Apache-2.0`）。
+
+App 每次构建都按目标平台生成第三方清单，列出实际使用的 Rust、npm 和原生库及其许可证文本。各平台都能在应用内“设置 > 关于 > 开源许可”查看；macOS 和移动端的包内 `licenses/` 带有 `LICENSE`、`NOTICE`，Windows 的 App 目录里 `licenses/buckyosapp/` 还带有清单文件。其中的 MPL-2.0 组件未经修改，清单开头列出其源码地址。
+
 ## 扩展工具发行包
 
 `publish/exttool/ext-core/build.sh` 在裁剪运行文件前收集各组件的版权与许可证文本、精确构建元数据、源码、配方和补丁。`store/ext-core/LICENSES/` 中的组件清单区分二进制下载地址与源码材料，不把二进制 URL 标为源码。
