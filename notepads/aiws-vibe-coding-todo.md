@@ -144,7 +144,7 @@
 
 ## 6　实施状态（2026-12-28）
 
-代码、界面、模板和测试环境脚本已经完成。**还没有通过真实验收：缺专用 GitHub 测试组织，OOD1 上没有 `gh` 登录，开发机上没有 Codex 和 Claude Code 登录。** 上文已勾的条目不依赖这三项，已经在真机上验证。没勾的条目代码都在，只用替身彩排过，或者要由别人来做。
+代码、界面、模板和测试环境脚本已经完成。**还没有通过真实验收：OOD1 上没有 `gh` 登录，没有写测试数据的登录，开发机上没有 Codex 和 Claude Code 登录。** 测试组织 [`aiws-workbench-test`](https://github.com/aiws-workbench-test) 和两个仓库已经建好，各机器的替身已换成真程序。上文已勾的条目不依赖这几项登录，已经在真机上验证。没勾的条目代码都在，只用替身彩排过，或者要由别人来做。
 
 彩排时，Zone、浏览器、六台设备、Agent daemon、git 提交和 bundle 传递都是真的，`gh`、GitHub 仓库、`codex` 和 `claude` 是替身（`test/aiws_vibe_coding/rehearsal/`）。
 
@@ -170,6 +170,18 @@
 - 故障演练覆盖未登录、仓库无权、第二个 PR 失败、创建成功但回执丢失、断网、关窗、重启执行器、写回冲突、撤权和取消。
 - 回收脚本实际执行过：Issue、PR、远程分支和各设备上的工作树都已清除，DV 机已还原，再执行一次没有残留。
 
+### 接上真实 GitHub 后发现的问题
+
+新建的 Issue 过 2–7 秒才出现在 GitHub 的列表接口里（在测试仓库实测四次），替身没有这个延迟，所以彩排没有发现。模板 0.1.12 改了三处，都有测试：
+
+- 创建主 Issue、PR 或审查意见后结果不明时，在同一次运行里最多再查约 30 秒，查到就沿用。GitHub 明确拒绝时不等。以前会直接报失败，马上重跑可能再建一个主 Issue。
+- 同步 Issue 时从断点往回多读一分钟。以前晚列出的 Issue 可能永远收不进来。
+- 验收脚本写完后等 20 秒再清点，免得漏看重复项。V06 增加了“主 Issue 已创建但回执丢失”。
+
+运行在创建之后、返回之前就被强行中断，又在几秒内重跑，仍可能重复。这种情况没有处理。0.1.12 还没有重新跑整轮彩排，只跑了宏测试和浏览器用例。
+
+`workbench-app` 的 Issue 2–5 是测延迟时建的，已关闭。候选构建在三个系统上都成功，产物散列一致。
+
 ### 与正文不同的做法
 
 - **定时触发放在 AIWS 服务，没有复用 `sync.rs`。** 发布版本、授权和运行记录都在 AIWS，由它按周期派发，`sync.run/get` 的权限没有变。
@@ -180,7 +192,7 @@
 
 ### 还要做的
 
-1. 建专用测试组织和 `workbench-app`、`workbench-sdk` 两个仓库，在 OOD1 上用只授权这两个仓库的账号登录 `gh`，给开发机登录 Codex 和 Claude Code。
-2. 按 [README](../test/aiws_vibe_coding/README.md) 执行 `setup.mjs`、`preflight.mjs` 和 `run.mjs --write`，去掉配置里的 `rehearsal`。报告中 `counts_as_acceptance` 为 `true` 才算通过。
+1. 在 OOD1 上用只授权这两个仓库的账号登录 `gh`，另备一个写测试数据的登录，给开发机登录 Codex 和 Claude Code。
+2. 按 [README](../test/aiws_vibe_coding/README.md) 执行 `preflight.mjs` 和 `run.mjs --write`。报告中 `counts_as_acceptance` 为 `true` 才算通过。
 3. 由另一位开发者按 README 在干净环境重跑一遍。
 4. macOS 上的 Agent daemon 由 `launchd` 启动、又没有图形登录时会卡住。这是 daemon 原有的问题，本次没有改。
