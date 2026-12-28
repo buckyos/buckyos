@@ -3886,6 +3886,8 @@
   "messagehub.group.hasGuests": "У нас гости",
   "messagehub.group.invitationExpired": "Это приглашение больше не действительно.",
   "messagehub.group.invite": "Пригласить",
+  "messagehub.group.inviteMembers": "Пригласить участников в группу",
+  "messagehub.group.inviteDenied": "Только администраторы могут приглашать участников в группу.",
   "messagehub.group.inviteFailed": "Некоторые приглашения не были направлены",
   "messagehub.group.inviteHint": "Выбранные контакты получают приглашение и присоединяются к процессу после его принятия.",
   "messagehub.group.inviteLink": "Пригласить по ссылке",

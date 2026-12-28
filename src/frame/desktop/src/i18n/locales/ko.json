@@ -3886,6 +3886,8 @@
   "messagehub.group.hasGuests": "손님이 있습니다",
   "messagehub.group.invitationExpired": "이 초대는 더 이상 유효하지 않습니다.",
   "messagehub.group.invite": "초대",
+  "messagehub.group.inviteMembers": "그룹 멤버 초대",
+  "messagehub.group.inviteDenied": "관리자만 그룹 멤버를 초대할 수 있습니다.",
   "messagehub.group.inviteFailed": "일부 초대장이 전송되지 않음",
   "messagehub.group.inviteHint": "선택한 연락처로 초대가 전송되며, 상대가 수락하면 그룹에 참여합니다.",
   "messagehub.group.inviteLink": "초대 링크",

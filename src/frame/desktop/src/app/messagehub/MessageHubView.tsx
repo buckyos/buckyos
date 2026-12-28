@@ -27,7 +27,9 @@ import { messageObjId } from '../../components/conversation/history/relations'
 import { friendlyDidName } from './api/projection'
 import { EntityList, type EntityPreferencePatch } from './EntityList'
 import type { HeaderMenuItem, HubIdentity } from './EntityListHeader'
-import { CreateGroupForm } from './GroupDialogs'
+import { CreateGroupForm, InviteFailures } from './GroupDialogs'
+import { GROUP_MEMBER_KINDS, GROUP_MEMBER_LIMIT, groupFailureText, inviteBlocked } from './groupModel'
+import { groupErrorCode } from '../../components/conversation/model/groupNotice'
 import { resolveMessageHubContext, type MessageHubContextRequest } from './launch'
 import { ShareIntake } from './ShareIntake'
 import { useMessageHubStore, useMessageHubReady, useMessageHubRuntime } from './store'
@@ -208,6 +210,7 @@ function MessageHubContent({ initialEntityId, initialSessionId, initialMessageId
   const [archived, setArchived] = useState(() => findRequestedSession(resolvedInitialEntityId)?.lifecycle === 'archived')
   const [writeConfirmations, setWriteConfirmations] = useState<Record<string, string>>({})
   const [markingAllRead, setMarkingAllRead] = useState(false)
+  const [invitingGroup, setInvitingGroup] = useState<string | null>(null)
 
   const [selectedEntityId, setSelectedEntityId] = useState<string | null>(resolvedInitialEntityId)
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(
@@ -462,6 +465,44 @@ function MessageHubContent({ initialEntityId, initialSessionId, initialMessageId
     }} /> }).then(() => { if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus() })
   }
 
+  const nameOf = (did: string) => did === context.ownerDid ? t('messagehub.you') : store.findEntity(context, did)?.name ?? friendlyDidName(did, false)
+  const openGroupInvite = async () => {
+    if (!selectedGroupId || !selectedEntity || invitingGroup === selectedGroupId) return
+    const title = t('messagehub.group.inviteMembers')
+    const denied = t('messagehub.group.inviteDenied')
+    if (!canManage) return reportFailure(title, denied)
+    const epoch = contextEpoch.current, trigger = document.activeElement
+    setInvitingGroup(selectedGroupId)
+    try {
+      await store.ensureGroup(context, selectedGroupId)
+      if (epoch !== contextEpoch.current) return
+      const group = store.group(context, selectedGroupId)
+      if (!group) return reportFailure(title, t('messagehub.sessionMenu.failed'))
+      if (!group.can.invite) return reportFailure(title, denied)
+      const exclude = (group.members ?? []).filter(inviteBlocked).map(member => ({ did: member.did, reason: t(`messagehub.group.state.${member.state}`) }))
+      const result = await dialogs.pickPeople({
+        title: t('messagehub.group.inviteTitle', undefined, { name: group.name || selectedEntity.name }),
+        confirmLabel: t('messagehub.group.invite'),
+        limit: GROUP_MEMBER_LIMIT,
+        filter: { kinds: GROUP_MEMBER_KINDS, exclude },
+      })
+      if (epoch !== contextEpoch.current) return
+      if (result.action === 'selected') {
+        const failures = await store.inviteGroupMembers(context, group.did, result.people.map(person => person.did))
+        if (epoch !== contextEpoch.current) return
+        if (failures.length === result.people.length && failures.every(item => groupErrorCode(item.reason) === 'capability-denied')) return reportFailure(title, denied)
+        if (failures.length) await dialog.open({ title: t('messagehub.group.inviteFailed'), size: 'sm', dismissible: false, renderBody: controls => <InviteFailures failures={failures} nameOf={nameOf} onClose={() => controls.close()} /> })
+      }
+      requestAnimationFrame(() => {
+        if (trigger instanceof HTMLElement && trigger.isConnected && document.activeElement === document.body) trigger.focus()
+      })
+    } catch (error) {
+      if (epoch === contextEpoch.current) reportFailure(title, groupErrorCode(error) === 'capability-denied' ? denied : groupFailureText(t, error))
+    } finally {
+      setInvitingGroup(current => current === selectedGroupId ? null : current)
+    }
+  }
+  const groupInvite = selectedGroupId ? { open: () => { void openGroupInvite() }, pending: invitingGroup === selectedGroupId } : undefined
   const openJoinGroup = async () => {
     const trigger = document.activeElement
     const result = await dialogs.joinGroup()
@@ -595,6 +636,7 @@ function MessageHubContent({ initialEntityId, initialSessionId, initialMessageId
     muted: activeSession ? store.preferences(context, activeSession.id).muted : false,
     commands,
     onToggleMute: canManage && !channel ? () => { void toggleMute() } : undefined,
+    groupInvite: activeSession?.binding.kind === 'native' ? groupInvite : undefined,
     onClearHistory: canManage && !channel ? () => { void clearHistory() } : undefined,
     onOpenProfile: openProfile,
     defaultSessionPending: defaultSessionPending && !activeSession,
@@ -690,7 +732,7 @@ function MessageHubContent({ initialEntityId, initialSessionId, initialMessageId
   const agentLayers = [['agent', agentPane], ['goals', goalsPane], ['goal', goalPane], ['worklog', worklogPane]] as const
   const topLayer = agentLayers.findLast(([, pane]) => pane)?.[0]
   const agentDetails = agentPane ? <div className="relative h-full" data-testid="agent-details">{agentLayers.map(([id, pane]) => pane ? <div key={id} className="absolute inset-0" hidden={id !== topLayer} inert={id !== topLayer}>{pane}</div> : null)}</div> : null
-  const detailsPane = agentDetails ?? (detailsTarget === 'profile' && profile ? <ProfileDetails key={profile.did} params={{ canMessage: true, ...profile }} onMessage={profile.canMessage === false ? undefined : person => messageProfile(person.did, person.name, person.kind === 'agent' ? 'agent' : 'person')} onClose={handleCloseDetails} /> : detailsTarget === 'message' && activeSession && selectedEntity && detailMessageId ? <MessageDetails key={`${viewerSessionKey(context, activeSession.id)}:${detailMessageId}`} context={reading} entityId={selectedEntity.id} sessionId={activeSession.id} messageId={detailMessageId} initialWorklog={detailWorklog ?? undefined} reader={messageReader} displayName={did => did === context.ownerDid ? t('messagehub.you') : store.findEntity(context, did)?.name ?? friendlyDidName(did, false)} onClose={handleCloseDetails} /> : detailsTarget === 'session' && sessionDetailsProps ? <SessionDetails key={viewerSessionKey(context, sessionDetailsProps.session.id)} {...sessionDetailsProps} /> : detailsTarget === 'entity' && entityDetail ? <EntityDetails entity={entityDetail} context={context} onClose={handleCloseDetails} onCreateGroup={canManage ? openCreateGroup : undefined} onEntityPreferences={canManage ? updateEntityPreferences : undefined} /> : null)
+  const detailsPane = agentDetails ?? (detailsTarget === 'profile' && profile ? <ProfileDetails key={profile.did} params={{ canMessage: true, ...profile }} onMessage={profile.canMessage === false ? undefined : person => messageProfile(person.did, person.name, person.kind === 'agent' ? 'agent' : 'person')} onClose={handleCloseDetails} /> : detailsTarget === 'message' && activeSession && selectedEntity && detailMessageId ? <MessageDetails key={`${viewerSessionKey(context, activeSession.id)}:${detailMessageId}`} context={reading} entityId={selectedEntity.id} sessionId={activeSession.id} messageId={detailMessageId} initialWorklog={detailWorklog ?? undefined} reader={messageReader} displayName={nameOf} onClose={handleCloseDetails} /> : detailsTarget === 'session' && sessionDetailsProps ? <SessionDetails key={viewerSessionKey(context, sessionDetailsProps.session.id)} {...sessionDetailsProps} /> : detailsTarget === 'entity' && entityDetail ? <EntityDetails entity={entityDetail} context={context} groupInvite={groupInvite} onClose={handleCloseDetails} onCreateGroup={canManage ? openCreateGroup : undefined} onEntityPreferences={canManage ? updateEntityPreferences : undefined} /> : null)
   const entityListExtras = { hasMore: store.hasMoreEntities(context), onLoadMore: () => store.loadMoreEntities(context), onCreateGroup: canManage ? () => openCreateGroup() : undefined }
   const newChatLabel = t('messagehub.newChat')
   const newGroupLabel = t('messagehub.group.create')

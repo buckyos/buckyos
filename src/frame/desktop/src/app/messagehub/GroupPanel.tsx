@@ -5,13 +5,11 @@ import { useI18n } from '../../i18n/provider'
 import { useWindowDialog } from '../../desktop/windows/dialogs'
 import { confirmGroupAction } from '../../components/conversation/confirmDialog'
 import { friendlyDidName } from './api/projection'
-import { InviteFailures } from './GroupDialogs'
-import { formatInviteLink, GROUP_MEMBER_KINDS, GROUP_MEMBER_LIMIT, groupFailureText, inviteBlocked, MAX_HISTORY_BEFORE_JOIN, participating, sortGroupMembers } from './groupModel'
+import { formatInviteLink, groupFailureText, MAX_HISTORY_BEFORE_JOIN, participating, sortGroupMembers } from './groupModel'
 import { groupErrorText } from '../../components/conversation/model/groupNotice'
-import { useNetworkDialogs } from '../../components/network/dialogs'
 import { hubButtonClass, hubInputClass, hubPrimaryButtonClass } from '../../components/conversation/DialogFocus'
 import { useMessageHubStore } from './store'
-import type { Entity, GroupInfo, GroupMember, MessageHubContext } from './types'
+import type { Entity, GroupInfo, GroupInviteAction, GroupMember, MessageHubContext } from './types'
 import { issueGroupShare } from './datamodel/sessionApi'
 import { MemberAvatar } from './HubAvatar'
 import { GroupExtensionPanels } from './extensions/GroupExtensionPanels'
@@ -123,9 +121,10 @@ function MemberMenu({ group, member, context, name, disabled, onRun }: { group: 
 }
 
 /** Membership and management of a self-host group, shown in the group's entity details. */
-export function GroupPanel({ entity, context }: { entity: Entity; context: MessageHubContext }) {
-  const { t, locale } = useI18n(), store = useMessageHubStore(), dialog = useWindowDialog(), dialogs = useNetworkDialogs()
-  const [pending, setPending] = useState(false), [error, setError] = useState('')
+export function GroupPanel({ entity, context, groupInvite }: { entity: Entity; context: MessageHubContext; groupInvite?: GroupInviteAction }) {
+  const { t, locale } = useI18n(), store = useMessageHubStore(), dialog = useWindowDialog()
+  const [busy, setBusy] = useState(false), [error, setError] = useState('')
+  const pending = busy || !!groupInvite?.pending
   const [editing, setEditing] = useState(false)
   const [guestAudience, setGuestAudience] = useState<'open' | 'directed'>('directed')
   const [guestRecipient, setGuestRecipient] = useState('')
@@ -139,8 +138,8 @@ export function GroupPanel({ entity, context }: { entity: Entity; context: Messa
   if (!group) return status === 'loading' || status === 'idle' ? <p role="status" className="mb-4 text-sm text-[color:var(--cp-muted)]">{t('messagehub.group.loading')}</p> : null
   const run = async (operation: () => Promise<unknown>) => {
     if (pending) return
-    setPending(true); setError('')
-    try { await operation() } catch (failure) { setError(groupFailureText(t, failure)) } finally { setPending(false) }
+    setBusy(true); setError('')
+    try { await operation() } catch (failure) { setError(groupFailureText(t, failure)) } finally { setBusy(false) }
   }
   const runConfirmed = (operation: () => Promise<unknown>, confirm?: { title: string; body: string; confirm: string }) => {
     void (async () => { if (confirm && !await confirmGroupAction(dialog, t, confirm)) return; await run(operation) })()
@@ -149,17 +148,6 @@ export function GroupPanel({ entity, context }: { entity: Entity; context: Messa
   const members = sortGroupMembers((group.members ?? []).filter(participating))
   const activeCount = members.filter(member => member.state === 'active').length
   const waitingCount = members.length - activeCount
-  const openInvite = async () => {
-    const trigger = document.activeElement
-    const exclude = (group.members ?? []).filter(inviteBlocked).map(member => ({ did: member.did, reason: t(`messagehub.group.state.${member.state}`) }))
-    const result = await dialogs.pickPeople({ title: t('messagehub.group.inviteTitle', undefined, { name: group.name || entity.name }), confirmLabel: t('messagehub.group.invite'), limit: GROUP_MEMBER_LIMIT, filter: { kinds: GROUP_MEMBER_KINDS, exclude } })
-    if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus()
-    if (result.action !== 'selected') return
-    await run(async () => {
-      const failures = await store.inviteGroupMembers(context, group.did, result.people.map(person => person.did))
-      if (failures.length) void dialog.open({ title: t('messagehub.group.inviteFailed'), size: 'sm', dismissible: false, renderBody: controls => <InviteFailures failures={failures} nameOf={nameOf} onClose={() => controls.close()} /> })
-    })
-  }
   const remove = async (member: GroupMember) => {
     const name = nameOf(member.did)
     const invited = member.state !== 'active'
@@ -221,7 +209,7 @@ export function GroupPanel({ entity, context }: { entity: Entity; context: Messa
       <h4 className="text-[13px] font-medium text-[color:var(--cp-muted)]">{t('messagehub.group.membersTitle')}{group.members ? ` · ${activeCount}` : ''}{group.members && waitingCount > 0 ? <span className="font-normal"> · {t('messagehub.group.waitingCount', undefined, { count: waitingCount })}</span> : null}</h4>
       {group.can.invite && <div className="flex items-center gap-1">
         <button type="button" className="flex min-h-11 items-center gap-1.5 rounded-lg px-2 text-sm font-medium text-[color:var(--cp-accent)] disabled:opacity-40 md:min-h-9" disabled={pending} onClick={() => void createLink()} title={t('messagehub.group.createInviteLink')} aria-label={t('messagehub.group.createInviteLink')}><Link2 size={15} aria-hidden /></button>
-        <button type="button" className="flex min-h-11 items-center gap-1.5 rounded-lg px-2 text-sm font-medium text-[color:var(--cp-accent)] disabled:opacity-40 md:min-h-9" disabled={pending} onClick={() => void openInvite()}><UserPlus size={15} aria-hidden />{t('messagehub.group.invite')}</button>
+        {groupInvite && <button type="button" className="flex min-h-11 items-center gap-1.5 rounded-lg px-2 text-sm font-medium text-[color:var(--cp-accent)] disabled:opacity-40 md:min-h-9" disabled={pending} onClick={groupInvite.open}><UserPlus size={15} aria-hidden />{t('messagehub.group.invite')}</button>}
       </div>}
     </div>
     {inviteLink && <div className="mt-2 space-y-1 rounded-lg border border-[color:var(--cp-border)] p-2 text-xs" data-testid="group-invite-link">

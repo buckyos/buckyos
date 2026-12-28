@@ -14,7 +14,7 @@ import {
   UsersRound,
 } from 'lucide-react'
 import { useI18n } from '../../i18n/provider'
-import type { EntityDetail, MessageHubContext } from './types'
+import type { EntityDetail, GroupInviteAction, MessageHubContext } from './types'
 import type { EntityPreferencePatch } from './EntityList'
 import { HubAvatar } from './HubAvatar'
 import { tunnelSupportsManualSessions } from './sessionModel'
@@ -25,6 +25,7 @@ interface EntityDetailsProps {
   onClose: () => void
   /** Opens the new-group dialog with these members preselected. */
   onCreateGroup?: (members: string[]) => void
+  groupInvite?: GroupInviteAction
   /** Mute / pin of the entity as a whole (every session of it); without it the two actions are not offered. */
   onEntityPreferences?: (entityIds: string[], patch: EntityPreferencePatch) => Promise<void>
   /** The content alone, inside another panel that already shows who the entity is and its mute / pin (the Agent panel). */
@@ -65,7 +66,7 @@ function InfoRow({
   )
 }
 
-export function EntityDetails({ entity, context, onClose, onCreateGroup, onEntityPreferences, embedded = false }: EntityDetailsProps) {
+export function EntityDetails({ entity, context, onClose, onCreateGroup, groupInvite, onEntityPreferences, embedded = false }: EntityDetailsProps) {
   const { t } = useI18n()
   const store = useMessageHubStore()
   const [preferring, setPreferring] = useState(false)
@@ -186,7 +187,7 @@ export function EntityDetails({ entity, context, onClose, onCreateGroup, onEntit
           </div>
         )}
 
-        {context && entity.type === 'group' && <GroupPanel key={`group:${entity.id}`} entity={entity} context={context} />}
+        {context && entity.type === 'group' && <GroupPanel key={`group:${entity.id}`} entity={entity} context={context} groupInvite={groupInvite} />}
 
         {/* Info section */}
         <div
