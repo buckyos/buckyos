@@ -5,10 +5,7 @@ use std::time::Duration;
 
 #[tokio::test]
 async fn test_three_node_cluster_and_failover() -> Result<(), String> {
-    if !can_bind_localhost() {
-        eprintln!("skip three-node cluster test: localhost bind is not available");
-        return Ok(());
-    }
+    require_localhost()?;
 
     let ports = choose_unique_ports(3)?;
     let port1 = ports[0];
@@ -61,10 +58,7 @@ async fn test_three_node_cluster_and_failover() -> Result<(), String> {
 
 #[tokio::test]
 async fn test_request_id_dedup_survives_leader_restart() -> Result<(), String> {
-    if !can_bind_localhost() {
-        eprintln!("skip leader-restart dedup test: localhost bind is not available");
-        return Ok(());
-    }
+    require_localhost()?;
 
     let ports = choose_unique_ports(3)?;
     let port1 = ports[0];
@@ -169,10 +163,7 @@ async fn test_request_id_dedup_survives_leader_restart() -> Result<(), String> {
 
 #[tokio::test]
 async fn test_request_id_dedup_survives_leader_failover() -> Result<(), String> {
-    if !can_bind_localhost() {
-        eprintln!("skip leader-failover dedup test: localhost bind is not available");
-        return Ok(());
-    }
+    require_localhost()?;
 
     let ports = choose_unique_ports(3)?;
     let port1 = ports[0];

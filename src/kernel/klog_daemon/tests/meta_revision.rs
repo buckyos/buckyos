@@ -13,10 +13,7 @@ fn client_for_rpc_port(rpc_port: u16, node_id: u64) -> KLogClient {
 
 #[tokio::test]
 async fn test_three_node_meta_revision_optional_cas_via_client() -> Result<(), String> {
-    if !can_bind_localhost() {
-        eprintln!("skip meta revision cas test: localhost bind is not available");
-        return Ok(());
-    }
+    require_localhost()?;
 
     let ports = choose_unique_ports(3)?;
     let port1 = ports[0];
@@ -152,10 +149,7 @@ async fn test_three_node_meta_revision_optional_cas_via_client() -> Result<(), S
 
 #[tokio::test]
 async fn test_three_node_meta_revision_kept_after_leader_failover() -> Result<(), String> {
-    if !can_bind_localhost() {
-        eprintln!("skip meta revision failover test: localhost bind is not available");
-        return Ok(());
-    }
+    require_localhost()?;
 
     let ports = choose_unique_ports(3)?;
     let port1 = ports[0];

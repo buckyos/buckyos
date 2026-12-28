@@ -29,9 +29,7 @@ fn client(node: &TestNode) -> KLogClient {
 
 #[tokio::test]
 async fn cas_delete_and_pagination_preserve_contract_through_follower() -> Result<(), String> {
-    if !can_bind_localhost() {
-        return Ok(());
-    }
+    require_localhost()?;
     let ports = choose_unique_ports(3)?;
     let cluster = format!("klog_contract_meta_{}", ports[0]);
     let mut nodes = spawn_three_voter_cluster(&cluster, ports[0], ports[1], ports[2]).await?;
@@ -101,9 +99,7 @@ async fn cas_delete_and_pagination_preserve_contract_through_follower() -> Resul
 
 #[tokio::test]
 async fn scoped_retries_keep_defaults_through_concurrency_and_failover() -> Result<(), String> {
-    if !can_bind_localhost() {
-        return Ok(());
-    }
+    require_localhost()?;
     let ports = choose_unique_ports(3)?;
     let cluster = format!("klog_contract_append_{}", ports[0]);
     let mut nodes = spawn_three_voter_cluster(&cluster, ports[0], ports[1], ports[2]).await?;

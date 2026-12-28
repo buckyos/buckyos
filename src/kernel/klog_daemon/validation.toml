@@ -1,0 +1,220 @@
+schema_version = 1
+
+[[scenario]]
+id = "unit-library"
+suite = "unit"
+kind = "rust"
+target = "klog"
+assertions = "存储原子性、快照、GC、业务契约和网络错误传播"
+loopback = false
+loopback_prefixes = ["test::network::", "rpc::client::tests::test_json_rpc_"]
+
+[[scenario]]
+id = "unit-daemon"
+suite = "unit"
+kind = "rust"
+target = "klog_daemon"
+assertions = "配置、身份、生命周期、维护调度与管理参数"
+loopback = false
+loopback_prefixes = ["lifecycle::tests::"]
+
+[[scenario]]
+id = "unit-benchmark"
+suite = "unit"
+kind = "rust"
+target = "klog_bench"
+assertions = "固定统计内存、分位数误差和抽样范围"
+loopback = false
+
+[[scenario]]
+id = "cluster-admin-semantics"
+suite = "cluster"
+kind = "rust"
+target = "admin_semantics"
+assertions = "管理操作幂等、Follower 拒绝和瞬态冲突重试"
+loopback = true
+
+[[scenario]]
+id = "cluster-api-contracts"
+suite = "cluster"
+kind = "rust"
+target = "api_contracts"
+assertions = "CAS、幂等隔离和分页契约"
+loopback = true
+
+[[scenario]]
+id = "cluster-bootstrap-conflict"
+suite = "cluster"
+kind = "rust"
+target = "bootstrap_conflict"
+assertions = "唯一 bootstrap 配置"
+loopback = true
+
+[[scenario]]
+id = "cluster-capacity"
+suite = "cluster"
+kind = "rust"
+target = "capacity"
+assertions = "retention、低磁盘背压及维护预算"
+loopback = true
+
+[[scenario]]
+id = "cluster-cluster-identity"
+suite = "cluster"
+kind = "rust"
+target = "cluster_identity"
+assertions = "错误集群 seed 拒绝"
+loopback = true
+
+[[scenario]]
+id = "cluster-control-plane"
+suite = "cluster"
+kind = "rust"
+target = "control_plane"
+assertions = "鉴权、成员版本与持久身份保护"
+loopback = true
+
+[[scenario]]
+id = "cluster-failover"
+suite = "cluster"
+kind = "rust"
+target = "failover"
+assertions = "切主及幂等结果保留"
+loopback = true
+
+[[scenario]]
+id = "cluster-forwarding"
+suite = "cluster"
+kind = "rust"
+target = "forwarding"
+assertions = "Follower 转发和强一致读"
+loopback = true
+
+[[scenario]]
+id = "cluster-lifecycle"
+suite = "cluster"
+kind = "rust"
+target = "lifecycle"
+assertions = "SIGTERM 排空与监听关闭"
+loopback = true
+
+[[scenario]]
+id = "cluster-membership"
+suite = "cluster"
+kind = "rust"
+target = "membership"
+assertions = "成员增删、离线 learner 和重新加入"
+loopback = true
+
+[[scenario]]
+id = "cluster-meta-revision"
+suite = "cluster"
+kind = "rust"
+target = "meta_revision"
+assertions = "meta 版本及切主保留"
+loopback = true
+
+[[scenario]]
+id = "cluster-multi-node-rw"
+suite = "cluster"
+kind = "rust"
+target = "multi_node_rw"
+assertions = "多节点并发写和过滤查询"
+loopback = true
+
+[[scenario]]
+id = "cluster-recovery"
+suite = "cluster"
+kind = "rust"
+target = "recovery"
+assertions = "分区自动恢复、成员替换、陈旧计划及响应丢失"
+loopback = true
+
+[[scenario]]
+id = "cluster-restart-recovery"
+suite = "cluster"
+kind = "rust"
+target = "restart_recovery"
+assertions = "完整集群重启恢复"
+loopback = true
+
+[[scenario]]
+id = "cluster-runtime-health"
+suite = "cluster"
+kind = "rust"
+target = "runtime_health"
+assertions = "readiness、多数派和认证缓存隔离"
+loopback = true
+
+[[scenario]]
+id = "cluster-single-node"
+suite = "cluster"
+kind = "rust"
+target = "single_node"
+assertions = "单节点读写及重启去重"
+loopback = true
+
+[[scenario]]
+id = "cluster-snapshot-io"
+suite = "cluster"
+kind = "rust"
+target = "snapshot_io"
+assertions = "日志 purge 后真实快照追赶和暂存清理"
+loopback = true
+
+[[scenario]]
+id = "cluster-startup"
+suite = "cluster"
+kind = "rust"
+target = "startup"
+assertions = "bootstrap 延迟启动收敛"
+loopback = true
+
+[[scenario]]
+id = "unit-runner"
+suite = "unit"
+kind = "python"
+assertions = "未执行识别、结果校验、进程限时与失败现场保留"
+
+[[scenario]]
+id = "bench-smoke"
+suite = "bench"
+kind = "bench"
+loopback = true
+nodes = 3
+fault = false
+assertions = "短跑流量、抽样 ID 无重复、本地存活副本最大 ID 收敛；故障场景须观察到切主和故障后新写成功，不证明完整历史正确性"
+args = ["--nodes", "3", "--concurrency", "2", "--warmup-sec", "1", "--duration-sec", "2"]
+allowed_errors = ["NotLeader", "LeaderUnavailable", "Timeout", "Unavailable", "Overloaded", "ConfigChangeInProgress"]
+
+[[scenario]]
+id = "bench-failover"
+suite = "bench"
+kind = "bench"
+loopback = true
+nodes = 3
+fault = true
+assertions = "短跑流量、抽样 ID 无重复、本地存活副本最大 ID 收敛；故障场景须观察到切主和故障后新写成功，不证明完整历史正确性"
+args = ["--nodes", "3", "--concurrency", "2", "--warmup-sec", "1", "--duration-sec", "8", "--fault-kill-leader-at-sec", "2"]
+allowed_errors = ["NotLeader", "LeaderUnavailable", "Timeout", "Unavailable", "Overloaded", "ConfigChangeInProgress"]
+
+[[scenario]]
+id = "storage-enospc"
+suite = "planned"
+kind = "planned"
+assertions = "尚未提供隔离磁盘故障注入与清理流程"
+reason = "尚未提供隔离磁盘故障注入与清理流程"
+
+[[scenario]]
+id = "multi-ood"
+suite = "planned"
+kind = "planned"
+assertions = "尚未配置独立故障域和系统安全链路"
+reason = "尚未配置独立故障域和系统安全链路"
+
+[[scenario]]
+id = "disaster-restore"
+suite = "planned"
+kind = "planned"
+assertions = "灾备校验与新集群导入工具未完成"
+reason = "灾备校验与新集群导入工具未完成"

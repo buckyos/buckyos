@@ -18,6 +18,14 @@ klog 是 BuckyOS 尚未接入系统的 Raft 日志与 meta 复制库，服务入
 
 ## 验证
 
+统一入口、分层清单、结果判定和失败现场保留见 [验证设计](../../../design/klog/validation.md)。在仓库根目录运行：
+
+```bash
+uv run --no-project --offline python src/kernel/klog_daemon/tools/run_validation.py --suite all
+```
+
+下列 Cargo 命令适合定向开发；不会生成统一验收报告。网络前提不满足的测试现在显式失败，统一入口将其识别为 `not_run`，不再静默通过。
+
 在仓库 `src/` 下运行：
 
 ```bash

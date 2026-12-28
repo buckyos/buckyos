@@ -87,10 +87,7 @@ async fn query_logs_with_filters(
 
 #[tokio::test]
 async fn test_three_node_multi_writer_and_filtered_query_interactions() -> Result<(), String> {
-    if !can_bind_localhost() {
-        eprintln!("skip multi-node rw test: localhost bind is not available");
-        return Ok(());
-    }
+    require_localhost()?;
 
     let ports = choose_unique_ports(3)?;
     let port1 = ports[0];
@@ -297,10 +294,7 @@ async fn test_three_node_multi_writer_and_filtered_query_interactions() -> Resul
 
 #[tokio::test]
 async fn test_three_node_concurrent_multi_writer_converges_for_all_nodes() -> Result<(), String> {
-    if !can_bind_localhost() {
-        eprintln!("skip concurrent multi-node rw test: localhost bind is not available");
-        return Ok(());
-    }
+    require_localhost()?;
 
     let ports = choose_unique_ports(3)?;
     let port1 = ports[0];

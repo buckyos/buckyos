@@ -6,10 +6,7 @@ use tokio::time::sleep;
 
 #[tokio::test]
 async fn test_bootstrap_late_start_converges() -> Result<(), String> {
-    if !can_bind_localhost() {
-        eprintln!("skip bootstrap-late-start cluster test: localhost bind is not available");
-        return Ok(());
-    }
+    require_localhost()?;
 
     let ports = choose_unique_ports(3)?;
     let port1 = ports[0];

@@ -54,9 +54,7 @@ fn request(id: u64) -> KLogAppendRequest {
 #[tokio::test]
 async fn snapshot_io_reclaims_restart_scratch_and_catches_up_a_purged_follower()
 -> Result<(), String> {
-    if !can_bind_localhost() {
-        return Ok(());
-    }
+    require_localhost()?;
     let ports = choose_unique_ports(3)?;
     let cluster = format!("snapshot_io_{}", ports[0]);
     let mut nodes = spawn_three_voter_cluster(&cluster, ports[0], ports[1], ports[2]).await?;

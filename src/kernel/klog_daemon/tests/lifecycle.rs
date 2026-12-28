@@ -26,7 +26,7 @@ async fn send_sigterm(node: &mut TestNode) -> Result<(), String> {
 
 #[cfg(not(unix))]
 async fn send_sigterm(_node: &mut TestNode) -> Result<(), String> {
-    Err("SIGTERM lifecycle tests require unix platform".to_string())
+    Err("KLOG_TEST_NOT_RUN: SIGTERM lifecycle tests require unix platform".to_string())
 }
 
 async fn wait_node_exit(node: &mut TestNode, timeout_dur: Duration) -> Result<(), String> {
@@ -47,10 +47,7 @@ async fn wait_node_exit(node: &mut TestNode, timeout_dur: Duration) -> Result<()
 
 #[tokio::test]
 async fn test_sigterm_stops_daemon_with_autojoin_loop_running() -> Result<(), String> {
-    if !can_bind_localhost() {
-        eprintln!("skip lifecycle auto-join shutdown test: localhost bind is not available");
-        return Ok(());
-    }
+    require_localhost()?;
 
     // Keep one healthy node for baseline, and start joiner with unreachable seed so auto-join
     // loop keeps running in background.
@@ -82,10 +79,7 @@ async fn test_sigterm_stops_daemon_with_autojoin_loop_running() -> Result<(), St
 
 #[tokio::test]
 async fn test_sigterm_during_admin_request_does_not_stall_cluster() -> Result<(), String> {
-    if !can_bind_localhost() {
-        eprintln!("skip lifecycle in-flight admin shutdown test: localhost bind is not available");
-        return Ok(());
-    }
+    require_localhost()?;
 
     let ports = choose_unique_ports(3)?;
     let port1 = ports[0];

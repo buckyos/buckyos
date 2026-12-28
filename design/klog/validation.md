@@ -1,0 +1,83 @@
+# klog 分层验证入口与结果契约
+
+当前入口覆盖本机隔离测试，不依赖已激活的 Zone，也不操作 `/opt/buckyos`。klog 尚未接入安装清单和 node-daemon/scheduler；本机多进程结果不能当作多 OOD 验收。
+
+## 场景清单与分层
+
+可执行清单是 `src/kernel/klog_daemon/validation.toml`，`--list` 显示场景 ID、层级和断言。统一入口从 Cargo 的 JSON 产物发现测试程序，再从 libtest 枚举实际用例；新增测试 target 而未登记清单会失败。新增到已登记 target 的用例自动纳入，详细用例名写入结果。
+
+| 层级 | 当前范围 | 结果能说明什么 |
+| --- | --- | --- |
+| `unit` | 库、daemon、压测统计及 Python 入口回归 | 原子性、确定性 GC、协议边界、统计和判定逻辑；部分用例仍需 loopback |
+| `cluster` | 独立 daemon 进程、临时凭据和数据目录 | 本机 bootstrap、成员变更、认证、切主、重启、快照、容量、恢复流程；具体断言见清单与测试源码 |
+| `bench` | 三节点短跑、一次 kill-Leader 后继续写 | 流量确实执行、错误分类、存活副本局部观察和切主后新写恢复；不是性能基线或全历史正确性证明 |
+| `planned` | 真实 ENOSPC、多 OOD、灾备导入 | 尚无完整可执行场景；显式选择时返回 `not_run`，不会通过 |
+
+下一阶段先建立可重放的历史校验与独立故障域演练，再设置容量长跑的吞吐、P99、积压和恢复时间门槛。真实磁盘满必须在隔离磁盘/配额环境运行；灾备验收需等一致备份校验与导入工具完成。当前清单不伪造这些能力。
+
+## 入口
+
+在仓库根目录运行，要求 POSIX、Rust/Cargo 和 Python 3.12+。Python 入口仅使用标准库，`--no-project` 避免仅运行验证时解析整个 devkit 环境。Cargo 默认离线，首次准备依赖时可显式加 `--online`。
+
+```bash
+uv run --no-project --offline python src/kernel/klog_daemon/tools/run_validation.py --list
+uv run --no-project --offline python src/kernel/klog_daemon/tools/run_validation.py --suite all
+uv run --no-project --offline python src/kernel/klog_daemon/tools/run_validation.py --suite cluster
+uv run --no-project --offline python src/kernel/klog_daemon/tools/run_validation.py --scenario cluster-recovery
+uv run --no-project --offline python src/kernel/klog_daemon/tools/run_validation.py --scenario unit-library --case '*request_id*'
+```
+
+`--scenario` 可以重复，显式场景选择优先于 `--suite`。`--case` 是区分大小写的 glob；每个选中场景匹配到零条用例时，该场景计为未执行。`all` 包含所有已实现层级，不包含 `planned`；报告同时列出未选择的场景。筛选后的通过只针对选择范围。
+
+本机 GCC 15 编译 RocksDB 8.10 需要在命令前设置 `CXXFLAGS='-include cstdint'`，可配合 `CARGO_BUILD_JOBS=6`。这是现有编译环境约束，不改变依赖。
+
+默认每例 180 秒、构建 1800 秒，可用 `--timeout` / `--build-timeout` 调整。构建和每例主命令的日志分别设 64 MiB 检查阈值，超限失败；这不是 daemon 日志和数据库的总磁盘配额。入口逐例运行，每个用例有独立进程组；正常结束、失败、超时或 Ctrl-C 后清理其子进程。
+
+日常开发仍可在 `src/` 使用 `cargo test -p klog -p klog_daemon -- --test-threads=1`。正式留证使用统一入口，直接 Cargo 不提供下面的汇总、每例目录及清理契约。已有 CI 的 workspace Cargo 入口不因本次变更而自动包含 Python 判定回归或压测。
+
+## 结果判定
+
+`result.json` 和压测 `benchmark.json` 分别声明 `schema_version=1`；这是验证工具产物格式，与服务持久格式无关。
+
+| 状态 | 判定 | 入口退出码 |
+| --- | --- | --- |
+| `passed` | 每个所选用例实际执行且通过自己的断言，构建与发现无失败 | 0 |
+| `failed` | 断言失败、异常退出、超时、日志超限、构建失败、缺失/不合法报告，或运行被中断 | 1 |
+| `not_run` | 空筛选、ignored、已知环境前提不满足、未实现场景或尚未开始 | 2 |
+
+汇总优先级为失败、未执行、通过。构建失败时阶段是失败，依赖它的用例是未执行。Rust 每次精确执行一例，必须看到 `1 passed`；进程退出 0 或 Cargo `--no-run` 成功都不能替代执行证据。Python 必须实际运行非空用例集合且没有 skipped。
+
+loopback 不可用时使用 `KLOG_TEST_NOT_RUN:` 标记；原来静默返回成功的网络/RPC/daemon 测试已改为显式错误。直接 Cargo 因而失败，统一入口将这个已知前提问题识别为未执行。其他异常仍按失败处理。
+
+报告预先登记所有所选场景；发现用例后登记尚未开始的每例。中断中的用例转为失败，后续项保留未执行。硬杀入口或主机掉电可能只留下 `status=running` 的中间报告，该报告没有完成结论，也不能当作通过；这种情况下不能保证子进程已清理。
+
+压测正常场景要求有成功流量且无失败；故障场景要求实际注入、Leader 改变、注入后新发起的写成功，且只有清单列出的瞬态错误。所有预期存活节点必须通过本地最终一致读报告相同的最大 ID，且不小于本轮全部成功 append 返回的最大 ID；停止负载后最多等待 5 秒收敛。节点缺失不能被其余节点相等掩盖，抽样重复 ID 或未知错误都拒绝通过。
+
+## 压测统计边界
+
+- 每个延迟直方图固定 976 桶，按每个二进制数量级 16 段划分。P50/P95/P99 返回所在桶上界并裁剪到实际最大值，桶宽不超过 6.25%；0–31 微秒精确。均值和最大值使用全部观测，不由抽样估算。
+- 总体、每操作延迟包含成功与失败的已完成请求，另有 `failed_latency`。这是闭环客户端请求耗时，不包含发请求前的排队，不能当作固定到达率下的延迟分布。
+- 每 worker 只保留前 1024 个成功 append 的 ID，合并最多 65536 个；总观察数、抽样数、截断标志和范围写入报告。总成功 append 的最大 ID 单独累计，不受抽样截断影响。统计内存随配置的 worker 数增加，不随运行时间/请求量无限增长。
+- `append_sample_*` 只证明所保留样本的性质；本地最大 ID 一致也不证明内容一致、无空洞或线性一致性。故障场景故意关闭的节点列为不可用，完整集群的 `node_max_log_id_consistent` 保持 false，场景判定检查其余预期存活节点。
+- warmup 和正式测量使用不同 request ID，避免预热去重命中冒充写吞吐。故障恢复计时只接纳故障注入后新发起的 append/meta-put 成功，不使用注入前在途请求或读成功。
+
+直接运行 `klog_bench` 输出的是观测报告，进程退出 0 表示测量完成；验收须经过入口中的场景判定。RPC 客户端将发送超时映射为 `Timeout`，断连/传输失败映射为 `Unavailable`，允许业务按幂等约束退避重试；非法响应和本地构造/签名错误仍为 `Internal`，不能因切主而放行。
+
+## 现场保留
+
+默认产物写入 `src/target/klog-validation/<时间>-<随机值>/`；`--output` 可指定一个尚不存在的目录，不覆盖旧现场。入口设置目录私有权限，记录 commit、分支、脏文件列表和 klog 源文件摘要，不采集完整进程环境。
+
+每例包含命令、退出码/耗时、判定原因、stdout/stderr 和可用的 daemon 日志、配置、进程启动记录。通过时留下诊断副本并清理临时数据库与测试私钥；失败、未执行或 `--keep-passed` 时保留 `state/`。测试凭据仅用于临时集群，仍不可把失败目录不加处理地公开上传。
+
+`KLOG_TEST_KEEP_DATA=1` 是夹具保留开关，统一入口自动设置；判定完成后由入口决定清理。直接 Cargo 调用也可设置该变量，但需自行指定/记录 `TMPDIR` 和清理现场。原始失败目录不会因后续重跑成功而删除。
+
+## 对应实现
+
+- `src/kernel/klog_daemon/validation.toml`
+- `src/kernel/klog_daemon/tools/run_validation.py`
+- `src/kernel/klog_daemon/tools/tests/test_validation.py`
+- `src/kernel/klog_daemon/src/bin/klog_bench.rs`
+- `src/kernel/klog_daemon/src/bin/klog_bench/stats.rs`
+- `src/kernel/klog_daemon/tests/common/mod.rs`
+- `src/kernel/klog/src/rpc/client.rs`
+- `src/kernel/klog/src/test/network.rs`

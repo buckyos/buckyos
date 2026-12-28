@@ -4,7 +4,7 @@ use super::{
     KLOG_RPC_METHOD_META_QUERY, KLogJsonRpcRequest, KLogJsonRpcResponse,
 };
 use crate::KNode;
-use crate::auth::{KLogSigner, send_request};
+use crate::auth::{KLogHttpError, KLogSigner, send_request};
 use crate::error::{
     KLogErrorCode, KLogErrorEnvelope, generate_trace_id, map_http_status_to_error_code,
     map_json_rpc_error_code_to_klog_error_code, parse_error_envelope_json,
@@ -262,12 +262,24 @@ impl KLogClient {
         )
         .await
         .map_err(|e| {
-            KLogClientError::internal(
+            let code = if e.is_timeout() {
+                KLogErrorCode::Timeout
+            } else if matches!(&e, KLogHttpError::Http(error) if !error.is_builder()) {
+                KLogErrorCode::Unavailable
+            } else {
+                KLogErrorCode::Internal
+            };
+            KLogClientError::from_envelope(
                 self.endpoint.as_str(),
                 method,
-                format!(
-                    "Failed to send json-rpc request: endpoint={}, method={}, id={}, err={}",
-                    self.endpoint, method, id, e
+                None,
+                KLogErrorEnvelope::new(
+                    code,
+                    format!(
+                        "Failed to send json-rpc request: endpoint={}, method={}, id={}, err={}",
+                        self.endpoint, method, id, e
+                    ),
+                    request_trace_id.clone(),
                 ),
             )
         })?;
@@ -430,15 +442,11 @@ mod tests {
     }
 
     impl TestJsonRpcServer {
-        async fn try_start(app: Router) -> anyhow::Result<Option<Self>> {
+        async fn try_start(app: Router) -> anyhow::Result<Self> {
             let listener = match tokio::net::TcpListener::bind("127.0.0.1:0").await {
                 Ok(listener) => listener,
                 Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
-                    warn!(
-                        "skip json-rpc tests because socket bind is not permitted in this environment: {}",
-                        err
-                    );
-                    return Ok(None);
+                    anyhow::bail!("KLOG_TEST_NOT_RUN: loopback bind unavailable: {err}");
                 }
                 Err(err) => return Err(err.into()),
             };
@@ -450,7 +458,7 @@ mod tests {
                 }
             });
 
-            Ok(Some(Self { addr, task }))
+            Ok(Self { addr, task })
         }
 
         fn client(&self) -> KLogClient {
@@ -496,9 +504,7 @@ mod tests {
             }),
         );
 
-        let Some(server) = TestJsonRpcServer::try_start(app).await? else {
-            return Ok(());
-        };
+        let server = TestJsonRpcServer::try_start(app).await?;
         let client = server.client();
         let mut attrs = BTreeMap::new();
         attrs.insert("pid".to_string(), "42".to_string());
@@ -547,9 +553,7 @@ mod tests {
             ),
         );
 
-        let Some(server) = TestJsonRpcServer::try_start(app).await? else {
-            return Ok(());
-        };
+        let server = TestJsonRpcServer::try_start(app).await?;
         let client = server.client();
         let (resp, trace) = client
             .append_log_with_trace(KLogAppendRequest {
@@ -589,9 +593,7 @@ mod tests {
             }),
         );
 
-        let Some(server) = TestJsonRpcServer::try_start(app).await? else {
-            return Ok(());
-        };
+        let server = TestJsonRpcServer::try_start(app).await?;
         let client = server.client();
         let resp = client
             .append_log(KLogAppendRequest {
@@ -639,9 +641,7 @@ mod tests {
             }),
         );
 
-        let Some(server) = TestJsonRpcServer::try_start(app).await? else {
-            return Ok(());
-        };
+        let server = TestJsonRpcServer::try_start(app).await?;
         let client = server.client();
         let resp = client
             .query_log(KLogQueryRequest {
@@ -732,9 +732,7 @@ mod tests {
             }),
         );
 
-        let Some(server) = TestJsonRpcServer::try_start(app).await? else {
-            return Ok(());
-        };
+        let server = TestJsonRpcServer::try_start(app).await?;
         let client = server.client();
         let put = client
             .put_meta(KLogMetaPutRequest {
@@ -786,9 +784,7 @@ mod tests {
             }),
         );
 
-        let Some(server) = TestJsonRpcServer::try_start(app).await? else {
-            return Ok(());
-        };
+        let server = TestJsonRpcServer::try_start(app).await?;
         let client = server.client();
         let err = client
             .append_log_message("should-fail")
@@ -808,9 +804,7 @@ mod tests {
             post(|| async { (StatusCode::SERVICE_UNAVAILABLE, "overloaded") }),
         );
 
-        let Some(server) = TestJsonRpcServer::try_start(app).await? else {
-            return Ok(());
-        };
+        let server = TestJsonRpcServer::try_start(app).await?;
         let client = server.client();
         let err = client
             .append_log_message("should-fail-http")
@@ -823,6 +817,50 @@ mod tests {
         assert_eq!(err.error_code, KLogErrorCode::Unavailable);
         assert!(err.message.contains("overloaded"));
         assert!(err.retryable);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_json_rpc_client_disconnect_is_retryable_unavailable() -> anyhow::Result<()> {
+        let mut server = TestJsonRpcServer::try_start(Router::new()).await?;
+        let client = server.client();
+        server.task.abort();
+        let _ = (&mut server.task).await;
+        let error = client.append_log_message("disconnected").await.unwrap_err();
+        assert_eq!(error.error_code, KLogErrorCode::Unavailable);
+        assert!(error.retryable);
+        assert_eq!(error.http_status, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_json_rpc_client_transport_timeout_is_retryable() -> anyhow::Result<()> {
+        let app = Router::new().route(
+            KLOG_JSON_RPC_PATH,
+            post(|| async {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                StatusCode::OK
+            }),
+        );
+        let server = TestJsonRpcServer::try_start(app).await?;
+        let client = server.client().with_timeout(Duration::from_millis(50));
+        let error = client.append_log_message("timeout").await.unwrap_err();
+        assert_eq!(error.error_code, KLogErrorCode::Timeout);
+        assert!(error.retryable);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_json_rpc_client_invalid_response_remains_internal() -> anyhow::Result<()> {
+        let app = Router::new().route(KLOG_JSON_RPC_PATH, post(|| async { "invalid JSON" }));
+        let server = TestJsonRpcServer::try_start(app).await?;
+        let error = server
+            .client()
+            .append_log_message("invalid")
+            .await
+            .unwrap_err();
+        assert_eq!(error.error_code, KLogErrorCode::Internal);
+        assert!(!error.retryable);
         Ok(())
     }
 }

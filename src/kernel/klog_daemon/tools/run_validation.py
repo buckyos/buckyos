@@ -1,0 +1,391 @@
+import argparse
+import fnmatch
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+import tomllib
+import uuid
+
+MODULE = Path(__file__).resolve().parents[1]
+REPO = MODULE.parents[2]
+NOT_RUN = "KLOG_TEST_NOT_RUN:"
+MAX_LOG_BYTES = 64 * 1024 * 1024
+
+
+def write_json(path, value):
+    pending = path.with_suffix(path.suffix + ".pending")
+    pending.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n")
+    pending.replace(path)
+
+
+def load_catalog(path):
+    catalog = tomllib.loads(path.read_text())
+    if catalog.get("schema_version") != 1:
+        raise ValueError("Unsupported scenario catalog version")
+    scenarios = catalog["scenario"]
+    ids = [s["id"] for s in scenarios]
+    if len(ids) != len(set(ids)):
+        raise ValueError("Duplicate scenario IDs")
+    for item in scenarios:
+        if item["kind"] not in {"rust", "python", "bench", "planned"}:
+            raise ValueError(f"Unknown scenario kind: {item}")
+        if not item.get("assertions") or not re.fullmatch(r"[a-z0-9_-]+", item["id"]):
+            raise ValueError(f"Invalid scenario definition: {item}")
+    return scenarios
+
+
+def kill_group(process):
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def execute(command, cwd, env, output, timeout, stderr=None, limit=MAX_LOG_BYTES):
+    started = time.monotonic()
+    result = {"command": [str(v) for v in command], "exit_code": None, "termination": None}
+    with output.open("wb") as log:
+        errors = stderr.open("wb") if stderr else None
+        try:
+            process = subprocess.Popen(command, cwd=cwd, env=env, stdout=log,
+                                       stderr=errors or subprocess.STDOUT, start_new_session=True)
+        except OSError as error:
+            if errors:
+                errors.close()
+            return {**result, "termination": f"spawn_error: {error}", "elapsed_seconds": 0}
+        try:
+            while process.poll() is None:
+                if time.monotonic() - started > timeout:
+                    result["termination"] = "timeout"
+                    break
+                if output.stat().st_size > limit or (stderr and stderr.stat().st_size > limit):
+                    result["termination"] = "log_limit"
+                    break
+                try:
+                    process.wait(timeout=0.1)
+                except subprocess.TimeoutExpired:
+                    pass
+        finally:
+            kill_group(process)
+            process.wait()
+            if errors:
+                errors.close()
+        result["exit_code"] = process.returncode
+    if output.stat().st_size > limit or (stderr and stderr.stat().st_size > limit):
+        result["termination"] = result["termination"] or "log_limit"
+    result["elapsed_seconds"] = round(time.monotonic() - started, 3)
+    return result
+
+
+def rust_verdict(result, text):
+    if result["termination"]:
+        return "failed", result["termination"]
+    if NOT_RUN in text:
+        return "not_run", next(line for line in text.splitlines() if NOT_RUN in line)[:1000]
+    summaries = re.findall(r"test result: (\w+)\. (\d+) passed; (\d+) failed; (\d+) ignored;", text)
+    if not summaries:
+        return "failed", "test harness result missing"
+    state, passed, failed, ignored = summaries[-1]
+    if int(ignored) or (int(passed) == 0 and int(failed) == 0):
+        return "not_run", "selected case was ignored or executed zero tests"
+    if result["exit_code"] != 0 or state != "ok" or int(failed):
+        return "failed", "test assertion or process failure"
+    if int(passed) != 1:
+        return "failed", "expected exactly one selected Rust test"
+    return "passed", "one selected test executed successfully"
+
+
+def python_verdict(result, text):
+    if result["termination"] or result["exit_code"] != 0:
+        return "failed", result["termination"] or "Python tests failed"
+    counts = re.findall(r"Ran (\d+) tests?", text)
+    if not counts or int(counts[-1]) == 0 or re.search(r"skipped=\d+", text):
+        return "not_run", "Python suite did not execute all tests"
+    if not re.search(r"^OK$", text, re.MULTILINE):
+        return "failed", "Python test result missing"
+    return "passed", f"{counts[-1]} Python tests executed successfully"
+
+
+def bench_verdict(report, scenario):
+    try:
+        if report["schema_version"] != 1:
+            raise ValueError("unknown benchmark report version")
+        total, success, failed = (report[k] for k in ["total_requests", "success_requests", "failed_requests"])
+        if total <= 0 or success <= 0 or total != success + failed:
+            raise ValueError("invalid or empty request counts")
+        if report["failed_latency"]["count"] != failed:
+            raise ValueError("failed-request latency coverage mismatch")
+        if not report["latency_scope"].startswith("all completed attempts"):
+            raise ValueError("latency coverage is not explicit")
+        for key in ["latency_avg_ms", "latency_p50_ms", "latency_p95_ms", "latency_p99_ms", "latency_max_ms"]:
+            if not math.isfinite(report[key]) or report[key] < 0:
+                raise ValueError(f"invalid {key}")
+        if report["append_sample_duplicate_id_count"] != 0:
+            raise ValueError("duplicate ID in checked append samples")
+        if not 0 < report["append_sample_count"] <= report["append_observed"] <= success:
+            raise ValueError("invalid append sample coverage")
+        if report["append_max_observed_id"] <= 0:
+            raise ValueError("maximum successful append ID missing")
+        if sum(report["error_code_counts"].values()) != failed:
+            raise ValueError("error count coverage mismatch")
+        if report["append_sample_truncated"] != (report["append_observed"] > report["append_sample_count"]):
+            raise ValueError("sample coverage mismatch")
+        expected = set(report["node_rpc_ports"])
+        if len(expected) != scenario["nodes"]:
+            raise ValueError("configured node count mismatch")
+        fault = report["fault"]
+        if scenario.get("fault", False):
+            if not fault["enabled"] or not fault["injected"] or fault["error"]:
+                raise ValueError("required fault was not injected successfully")
+            if fault["first_success_recovery_ms"] is None or fault["new_leader_node_id"] is None:
+                raise ValueError("post-fault write recovery was not observed")
+            if fault["old_leader_node_id"] == fault["new_leader_node_id"]:
+                raise ValueError("leader did not change")
+            expected.remove(str(fault["old_leader_node_id"]))
+            unexpected = set(report["error_code_counts"]) - set(scenario["allowed_errors"])
+            if unexpected:
+                raise ValueError(f"unexpected failure codes: {sorted(unexpected)}")
+        elif failed or fault["enabled"]:
+            raise ValueError("no-fault smoke requires zero failed requests and no injection")
+        values = report["node_max_log_ids"]
+        if (not expected or not expected.issubset(values) or len({values[n] for n in expected}) != 1
+                or any(values[n] < report["append_max_observed_id"] for n in expected)):
+            raise ValueError("required live nodes did not report converged local maximum IDs")
+    except (KeyError, TypeError, ValueError) as error:
+        return "failed", f"benchmark criterion: {error}"
+    return "passed", "smoke criteria passed; sampled IDs/local maxima do not prove full-history correctness"
+
+
+def retain_or_clean(state, case_dir, status, keep_passed=False):
+    if status != "passed" or keep_passed:
+        return
+    evidence = case_dir / "diagnostics"
+    for path in state.rglob("*"):
+        if path.is_symlink() or not path.is_file():
+            continue
+        if path.name.endswith((".daemon.log", ".processes.jsonl", ".toml")):
+            target = evidence / path.relative_to(state)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, target)
+    shutil.rmtree(state)
+
+
+def artifacts_from_build(path):
+    tests, bins = {}, {}
+    for line in path.read_text().splitlines():
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if item.get("reason") != "compiler-artifact" or not item.get("executable"):
+            continue
+        name = item["target"]["name"]
+        if item["profile"]["test"]:
+            tests[name] = item["executable"]
+        elif name in {"klog_daemon", "klog_bench"}:
+            bins[name] = item["executable"]
+    return tests, bins
+
+
+def loopback_error():
+    try:
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+        return None
+    except OSError as error:
+        return f"loopback unavailable: {error}"
+
+
+def source_identity():
+    def git(*args):
+        result = subprocess.run(["git", *args], cwd=REPO, capture_output=True, text=True, timeout=10)
+        return result.stdout.strip()
+    hashes = {}
+    for folder in [MODULE, MODULE.parent / "klog"]:
+        for path in sorted(folder.rglob("*")):
+            if path.is_file() and not path.is_symlink() and path.suffix in {".rs", ".py", ".toml"}:
+                hashes[str(path.relative_to(REPO))] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return {"commit": git("rev-parse", "HEAD"), "branch": git("branch", "--show-current"),
+            "dirty_paths": git("status", "--porcelain=v1"), "source_sha256": hashes}
+
+
+def run(args):
+    scenarios = load_catalog(MODULE / "validation.toml")
+    if args.list:
+        for item in scenarios:
+            print(f"{item['id']:30} {item['suite']:8} {item['kind']:8} {item['assertions']}")
+        return 0
+    selected = [s for s in scenarios if
+                (args.scenario and s["id"] in args.scenario) or
+                (not args.scenario and s["kind"] != "planned" and (args.suite == "all" or s["suite"] == args.suite))]
+    output = args.output or REPO / "src/target/klog-validation" / (time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8])
+    output = output.absolute()
+    output.mkdir(parents=True, exist_ok=False, mode=0o700)
+    report = {"schema_version": 1, "status": "running", "source": source_identity(),
+              "selected_scenarios": [s["id"] for s in selected], "phases": [],
+              "cases": [{"scenario": s["id"], "status": "not_run", "reason": "scenario not started"} for s in selected],
+              "unselected_scenarios": [s["id"] for s in scenarios if s not in selected],
+              "scope": "local validation only; no multi-OOD, disk-full or disaster-recovery certification"}
+    print(f"Artifacts: {output}", flush=True)
+    report_path = output / "result.json"
+    write_json(report_path, report)
+    env = dict(os.environ, NO_COLOR="1", RUST_BACKTRACE="1")
+    for key in ["KLOG_DAEMON_BIN", "KLOG_CONFIG_FILE", "KLOG_SECURITY_FILE", "KLOG_TEST_KEEP_DATA"]:
+        env.pop(key, None)
+    tests, bins = {}, {}
+    unavailable = loopback_error()
+    build_error = None
+    try:
+        unknown = set(args.scenario or []) - {s["id"] for s in scenarios}
+        if unknown or not selected:
+            raise ValueError(f"No matching selection or unknown scenario: {sorted(unknown)}")
+        if os.name != "posix":
+            for item in report["cases"]:
+                item["reason"] = "isolated process-group runner currently requires POSIX"
+            return finish(report, report_path)
+        if any(s["kind"] in {"rust", "bench"} for s in selected):
+            command = ["cargo", "test", "-p", "klog", "-p", "klog_daemon", "--no-run", "--message-format=json"]
+            if not args.online:
+                command.append("--offline")
+            build = execute(command, REPO / "src", env, output / "build.jsonl", args.build_timeout, output / "build.log")
+            build["status"] = "passed" if build["exit_code"] == 0 and not build["termination"] else "failed"
+            report["phases"].append({"name": "build", **build})
+            if build["status"] == "passed":
+                tests, bins = artifacts_from_build(output / "build.jsonl")
+                catalog_targets = {s["target"] for s in scenarios if s["kind"] == "rust"}
+                if set(tests) != catalog_targets or not {"klog_daemon", "klog_bench"}.issubset(bins):
+                    build_error = f"artifact/catalog mismatch: unlisted={sorted(set(tests)-catalog_targets)}, missing={sorted(catalog_targets-set(tests))}"
+                    report["phases"].append({"name": "inventory", "status": "failed", "reason": build_error})
+            else:
+                build_error = "Cargo build failed; inspect build.log and build.jsonl"
+        for scenario in selected:
+            pending = next(item for item in report["cases"] if item["scenario"] == scenario["id"])
+            kind = scenario["kind"]
+            reason = (scenario.get("reason", "planned scenario has no executable") if kind == "planned" else
+                      build_error if kind in {"rust", "bench"} else None)
+            if reason:
+                pending["reason"] = reason
+                write_json(report_path, report)
+                continue
+            names = [scenario["id"]]
+            if kind == "rust":
+                listing = execute([tests[scenario["target"]], "--list", "--format", "terse"], REPO / "src", env,
+                                  output / f"list-{scenario['id']}.log", 20)
+                text = (output / f"list-{scenario['id']}.log").read_text(errors="replace")
+                names = re.findall(r"^(.+): test$", text, re.MULTILINE)
+                if listing["exit_code"] or listing["termination"] or not names:
+                    pending["reason"] = "test discovery failed or returned zero tests"
+                    write_json(report_path, report)
+                    continue
+            if args.case:
+                names = [name for name in names if fnmatch.fnmatchcase(name, args.case)]
+                if not names:
+                    pending["reason"] = "case filter matched zero tests"
+                    write_json(report_path, report)
+                    continue
+            items = [{"scenario": scenario["id"], "name": name, "assertions": scenario["assertions"],
+                      "status": "not_run", "reason": "case not started"} for name in names]
+            report["cases"].remove(pending)
+            report["cases"].extend(items)
+            write_json(report_path, report)
+            for item in items:
+                name = item["name"]
+                case_dir = output / "cases" / scenario["id"] / (re.sub(r"[^a-zA-Z0-9_-]", "_", name) + "-" + hashlib.sha256(name.encode()).hexdigest()[:8])
+                case_dir.mkdir(parents=True)
+                state = case_dir / "state"
+                state.mkdir(mode=0o700)
+                item["artifacts"] = str(case_dir.relative_to(output))
+                requires_network = scenario.get("loopback", False) or any(name.startswith(p) for p in scenario.get("loopback_prefixes", []))
+                if requires_network and unavailable:
+                    item.update(status="not_run", reason=unavailable)
+                else:
+                    case_env = dict(env, TMPDIR=str(state), TMP=str(state), TEMP=str(state), KLOG_TEST_KEEP_DATA="1")
+                    if bins:
+                        case_env["KLOG_DAEMON_BIN"] = bins["klog_daemon"]
+                    if kind == "rust":
+                        command = [tests[scenario["target"]], name, "--exact", "--nocapture", "--test-threads=1"]
+                    elif kind == "python":
+                        command = [sys.executable, "-m", "unittest", "discover", "-s", str(MODULE / "tools/tests"), "-p", "test_*.py"]
+                    else:
+                        command = [bins["klog_bench"], "--daemon-bin", bins["klog_daemon"], "--report-json", str(case_dir / "benchmark.json"), *scenario["args"]]
+                    item.update(status="running", reason="case started", command=[str(v) for v in command])
+                    write_json(case_dir / "case.json", item)
+                    write_json(report_path, report)
+                    execution = execute(command, REPO / "src", case_env, case_dir / "command.log", args.timeout)
+                    item.update(execution)
+                    text = (case_dir / "command.log").read_text(errors="replace")
+                    if kind == "rust":
+                        status, reason = rust_verdict(execution, text)
+                    elif kind == "python":
+                        status, reason = python_verdict(execution, text)
+                    elif execution["exit_code"] != 0 or execution["termination"]:
+                        status, reason = "failed", execution["termination"] or "benchmark process failed"
+                    else:
+                        try:
+                            status, reason = bench_verdict(json.loads((case_dir / "benchmark.json").read_text()), scenario)
+                        except (OSError, ValueError) as error:
+                            status, reason = "failed", f"benchmark report missing/invalid: {error}"
+                    item.update(status=status, reason=reason)
+                write_json(case_dir / "case.json", item)
+                retain_or_clean(state, case_dir, item["status"], args.keep_passed)
+                print(f"{item['status']:8} {scenario['id']}::{name}", flush=True)
+                write_json(report_path, report)
+    except KeyboardInterrupt:
+        report["phases"].append({"name": "runner", "status": "failed", "reason": "interrupted; unfinished cases not completed"})
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        report["phases"].append({"name": "runner", "status": "failed", "reason": str(error)})
+    return finish(report, report_path)
+
+
+def finish(report, path):
+    for item in report["cases"]:
+        if item["status"] == "running":
+            item.update(status="failed", reason="case interrupted before verdict; artifacts retained")
+            if item.get("artifacts"):
+                write_json(path.parent / item["artifacts"] / "case.json", item)
+    counts = {status: sum(item["status"] == status for item in report["cases"]) for status in ["passed", "failed", "not_run"]}
+    if counts["failed"] or any(p["status"] == "failed" for p in report["phases"]):
+        report["status"] = "failed"
+    elif counts["not_run"] or not counts["passed"]:
+        report["status"] = "not_run"
+    else:
+        report["status"] = "passed"
+    report["counts"] = counts
+    write_json(path, report)
+    print(f"Result: {report['status']} {counts}; {path}", flush=True)
+    return {"passed": 0, "failed": 1, "not_run": 2}[report["status"]]
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Run catalogued klog validation with strict execution accounting and failure artifacts")
+    parser.add_argument("--list", action="store_true")
+    parser.add_argument("--suite", choices=["all", "unit", "cluster", "bench"], default="all")
+    parser.add_argument("--scenario", action="append")
+    parser.add_argument("--case", help="case name glob; zero matches is not_run")
+    parser.add_argument("--output", type=Path, help="new artifact directory; existing paths are refused")
+    parser.add_argument("--timeout", type=int, default=180)
+    parser.add_argument("--build-timeout", type=int, default=1800)
+    parser.add_argument("--online", action="store_true", help="allow Cargo dependency access; offline by default")
+    parser.add_argument("--keep-passed", action="store_true")
+    args = parser.parse_args()
+    if args.timeout <= 0 or args.build_timeout <= 0:
+        parser.error("timeouts must be positive")
+    os.umask(0o077)
+    try:
+        return run(args)
+    except (OSError, ValueError) as error:
+        print(f"Validation setup failed: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

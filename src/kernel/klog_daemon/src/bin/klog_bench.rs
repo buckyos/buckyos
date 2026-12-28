@@ -1,3 +1,6 @@
+#[path = "klog_bench/stats.rs"]
+mod stats;
+use stats::{LatencyHistogram, LatencySummary, MERGED_APPEND_SAMPLES, WORKER_APPEND_SAMPLES};
 #[path = "../../test_support/security.rs"]
 mod security;
 use klog::KLogLevel;
@@ -406,24 +409,28 @@ impl ManagedNode {
 struct WorkerStats {
     success: u64,
     fail: u64,
-    latency_us: Vec<u64>,
+    latency_us: LatencyHistogram,
     error_code_counts: HashMap<String, u64>,
     operation_stats: HashMap<String, RawOperationStats>,
     append_ids: Vec<u64>,
+    append_observed: u64,
+    append_max_observed_id: u64,
+    failed_latency: LatencyHistogram,
 }
 
 #[derive(Debug, Default)]
 struct RawOperationStats {
     success: u64,
     fail: u64,
-    latency_us: Vec<u64>,
+    latency_us: LatencyHistogram,
 }
 
 impl WorkerStats {
     fn merge(&mut self, other: WorkerStats) {
         self.success += other.success;
         self.fail += other.fail;
-        self.latency_us.extend(other.latency_us);
+        self.latency_us.merge(&other.latency_us);
+        self.failed_latency.merge(&other.failed_latency);
         for (k, v) in other.error_code_counts {
             *self.error_code_counts.entry(k).or_insert(0) += v;
         }
@@ -431,34 +438,47 @@ impl WorkerStats {
             let op = self.operation_stats.entry(k).or_default();
             op.success += v.success;
             op.fail += v.fail;
-            op.latency_us.extend(v.latency_us);
+            op.latency_us.merge(&v.latency_us);
         }
-        self.append_ids.extend(other.append_ids);
+        self.append_observed += other.append_observed;
+        self.append_max_observed_id = self
+            .append_max_observed_id
+            .max(other.append_max_observed_id);
+        let available = MERGED_APPEND_SAMPLES.saturating_sub(self.append_ids.len());
+        self.append_ids
+            .extend(other.append_ids.into_iter().take(available));
     }
 
     fn record_success(&mut self, operation: BenchOperation, latency_us: u64) {
         self.success += 1;
-        self.latency_us.push(latency_us);
+        self.latency_us.record(latency_us);
         let op = self
             .operation_stats
             .entry(operation.as_str().to_string())
             .or_default();
         op.success += 1;
-        op.latency_us.push(latency_us);
+        op.latency_us.record(latency_us);
     }
 
     fn record_append_id(&mut self, id: u64) {
-        self.append_ids.push(id);
+        self.append_observed += 1;
+        self.append_max_observed_id = self.append_max_observed_id.max(id);
+        if self.append_ids.len() < WORKER_APPEND_SAMPLES {
+            self.append_ids.push(id);
+        }
     }
 
-    fn record_failure(&mut self, operation: BenchOperation, error_code: String) {
+    fn record_failure(&mut self, operation: BenchOperation, error_code: String, latency_us: u64) {
         self.fail += 1;
+        self.latency_us.record(latency_us);
+        self.failed_latency.record(latency_us);
         *self.error_code_counts.entry(error_code).or_insert(0) += 1;
         let op = self
             .operation_stats
             .entry(operation.as_str().to_string())
             .or_default();
         op.fail += 1;
+        op.latency_us.record(latency_us);
     }
 }
 
@@ -478,6 +498,17 @@ struct OperationStats {
 
 #[derive(Debug, Serialize)]
 struct BenchReport {
+    schema_version: u32,
+    latency_estimation: &'static str,
+    latency_scope: &'static str,
+    failed_latency: LatencySummary,
+    append_observed: u64,
+    append_max_observed_id: u64,
+    append_sample_count: usize,
+    append_sample_truncated: bool,
+    append_sample_scope: &'static str,
+    unavailable_node_ids: Vec<u64>,
+    replica_check_scope: &'static str,
     cluster_name: String,
     nodes: usize,
     write_target: String,
@@ -501,8 +532,8 @@ struct BenchReport {
     latency_max_ms: f64,
     error_code_counts: BTreeMap<String, u64>,
     operation_stats: BTreeMap<String, OperationStats>,
-    append_unique_id_count: usize,
-    append_duplicate_id_count: usize,
+    append_sample_unique_id_count: usize,
+    append_sample_duplicate_id_count: usize,
     node_max_log_ids: BTreeMap<u64, u64>,
     node_max_log_id_consistent: bool,
     node_rpc_ports: BTreeMap<u64, u16>,
@@ -709,8 +740,18 @@ async fn run_main() -> Result<(), String> {
         }
         let elapsed = started.elapsed();
         let finished_at = now_unix_ms();
-        let node_max_log_ids = collect_node_max_log_ids(&rpc_ports, cfg.request_node_id).await;
         let fault_report = build_fault_report(&cfg, &fault_shared, fault_task_result);
+        let unavailable_node = fault_report
+            .injected
+            .then_some(fault_report.old_leader_node_id)
+            .flatten();
+        let node_max_log_ids = collect_node_max_log_ids(
+            &rpc_ports,
+            cfg.request_node_id,
+            unavailable_node,
+            stats.append_max_observed_id,
+        )
+        .await;
 
         let report = build_report(
             &cfg,
@@ -738,14 +779,31 @@ async fn run_main() -> Result<(), String> {
     for node in &mut nodes {
         node.stop().await;
     }
-    if !cfg.keep_data {
+    if !cfg.keep_data
+        && run_res.is_ok()
+        && std::env::var("KLOG_TEST_KEEP_DATA").as_deref() != Ok("1")
+    {
         for node in &nodes {
             let _ = fs::remove_file(&node.config_path);
             let _ = fs::remove_file(node.config_path.with_extension("pem"));
+            let _ = fs::remove_file(node.config_path.with_extension("daemon.log"));
             let _ = fs::remove_dir_all(&node.data_dir);
         }
     }
 
+    if run_res.is_err()
+        || cfg.keep_data
+        || std::env::var("KLOG_TEST_KEEP_DATA").as_deref() == Ok("1")
+    {
+        for node in &nodes {
+            eprintln!(
+                "KLOG_BENCH_ARTIFACT: data={}, config={}, log={}",
+                node.data_dir.display(),
+                node.config_path.display(),
+                node.config_path.with_extension("daemon.log").display()
+            );
+        }
+    }
     run_res
 }
 
@@ -790,11 +848,23 @@ async fn spawn_managed_cluster(
             cfg.nodes,
         )?;
 
+        let log = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(config_path.with_extension("daemon.log"))
+            .map_err(|e| e.to_string())?;
+        eprintln!(
+            "KLOG_BENCH_ARTIFACT: data={}, config={}, log={}",
+            data_dir.display(),
+            config_path.display(),
+            config_path.with_extension("daemon.log").display()
+        );
         let mut child = Command::new(daemon_bin)
+            .kill_on_drop(true)
             .env("KLOG_CONFIG_FILE", &config_path)
             .env("RUST_LOG", "warn")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(Stdio::from(log.try_clone().map_err(|e| e.to_string())?))
+            .stderr(Stdio::from(log))
             .spawn()
             .map_err(|e| {
                 format!(
@@ -816,6 +886,7 @@ async fn spawn_managed_cluster(
         .await
         {
             let _ = child.kill().await;
+            let _ = child.wait().await;
             return Err(e);
         }
 
@@ -950,13 +1021,19 @@ async fn run_workload_phase(
                 let operation = workload.choose_operation();
                 req_total.fetch_add(1, Ordering::Relaxed);
                 let begin = Instant::now();
+                let started_after_fault = fault_shared
+                    .as_ref()
+                    .is_some_and(|shared| shared.injected_at_unix_ms.load(Ordering::Relaxed) != 0);
                 let result: Result<Option<u64>, _> = match operation {
                     BenchOperation::Append => {
                         append_seq = append_seq.wrapping_add(1);
                         let mut req = base_append_req.clone();
                         req.request_id = Some(format!(
-                            "bench-{}-{}-{}",
-                            request_node_id, worker_id, append_seq
+                            "bench-{}-{}-{}-{}",
+                            request_node_id,
+                            if show_progress { "measure" } else { "warmup" },
+                            worker_id,
+                            append_seq
                         ));
                         client.append_log(req).await.map(|resp| Some(resp.id))
                     }
@@ -992,21 +1069,25 @@ async fn run_workload_phase(
                         if let Some(id) = maybe_append_id {
                             stats.record_append_id(id);
                         }
-                        if let Some(shared) = fault_shared.as_ref() {
-                            let injected_at = shared.injected_at_unix_ms.load(Ordering::Relaxed);
-                            if injected_at != 0 {
-                                let _ = shared.first_success_after_fault_unix_ms.compare_exchange(
-                                    0,
-                                    now_unix_ms(),
-                                    Ordering::Relaxed,
-                                    Ordering::Relaxed,
-                                );
-                            }
+                        if let Some(shared) = fault_shared.as_ref()
+                            && started_after_fault
+                            && matches!(operation, BenchOperation::Append | BenchOperation::MetaPut)
+                        {
+                            let _ = shared.first_success_after_fault_unix_ms.compare_exchange(
+                                0,
+                                now_unix_ms(),
+                                Ordering::Relaxed,
+                                Ordering::Relaxed,
+                            );
                         }
                     }
                     Err(e) => {
                         req_fail.fetch_add(1, Ordering::Relaxed);
-                        stats.record_failure(operation, format!("{:?}", e.error_code));
+                        stats.record_failure(
+                            operation,
+                            format!("{:?}", e.error_code),
+                            begin.elapsed().as_micros() as u64,
+                        );
                     }
                 }
             }
@@ -1054,44 +1135,47 @@ fn build_report(
         stats.success as f64 / elapsed.as_secs_f64()
     };
 
-    let mut lat = stats.latency_us;
-    lat.sort_unstable();
-
-    let avg_ms = if lat.is_empty() {
-        0.0
-    } else {
-        (lat.iter().sum::<u64>() as f64 / lat.len() as f64) / 1000.0
-    };
-
-    let p50_ms = percentile_ms(&lat, 50.0);
-    let p95_ms = percentile_ms(&lat, 95.0);
-    let p99_ms = percentile_ms(&lat, 99.0);
-    let max_ms = lat.last().copied().unwrap_or(0) as f64 / 1000.0;
+    let lat = stats.latency_us.summary();
     let operation_stats = stats
         .operation_stats
         .into_iter()
         .map(|(op, raw)| (op, build_operation_stats(raw, elapsed)))
         .collect::<BTreeMap<_, _>>();
-    let append_unique_id_count = stats
+    let append_sample_unique_id_count = stats
         .append_ids
         .iter()
         .copied()
         .collect::<HashSet<_>>()
         .len();
-    let append_duplicate_id_count = stats
+    let append_sample_duplicate_id_count = stats
         .append_ids
         .len()
-        .saturating_sub(append_unique_id_count);
+        .saturating_sub(append_sample_unique_id_count);
     let node_max_log_id_consistent = {
         let uniq = node_max_log_ids.values().copied().collect::<HashSet<_>>();
         if uniq.is_empty() {
             false
         } else {
-            uniq.len() == 1
+            node_max_log_ids.len() == cfg.nodes && uniq.len() == 1
         }
     };
 
     BenchReport {
+        schema_version: 1,
+        latency_estimation: "976 fixed logarithmic buckets; percentile upper bound, bucket width <= 6.25%; mean/max use all observations",
+        latency_scope: "all completed attempts, including failures; client queueing before send excluded",
+        failed_latency: stats.failed_latency.summary(),
+        append_observed: stats.append_observed,
+        append_max_observed_id: stats.append_max_observed_id,
+        append_sample_count: stats.append_ids.len(),
+        append_sample_truncated: stats.append_observed > stats.append_ids.len() as u64,
+        append_sample_scope: "first 1024 successful append responses per worker, capped at 65536 after merge; no full-history guarantee",
+        unavailable_node_ids: node_rpc_ports
+            .keys()
+            .filter(|id| !node_max_log_ids.contains_key(id))
+            .copied()
+            .collect(),
+        replica_check_scope: "local reads, maximum ID only; requires every configured node for consistency=true; not a content or linearizability check",
         cluster_name: cluster_name.to_string(),
         nodes: cfg.nodes,
         write_target: cfg.write_target.as_str().to_string(),
@@ -1108,15 +1192,15 @@ fn build_report(
         failed_requests: stats.fail,
         success_rate,
         throughput_tps: throughput,
-        latency_avg_ms: avg_ms,
-        latency_p50_ms: p50_ms,
-        latency_p95_ms: p95_ms,
-        latency_p99_ms: p99_ms,
-        latency_max_ms: max_ms,
+        latency_avg_ms: lat.avg_ms,
+        latency_p50_ms: lat.p50_ms,
+        latency_p95_ms: lat.p95_ms,
+        latency_p99_ms: lat.p99_ms,
+        latency_max_ms: lat.max_ms,
         error_code_counts: stats.error_code_counts.into_iter().collect(),
         operation_stats,
-        append_unique_id_count,
-        append_duplicate_id_count,
+        append_sample_unique_id_count,
+        append_sample_duplicate_id_count,
         node_max_log_ids,
         node_max_log_id_consistent,
         node_rpc_ports: node_rpc_ports.clone(),
@@ -1137,13 +1221,7 @@ fn build_operation_stats(raw: RawOperationStats, elapsed: Duration) -> Operation
         raw.success as f64 / elapsed.as_secs_f64()
     };
 
-    let mut lat = raw.latency_us;
-    lat.sort_unstable();
-    let latency_avg_ms = if lat.is_empty() {
-        0.0
-    } else {
-        (lat.iter().sum::<u64>() as f64 / lat.len() as f64) / 1000.0
-    };
+    let lat = raw.latency_us.summary();
 
     OperationStats {
         total_requests: total,
@@ -1151,11 +1229,11 @@ fn build_operation_stats(raw: RawOperationStats, elapsed: Duration) -> Operation
         failed_requests: raw.fail,
         success_rate,
         throughput_tps: throughput,
-        latency_avg_ms,
-        latency_p50_ms: percentile_ms(&lat, 50.0),
-        latency_p95_ms: percentile_ms(&lat, 95.0),
-        latency_p99_ms: percentile_ms(&lat, 99.0),
-        latency_max_ms: lat.last().copied().unwrap_or(0) as f64 / 1000.0,
+        latency_avg_ms: lat.avg_ms,
+        latency_p50_ms: lat.p50_ms,
+        latency_p95_ms: lat.p95_ms,
+        latency_p99_ms: lat.p99_ms,
+        latency_max_ms: lat.max_ms,
     }
 }
 
@@ -1211,6 +1289,44 @@ fn build_fault_report(
 async fn collect_node_max_log_ids(
     rpc_ports: &BTreeMap<u64, u16>,
     request_node_id: u64,
+    unavailable_node: Option<u64>,
+    expected_minimum: u64,
+) -> BTreeMap<u64, u64> {
+    let live_ports = rpc_ports
+        .iter()
+        .filter(|(node_id, _)| Some(**node_id) != unavailable_node)
+        .map(|(node_id, port)| (*node_id, *port))
+        .collect::<BTreeMap<_, _>>();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut observed = BTreeMap::new();
+    loop {
+        let sample = tokio::time::timeout_at(
+            deadline.into(),
+            collect_node_max_log_ids_once(&live_ports, request_node_id),
+        )
+        .await;
+        let Ok(sample) = sample else {
+            return observed;
+        };
+        observed = sample;
+        if observed.len() == live_ports.len()
+            && !observed.is_empty()
+            && observed
+                .values()
+                .all(|id| *id >= expected_minimum && Some(id) == observed.values().next())
+        {
+            return observed;
+        }
+        if Instant::now() >= deadline {
+            return observed;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+}
+
+async fn collect_node_max_log_ids_once(
+    rpc_ports: &BTreeMap<u64, u16>,
+    request_node_id: u64,
 ) -> BTreeMap<u64, u64> {
     let mut out = BTreeMap::new();
     for (node_id, rpc_port) in rpc_ports {
@@ -1225,7 +1341,7 @@ async fn collect_node_max_log_ids(
             source: None,
             attr_key: None,
             attr_value: None,
-            strong_read: Some(true),
+            strong_read: Some(false),
         };
         if let Ok(resp) = client.query_log(req).await {
             let max_id = resp.items.first().map(|e| e.id).unwrap_or(0);
@@ -1382,14 +1498,6 @@ async fn wait_new_leader_with_tolerance(
     }
 }
 
-fn percentile_ms(sorted_lat_us: &[u64], p: f64) -> f64 {
-    if sorted_lat_us.is_empty() {
-        return 0.0;
-    }
-    let rank = ((p / 100.0) * (sorted_lat_us.len() as f64 - 1.0)).round() as usize;
-    sorted_lat_us[rank] as f64 / 1000.0
-}
-
 fn print_report(report: &BenchReport) {
     println!("===== klog_bench report =====");
     println!(
@@ -1450,9 +1558,9 @@ fn print_report(report: &BenchReport) {
         }
     }
     println!(
-        "correctness: append_unique_id_count={}, append_duplicate_id_count={}, node_max_log_id_consistent={}, node_max_log_ids={:?}",
-        report.append_unique_id_count,
-        report.append_duplicate_id_count,
+        "observations (sampled IDs and local maxima only): append_sample_unique_id_count={}, append_sample_duplicate_id_count={}, node_max_log_id_consistent={}, node_max_log_ids={:?}",
+        report.append_sample_unique_id_count,
+        report.append_sample_duplicate_id_count,
         report.node_max_log_id_consistent,
         report.node_max_log_ids
     );
@@ -1465,6 +1573,17 @@ fn print_report(report: &BenchReport) {
         report.fault.leader_failover_ms,
         report.fault.first_success_recovery_ms,
         report.fault.error
+    );
+    println!(
+        "append_sample_count={}, append_observed={}, truncated={}, unavailable_nodes={:?}",
+        report.append_sample_count,
+        report.append_observed,
+        report.append_sample_truncated,
+        report.unavailable_node_ids
+    );
+    println!(
+        "latency_scope={}, estimation={}",
+        report.latency_scope, report.latency_estimation
     );
     println!("node_rpc_ports: {:?}", report.node_rpc_ports);
 }
@@ -2077,5 +2196,39 @@ fn admin_ports(nodes: &[ManagedNode]) -> Vec<u16> {
 impl Drop for ManagedNode {
     fn drop(&mut self) {
         self.force_kill();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn append_samples_remain_bounded_across_workers_and_count_unsampled_responses() {
+        let mut total = WorkerStats::default();
+        for worker in 0..80 {
+            let mut part = WorkerStats::default();
+            for i in 0..4096 {
+                part.record_append_id(worker * 4096 + i);
+            }
+            assert_eq!(part.append_ids.len(), WORKER_APPEND_SAMPLES);
+            total.merge(part);
+        }
+        assert_eq!(total.append_ids.len(), MERGED_APPEND_SAMPLES);
+        assert_eq!(total.append_observed, 80 * 4096);
+        assert_eq!(total.append_max_observed_id, 80 * 4096 - 1);
+    }
+
+    #[test]
+    fn latency_counts_failures_and_merges_operation_statistics() {
+        let mut a = WorkerStats::default();
+        let mut b = WorkerStats::default();
+        a.record_success(BenchOperation::Append, 100);
+        b.record_failure(BenchOperation::Append, "Timeout".into(), 1_000_000);
+        a.merge(b);
+        assert_eq!(a.latency_us.summary().count, 2);
+        assert_eq!(a.failed_latency.summary().count, 1);
+        assert_eq!(a.latency_us.summary().p99_ms, 1000.0);
+        assert_eq!(a.operation_stats["append"].latency_us.summary().count, 2);
     }
 }

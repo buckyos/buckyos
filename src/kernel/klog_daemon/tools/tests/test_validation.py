@@ -1,0 +1,151 @@
+import importlib.util
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+SPEC = importlib.util.spec_from_file_location("validation", Path(__file__).resolve().parents[1] / "run_validation.py")
+validation = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(validation)
+
+
+class ValidationTests(unittest.TestCase):
+    def result(self, code=0, termination=None):
+        return {"exit_code": code, "termination": termination}
+
+    def test_zero_ignored_and_missing_harness_results_cannot_pass(self):
+        for text in ["test result: ok. 0 passed; 0 failed; 0 ignored;",
+                     "test result: ok. 0 passed; 0 failed; 1 ignored;"]:
+            self.assertEqual(validation.rust_verdict(self.result(), text)[0], "not_run")
+        self.assertEqual(validation.rust_verdict(self.result(), "process exited successfully")[0], "failed")
+        self.assertEqual(validation.rust_verdict(self.result(), "test result: ok. 2 passed; 0 failed; 0 ignored;")[0], "failed")
+        self.assertEqual(validation.rust_verdict(self.result(), "test result: ok. 1 passed; 0 failed; 0 ignored;")[0], "passed")
+
+    def test_environment_marker_and_timeout_have_distinct_outcomes(self):
+        self.assertEqual(validation.rust_verdict(self.result(1), 'Error: "KLOG_TEST_NOT_RUN: no socket"')[0], "not_run")
+        self.assertEqual(validation.rust_verdict(self.result(-9, "timeout"), "")[0], "failed")
+        self.assertEqual(validation.rust_verdict(self.result(101), "test result: FAILED. 0 passed; 1 failed; 0 ignored;")[0], "failed")
+
+    def test_python_empty_or_skipped_suite_is_not_success(self):
+        self.assertEqual(validation.python_verdict(self.result(), "Ran 0 tests in 0.0s\nOK\n")[0], "not_run")
+        self.assertEqual(validation.python_verdict(self.result(), "Ran 2 tests in 0.0s\nOK (skipped=1)\n")[0], "not_run")
+        self.assertEqual(validation.python_verdict(self.result(), "Ran 2 tests in 0.0s\nOK\n")[0], "passed")
+
+    def test_preflight_reports_unavailable_loopback(self):
+        with patch.object(validation.socket, "socket", side_effect=PermissionError("fixture denied")):
+            self.assertIn("fixture denied", validation.loopback_error())
+
+    def test_failure_retains_data_logs_and_success_cleans_credentials(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            case = Path(tmp)
+            state = case / "state"
+            state.mkdir()
+            (state / "node_data").mkdir()
+            (state / "node_data" / "WAL").write_bytes(b"committed state")
+            (state / "node.pem").write_text("synthetic secret")
+            (state / "node.toml").write_text('node_id=1')
+            (state / "node.daemon.log").write_text("failure evidence")
+            for outcome in ["failed", "not_run"]:
+                validation.retain_or_clean(state, case, outcome)
+                self.assertTrue((state / "node_data" / "WAL").exists())
+                self.assertTrue((state / "node.pem").exists())
+            validation.retain_or_clean(state, case, "passed")
+            self.assertFalse(state.exists())
+            self.assertEqual((case / "diagnostics/node.daemon.log").read_text(), "failure evidence")
+            self.assertFalse((case / "diagnostics/node.pem").exists())
+
+    def test_real_process_failure_evidence_is_preserved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            case = Path(tmp)
+            state = case / "state"
+            state.mkdir()
+            code = "from pathlib import Path; import os; Path(os.environ['TMPDIR'], 'state.bin').write_bytes(b'failed-state'); print('test result: FAILED. 0 passed; 1 failed; 0 ignored;'); raise SystemExit(101)"
+            execution = validation.execute([sys.executable, "-c", code], case, dict(os.environ, TMPDIR=str(state)), case / "command.log", 5)
+            status, _ = validation.rust_verdict(execution, (case / "command.log").read_text())
+            self.assertEqual(status, "failed")
+            validation.retain_or_clean(state, case, status)
+            self.assertEqual((state / "state.bin").read_bytes(), b"failed-state")
+
+    def test_timeout_kills_owned_process_and_keeps_partial_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            code = "import time; print('fault injected', flush=True); time.sleep(60)"
+            execution = validation.execute([sys.executable, "-c", code], root, os.environ.copy(), root / "command.log", 0.2)
+            self.assertEqual(execution["termination"], "timeout")
+            self.assertLess(execution["elapsed_seconds"], 5)
+            self.assertIn("fault injected", (root / "command.log").read_text())
+
+    def test_log_budget_cannot_pass_even_after_exit_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result = validation.execute([sys.executable, "-c", "print('x' * 10000)"], root, os.environ.copy(), root / "command.log", 5, limit=100)
+            self.assertEqual(result["termination"], "log_limit")
+
+    def test_catalog_rejects_duplicate_and_unknown_versions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "catalog.toml"
+            path.write_text('schema_version=7\nscenario=[]\n')
+            with self.assertRaises(ValueError):
+                validation.load_catalog(path)
+            entry = '[[scenario]]\nid="same"\nkind="planned"\nsuite="planned"\nassertions="pending"\n'
+            path.write_text('schema_version=1\n'+entry+entry)
+            with self.assertRaises(ValueError):
+                validation.load_catalog(path)
+
+    def benchmark_report(self):
+        return {"schema_version":1, "total_requests":10,"success_requests":10,"failed_requests":0,
+                "failed_latency":{"count":0},"latency_scope":"all completed attempts",
+                "latency_avg_ms":1,"latency_p50_ms":1,"latency_p95_ms":2,"latency_p99_ms":2,"latency_max_ms":2,
+                "append_sample_duplicate_id_count":0,"append_sample_count":10,"append_observed":10,"append_max_observed_id":10,"append_sample_truncated":False,
+                "node_rpc_ports":{"1":1001,"2":1002,"3":1003},"node_max_log_ids":{"1":10,"2":10,"3":10},
+                "fault":{"enabled":False},"error_code_counts":{}}
+
+    def test_local_maxima_require_all_expected_nodes_and_do_not_claim_full_history(self):
+        report = self.benchmark_report()
+        status, reason = validation.bench_verdict(report, {"nodes":3})
+        self.assertEqual(status, "passed")
+        self.assertIn("do not prove full-history", reason)
+        del report["node_max_log_ids"]["2"]
+        self.assertEqual(validation.bench_verdict(report, {"nodes":3})[0], "failed")
+
+    def test_equal_stale_maxima_and_incomplete_counts_do_not_pass(self):
+        report = self.benchmark_report()
+        report["node_max_log_ids"] = {"1":0,"2":0,"3":0}
+        self.assertEqual(validation.bench_verdict(report, {"nodes":3})[0], "failed")
+        report = self.benchmark_report()
+        report["error_code_counts"] = {"Internal":1}
+        self.assertEqual(validation.bench_verdict(report, {"nodes":3})[0], "failed")
+
+    def test_required_fault_recovery_and_error_codes_are_checked(self):
+        report = self.benchmark_report()
+        scenario = {"nodes":3,"fault":True,"allowed_errors":["Timeout"]}
+        self.assertEqual(validation.bench_verdict(report, scenario)[0], "failed")
+        report["fault"] = {"enabled":True,"injected":True,"error":None,"first_success_recovery_ms":200,
+                           "old_leader_node_id":1,"new_leader_node_id":2}
+        report["node_max_log_ids"].pop("1")
+        self.assertEqual(validation.bench_verdict(report, scenario)[0], "passed")
+        report["error_code_counts"] = {"Forbidden":1}
+        self.assertEqual(validation.bench_verdict(report, scenario)[0], "failed")
+
+    def test_not_run_makes_the_overall_exit_nonzero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report = {"cases":[{"status":"passed"},{"status":"not_run"}],"phases":[]}
+            path = Path(tmp) / "result.json"
+            self.assertEqual(validation.finish(report, path), 2)
+            self.assertEqual(json.loads(path.read_text())["status"], "not_run")
+
+    def test_interruption_preserves_active_and_unstarted_cases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report = {"cases":[{"status":"passed"},{"status":"running"},
+                               {"status":"not_run","reason":"case not started"}],"phases":[]}
+            path = Path(tmp) / "result.json"
+            self.assertEqual(validation.finish(report, path), 1)
+            self.assertEqual(report["counts"], {"passed":1,"failed":1,"not_run":1})
+            self.assertIn("interrupted", report["cases"][1]["reason"])
+
+
+if __name__ == "__main__":
+    unittest.main()

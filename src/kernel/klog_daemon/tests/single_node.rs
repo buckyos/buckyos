@@ -5,10 +5,7 @@ use std::time::Duration;
 
 #[tokio::test]
 async fn test_single_node_smoke() -> Result<(), String> {
-    if !can_bind_localhost() {
-        eprintln!("skip single-node smoke: localhost bind is not available");
-        return Ok(());
-    }
+    require_localhost()?;
 
     let port = choose_free_port().map_err(|e| format!("choose free port failed: {}", e))?;
     let cluster_name = format!("klog_smoke_{}", port);
@@ -21,10 +18,7 @@ async fn test_single_node_smoke() -> Result<(), String> {
 
 #[tokio::test]
 async fn test_single_node_business_log_append_and_query() -> Result<(), String> {
-    if !can_bind_localhost() {
-        eprintln!("skip single-node business-log test: localhost bind is not available");
-        return Ok(());
-    }
+    require_localhost()?;
 
     let port = choose_free_port().map_err(|e| format!("choose free port failed: {}", e))?;
     let cluster_name = format!("klog_business_log_{}", port);
@@ -105,10 +99,7 @@ async fn test_single_node_business_log_append_and_query() -> Result<(), String> 
 
 #[tokio::test]
 async fn test_single_node_request_id_dedup_survives_process_restart() -> Result<(), String> {
-    if !can_bind_localhost() {
-        eprintln!("skip single-node restart dedup test: localhost bind is not available");
-        return Ok(());
-    }
+    require_localhost()?;
 
     let port = choose_free_port().map_err(|e| format!("choose free port failed: {}", e))?;
     let cluster_name = format!("klog_request_id_restart_{}", port);

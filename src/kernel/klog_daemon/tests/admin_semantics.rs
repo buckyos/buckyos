@@ -147,10 +147,7 @@ async fn retry_change_membership_until_success(
 
 #[tokio::test]
 async fn test_admin_remove_learner_repeated_call_keeps_membership_stable() -> Result<(), String> {
-    if !can_bind_localhost() {
-        eprintln!("skip admin remove-learner idempotent test: localhost bind is not available");
-        return Ok(());
-    }
+    require_localhost()?;
 
     let ports = choose_unique_ports(4)?;
     let port1 = ports[0];
@@ -252,10 +249,7 @@ async fn test_admin_remove_learner_repeated_call_keeps_membership_stable() -> Re
 
 #[tokio::test]
 async fn test_admin_write_on_follower_returns_not_leader() -> Result<(), String> {
-    if !can_bind_localhost() {
-        eprintln!("skip admin non-leader test: localhost bind is not available");
-        return Ok(());
-    }
+    require_localhost()?;
 
     let ports = choose_unique_ports(3)?;
     let port1 = ports[0];
@@ -323,10 +317,7 @@ async fn test_admin_write_on_follower_returns_not_leader() -> Result<(), String>
 
 #[tokio::test]
 async fn test_admin_change_membership_retry_after_transient_conflict() -> Result<(), String> {
-    if !can_bind_localhost() {
-        eprintln!("skip admin config-change retry test: localhost bind is not available");
-        return Ok(());
-    }
+    require_localhost()?;
 
     let ports = choose_unique_ports(4)?;
     let port1 = ports[0];

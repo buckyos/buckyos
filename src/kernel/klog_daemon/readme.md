@@ -108,7 +108,10 @@ rpc_advertise_port = 21101
 5. gateway 是否对 admin 接口实施了访问控制，并保留已签名的 method、path/query 和 body。
 6. 所有节点的 cluster.id、bootstrap_node_id、可信 DID/角色配置是否一致；私钥是否仅节点运行账号可读。
 
-## 8. 压测工具（klog_bench）
+## 8. 测试入口与压测工具（klog_bench）
+
+统一入口与场景清单见 [分层验证设计](../../../design/klog/validation.md)。仓库根目录运行 `uv run --no-project --offline python src/kernel/klog_daemon/tools/run_validation.py --suite all`，或用 `--list` 查看场景。结果区分 `passed` / `failed` / `not_run`，仅全部所选用例实际通过时退出 0。失败时保留数据、测试凭据、配置和进程日志；通过后清理数据库与测试私钥。
+
 
 为了验证吞吐和延迟，`klog_daemon` 新增了本地压测二进制：
 
@@ -175,11 +178,13 @@ cargo run -p klog_daemon --bin klog_bench -- \
 
 - `throughput`：成功请求的平均吞吐（req/s）。
 - `success_rate`：成功请求占比。
-- `latency(avg/p50/p95/p99/max)`：单请求端到端延迟（ms）。
+- `latency(avg/p50/p95/p99/max)`：全部已完成请求（含失败）的耗时，排除发送前排队；固定 976 桶，分位数取桶上界，桶宽不超过 6.25%。`failed_latency` 单独汇总失败延迟。
 - `error_code_counts`：失败请求按业务错误码聚合统计。
 - `operation_stats`：按 `append/query/meta-put/meta-query` 维度拆分统计。
-- `correctness`：append 返回 ID 去重统计、各节点最大日志 ID 一致性。
-- `fault`：故障注入是否触发、切主耗时、故障后首个成功请求恢复耗时。
+- `append_sample_*`：每 worker 前 1024 个成功 append ID，合并最多 65536 个，报告总观察数与是否截断；`append_max_observed_id` 独立累计全部成功 append 最大 ID。各节点最大 ID 通过本地读检查，缺失节点列出，不视为完整集群一致。抽样和最大 ID 相等均不证明完整历史正确。
+- `fault`：故障是否实际注入、切主耗时、故障后新发起写入的首次成功恢复耗时。warmup 与正式测量分离 request ID。
+
+独立压测退出 0 仅表示测量完成；验收通过还需统一入口校验故障、错误码、样本和全部预期存活副本。报告格式声明 `schema_version=1`。
 
 
 ## 9. 必填身份与安全配置

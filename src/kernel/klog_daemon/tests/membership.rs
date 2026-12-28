@@ -5,10 +5,7 @@ use std::time::Duration;
 
 #[tokio::test]
 async fn test_three_node_concurrent_startup_converges() -> Result<(), String> {
-    if !can_bind_localhost() {
-        eprintln!("skip concurrent-startup cluster test: localhost bind is not available");
-        return Ok(());
-    }
+    require_localhost()?;
 
     let ports = choose_unique_ports(5)?;
     let port1 = ports[0];
@@ -84,10 +81,7 @@ async fn test_three_node_concurrent_startup_converges() -> Result<(), String> {
 
 #[tokio::test]
 async fn test_remove_offline_learner_succeeds() -> Result<(), String> {
-    if !can_bind_localhost() {
-        eprintln!("skip remove-offline-learner test: localhost bind is not available");
-        return Ok(());
-    }
+    require_localhost()?;
 
     let ports = choose_unique_ports(4)?;
     let port1 = ports[0];
@@ -154,10 +148,7 @@ async fn test_remove_offline_learner_succeeds() -> Result<(), String> {
 
 #[tokio::test]
 async fn test_remove_both_learners_when_one_offline() -> Result<(), String> {
-    if !can_bind_localhost() {
-        eprintln!("skip remove-two-learners test: localhost bind is not available");
-        return Ok(());
-    }
+    require_localhost()?;
 
     let ports = choose_unique_ports(5)?;
     let port1 = ports[0];
@@ -227,10 +218,7 @@ async fn test_remove_both_learners_when_one_offline() -> Result<(), String> {
 
 #[tokio::test]
 async fn test_offline_learner_rejoin_requires_add_learner_again() -> Result<(), String> {
-    if !can_bind_localhost() {
-        eprintln!("skip learner-rejoin test: localhost bind is not available");
-        return Ok(());
-    }
+    require_localhost()?;
 
     let ports = choose_unique_ports(4)?;
     let port1 = ports[0];

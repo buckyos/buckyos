@@ -7,10 +7,7 @@ use tokio::time::sleep;
 
 #[tokio::test]
 async fn test_wrong_seed_cluster_is_rejected_then_correct_seed_joins() -> Result<(), String> {
-    if !can_bind_localhost() {
-        eprintln!("skip cluster-identity wrong-seed test: localhost bind is not available");
-        return Ok(());
-    }
+    require_localhost()?;
 
     let ports = choose_unique_ports(3)?;
     let port_a = ports[0];

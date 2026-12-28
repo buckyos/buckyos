@@ -5,10 +5,7 @@ use std::time::Duration;
 
 #[tokio::test]
 async fn test_three_node_append_via_follower_auto_forwards_to_leader() -> Result<(), String> {
-    if !can_bind_localhost() {
-        eprintln!("skip follower-forward append test: localhost bind is not available");
-        return Ok(());
-    }
+    require_localhost()?;
 
     let ports = choose_unique_ports(3)?;
     let port1 = ports[0];
@@ -90,10 +87,7 @@ async fn test_three_node_append_via_follower_auto_forwards_to_leader() -> Result
 
 #[tokio::test]
 async fn test_three_node_retry_same_request_id_via_followers_dedups() -> Result<(), String> {
-    if !can_bind_localhost() {
-        eprintln!("skip follower-forward dedup retry test: localhost bind is not available");
-        return Ok(());
-    }
+    require_localhost()?;
 
     let ports = choose_unique_ports(3)?;
     let port1 = ports[0];
@@ -210,10 +204,7 @@ async fn test_three_node_retry_same_request_id_via_followers_dedups() -> Result<
 
 #[tokio::test]
 async fn test_three_node_strong_read_query_via_follower_auto_forwards() -> Result<(), String> {
-    if !can_bind_localhost() {
-        eprintln!("skip follower-forward strong-read query test: localhost bind is not available");
-        return Ok(());
-    }
+    require_localhost()?;
 
     let ports = choose_unique_ports(3)?;
     let port1 = ports[0];

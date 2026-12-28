@@ -21,10 +21,7 @@ fn find_node_index(nodes: &[TestNode], node_id: u64) -> Result<usize, String> {
 #[tokio::test]
 async fn test_three_voter_full_restart_recovers_membership_leader_and_writes() -> Result<(), String>
 {
-    if !can_bind_localhost() {
-        eprintln!("skip full-restart recovery test: localhost bind is not available");
-        return Ok(());
-    }
+    require_localhost()?;
 
     let ports = choose_unique_ports(3)?;
     let port1 = ports[0];

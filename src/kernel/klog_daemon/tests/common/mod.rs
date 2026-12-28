@@ -83,6 +83,9 @@ impl Drop for TestNode {
         let _ = self.child.start_kill();
         unregister_admin_port(self.port);
         unregister_node_ports(self.port);
+        if keep_test_data() {
+            return;
+        }
         let _ = std::fs::remove_file(&self.config_path);
         let _ = std::fs::remove_file(self.config_path.with_extension("pem"));
         let _ = std::fs::remove_dir_all(&self.data_dir);
@@ -250,6 +253,7 @@ pub fn choose_free_port() -> std::io::Result<u16> {
 }
 
 pub fn choose_unique_ports(count: usize) -> Result<Vec<u16>, String> {
+    require_localhost()?;
     let mut ports = Vec::with_capacity(count);
     let mut guard = HashSet::new();
     let mut attempts = 0usize;
@@ -273,8 +277,14 @@ pub fn choose_unique_ports(count: usize) -> Result<Vec<u16>, String> {
     Ok(ports)
 }
 
-pub fn can_bind_localhost() -> bool {
-    std::net::TcpListener::bind("127.0.0.1:0").is_ok()
+pub fn require_localhost() -> Result<(), String> {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .map(|_| ())
+        .map_err(|error| format!("KLOG_TEST_NOT_RUN: loopback bind unavailable: {error}"))
+}
+
+pub fn keep_test_data() -> bool {
+    std::env::var("KLOG_TEST_KEEP_DATA").is_ok_and(|value| value == "1")
 }
 
 pub fn make_targets_toml(targets: &[String]) -> String {
@@ -597,9 +607,11 @@ async fn spawn_node_with_optional_raft_timing(
         unregister_node_ports(port);
         let _ = child.kill().await;
         let _ = child.wait().await;
-        let _ = std::fs::remove_file(&config_path);
-        let _ = std::fs::remove_file(config_path.with_extension("pem"));
-        let _ = std::fs::remove_dir_all(&data_dir);
+        if !keep_test_data() {
+            let _ = std::fs::remove_file(&config_path);
+            let _ = std::fs::remove_file(config_path.with_extension("pem"));
+            let _ = std::fs::remove_dir_all(&data_dir);
+        }
         return Err(e);
     }
 
@@ -642,11 +654,20 @@ async fn spawn_daemon_child(config_path: &PathBuf) -> Result<Child, String> {
     let mut cmd = Command::new(&daemon_bin);
     cmd.kill_on_drop(true);
     cmd.env("KLOG_CONFIG_FILE", config_path)
-        .env("RUST_LOG", "warn")
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit());
+        .env("RUST_LOG", "warn");
+    if keep_test_data() {
+        let log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(config_path.with_extension("daemon.log"))
+            .map_err(|e| e.to_string())?;
+        cmd.stdout(Stdio::from(log.try_clone().map_err(|e| e.to_string())?))
+            .stderr(Stdio::from(log));
+    } else {
+        cmd.stdout(Stdio::inherit()).stderr(Stdio::inherit());
+    }
 
-    cmd.spawn().map_err(|e| {
+    let child = cmd.spawn().map_err(|e| {
         let candidate_strings = candidates
             .iter()
             .map(|p| p.display().to_string())
@@ -663,7 +684,19 @@ async fn spawn_daemon_child(config_path: &PathBuf) -> Result<Child, String> {
             candidate_strings,
             e
         )
-    })
+    })?;
+    if keep_test_data() {
+        use std::io::Write;
+        let mut events = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(config_path.with_extension("processes.jsonl"))
+            .map_err(|e| e.to_string())?;
+        let event = serde_json::json!({"event":"spawn", "pid":child.id(), "config":config_path,
+            "binary":daemon_bin, "unix_ms": SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis()});
+        writeln!(events, "{event}").map_err(|e| e.to_string())?;
+    }
+    Ok(child)
 }
 
 pub async fn wait_node_listeners_after_spawn(

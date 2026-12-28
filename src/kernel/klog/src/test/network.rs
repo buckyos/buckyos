@@ -28,15 +28,11 @@ impl Drop for TestHttpServer {
 }
 
 impl TestHttpServer {
-    async fn try_start(app: Router) -> anyhow::Result<Option<Self>> {
+    async fn try_start(app: Router) -> anyhow::Result<Self> {
         let listener = match tokio::net::TcpListener::bind("127.0.0.1:0").await {
             Ok(listener) => listener,
             Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
-                warn!(
-                    "skip network tests because socket bind is not permitted in this environment: {}",
-                    err
-                );
-                return Ok(None);
+                anyhow::bail!("KLOG_TEST_NOT_RUN: loopback bind unavailable: {err}");
             }
             Err(err) => return Err(err.into()),
         };
@@ -48,7 +44,7 @@ impl TestHttpServer {
             }
         });
 
-        Ok(Some(Self { addr, task }))
+        Ok(Self { addr, task })
     }
 }
 
@@ -116,9 +112,7 @@ async fn test_network_vote_success_roundtrip() -> anyhow::Result<()> {
         }),
     );
 
-    let Some(server) = TestHttpServer::try_start(app).await? else {
-        return Ok(());
-    };
+    let server = TestHttpServer::try_start(app).await?;
     let mut client = test_client(&server);
     let resp = client
         .vote(vote_request(), RPCOption::new(Duration::from_secs(1)))
@@ -143,9 +137,7 @@ async fn test_network_timeout_maps_to_rpc_timeout() -> anyhow::Result<()> {
         }),
     );
 
-    let Some(server) = TestHttpServer::try_start(app).await? else {
-        return Ok(());
-    };
+    let server = TestHttpServer::try_start(app).await?;
     let mut client = test_client(&server);
     let hard_ttl = Duration::from_millis(120);
     let err = client
@@ -183,9 +175,7 @@ async fn test_network_payload_too_large_maps_to_rpc_payload_too_large() -> anyho
         )
         .route_layer(RequestBodyLimitLayer::new(1));
 
-    let Some(server) = TestHttpServer::try_start(app).await? else {
-        return Ok(());
-    };
+    let server = TestHttpServer::try_start(app).await?;
     let mut client = test_client(&server);
     let err = client
         .append_entries(
@@ -221,9 +211,7 @@ async fn test_network_vote_payload_too_large_maps_to_network_error() -> anyhow::
         )
         .route_layer(RequestBodyLimitLayer::new(1));
 
-    let Some(server) = TestHttpServer::try_start(app).await? else {
-        return Ok(());
-    };
+    let server = TestHttpServer::try_start(app).await?;
     let mut client = test_client(&server);
     let err = client
         .vote(vote_request(), RPCOption::new(Duration::from_secs(1)))
@@ -247,9 +235,7 @@ async fn test_network_vote_remote_error_passthrough() -> anyhow::Result<()> {
         }),
     );
 
-    let Some(server) = TestHttpServer::try_start(app).await? else {
-        return Ok(());
-    };
+    let server = TestHttpServer::try_start(app).await?;
     let mut client = test_client(&server);
     let err = client
         .vote(vote_request(), RPCOption::new(Duration::from_secs(1)))
@@ -284,9 +270,7 @@ async fn test_network_out_of_order_response_type_maps_to_network_error() -> anyh
         }),
     );
 
-    let Some(server) = TestHttpServer::try_start(app).await? else {
-        return Ok(());
-    };
+    let server = TestHttpServer::try_start(app).await?;
     let mut client = test_client(&server);
     let err = client
         .vote(vote_request(), RPCOption::new(Duration::from_secs(1)))
@@ -307,9 +291,7 @@ async fn test_network_corrupted_packet_maps_to_unreachable() -> anyhow::Result<(
         }),
     );
 
-    let Some(server) = TestHttpServer::try_start(app).await? else {
-        return Ok(());
-    };
+    let server = TestHttpServer::try_start(app).await?;
     let mut client = test_client(&server);
     let err = client
         .vote(vote_request(), RPCOption::new(Duration::from_secs(1)))

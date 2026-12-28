@@ -78,6 +78,9 @@ impl AdminFile {
 
 impl Drop for AdminFile {
     fn drop(&mut self) {
+        if keep_test_data() {
+            return;
+        }
         let _ = std::fs::remove_file(&self.0);
         let _ = std::fs::remove_file(self.0.with_extension("pem"));
     }

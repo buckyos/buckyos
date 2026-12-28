@@ -107,9 +107,7 @@ async fn wait_retained(node: &TestNode, expected: u64) -> Result<KLogMaintenance
 
 #[tokio::test]
 async fn retention_resumes_after_leader_loss_and_reports_removed_ranges() -> Result<(), String> {
-    if !can_bind_localhost() {
-        return Ok(());
-    }
+    require_localhost()?;
     let ports = choose_unique_ports(3)?;
     let cluster = format!("capacity_retention_{}", ports[0]);
     let mut nodes = spawn_three_voter_cluster(&cluster, ports[0], ports[1], ports[2]).await?;
@@ -239,9 +237,7 @@ async fn retention_resumes_after_leader_loss_and_reports_removed_ranges() -> Res
 
 #[tokio::test]
 async fn low_disk_blocks_growth_but_keeps_replication_reads_and_retention() -> Result<(), String> {
-    if !can_bind_localhost() {
-        return Ok(());
-    }
+    require_localhost()?;
     let ports = choose_unique_ports(3)?;
     let cluster = format!("capacity_disk_{}", ports[0]);
     let mut nodes = spawn_three_voter_cluster(&cluster, ports[0], ports[1], ports[2]).await?;
@@ -370,9 +366,7 @@ async fn capacity(node: &TestNode) -> Result<klog::capacity::KLogCapacityReport,
 
 #[tokio::test]
 async fn capacity_catches_up_multiple_batches_and_obeys_round_pause() -> Result<(), String> {
-    if !can_bind_localhost() {
-        return Ok(());
-    }
+    require_localhost()?;
     let port = choose_unique_ports(1)?[0];
     let cluster = format!("capacity_budget_{port}");
     let mut node = spawn_node(1, port, &cluster, true, &[], "voter").await?;
