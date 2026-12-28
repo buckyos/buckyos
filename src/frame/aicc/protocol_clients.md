@@ -29,6 +29,8 @@ AICC_UPDATE_CLIENT_CATALOG_DOC=1 cargo test -p aicc protocol_client_catalog_docu
 
 “对自定义开放”和“探测”两列由客户端描述声明（`custom_provider_selectable`、`probe`），不在 Provider Rules 里。探测只在添加自定义实例时由 `provider.probe` 用：对每个声明了探测的客户端发一个空 JSON 的 POST，404/405 是不存在，400/415/422 是存在，401/403 是凭据被拒，超时和 5xx 是未知；没有探测声明的客户端（`gemini-generate-content`）取 Gemini 族模型列表 `{origin}/v1beta/models` 的结果。存在的客户端按偏好顺序 `legacy-openai-chat-completions`、`openai-chat-completions`、`openai-responses`、`legacy-claude-messages`、`claude-messages`、`gemini-generate-content`、其余按表格顺序预选，生态口径客户端存在时不再预选它的基础客户端。运行时不探测。
 
+回放历史工具调用时，`openai-chat-completions`、`legacy-openai-chat-completions` 和 `openai-responses` 从结构化参数生成 `arguments` 字符串前，按键名排序，保持相同历史的请求前缀稳定。Responses 能直接回放同一来源的原生调用时，保留原始 `arguments` 字符串，包括键序和空白。
+
 <!-- BEGIN GENERATED CLIENTS -->
 | 客户端 | 层 | 平台 | 协议族 | 基础客户端 | 对自定义开放 | 探测 | operation |
 | --- | --- | --- | --- | --- | --- | --- | --- |

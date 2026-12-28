@@ -1,3 +1,4 @@
+use super::openai_responses::serialize_tool_arguments;
 use super::{
     foreign_provider_state_text, sse_frame_stream, AdapterDescriptor, AdapterStatus, CodecCall,
     CodecContext, CodecRegistration, ExecutionMode, HttpBody, HttpRequest, HttpResponse,
@@ -618,7 +619,7 @@ fn encode_assistant_message(
                 "type": "function",
                 "function": {
                     "name": name,
-                    "arguments": serde_json::to_string(args).map_err(invalid_request_json)?
+                    "arguments": serialize_tool_arguments(args).map_err(invalid_request_json)?
                 }
             })),
             AiContent::Thinking { .. }

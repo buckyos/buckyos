@@ -18,6 +18,8 @@ const RESPONSES_ANSWER: &str = "responses-answer-7f3a";
 const RESPONSES_REFUSAL: &str = "responses-refusal-5d21";
 const RESPONSES_SUMMARY: &str = "responses-summary-2b8d";
 const RESPONSES_REASONING: &str = "responses-reasoning-9c1e";
+const RESPONSES_ARGUMENTS: &str =
+    r#"{"units": "C", "days": [3,1], "options": {"wind":true,"rain":false}, "city":"Paris"}"#;
 const GEMINI_ANSWER: &str = "gemini-answer-41c6";
 const GEMINI_SUMMARY: &str = "gemini-summary-e08b";
 
@@ -114,7 +116,7 @@ async fn responses_history(
              "content": [{"type": "reasoning_text", "text": RESPONSES_REASONING}],
              "encrypted_content": "opaque"},
             {"type": "function_call", "id": "fc_1", "call_id": "call_r", "name": "weather",
-             "arguments": "{\"city\":\"Paris\"}", "status": "completed"}
+             "arguments": RESPONSES_ARGUMENTS, "status": "completed"}
         ]}),
         source,
     )
@@ -349,6 +351,34 @@ async fn another_source_gets_each_answer_once_and_no_reasoning() {
 }
 
 #[tokio::test]
+async fn replayed_tool_arguments_are_stable_across_requests() {
+    let registry = builtin_codecs_for_test();
+    let source = coordinate(RESPONSES.0, "history-model");
+    let call = request(responses_history(&registry, &source).await);
+    let params = call.to_params().unwrap();
+    let expected =
+        r#"{"city":"Paris","days":[3,1],"options":{"rain":false,"wind":true},"units":"C"}"#;
+    for target in [
+        ("legacy-openai-chat-completions", "chat.completions.create"),
+        ("openai-chat-completions", "chat.completions.create"),
+        RESPONSES,
+    ] {
+        let destination = coordinate(target.0, "target-model");
+        for _ in 0..8 {
+            let fresh = AiccCall::from_method_and_params(call.method(), params.clone()).unwrap();
+            let body = encoded(&registry, target, &fresh, destination.clone());
+            let body: Value = serde_json::from_str(&body).unwrap();
+            let arguments = if target == RESPONSES {
+                &body["input"][1]["arguments"]
+            } else {
+                &body["messages"][1]["tool_calls"][0]["function"]["arguments"]
+            };
+            assert_eq!(arguments, expected, "{}", target.0);
+        }
+    }
+}
+
+#[tokio::test]
 async fn the_same_source_still_replays_the_native_items() {
     let registry = builtin_codecs_for_test();
     let source = coordinate("openai-responses", "history-model");
@@ -358,4 +388,6 @@ async fn the_same_source_still_replays_the_native_items() {
     assert!(body.contains(RESPONSES_SUMMARY), "{body}");
     assert_eq!(body.matches(RESPONSES_ANSWER).count(), 1, "{body}");
     assert!(!body.contains("degraded to text"), "{body}");
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["input"][2]["arguments"], RESPONSES_ARGUMENTS);
 }
