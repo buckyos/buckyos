@@ -6,8 +6,9 @@ import {
   Menu,
   MoreVertical,
   Pencil,
+  Plus,
 } from 'lucide-react'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { notifyCategoryFromSessionId } from 'buckyos'
 import { LoadingOrb } from '../../components/LoadingOrb'
 import { useAppScrollContainer, useMobileHeader } from '../../desktop/windows/MobileNavContext'
@@ -16,7 +17,7 @@ import { ConversationSurface, type ConversationHeaderControls } from '../../comp
 import type { ConversationHostActions } from '../../components/conversation/messageActions'
 import { useNotifyFilteredReader } from './notify'
 import { NOTIFY_FILTERS, type NotifyFilter } from './notify/model'
-import type { Entity, Session, MessageHubContext } from './types'
+import type { Entity, GroupInviteAction, Session, MessageHubContext } from './types'
 import { useMessageHubRuntime, useMessageHubStore } from './store'
 import { useMessageHubConversationSource } from './conversationSource'
 import { RequestBanner } from './RelationPanel'
@@ -35,6 +36,7 @@ interface ConversationViewProps extends ConversationHostActions {
   onOpenDetails: () => void
   title?: string
   onOpenSessionDetails?: () => void
+  groupInvite?: GroupInviteAction
   creationReason?: string
   /** The session's notifications are muted for the owner. */
   muted?: boolean
@@ -84,6 +86,7 @@ export function ConversationView({
   confirmed,
   onOpenSessionSidebar,
   onOpenDetails,
+  groupInvite,
   title = session?.title ?? '', onOpenSessionDetails, creationReason, muted = false, onToggleMute, onClearHistory, defaultSessionPending = false, defaultSessionError, onRetryDefaultSession, onSent, commands,
   leadingPane = null,
   isSessionSidebarOpen = false,
@@ -112,6 +115,7 @@ export function ConversationView({
   const notifyReader = useNotifyFilteredReader(source.reader, notifyCategory ? notifyFilter : 'all')
   const subtitle = session ? [...new Set([title, session.binding.kind === 'tunnel' ? session.binding.connectionName : ''])].filter(Boolean).join(' · ') : defaultSessionPending ? '' : t('messagehub.noSessions')
   const isOwner = context.mode === 'self' && context.ownerDid === context.viewerDid
+  const inviteLabel = t('messagehub.group.inviteMembers')
   const mutedMark = muted ? <BellOff size={13} className="shrink-0 text-[color:var(--cp-muted)]" role="img" aria-label={t('messagehub.sessionMenu.muted')} data-testid="session-muted" /> : null
   const menuItems: HeaderMenuItem[] = session ? [
     { key: 'edit-info', label: t('messagehub.sessionMenu.editInfo'), icon: <Pencil size={16} />, onSelect: () => onOpenSessionDetails?.(), disabled: !onOpenSessionDetails, testId: 'session-menu-edit-info' },
@@ -130,7 +134,6 @@ export function ConversationView({
   useAppScrollContainer(!phone ? null : notifyCategory ? pageRef : scroller)
   const [searchQuery, setSearchQuery] = useState('')
   const searchable = phone && !covered && !notifyCategory && Boolean(session)
-  useEffect(() => { setSearchQuery('') }, [session?.id])
   useMobileHeader(!phone ? null : {
     title: entity.name,
     subtitle: covered ? null : [notifyCategory && notifyFilter !== 'all' ? t(`messagehub.notify.filter.${notifyFilter}`) : '', subtitle, muted ? t('messagehub.sessionMenu.muted') : ''].filter(Boolean).join(' · ') || null,
@@ -146,6 +149,7 @@ export function ConversationView({
   useHubWindowMenu(!phone || covered ? [] : [
     // No icons: the title row has none for mute, and the entries stay aligned.
     { key: 'details', label: t(agentPanel ? 'messagehub.agentPanel.toggle' : 'messagehub.entityDetails'), icon: null, onSelect: onOpenDetails },
+    ...(groupInvite ? [{ key: 'invite-members', label: inviteLabel, icon: null, onSelect: groupInvite.open, disabled: groupInvite.pending }] : []),
     ...menuItems,
   ])
 
@@ -172,6 +176,11 @@ export function ConversationView({
           </div>
           {refreshing ? <span role="status" className="flex min-w-0 max-w-28 items-center gap-1.5 text-xs text-[color:var(--cp-muted)]" data-testid="conversation-refresh-status"><LoadingOrb size={14} decorative /><span className="truncate">{t('states.loading')}</span></span> : null}
           {searchButton}
+          {groupInvite && (
+            <button type="button" onClick={groupInvite.open} disabled={groupInvite.pending} title={inviteLabel} aria-label={inviteLabel} className="-mx-2 flex min-h-11 min-w-8 items-center justify-center rounded-lg text-[color:var(--cp-muted)] disabled:opacity-40" data-testid="conversation-invite-members">
+              <Plus size={18} aria-hidden />
+            </button>
+          )}
           {agentPanel ? <button type="button" onClick={agentPanel.onToggle} aria-pressed={agentPanel.open} title={t('messagehub.agentPanel.toggle')} aria-label={t('messagehub.agentPanel.toggle')} className="flex min-h-11 min-w-11 items-center justify-center rounded-lg" style={{ color: agentPanel.open ? 'var(--cp-accent)' : 'var(--cp-muted)' }} data-testid="agent-panel-toggle"><Info size={18} /></button> : null}
           <HeaderMenu label={t('messagehub.sessionMenu.label')} icon={<MoreVertical size={18} />} items={menuItems} testId="session-menu" buttonClassName="flex min-h-11 min-w-11 items-center justify-center rounded-lg text-[color:var(--cp-muted)] disabled:opacity-40" />
         </div>

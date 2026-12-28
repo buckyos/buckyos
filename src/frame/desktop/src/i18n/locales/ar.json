@@ -3886,6 +3886,8 @@
   "messagehub.group.hasGuests": "لديه ضيوف",
   "messagehub.group.invitationExpired": "هذه الدعوة لم تعد صالحة.",
   "messagehub.group.invite": "دعوة",
+  "messagehub.group.inviteMembers": "دعوة أعضاء إلى المجموعة",
+  "messagehub.group.inviteDenied": "يمكن للمشرفين فقط دعوة أعضاء إلى المجموعة.",
   "messagehub.group.inviteFailed": "بعض الدعوات لم تُرسل",
   "messagehub.group.inviteHint": "يتلقى الأشخاص الذين تختارهم دعوة وينضمون إلى المجموعة عند قبولها.",
   "messagehub.group.inviteLink": "رابط الدعوة",

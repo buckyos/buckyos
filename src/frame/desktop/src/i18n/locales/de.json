@@ -3886,6 +3886,8 @@
   "messagehub.group.hasGuests": "Hat Gäste",
   "messagehub.group.invitationExpired": "Diese Einladung ist nicht mehr gültig.",
   "messagehub.group.invite": "Einladung senden",
+  "messagehub.group.inviteMembers": "Gruppenmitglieder einladen",
+  "messagehub.group.inviteDenied": "Nur Admins können Gruppenmitglieder einladen.",
   "messagehub.group.inviteFailed": "Einige Einladungen wurden nicht gesendet",
   "messagehub.group.inviteHint": "Ausgewählte Kontakte erhalten eine Einladung und treten ein, sobald sie sie akzeptieren.",
   "messagehub.group.inviteLink": "Einladungslink",
