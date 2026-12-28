@@ -81,3 +81,9 @@ node reclaim.mjs --config /secure/vibe/config.json --run aiws-20261227-0a1b2c --
 ```
 
 `answers` 是把下一次的回答交给那台设备的命令。`workbench-app`、`workbench-sdk` 之外，设备、Zone、提交和浏览器操作都是真的。
+
+改做真实验收前先卸掉替身，再装真正的程序并登录：
+
+1. 每台开发机删掉 `/usr/local/bin/codex`、`/usr/local/bin/claude` 和 `/usr/local/bin/answer`。Windows 删掉 `rehearsal/install.ps1` 写进去的同名文件。
+2. OOD1 把 `/usr/bin/gh` 换回真正的 `gh`，并去掉运行账号 git 配置里指向 `~/.aiws-rehearsal/origin/` 的 `insteadOf`。
+3. 从配置里删掉 `rehearsal`，把 `github` 换成测试组织的仓库。
