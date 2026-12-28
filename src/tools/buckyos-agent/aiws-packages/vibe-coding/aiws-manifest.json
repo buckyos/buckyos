@@ -19,7 +19,7 @@
     {
       "category": "workspace",
       "description": "把便签和 GitHub Issue 整理成需求，拆给多个仓库的开发机执行，联合验证后由人验收，再创建主 Issue 和 PR。需要工作区所有者先授权设备。",
-      "digest": "sha256:082923a8f194f9c020d998e87fa5a708ff5b8eecfbbb869d3d1a15ee76b0b8ef",
+      "digest": "sha256:0a9f7b77019540686538490a4bb9ace52e58f91907f07fecd45be693d8156bb2",
       "id": "vibe-coding",
       "meta": {
         "topic": "development"

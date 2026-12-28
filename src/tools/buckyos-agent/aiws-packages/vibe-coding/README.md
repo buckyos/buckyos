@@ -27,6 +27,11 @@ AIWS 预装包 `vibe-coding.buckyos.bns.did`，模板 ID 为 `vibe-coding`。从
 
 `github` 绑到有 `gh` 登录的 OOD。只有它能访问 GitHub，代码以 bundle 在设备之间传递，开发机、验证机和工作区都拿不到令牌。`github` 从不检出或执行候选代码。
 
+开发机要先让执行器的沙箱可用，宏只用受限模式，不会放开权限：
+
+- Windows 上的 Codex 没有配置沙箱时会降成只读，结果是“等待指令”。用管理员终端执行一次 `codex sandbox setup --elevated`。
+- Ubuntu 24.04 默认禁止 Codex 自带的 `bwrap` 建用户命名空间，要给它加一份放行 `userns` 的 AppArmor 配置。
+
 仓库自己提供这些脚本：
 
 - `.aiws/verify.sh`：单仓检查，开发和联合验证都会跑。

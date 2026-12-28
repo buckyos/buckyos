@@ -57,7 +57,7 @@
 {"entity_id":"log-grid","name":"操作记录","object_id":"jobj:47fb0ed15b1d5ca6b19dcd871e45845d4b5948f31e0eadc4d003c7efb47beac1","order_key":"b","parent_id":"history","schema_version":1,"type_id":"buckyos.cell"}
 {"entity_id":"macro-audit","name":"执行 Review","object_id":"jobj:d21d5ec33871b599e8bdad0d92d786b16bbe4ca5c1eef45d9ed44571a65d6c43","order_key":"ml","parent_id":"macros-content","schema_version":1,"type_id":"buckyos.wish"}
 {"entity_id":"macro-config","name":"检查配置","object_id":"jobj:afcb171b991877622b64fd44d0e0ef92b10fa3eace370b8b2ca89d6d3f729593","order_key":"ma","parent_id":"macros-content","schema_version":1,"type_id":"buckyos.wish"}
-{"entity_id":"macro-develop","name":"拆分开发计划","object_id":"jobj:63165a7079a03f303c0faa81c3ae57020fcd51c765f59f71d44cfd66e732ebea","order_key":"mg","parent_id":"macros-content","schema_version":1,"type_id":"buckyos.wish"}
+{"entity_id":"macro-develop","name":"拆分开发计划","object_id":"jobj:599347cd896b1b53b28053b41fa04066fba5def10b9a0f382db4d0d537dfd06a","order_key":"mg","parent_id":"macros-content","schema_version":1,"type_id":"buckyos.wish"}
 {"entity_id":"macro-draft","name":"整理意图","object_id":"jobj:6c3903675e2648366aeff6d4bd10db8f0681ace22528b266cd0d9f1144fe48d7","order_key":"me","parent_id":"macros-content","schema_version":1,"type_id":"buckyos.wish"}
 {"entity_id":"macro-gh-status","name":"检查 OOD1 GitHub CLI","object_id":"jobj:07f61978841b208cc8a98e401eafabc44921c54bd31c562922fc0bdbc0b1135e","order_key":"mb","parent_id":"macros-content","schema_version":1,"type_id":"buckyos.wish"}
 {"entity_id":"macro-pack","name":"生成交付清单","object_id":"jobj:7678f8193a2701281abe6caab98d91c4361938658e248b5aff3b89131e53d400","order_key":"mo","parent_id":"macros-content","schema_version":1,"type_id":"buckyos.wish"}
@@ -66,7 +66,7 @@
 {"entity_id":"macro-return","name":"发送审查意见","object_id":"jobj:43d87cfc620b53429235cb1da3579a1bd443d520ad72c58c5d47a9920729e9e6","order_key":"mm","parent_id":"macros-content","schema_version":1,"type_id":"buckyos.wish"}
 {"entity_id":"macro-scan-pr","name":"扫描 PR","object_id":"jobj:aafdfd18a6737113575f4eeb7ecb13e557dc4b5714680020731dc91709687f93","order_key":"md","parent_id":"macros-content","schema_version":1,"type_id":"buckyos.wish"}
 {"entity_id":"macro-start","name":"批准开发计划","object_id":"jobj:11c6b61e813aa984434c5cdd295056ba2d35f4b9a69c6b97c41ebd15b568e276","order_key":"mh","parent_id":"macros-content","schema_version":1,"type_id":"buckyos.wish"}
-{"entity_id":"macro-step","name":"执行下一项","object_id":"jobj:fb0602967eee5081e318baa1c237934bee802d0fba4136be1e7d88366224bce1","order_key":"mi","parent_id":"macros-content","schema_version":1,"type_id":"buckyos.wish"}
+{"entity_id":"macro-step","name":"执行下一项","object_id":"jobj:0a37c6c41ed420920a77d8dfb58186488ae60e4838b3c18d45fc6abb687096ca","order_key":"mi","parent_id":"macros-content","schema_version":1,"type_id":"buckyos.wish"}
 {"entity_id":"macro-sync","name":"同步 Issue","object_id":"jobj:3193995d210585729621a14fae033a6d95caff97f6cb53ea58e4322379fceda4","order_key":"mc","parent_id":"macros-content","schema_version":1,"type_id":"buckyos.wish"}
 {"entity_id":"macro-test","name":"运行发布测试","object_id":"jobj:152f404366d8b57416f07b57c6074512eb354afd8c5d4d1e32e959b80f85003f","order_key":"mn","parent_id":"macros-content","schema_version":1,"type_id":"buckyos.wish"}
 {"entity_id":"macro-verify","name":"运行 DV","object_id":"jobj:9be203b66a6f0047c614ed72884525ab62673544601468b670b1fd6513190e4a","order_key":"mj","parent_id":"macros-content","schema_version":1,"type_id":"buckyos.wish"}

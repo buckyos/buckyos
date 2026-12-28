@@ -35,7 +35,7 @@
 
 各系统的注意点：
 
-- Windows：设备上要有完整的 Git for Windows（宏通过 git 自带的 `sh` 跑检查脚本，MinGit 不够）。访问 URL 文件必须属于运行 daemon 的用户。
+- Windows：设备上要有完整的 Git for Windows（宏通过 git 自带的 `sh` 跑检查脚本，MinGit 不够）。Codex 要先配置沙箱，否则它会忽略 `workspace-write`、按只读运行，一条命令也执行不了。用管理员终端执行 `codex sandbox setup --elevated --user <机器名>\<用户> --codex-home <用户目录>\.codex`。访问 URL 文件必须属于运行 daemon 的用户。
 - macOS：daemon 要在有图形登录的会话里启动。由 `launchd` 启动时，系统的“本地网络”权限会挡住同网段的连接，要在“系统设置 → 隐私与安全性 → 本地网络”放行，或让 Zone 走路由可达的地址。
 - Linux：Ubuntu 24.04 默认禁止普通程序建用户命名空间，Codex 的沙箱会报 `bwrap: loopback: Failed RTM_NEWADDR`。给 Codex 自带的 `bwrap` 加一份放行 `userns` 的 AppArmor 配置，不要关掉沙箱。
 - 测试 Zone 用自签证书时，给 daemon 设 `SSL_CERT_FILE`，在配置里填 `ca_file`。执行器会继承这个变量，所以文件里要同时有系统的公共根证书，否则 Claude Code 连不上自己的服务。`address` 是没有 DNS 时的 Zone 地址。

@@ -2,6 +2,8 @@ const CONTRACT = `
 
 ---
 只做计划，不要修改文件或运行命令。每个计划项只改一个仓库，用一个独立分支。先做被依赖的项。
+每一项都在只有本仓库的目录里开发，看不到别的仓库，也看不到别的项改了什么。几个仓库要对上的约定（文件、命令、格式），在相关每一项的 prompt 里写成同样的确切内容。
+checks 只写在本仓库里就能运行的检查。跨仓库的检查 .aiws/integration.sh 在全部完成后由联合验证运行，不要写进 checks。
 分支名只用小写字母、数字、/ 和 -，不能用目标分支。os 只能是 linux、windows、macos，不确定就写 linux。
 最后只输出一个 JSON 对象，不加其它文字：
 {"plan":[{"title":"任务","repo":"仓库短名称","branch":"feat/…","os":"linux","prompt":"这一项要注意什么","checks":"怎么验证"}],"questions":["需要人决定的问题"]}`
@@ -42,7 +44,7 @@ async function run(aiws) {
       仓库: config.byName.get(String(one?.repo ?? '').trim().toLowerCase())?.alias ?? line(one?.repo, 60),
       分支: String(one?.branch ?? '').trim(),
       开发环境: SYSTEMS[platform(one?.os)] ?? line(one?.os, 40),
-      验证方法: line(one?.checks, 400),
+      验证方法: line(one?.checks, 400).replace(/。+$/, ''),
       命令提示词: template + (one?.prompt ? '\n\n要点：' + clip(one.prompt, 4000) : ''),
       顺序: keys[i],
       状态: '待办',
