@@ -21,6 +21,7 @@ import { registerNfspReaders } from './readers'
 import { registerNfspSearchProvider } from './search'
 import { registerNfspSidebarSources } from './sidebar'
 import { registerNfspTransferExecutor } from './transfers'
+import { registerNfspZipSource } from './zip'
 
 /** get_meta enrichment for the preview panel (§8.2 meta mapping). */
 async function enrichPreviewItem(item: FileItem): Promise<FileItem> {
@@ -48,6 +49,7 @@ export function installNfspFileBrowserData() {
   void ensureSession().then((hello) => {
     if (hello.features.includes('mount')) registerNfspMountSource()
     if (hello.features.includes('rating')) registerNfspRatingSource()
+    if ('zip' in hello) registerNfspZipSource()
   }).catch(() => undefined)
   registerPreviewEnricher(enrichPreviewItem)
   registerMyHomeProvider(async () => {

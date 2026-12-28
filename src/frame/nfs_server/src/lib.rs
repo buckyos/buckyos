@@ -42,6 +42,7 @@ pub mod share;
 pub mod state;
 pub mod types;
 pub mod uploads;
+pub mod zip_download;
 
 pub use config::{ExportRoot, ServerConfig};
 pub use server::build_router;

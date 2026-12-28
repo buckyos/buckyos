@@ -20,7 +20,7 @@ pub fn validate_name(name: &str) -> NfsResult<()> {
     if name.is_empty() || name == "." || name == ".." {
         return Err(invalid(format!("invalid name '{}'", name)));
     }
-    if name.starts_with(".nfs_import_") || name.starts_with(".nfs_tmp_") {
+    if is_staging_name(name) {
         return Err(invalid("reserved staging name"));
     }
     if name.len() > MAX_NAME_BYTES {
@@ -30,6 +30,10 @@ pub fn validate_name(name: &str) -> NfsResult<()> {
         return Err(invalid(format!("name '{}' contains forbidden characters", name)));
     }
     Ok(())
+}
+
+pub fn is_staging_name(name: &str) -> bool {
+    name.starts_with(".nfs_import_") || name.starts_with(".nfs_tmp_")
 }
 
 /// The names in `dir`, for R7. macOS and Windows keep a name that differs from an
@@ -495,6 +499,32 @@ pub fn os_readable(path: &Path, dir: bool) -> bool {
 #[cfg(not(unix))]
 pub fn os_readable(_path: &Path, _dir: bool) -> bool {
     true
+}
+
+/// Bytes this process may still write on the disk that holds `dir`.
+#[cfg(unix)]
+pub fn disk_free(dir: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    let mut space = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: statvfs only writes the struct, which is read after it reported success.
+    unsafe {
+        if libc::statvfs(dir.as_ptr(), space.as_mut_ptr()) != 0 {
+            return None;
+        }
+        let space = space.assume_init();
+        Some((space.f_bavail as u64).saturating_mul(space.f_frsize as u64))
+    }
+}
+
+#[cfg(not(unix))]
+pub fn disk_free(dir: &Path) -> Option<u64> {
+    let disks = sysinfo::Disks::new_with_refreshed_list();
+    disks
+        .iter()
+        .filter(|d| dir.starts_with(d.mount_point()))
+        .max_by_key(|d| d.mount_point().components().count())
+        .map(|d| d.available_space())
 }
 
 /// stat: follows symlinks (resolve default per NFSP D2).

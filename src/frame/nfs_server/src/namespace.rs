@@ -831,28 +831,11 @@ impl AppState {
         }
         let limit = args.limit.unwrap_or(200).clamp(1, self.config.max_list);
 
-        let (default_order, mut rows, conflicts) = match node {
-            Node::Root => ("name", self.root_entries(actor, want)?, Vec::new()),
-            Node::Native { .. } => {
-                let (rows, conflicts) = self.dir_entries(actor, node, want)?;
-                ("name", rows, conflicts)
-            }
-            Node::View(_) if recent::is_recent(node) => ("manual", self.recent_entries(actor, want)?, Vec::new()),
-            Node::View(v) => ("manual", self.view_entries(actor, v, None, want)?, Vec::new()),
-            Node::ViewGroup { group, view } => {
-                ("manual", self.view_entries(actor, view, Some(group.node_id), want)?, Vec::new())
-            }
-            Node::Collection(c) => {
-                ("manual", self.collection_entries_json(actor, c, None, want)?, Vec::new())
-            }
-            Node::CollectionGroup { entity, collection, .. } => (
-                "manual",
-                self.collection_entries_json(actor, collection, Some(entity.node_id), want)?,
-                Vec::new(),
-            ),
-            Node::Projection(p) => ("name", self.projection_entries(actor, p, want)?, Vec::new()),
-            Node::Archive(a) => ("name", self.archive_rows(a)?, Vec::new()),
+        let default_order = match node {
+            Node::Root | Node::Native { .. } | Node::Projection(_) | Node::Archive(_) => "name",
+            _ => "manual",
         };
+        let Rows { mut rows, conflicts, omitted } = self.container_rows(actor, node, want)?;
         let revision = if recent::is_recent(node) {
             recent::recent_revision(&rows)
         } else {
@@ -948,6 +931,9 @@ impl AppState {
         if let Some(c) = next_cursor {
             out["next_cursor"] = json!(c);
         }
+        if args.cursor.is_none() && !omitted.is_empty() {
+            out["omitted"] = json!(omitted);
+        }
         if let Node::Archive(a) = node {
             out["container"]["name"] = json!(a.name());
             if let Some(cp) = a.canonical() {
@@ -961,6 +947,23 @@ impl AppState {
             out["revision_changed"] = json!(true);
         }
         Ok(out)
+    }
+
+    pub(crate) fn container_rows(&self, actor: &Actor, node: &Node, want: &WantMask) -> NfsResult<Rows> {
+        let rows = match node {
+            Node::Root => self.root_entries(actor, want)?,
+            Node::Native { .. } => return self.dir_entries(actor, node, want),
+            Node::View(_) if recent::is_recent(node) => self.recent_entries(actor, want)?,
+            Node::View(v) => self.view_entries(actor, v, None, want)?,
+            Node::ViewGroup { group, view } => self.view_entries(actor, view, Some(group.node_id), want)?,
+            Node::Collection(c) => self.collection_entries_json(actor, c, None, want)?,
+            Node::CollectionGroup { entity, collection, .. } => {
+                self.collection_entries_json(actor, collection, Some(entity.node_id), want)?
+            }
+            Node::Projection(p) => return self.projection_entries(actor, p, want),
+            Node::Archive(a) => self.archive_rows(a)?,
+        };
+        Ok(Rows { rows, ..Default::default() })
     }
 
     fn root_entries(&self, actor: &Actor, want: &WantMask) -> NfsResult<Vec<EntryRow>> {
@@ -997,7 +1000,7 @@ impl AppState {
         Ok(rows)
     }
 
-    fn dir_entries(&self, actor: &Actor, node: &Node, want: &WantMask) -> NfsResult<(Vec<EntryRow>, Vec<Value>)> {
+    fn dir_entries(&self, actor: &Actor, node: &Node, want: &WantMask) -> NfsResult<Rows> {
         let (root, rel, anchored) = match node {
             Node::Native { root, rel, meta, anchored } if meta.kind == "dir" => {
                 (root.clone(), rel.clone(), anchored.clone())
@@ -1013,6 +1016,7 @@ impl AppState {
         };
         let dir_level = self.acls.level(actor, &root, &rel);
         let mut rows = Vec::new();
+        let mut omitted: Vec<Omitted> = Vec::new();
         let mut natives: std::collections::HashMap<String, NodeMeta> = std::collections::HashMap::new();
         let children: Vec<(String, std::path::PathBuf)> = if host && full.as_os_str().is_empty() {
             windows_drives().into_iter().map(|d| (d.clone(), std::path::PathBuf::from(format!("{}\\", d)))).collect()
@@ -1020,18 +1024,29 @@ impl AppState {
             let mut out = Vec::new();
             for dent in std::fs::read_dir(&full)? {
                 let dent = dent?;
-                if let Ok(name) = dent.file_name().into_string() {
-                    out.push((name, dent.path()));
+                match dent.file_name().into_string() {
+                    Ok(name) => out.push((name, dent.path())),
+                    Err(name) => omitted.push(Omitted { name: name.to_string_lossy().into_owned(), reason: "name" }),
                 }
             }
             out
         };
         for (name, path) in children {
-            if validate_name(&name).is_err() { continue; }
+            if validate_name(&name).is_err() {
+                if !is_staging_name(&name) {
+                    omitted.push(Omitted { name, reason: "name" });
+                }
+                continue;
+            }
             let child_rel = rel_join(&rel, &name);
             let meta = match if host { host_meta(&path) } else { self.dfs_meta(&root, &child_rel, &path) } {
                 Ok(m) => m,
-                Err(_) => continue,
+                Err(e) => {
+                    if e.code != ErrorCode::NotFound {
+                        omitted.push(Omitted { name, reason: "unreadable" });
+                    }
+                    continue;
+                }
             };
             natives.insert(name.clone(), meta.clone());
             let child = Node::Native {
@@ -1142,7 +1157,10 @@ impl AppState {
                 attrs.remove("_ino");
             }
         }
-        Ok((rows, conflicts))
+        if dir_level < Level::Read {
+            omitted.clear();
+        }
+        Ok(Rows { rows, conflicts, omitted })
     }
 
     /// target JSON for a native child (handles want-mask attrs).
@@ -1348,6 +1366,20 @@ impl AppState {
             },
         }
     }
+}
+
+#[derive(Default)]
+pub(crate) struct Rows {
+    pub rows: Vec<EntryRow>,
+    pub conflicts: Vec<Value>,
+    pub omitted: Vec<Omitted>,
+}
+
+/// An entry that is in the directory but that the protocol cannot name or the service cannot look at.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Omitted {
+    pub name: String,
+    pub reason: &'static str,
 }
 
 /// Internal row used for sorting/pagination before JSON emission.

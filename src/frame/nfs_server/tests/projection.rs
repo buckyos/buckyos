@@ -82,8 +82,7 @@ fn pair(name: &str, kind: &str) -> (String, String) {
     (name.to_string(), kind.to_string())
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn documents_buckets_are_projected_into_the_users_home() {
+async fn start() -> (tempfile::TempDir, String) {
     init_rbac().await;
     let tmp = tempfile::tempdir().unwrap();
     let data = tmp.path().join("exports");
@@ -109,6 +108,12 @@ async fn documents_buckets_are_projected_into_the_users_home() {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let app = nfs_server::server::build_router(state.clone());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (tmp, base)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn documents_buckets_are_projected_into_the_users_home() {
+    let (_tmp, base) = start().await;
     let http = reqwest::Client::new();
     let alice = ui("alice");
     for (key, body) in [("2026/a.jpg", "jpeg"), ("2026", "a key next to a prefix"), ("top.txt", "top")] {
@@ -211,4 +216,43 @@ async fn documents_buckets_are_projected_into_the_users_home() {
 
     let bucket = fs.call("delete", "/home/alice/Apps/Photos", json!({"name": "library"})).await;
     assert_eq!(bucket["ok"], false, "buckets go with their app: {bucket}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn projected_files_are_packed_into_a_zip() {
+    use std::io::Read;
+    let (_tmp, base) = start().await;
+    let http = reqwest::Client::new();
+    let alice = ui("alice");
+    let big: Vec<u8> = (0..5_000_000u32).map(|i| (i % 251) as u8).collect();
+    for (key, body) in [("2026/照片.jpg", big.clone()), ("2026/empty", Vec::new()), ("top.txt", b"top".to_vec())] {
+        let r = http.put(format!("{base}/bucket/v1/user/photos/alice/library/{key}")).bearer_auth(&alice).body(body).send().await.unwrap();
+        assert!(r.status().is_success(), "put {key}: {}", r.status());
+    }
+    let fs = Nfsp::hello(&base, alice.clone()).await;
+    let task = fs.call("zip_start", "/", json!({"items": [{"at": {"path": "/home/alice/Apps/Photos"}}], "name": "Photos"})).await;
+    let id = task["result"]["id"].as_str().unwrap_or_else(|| panic!("{task}")).to_string();
+    let mut status = task;
+    for _ in 0..200 {
+        status = fs.call("zip_status", "/", json!({"id": id})).await;
+        if matches!(status["result"]["state"].as_str(), Some("ready" | "failed")) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!((&status["result"]["state"], &status["result"]["omitted_count"]), (&json!("ready"), &json!(0)), "{status}");
+    let url = format!("{base}{}", status["result"]["url"].as_str().unwrap());
+    let body = http.get(url).bearer_auth(&alice).send().await.unwrap().bytes().await.unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(body)).unwrap();
+    let mut files = std::collections::BTreeMap::new();
+    for i in 0..zip.len() {
+        let mut file = zip.by_index(i).unwrap();
+        if file.is_file() {
+            let mut content = Vec::new();
+            file.read_to_end(&mut content).unwrap();
+            files.insert(file.name().to_string(), content);
+        }
+    }
+    let wanted = [("Photos/library/2026/empty", Vec::new()), ("Photos/library/2026/照片.jpg", big), ("Photos/library/top.txt", b"top".to_vec())];
+    assert!(files == wanted.into_iter().map(|(name, content)| (name.to_string(), content)).collect(), "{:?}", files.keys());
 }

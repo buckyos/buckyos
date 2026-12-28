@@ -85,13 +85,14 @@ cargo test -p nfs_server        # 单元与集成测试，不需要外部服务
 | 派生 | `repr` / `get_repr`(实现扩展) | ✅ Preview Pipeline:ffmpeg/ffprobe(媒体)、LibreOffice `soffice`(文档→PDF、旧表格→xlsx)、ImageMagick(RAW 等图片)、poppler(PDF 缩略图)、pandoc(EPUB / ipynb / Markdown→HTML)五组,每组有则用、没有就 `unsupported`;产物进 zone 桶 `zone/nfs-server/_/preview-cache`;见下文「预览管线」 |
 | 通知 | `GET /nfs/v1/watch` | 不提供。`hello` 不声明 `watch.sse`，`list` 不返回 `watch_token`，直接请求得到 `UNSUPPORTED`，见下文 |
 | 数据面 | `GET /nfs/v1/read/{node_id}` | ✅ Range/ETag(弱)/If-None-Match/Content-Disposition;**不发 immutable**(link 语义,§4.2) |
+| 批量下载 | `zip_start` / `zip_status` / `zip_cancel` + `GET /nfs/v1/zip/{id}/{name}`(实现扩展) | ✅ 文件夹或多项先打成一个临时 ZIP 再下载;上限 2 GiB、10,000 项(`hello.zip`),只有发起的用户能取;临时包在 `<data_dir>/zip_downloads`,保留 1 小时,启动时清空;详见产品文档 §16 |
 | 压缩包 | `resolve`/`stat`/`list`/`read`/`repr`/`copy_submit` 进入 ZIP / 7z / tar(含 .tar.gz 等)/ 单个压缩文件 + `archive.unlock` / `archive.forget`(实现扩展) | ✅ 只读;见下文「压缩包浏览」 |
 
 | 挂载 | `mount.list` / `mount.add` / `mount.remove` / `mount.reconnect` / `mount.discover` / `mount.browse`(实现扩展) | ✅ Zone 里的文件夹链接到 `smb://` 共享或本设备的 `file://` 目录:系统符号链接 + 系统 SMB 客户端(Linux 内核 CIFS 已在真机验证;macOS、Windows 未验证);局域网扫描、列共享;见 `product/bucky_file/nfs_server.md` §15 |
 
 当前代码在 `hello` 中声明的能力包括 `view` `collection` `reference-binding` `search.name` `acl` `grant.app` `share` `mount` `rating`,
-找到任一组转换器时再加 `repr`;并返回 `identity {user_id, role}`、`repr`(转换器能力,见「预览管线」)与
-`archive`(能打开的压缩包格式,见「压缩包浏览」)。
+找到任一组转换器时再加 `repr`;并返回 `identity {user_id, role}`、`repr`(转换器能力,见「预览管线」)、
+`archive`(能打开的压缩包格式,见「压缩包浏览」)与 `zip`(批量下载的上限)。
 不广告(未实现):`frozen-subtree` `search.semantic` `get_tree` `publish_dir`。
 
 **Watch。** 它是 NFSP 的可选能力，OS FS 后端不提供（[契约](../../../product/bucky_file/nfs_server.md#6-watch-通知面)）。客户端靠重新列目录发现变化。Reconciler 照常维护锚点，并给内容变过的目录换新的 `revision`。完整 CYFS 后端以已发布的目录树快照支持[内容库快速建立与同步](../../../design/nfs_server/nfs-bucket-design.md#83-luz-相册怎样快速建库和同步)。

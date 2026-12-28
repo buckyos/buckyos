@@ -246,11 +246,12 @@ fn edit_manifest(backup: &Path, f: impl FnOnce(&mut Value)) {
 fn scope_takes_the_data_and_leaves_programs_caches_and_this_computer() {
     let node = activated();
     // Rebuilt where they are missing: model deployments, the finder's cache,
-    // unpacked archives and sign-ins in flight.
+    // unpacked archives, ZIPs made for a download and sign-ins in flight.
     let rebuilt = [
         ("local/model_runtime", "models/qwen.json"),
         ("local/node_daemon/finder_cache.json", ""),
         ("data/.fsdb/archive", "objects/aa"),
+        ("data/.fsdb/zip_downloads", "0a1b.zip"),
         ("data/var/control-panel/oauth.sqlite", ""),
     ];
     for (area, file) in rebuilt {

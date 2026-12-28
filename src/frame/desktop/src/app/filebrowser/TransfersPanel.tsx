@@ -1,7 +1,7 @@
 /**
  * Floating transfer list — renders the §4.7 TransferTask contract: stage +
  * determinate progress while running, retry/cancel context on failure, and
- * settled tasks stay dismissable until cleared.
+ * settled tasks stay dismissable until cleared. Downloads (§4.11) come first.
  *
  * The header × only hides the panel; tasks keep running and the status bar
  * carries their progress. New tasks bring the panel back.
@@ -11,8 +11,10 @@ import { useSyncExternalStore } from 'react'
 import { CheckCircle2, RotateCcw, Upload, X, XCircle } from 'lucide-react'
 import { useI18n } from '../../i18n/provider'
 import type { TransferStatus, TransferTask } from './data/state'
+import { downloadStore, isDownloadRunning } from './data/downloads'
 import { isTransferRunning, transferStore } from './data/transfers'
-import type { TransfersPanelState } from './useTransfers'
+import { DownloadRow } from './DownloadRow'
+import { lastTransferSeq, type TransfersPanelState } from './useTransfers'
 import { formatBytes } from './fileDisplay'
 
 const STAGE_LABEL: Record<TransferStatus, { key: string; fallback: string }> = {
@@ -118,12 +120,23 @@ function TaskRow({ task, onOpenTarget }: { task: TransferTask; onOpenTarget?: (p
 export function TransfersPanel({ onOpenTarget, panel }: { onOpenTarget?: (path: string) => void; panel: TransfersPanelState }) {
   const { t } = useI18n()
   useSyncExternalStore(transferStore.subscribe, transferStore.snapshot)
+  const downloads = useSyncExternalStore(downloadStore.subscribe, downloadStore.tasks)
   const tasks = transferStore.tasks()
-  if (!tasks.length) return null
-  if (panel.hiddenAt !== null && transferStore.lastTaskSeq() <= panel.hiddenAt) return null
+  if (!tasks.length && !downloads.length) return null
+  if (panel.hiddenAt !== null && lastTransferSeq() <= panel.hiddenAt) return null
 
-  const active = tasks.filter((task) => isTransferRunning(task.status)).length
+  const activeDownloads = downloads.filter(isDownloadRunning)
+  const active = tasks.filter((task) => isTransferRunning(task.status)).length + activeDownloads.length
   const completed = tasks.filter((task) => task.status === 'success')
+  const completedDownloads = downloads.filter((task) => task.phase === 'done')
+  const cancelAll = () => {
+    tasks.forEach((task) => transferStore.cancel(task.id))
+    activeDownloads.forEach((task) => downloadStore.cancel(task.id))
+  }
+  const clearCompleted = () => {
+    completed.forEach((task) => transferStore.dismiss(task.id))
+    completedDownloads.forEach((task) => downloadStore.dismiss(task.id))
+  }
   const actionClass = 'files-btn files-btn-ghost !min-h-7 shrink-0 !px-2 !text-[12px]'
 
   return (
@@ -137,8 +150,8 @@ export function TransfersPanel({ onOpenTarget, panel }: { onOpenTarget?: (path: 
             ? t('filebrowser.transfer.titleCount', 'Transfers ({{count}})', { count: active })
             : t('filebrowser.transfer.title', 'Transfers')}
         </span>
-        {active ? <button type="button" className={actionClass} onClick={() => tasks.forEach((task) => transferStore.cancel(task.id))}>{t('filebrowser.transfer.cancelAll', 'Cancel all')}</button> : null}
-        {completed.length ? <button type="button" className={actionClass} onClick={() => completed.forEach((task) => transferStore.dismiss(task.id))}>{t('filebrowser.transfer.clearCompleted', 'Clear completed')}</button> : null}
+        {active ? <button type="button" className={actionClass} onClick={cancelAll}>{t('filebrowser.transfer.cancelAll', 'Cancel all')}</button> : null}
+        {completed.length + completedDownloads.length ? <button type="button" className={actionClass} onClick={clearCompleted}>{t('filebrowser.transfer.clearCompleted', 'Clear completed')}</button> : null}
         <button
           type="button"
           onClick={panel.hide}
@@ -151,6 +164,7 @@ export function TransfersPanel({ onOpenTarget, panel }: { onOpenTarget?: (path: 
         </button>
       </div>
       <div className="max-h-[40vh] divide-y divide-[color:var(--files-hairline)] overflow-y-auto">
+        {downloads.map((task) => <DownloadRow key={task.id} task={task} />)}
         {tasks.map((task) => (
           <TaskRow key={task.id} task={task} onOpenTarget={onOpenTarget} />
         ))}

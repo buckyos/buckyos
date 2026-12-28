@@ -1134,8 +1134,8 @@ never permission or network failure. There is no batch atomicity promise.
 
 Permanent deletion uses an in-app confirmation listing names/count/location and recursive-folder
 consequences. No trash, restore or undo affordance is exposed without backend support. Downloads
-report each browser handoff or unsupported item; folder archives and verified disk completion are
-not available. Service placeholders (share, settings, camera, new text) are hidden or
+of files one by one report each browser handoff or unsupported item; folders and several items are
+one ZIP, or a folder written by the BuckyOS App (§4.11). Service placeholders (share, settings, camera, new text) are hidden or
 disabled with a reason. <code>menu/commands.ts</code> supplies the same availability rule to menus,
 mobile sheets, toolbar actions and shortcuts.
 
@@ -1224,6 +1224,42 @@ menu on right click and on long press (`menu/useRowMenu.ts`). `menu/sidebarMenu.
 the `nav-` prefix and act on the row that was pressed, never on the pane's selection. Pinned folders
 are an external store (`data/pins.ts`, `localStorage['files.pins']`) shared by both sidebars and the
 menu; renaming a pinned folder from the tree keeps the pin.
+
+### 4.11 Downloads of folders and of several items
+
+`data/downloads.ts` decides how a selection is downloaded (`downloadWay`) and holds the running and
+finished downloads for the transfers panel. The store outlives the Files window.
+
+| Selection | BuckyOS App with `files.download` | Browser, or an older App |
+|---|---|---|
+| One file | `direct`: the browser's own download | `direct` |
+| A folder, or several items | `app`: the App asks for a folder of the device and writes into it | `zip`: the server packs one ZIP |
+| Several files over the ZIP limit | — | `direct`, file by file |
+| Inside an archive, or on the computer (`device://`) | files only, `direct`; a folder is `unsupported` with a reason | the same |
+
+The capability comes from the websdk's `getRuntimeEnvironment().capabilities`, never from the
+platform's name. The ZIP source registers when `hello` carries `zip`; without it a folder keeps the
+reason "Browsers cannot download a folder…". `menu/commands.ts` uses the same function, so menus,
+sheets and the toolbar agree.
+
+| `DownloadTask` field | ZIP (`data/nfsp/zip.ts`, [nfs_server.md §16](../../../../../../product/bucky_file/nfs_server.md)) | App (`files.download.*`, BuckyOSApp `doc/BuckyApi.md`) |
+|---|---|---|
+| `phase` | `queued → counting → packing → done`, or `review` before `done` | `counting → writing ⇄ waiting → done` |
+| `name` | The ZIP's name: the folder's, or the current location's for several items | The name of the chosen folder; an absolute path never reaches the page |
+| `omitted` | Seen in Files but not in the result; `path` + `reason` (`filebrowser.download.reason.*`) | the same |
+| `failed`, `canRetry` | — | Files that could not be written; a retry does only those |
+| `renamed` | — | Names this device cannot hold |
+| `tooLarge` | The real count and size with the limits; `partial` = the counting stopped early | — |
+
+- A ZIP without omissions is handed to the browser when it is packed. With omissions the task waits
+  in `review`: the list is open and the download starts only on "Download without them".
+- "Download" stays on a packed ZIP until the row is closed or the server's copy expires (`expiresAt`).
+- A broken link among several items does not block the command: it is listed as not included.
+- The page passes only Zone paths and names to the App. On opening, Files asks the App for the
+  downloads that are running, have failed, or ended while no page was there (`files.download.list`).
+  Closing a row tells the App that the result was read (`files.download.dismiss`).
+- `mock/zip.ts` packs an empty archive: `?fbZip=large` puts every selection over the limit,
+  `?fbZip=none` is a server without ZIPs, names starting with `denied-` are left out.
 
 ## 5. Pagination, sorting, filtering, and aggregation
 
@@ -1537,6 +1573,7 @@ Collection ID.
 | Remove folder link | <code>unlink</code> | Deletes binding only |
 | Upload file | <code>ndm.importFiles/importDirectory → ensureUploaded → commit_object</code> | Local placeholder until commit |
 | Read/download | data-plane <code>readUrl/readFile</code> | Range/ETag supported |
+| Download folders or several items | <code>zip_start/zip_status/zip_cancel</code>, <code>GET /nfs/v1/zip/{id}/{name}</code> | §4.11 |
 | Create Collection | <code>create_collection</code> | Server owns Collection ID |
 | Add Collection refs | <code>collection_patch.add_ref</code> | Resolve locator to target Ref first |
 | Remove Collection item | <code>collection_patch.remove_entry</code> | Use item <code>entry_ref</code> |

@@ -20,6 +20,7 @@ import { registerMockMountSource } from '../mock/mounts'
 import { registerMockSearchProvider } from '../mock/search'
 import { registerMockSidebarSources } from '../mock/sidebar'
 import { registerMockTransferExecutor } from '../mock/transfers'
+import { registerMockZipSource } from '../mock/zip'
 import { mockDelay, registerMockReaders } from './mockReader'
 import { installNfspFileBrowserData } from './nfsp/install'
 import { registerMyHomeProvider } from './myHome'
@@ -53,6 +54,7 @@ function installMockData() {
   registerMockFolderOps()
   registerMockPermissionSource()
   registerMockMountSource()
+  registerMockZipSource()
   registerMockRatingSource()
   // The mock fixtures treat `/home` itself as the signed-in user's home.
   registerMyHomeProvider(async () => ({ path: '/home', userId: null }))

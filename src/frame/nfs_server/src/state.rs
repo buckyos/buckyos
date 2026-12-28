@@ -31,6 +31,7 @@ pub struct AppState {
     pub buckets: crate::bucket::BucketHost,
     pub preview: crate::preview::PreviewMgr,
     pub archive: crate::archive::cache::ArchiveMgr,
+    pub zips: crate::zip_download::ZipMgr,
     pub ndn_egress: Arc<crate::ndn::EgressLimit>,
     pub ambient: crate::ndn::ambient::AmbientFetches,
     pub instance_checks: crate::app_grant::InstanceChecks,
@@ -71,6 +72,7 @@ impl AppState {
             seed_default_acls(&config, &db, &acls)?;
         }
         let archive = crate::archive::cache::ArchiveMgr::new(&config.data_dir, config.archive.clone())?;
+        let zips = crate::zip_download::ZipMgr::new(config.zip_dir(), config.zip.clone())?;
         let preview = config.preview_tool_dirs.clone().map(crate::preview::PreviewMgr::with_dirs).unwrap_or_default();
         if crate::share::ShareMgr::store_configured(&config) {
             preview.refresh();
@@ -91,6 +93,7 @@ impl AppState {
             buckets: Default::default(),
             preview,
             archive,
+            zips,
             ndn_egress: crate::ndn::EgressLimit::new(config.ndn_anonymous_bytes_per_sec),
             ambient: Default::default(),
             instance_checks: Default::default(),
