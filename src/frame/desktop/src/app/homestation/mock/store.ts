@@ -644,6 +644,13 @@ export function createHomeStationStore(scenario: StoreScenario = { empty: false,
       return { ...task }
     }
     const input = stored.input
+    // as `check_registered` in publish.rs
+    if (input.attachments.some(attachment => !db.files.has(attachment.object!))) {
+      task.stage = 'failed'
+      task.error = 'attachment_not_registered'
+      emit('published')
+      return { ...task }
+    }
     let object: ndn.FeedObject
     if (stored.shareOf) {
       // A quote-share (K11): the user's words and a card of the capture; its full text only when asked for.
@@ -1282,6 +1289,11 @@ export function createHomeStationStore(scenario: StoreScenario = { empty: false,
       const objId = registerMockAttachment(selected, kind === 'dir')
       db.files.set(objId, { name: file.name, mime: kind === 'dir' ? 'application/x-directory' : file.type || (kind === 'image' ? 'image/png' : kind === 'video' ? 'video/mp4' : kind === 'audio' ? 'audio/mp4' : 'application/octet-stream'), size: file.size, ...(kind === 'image' ? { width: 1600, height: 1200 } : { duration_ms: 42_000 }) })
       return objId
+    },
+
+    async registerObject(objId: ObjId): Promise<void> {
+      await delay()
+      if (!db.files.has(objId)) db.files.set(objId, { name: 'picture.png', mime: 'image/png', size: 2_000_000, width: 1600, height: 1200 })
     },
 
     async fetchLinkPreview(url: string): Promise<LinkPreviewResult> {

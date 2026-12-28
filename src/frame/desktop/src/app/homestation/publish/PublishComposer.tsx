@@ -27,7 +27,7 @@ import { useRequireTerms } from '../terms/useTerms'
 import { EmojiPickerButton } from '../ui/EmojiPickerButton'
 import { MentionTextarea } from '../ui/MentionTextarea'
 import { mentionsInText, type MentionPick } from '../ui/mentions'
-import { Avatar, EmptyState, ListSkeleton } from '../ui/primitives'
+import { Avatar, EmptyState, ErrorState, ListSkeleton } from '../ui/primitives'
 import { useToast } from '../ui/toastContext'
 import { useAiwsWorkPicker, useOpenAiwsForArticle } from './aiws/pickWork'
 import { ArticleFields } from './ArticleFields'
@@ -98,7 +98,11 @@ export function PublishComposer({ variant = 'full', onPublished, edit, draftId, 
           if (toShareError(error).code === 'NOT_FOUND') return null
           throw error
         })
-        return handoff?.open ? seedFromHandoff(handoff, settings.defaultAudience) : null
+        if (!handoff?.open) return null
+        const seed = seedFromHandoff(handoff, settings.defaultAudience)
+        // Before the composer opens: it saves a draft at once.
+        for (const { object } of seed.input.attachments) if (object) await store.registerObject(object)
+        return seed
       }
       const draft = draftId ? await store.getDraft(draftId) : null
       return draft ? seedFromDraft(draft, identity) : null
@@ -107,9 +111,8 @@ export function PublishComposer({ variant = 'full', onPublished, edit, draftId, 
   )
   if (edit || draftId || shareId) {
     if (loaded.isLoading) return <ListSkeleton rows={1} />
-    if (!loaded.data && shareId) {
-      return <EmptyState icon={<FilePen size={28} />} title={loaded.error ? shareErrorMessage(t, toShareError(loaded.error)) : t('share.received.expired')} />
-    }
+    if (loaded.error && shareId) return <ErrorState onRetry={() => void loaded.mutate()} body={shareErrorMessage(t, toShareError(loaded.error))} />
+    if (!loaded.data && shareId) return <EmptyState icon={<FilePen size={28} />} title={t('share.received.expired')} />
     if (!loaded.data) {
       return <EmptyState icon={<FilePen size={28} />} title={edit ? t('homestation.compose.editMissing', 'This post can’t be edited here') : t('homestation.compose.draftMissing', 'This draft is gone')} body={edit ? t('homestation.compose.editMissingBody', 'It may have been withdrawn, or it isn’t one of your posts.') : t('homestation.compose.draftMissingBody', 'It was published or deleted on another device.')} />
     }
@@ -168,6 +171,7 @@ function Composer({ seed, variant, edit, onPublished, guardRef }: { seed: Compos
   const [dropActive, setDropActive] = useState(false)
   const dragDepth = useRef(0)
   const [failed, setFailed] = useState(false)
+  const [leftOut, setLeftOut] = useState(seed.leftOut ?? 0)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const sharedId = seed.shareId
@@ -235,6 +239,7 @@ function Composer({ seed, variant, edit, onPublished, guardRef }: { seed: Compos
     setDropped([])
     setScheduleAt(null)
     setDraft(null)
+    setLeftOut(0)
     setFailed(false)
     setUrlOffer(null)
     setPlaceOffer(null)
@@ -570,6 +575,12 @@ function Composer({ seed, variant, edit, onPublished, guardRef }: { seed: Compos
         data-testid={`${idPrefix}-text`}
       />
       {values.attachments.length ? <AttachmentList items={values.attachments} attachments={attachments} idPrefix={idPrefix} /> : null}
+      {leftOut && !values.attachments.length ? (
+        <p className="hs-note is-warning mt-3" role="alert" data-testid={`${idPrefix}-left-out`}>
+          <CircleAlert size={16} />
+          <span>{t('homestation.compose.leftOut', undefined, { count: leftOut })}</span>
+        </p>
+      ) : null}
       {link ? <LinkCardView link={link} work={work} idPrefix={idPrefix} onChange={next => form.setValue('link', next, { shouldDirty: true })} onRemove={() => { form.setValue('link', null, { shouldDirty: true }); form.setValue('category', undefined, { shouldDirty: true }) }} /> : null}
       {urlOffer && !link ? <LinkOffer url={urlOffer} busy={linkFetch.busy} onAccept={() => void linkFetch.fetchCard(urlOffer)} onDismiss={() => setUrlOffer(null)} /> : null}
       {linkOpen ? <LinkUrlRow idPrefix={idPrefix} busy={linkFetch.busy} onFetch={url => void linkFetch.fetchCard(url)} /> : null}

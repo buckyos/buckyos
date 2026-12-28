@@ -695,6 +695,8 @@ async fn authorize_import(token: &str, obj_id: &str) -> crate::error::HsResult<(
     let mut url = url::Url::parse(&base).map_err(|e| HsError::Unavailable(e.to_string()))?;
     url.set_path("/ndm/v1/store/get_object");
     let response = reqwest::Client::new().post(url).bearer_auth(token).json(&json!({ "obj_id": obj_id })).send().await.map_err(|e| HsError::Unavailable(e.to_string()))?;
-    if !response.status().is_success() { return Err(HsError::Forbidden("attachment is not readable by this upload session".into())); }
+    let status = response.status();
+    if status.is_server_error() { return Err(HsError::Unavailable(format!("nfs-server answered {status}"))); }
+    if !status.is_success() { return Err(HsError::Forbidden("attachment is not readable by this session".into())); }
     Ok(())
 }

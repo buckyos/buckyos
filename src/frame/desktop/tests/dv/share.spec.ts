@@ -78,10 +78,10 @@ function png(): Buffer {
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', header), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))])
 }
 
+/** Files opens on the user's own folder. */
 async function openFolder(page: Page) {
   await page.getByTestId('desktop-app-files').first().click()
   const win = page.getByTestId('window-files')
-  await win.getByRole('cell', { name: new RegExp(`^${user}(\\s|$)`) }).dblclick()
   await win.getByRole('cell', { name: new RegExp(`^${folder}(\\s|$)`) }).dblclick()
   await expect(win.getByRole('cell', { name: /^notes\.txt/ })).toBeVisible({ timeout: 20_000 })
   return win

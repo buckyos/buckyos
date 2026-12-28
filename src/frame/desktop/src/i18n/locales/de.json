@@ -7647,6 +7647,7 @@
   "homestation.compose.leave.saved": "In „Entwürfe“ gespeichert.",
   "homestation.compose.leave.stay": "Weiter bearbeiten",
   "homestation.compose.leave.title": "Als Entwurf speichern?",
+  "homestation.compose.leftOut": "Nicht übernommene Anhänge: {{count}}. Die App, die diese Seite geöffnet hat, teilt sie auf eine veraltete Weise. Füge sie hier hinzu oder aktualisiere die App und teile erneut.",
   "homestation.compose.locationKept": "Diese Datei enthält den Aufnahmeort. Er wird nicht in die Angaben des Beitrags übernommen, steht aber weiterhin in der Originaldatei – dieser Browser kann ihn aus diesem Format nicht entfernen.",
   "homestation.compose.locationRemoved": "Dieses Foto enthielt den Aufnahmeort. Er wurde vor dem Hochladen entfernt.",
   "homestation.compose.makeLinkCard": "Linkkarte erstellen",

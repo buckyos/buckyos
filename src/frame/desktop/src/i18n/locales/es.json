@@ -7647,6 +7647,7 @@
   "homestation.compose.leave.saved": "Guardado en Borradores.",
   "homestation.compose.leave.stay": "Seguir editando",
   "homestation.compose.leave.title": "¿Guardar como borrador?",
+  "homestation.compose.leftOut": "Adjuntos que no se han traído: {{count}}. La aplicación que abrió esta página los comparte de una forma antigua. Agrégalos aquí, o actualiza la aplicación y vuelve a compartir.",
   "homestation.compose.locationKept": "Este archivo registra dónde se tomó. La ubicación no se incluye en los detalles de la publicación, pero el archivo original todavía la contiene: este navegador no puede quitarla de este formato.",
   "homestation.compose.locationRemoved": "Esta foto registraba dónde se tomó. La ubicación se quitó antes de subirla.",
   "homestation.compose.makeLinkCard": "Crear tarjeta de enlace",

@@ -170,6 +170,8 @@ export interface HomeStationStore {
   /** Quote-shares a private capture: the user's words plus a card of it (K11). */
   shareCapture(captureId: ObjId, input: QuoteShareInput): Promise<PublishTask>
   uploadAttachment(file: File | readonly File[], kind: AttachmentInput['kind'], options?: import('../api/transport').UploadOptions): Promise<ObjId>
+  /** Makes an object of this Zone that the user may read an attachment; posts and drafts refuse one HomeStation has not seen. */
+  registerObject(objId: ObjId): Promise<void>
   fetchLinkPreview(url: string): Promise<LinkPreviewResult>
   /** Saves a draft (new when `id` is absent); attachments it references stay bound while it exists (P4). */
   saveDraft(draft: DraftInput, id?: string): Promise<DraftView>

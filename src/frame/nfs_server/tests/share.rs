@@ -1398,6 +1398,38 @@ mod objects {
         assert_eq!(body(&format!("{}/d/page.json", linked["handoff"]["url"].as_str().unwrap())).await.0, 200);
     }
 
+    /// The targets are pages of the system: what an App brought in, or a file of the Zone, is not theirs to
+    /// read until the user hands it over, and no longer than that lasts.
+    #[tokio::test]
+    async fn what_is_handed_over_can_be_read_by_its_user_until_the_handoff_ends() {
+        let srv = server().await;
+        let picture = file(&srv, "one.png", b"\x89PNG one").await.gen_obj_id().0;
+        let version = bind(&srv, NOTES, "p", &picture).await;
+        let system = srv.client("alice").await;
+        let http = reqwest::Client::new();
+        let read = |token: String, id: &str| {
+            let call = http.post(format!("{}/ndm/v1/store/get_object", srv.base)).bearer_auth(token).json(&json!({"obj_id": id}));
+            async move { call.send().await.unwrap().status().as_u16() }
+        };
+        let id = picture.to_string();
+        assert_eq!(read(user_token("alice"), &id).await, 403);
+
+        let op = handoff(&system, json!({"bucket_id": NOTES, "key": "p", "version": version}), "h1").await;
+        assert_eq!(read(user_token("alice"), &id).await, 200);
+        for other in [user_token("bob"), on_page("alice", "other"), service_of("alice", "other")] {
+            assert_eq!(read(other, &id).await, 403);
+        }
+        system.ok("share.app.report", json!({"share_id": op["share_id"], "delivery_state": "confirmed"})).await;
+        assert_eq!(read(user_token("alice"), &id).await, 403);
+
+        let args = json!({"source": {"path": "home/alice/photo.jpg"}, "target_app": "messagehub", "idempotency_key": "h2"});
+        let op = system.ok("share.app.handoff", args).await;
+        let id = op["handoff"]["obj_id"].as_str().unwrap();
+        assert_eq!(read(user_token("alice"), id).await, 200);
+        system.ok("share.app.report", json!({"share_id": op["share_id"], "delivery_state": "canceled"})).await;
+        assert_eq!(read(user_token("alice"), id).await, 403);
+    }
+
     #[tokio::test]
     async fn a_handoff_without_a_report_ends_after_a_day() {
         let srv = server().await;

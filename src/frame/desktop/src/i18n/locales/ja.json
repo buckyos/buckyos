@@ -7648,6 +7648,7 @@
   "homestation.compose.leave.saved": "下書きに保存しました。",
   "homestation.compose.leave.stay": "編集を続ける",
   "homestation.compose.leave.title": "下書きとして保存しますか？",
+  "homestation.compose.leftOut": "引き継がれなかった添付ファイル：{{count}} 個。このページを開いたアプリの共有方法が古いためです。ここで追加し直すか、アプリを更新してからもう一度共有してください。",
   "homestation.compose.locationKept": "このファイルには撮影場所が記録されています。投稿の情報には位置情報を含めませんが、元のファイルには残っています。このブラウザでは、この形式のファイルから位置情報を削除できません。",
   "homestation.compose.locationRemoved": "この写真には撮影場所が記録されていました。位置情報はアップロード前に削除しました。",
   "homestation.compose.makeLinkCard": "リンクカードを作成",

@@ -183,6 +183,7 @@ export function createPortalStore(source: PortalSource, feed: string): HomeStati
     shareTarget: () => readOnly(),
     shareCapture: () => readOnly(),
     uploadAttachment: () => readOnly(),
+    registerObject: () => readOnly(),
     fetchLinkPreview: () => readOnly(),
     saveDraft: () => readOnly(),
     deleteDraft: () => readOnly(),

@@ -5,6 +5,7 @@ import { contentDescriptor, isOpenRequest, type OpenRequest } from 'buckyos/cont
 import { desktopUIStore, useDesktopRuntime, useFormFactor } from '../../models/DesktopUIDataModel'
 import { useZoneAccent } from '../../desktop/appearance/accent'
 import { useMobileBackHandler, useMobileHeader, useWindowChrome, useWindowChromeStore, useWindowMenu } from '../../desktop/windows/MobileNavContext'
+import type { WindowRecord } from '../../models/ui'
 import type { AppContentLoaderProps } from '../types'
 import { appFrames, openContent } from '../content/open'
 import { webAppPath } from '../launchPath'
@@ -18,12 +19,15 @@ import { currentZoneHost, useZonePresentation } from '../../presentation/zone'
 import { useAppLaunch } from './launch'
 import { AppLaunchStatus } from './AppLaunchStatus'
 import { frameTransfer } from './transfer'
-import { APP_INSTALLER_DIALOG_PATH, SELECT_DIALOG_PATH, SHARE_DIALOG_PATH, useSystemDialog, type SelectDialogParams } from '../../sysdlg'
+import { APP_INSTALLER_DIALOG_PATH, SELECT_DIALOG_PATH, SHARE_DIALOG_PATH, useSystemDialog, type SelectDialogParams, type ShareDialogResult } from '../../sysdlg'
 import { readAppInstallerEmbedParams, appInstallerEmbedResult } from '../../sysdlg/app_installer/embed'
 import { appShareResult, readAppShareParams } from '../../sysdlg/share/app'
 
 /** System dialogs an App may ask the shell to show over its window (`sysdlg.open`). */
 const APP_DIALOGS: ReadonlySet<string> = new Set([SELECT_DIALOG_PATH, SHARE_DIALOG_PATH, APP_INSTALLER_DIALOG_PATH])
+
+const frontWindow = (windows: WindowRecord[]) => windows.filter(w => w.state !== 'minimized').sort((a, b) => b.zIndex - a.zIndex)[0]?.id
+
 export function WebAppFramePanel({ app, windowId, launch: requested, themeMode, locale }: AppContentLoaderProps) {
   const [launch, setLaunch] = useState(requested)
   const iframe = useRef<HTMLIFrameElement>(null)
@@ -90,6 +94,9 @@ export function WebAppFramePanel({ app, windowId, launch: requested, themeMode, 
     const zoneHost = currentZoneHost()
     const mobile = formFactor === 'mobile'
     const transfer = frameTransfer({ windowId, app: app.appInstanceId ?? app.id, frame: () => iframe.current })
+    // A closed dialog gives the keyboard back to the App. That raises its window (`onBlur` below), so not over one the
+    // dialog opened.
+    const refocus = () => { if (frontWindow(desktopUIStore.getSnapshot().runtime.windows) === windowId) iframe.current?.focus() }
     const frame = new AppFrameHost({ target: () => iframe.current?.contentWindow ?? null, origin,
       init: { nonce, windowId, theme: { mode: themeMode, accent }, locale, formFactor, launch: request, presentation: 'window', container: getRuntimeEnvironment().container,
         ...(mobile ? { insets: windowInsets } : {}),
@@ -119,20 +126,23 @@ export function WebAppFramePanel({ app, windowId, launch: requested, themeMode, 
           const launch = readAppInstallerEmbedParams(params)
           if (!launch) return { ok: false, code: 'invalid_params' }
           try { return { ok: true, result: appInstallerEmbedResult(await latest.current.systemDialog.open(APP_INSTALLER_DIALOG_PATH, launch)) } }
-          finally { iframe.current?.focus() }
+          finally { refocus() }
         }
         const caller = { id: app.appInstanceId ?? app.id, name: latest.current.title, app: app.appInstanceId }
         if (path === SHARE_DIALOG_PATH) {
           const share = readAppShareParams(params)
           if (!share) return { ok: false, code: 'invalid_params' }
-          try { return { ok: true, result: appShareResult(await latest.current.systemDialog.open(SHARE_DIALOG_PATH, share, caller)) } }
-          finally { iframe.current?.focus() }
+          let result: ShareDialogResult | undefined
+          try { result = await latest.current.systemDialog.open(SHARE_DIALOG_PATH, share, caller) }
+          // Handed over: the user goes on in the target's window, which may take a moment to open.
+          finally { if (result?.action !== 'handed_off') refocus() }
+          return { ok: true, result: appShareResult(result) }
         }
         let pending
         try { pending = latest.current.systemDialog.open(SELECT_DIALOG_PATH, params as SelectDialogParams, caller) }
         catch { return { ok: false, code: 'invalid_params' } }
         try { return { ok: true, result: await pending } }
-        finally { iframe.current?.focus() }
+        finally { refocus() }
       },
     })
     transfer.bind(frame)
@@ -174,8 +184,7 @@ export function WebAppFramePanel({ app, windowId, launch: requested, themeMode, 
     return () => window.removeEventListener('blur', onBlur)
   }, [windowId])
   useEffect(() => {
-    const top = [...runtime.windows].filter(w => w.state !== 'minimized').sort((a, b) => b.zIndex - a.zIndex)[0]
-    host.current?.setFocused(top?.id === windowId)
+    host.current?.setFocused(frontWindow(runtime.windows) === windowId)
   }, [runtime.windows, windowId, frameUrl])
   useMobileBackHandler(header.back ? () => {
     void host.current?.back().then(handled => { if (!handled && windowId) desktopUIStore.closeWindow(windowId) }).catch(() => { if (windowId) desktopUIStore.closeWindow(windowId) })

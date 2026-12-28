@@ -340,6 +340,16 @@ impl FileDb {
             .optional()?)
     }
 
+    /// Whether `user` has an open handoff of this object.
+    pub fn share_handed_over(&self, user: &str, obj_id: &str) -> NfsResult<bool> {
+        let conn = self.lock();
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM shares WHERE owner_user_id=?1 AND status='active' AND kind='app_delivery' AND obj_id=?2)",
+            params![user, obj_id],
+            |r| r.get(0),
+        )?)
+    }
+
     pub fn share_by_cap(&self, cap_id: &str) -> NfsResult<Option<ShareRow>> {
         let conn = self.lock();
         Ok(conn

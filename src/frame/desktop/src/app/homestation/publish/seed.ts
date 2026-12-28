@@ -33,6 +33,8 @@ export interface ComposerSeed {
   draft?: DraftView
   scheduleAt?: number
   shareId?: string
+  /** Attachments the launch named that were not taken. */
+  leftOut?: number
   /** What another App shared: its files are attached once the composer is open. */
   received?: ShareRequest
 }
@@ -62,6 +64,7 @@ export function seedFromCompose(compose: HomeStationCompose, audience: AudienceS
     },
     article: emptyArticle(),
     mentions: [],
+    leftOut: compose.attachments?.length,
   }
 }
 

@@ -7647,6 +7647,7 @@
   "homestation.compose.leave.saved": "초안에 저장했습니다.",
   "homestation.compose.leave.stay": "계속 편집",
   "homestation.compose.leave.title": "초안으로 저장할까요?",
+  "homestation.compose.leftOut": "가져오지 못한 첨부 파일: {{count}}개. 이 페이지를 연 앱이 오래된 공유 방식을 사용합니다. 여기에서 다시 추가하거나 앱을 업데이트한 뒤 다시 공유하세요.",
   "homestation.compose.locationKept": "이 파일에는 촬영 위치가 기록되어 있습니다. 게시물 정보에는 위치가 포함되지 않지만 원본 파일에는 그대로 남아 있습니다. 이 브라우저는 이 형식에서 위치 정보를 제거할 수 없습니다.",
   "homestation.compose.locationRemoved": "이 사진에는 촬영 위치가 기록되어 있었습니다. 업로드하기 전에 위치 정보를 제거했습니다.",
   "homestation.compose.makeLinkCard": "링크 카드 만들기",

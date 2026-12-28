@@ -7647,6 +7647,7 @@
   "homestation.compose.leave.saved": "حُفظ في «المسودات».",
   "homestation.compose.leave.stay": "متابعة التعديل",
   "homestation.compose.leave.title": "هل تريد الحفظ كمسودة؟",
+  "homestation.compose.leftOut": "مرفقات لم تُنقل: {{count}}. التطبيق الذي فتح هذه الصفحة يشاركها بطريقة قديمة. أضفها هنا، أو حدّث التطبيق ثم شارك من جديد.",
   "homestation.compose.locationKept": "يسجّل هذا الملف مكان التقاطه. لن يُضاف الموقع إلى تفاصيل المنشور، لكن الملف الأصلي لا يزال يحتويه، إذ لا يستطيع هذا المتصفح إزالته من هذا التنسيق.",
   "homestation.compose.locationRemoved": "سجّلت هذه الصورة مكان التقاطها. أُزيل الموقع قبل الرفع.",
   "homestation.compose.makeLinkCard": "إنشاء بطاقة رابط",

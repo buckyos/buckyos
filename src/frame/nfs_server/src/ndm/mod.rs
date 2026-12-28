@@ -22,6 +22,8 @@
 //! the business that uses it (a message, a post, an app package) to take its
 //! own retention. A service that produced objects for an authorized requester
 //! hands them over with [`grant_holdings`].
+//! What a user hands to MessageHub or HomeStation in the share dialog is readable
+//! to that user on the pages of the system while the handoff is open.
 
 pub mod forward;
 pub mod import;
@@ -307,9 +309,21 @@ async fn granting(state: &SharedState, session: &Session, user_id: &str, app_id:
         .collect()
 }
 
-/// Read access to one object or chunk: the general read right, or the caller's own holding.
+/// Read access to one object or chunk: the caller's own holding, the general read right, or
+/// an open handoff.
 pub async fn may_read(state: &AppState, p: &Principal, obj_id: &str) -> bool {
-    holds(state, p, obj_id) || allowed(state, p, RES_OBJECTS, "read").await
+    holds(state, p, obj_id) || allowed(state, p, RES_OBJECTS, "read").await || handed_over(state, p, obj_id)
+}
+
+/// The user handed this object to MessageHub or HomeStation (`share.app.handoff`) and the handoff is
+/// still open. The holding is the sharing App's, or nobody's for a file of the Zone; the targets are
+/// pages of the system, with a session of the same user.
+fn handed_over(state: &AppState, p: &Principal, obj_id: &str) -> bool {
+    p.app.starts_with("system:")
+        && state.db.share_handed_over(&p.user, obj_id).unwrap_or_else(|e| {
+            log::warn!("look up the handoff of {obj_id} failed: {}", e.message);
+            false
+        })
 }
 
 /// Once a minute: expire idle upload sessions and drop finished ones whose hold ran out.

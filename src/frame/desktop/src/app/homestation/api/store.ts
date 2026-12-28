@@ -541,6 +541,9 @@ export function createApiHomeStationStore(transport: Transport): HomeStationStor
       const uploaded = await transport.upload(file, meta, options)
       return uploaded.objId
     },
+    async registerObject(objId) {
+      await call('object.register', { objId })
+    },
     fetchLinkPreview: url => call<LinkPreviewResult>('publish.link_preview', { url }),
     async saveDraft(draft, id) {
       const view = await call<DraftView>('drafts.save', { ...(id ? { id } : {}), draft })

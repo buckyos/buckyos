@@ -7647,6 +7647,7 @@
   "homestation.compose.leave.saved": "Enregistré dans les Brouillons.",
   "homestation.compose.leave.stay": "Continuer à modifier",
   "homestation.compose.leave.title": "Enregistrer comme brouillon ?",
+  "homestation.compose.leftOut": "Pièces jointes non reprises : {{count}}. L’application qui a ouvert cette page les partage d’une manière obsolète. Ajoutez-les ici, ou mettez l’application à jour et partagez à nouveau.",
   "homestation.compose.locationKept": "Ce fichier indique où il a été pris. Le lieu n’est pas repris dans les détails de la publication, mais le fichier d’origine le contient toujours : ce navigateur ne peut pas le retirer de ce format.",
   "homestation.compose.locationRemoved": "Cette photo indiquait où elle a été prise. La position a été retirée avant le téléversement.",
   "homestation.compose.makeLinkCard": "Créer une carte de lien",

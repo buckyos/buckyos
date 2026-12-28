@@ -99,6 +99,56 @@ test('an App shares to MessageHub: text and content are shown first, then the ta
   await expect(page.getByTestId('window-messagehub')).toContainText('From the last evening')
 })
 
+test('an App shares to HomeStation: its window stays in front of the App and the picture can be posted', async ({ page }) => {
+  const { win, app, dialog } = await openInWindow(page)
+  await page.getByTestId('window-drag-notes-fixture').dblclick()
+  await expect(win.getByRole('button', { name: 'Restore' })).toBeVisible()
+  const home = page.getByTestId('window-homestation')
+  const hand = async (objectId: string, caption: string) => {
+    await share(app, { source: { kind: 'object-id', objectId }, caption, preferred: 'homestation' })
+    await dialog.getByTestId('share-dialog-target-continue').click()
+    await expect(win.getByTestId('share-dialog')).toHaveCount(0)
+    await expect.poll(() => lastResult(app)).toEqual({ action: 'handed_off', shareId: expect.stringMatching(/^sh_/) })
+    // What raises the App's window comes with the focus, a moment after the reply.
+    await page.waitForTimeout(300)
+    await expect(home.getByTestId('hs-publish-text')).toHaveValue(caption)
+    await expect(home.getByTestId('hs-publish-attachments').getByRole('listitem')).toHaveCount(1)
+    expect(await app.evaluate(() => document.hasFocus())).toBe(false)
+  }
+  // The clicks land on HomeStation only when nothing covers it. The picture is one it has never seen.
+  await hand('cyfile:00112233', 'From the last evening')
+  await home.getByTestId('hs-publish-submit').click()
+  await expect(home.getByTestId('hs-publish-failed')).toHaveCount(0)
+  await expect(home.getByTestId('hs-card').filter({ hasText: 'From the last evening' }).first()).toBeVisible()
+
+  // The window HomeStation already has comes to the front the same way.
+  await page.getByTestId('window-drag-notes-fixture').click({ position: { x: 300, y: 10 } })
+  await hand('cyfile:44556677', 'And the morning after')
+  await home.getByTestId('hs-publish-submit').click()
+  await expect(home.getByTestId('hs-card').filter({ hasText: 'And the morning after' }).first()).toBeVisible()
+})
+
+test('a closed share dialog gives the keyboard back to the App', async ({ page }) => {
+  const { app, dialog } = await openInWindow(page)
+  await share(app, { source: PAGE })
+  await dialog.getByTestId('share-dialog-close').click()
+  await expect.poll(() => lastResult(app)).toEqual({ action: 'cancelled' })
+  await expect.poll(() => app.evaluate(() => document.hasFocus())).toBe(true)
+})
+
+test('attachments passed to HomeStation the way older Apps do are reported, not dropped in silence', async ({ page }) => {
+  const { app } = await openInWindow(page)
+  const compose = { text: 'Three days in Kyoto', attachments: [1, 2].map(n => ({ kind: 'image', name: `${n}.png`, object: `cyfile:0${n}`, status: 'uploaded' })) }
+  const open = (value: unknown) => app.evaluate(path => (window as any).client.openApp({ app: 'homestation', path }), `/?${new URLSearchParams({ compose: JSON.stringify(value) })}`)
+  await open(compose)
+  const home = page.getByTestId('window-homestation')
+  await expect(home.getByTestId('hs-publish-text')).toHaveValue('Three days in Kyoto')
+  await expect(home.getByTestId('hs-publish-left-out')).toContainText('Attachments not brought over: 2')
+  await home.getByTestId('hs-publish-file').setInputFiles({ name: 'one.png', mimeType: 'image/png', buffer: Buffer.from('89504e470d0a1a0a', 'hex') })
+  await expect(home.getByTestId('hs-publish-attachments').getByRole('listitem')).toHaveCount(1)
+  await expect(home.getByTestId('hs-publish-left-out')).toHaveCount(0)
+})
+
 test('refused and cancelled requests share nothing', async ({ page }) => {
   const { win, app, dialog } = await openInWindow(page)
   for (const params of [

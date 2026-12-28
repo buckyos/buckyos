@@ -25,6 +25,8 @@ export const homeStationLaunchSchema = z.union([
   compose: z.object({
     link: z.object({ url: z.string().url(), title: z.string().min(1).max(120), summary: z.string().max(280).optional(), cover: z.string().min(1).optional() }).optional(),
     text: z.string().max(2000).optional(),
+    /** Files as Apps passed them before `shareContent` (0.7.0). They are not taken any more; the composer says so. */
+    attachments: z.array(z.unknown()).optional().catch(undefined),
     /** `work`: the link is an AI workspace or canvas shared from AI Workspace (P3, P8). */
     category: z.literal('work').optional(),
     /** The workspace (and canvas) the link names: HomeStation makes the card's summary and cover from it before the

@@ -7648,6 +7648,7 @@
   "homestation.compose.leave.saved": "已儲存到草稿匣。",
   "homestation.compose.leave.stay": "繼續編輯",
   "homestation.compose.leave.title": "要儲存為草稿嗎？",
+  "homestation.compose.leftOut": "有 {{count}} 個附件沒有帶過來：開啟這個頁面的應用程式使用的是舊的分享方式。請在這裡重新加入，或更新該應用程式後再分享。",
   "homestation.compose.locationKept": "這個檔案記錄了拍攝地點。貼文的資訊不會帶上它，但原始檔案裡仍有定位資料——這個瀏覽器無法從這種格式中移除它。",
   "homestation.compose.locationRemoved": "這張照片記錄了拍攝地點，上傳前已經移除。",
   "homestation.compose.makeLinkCard": "產生連結卡片",
